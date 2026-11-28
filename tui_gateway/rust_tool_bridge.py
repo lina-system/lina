@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from tui_gateway.contracts.compute_host import ToolCall, ToolProgress, ToolResult
+from tui_gateway.contracts.compute_host import StagedReasoning, ToolCall, ToolProgress, ToolResult
 from tui_gateway.rust_plan_input import BRIDGE_TOOLS
 from tui_gateway.rust_turn_plan import RustTurnConflict
 
@@ -197,7 +197,8 @@ class RustToolRound:
         start = len(messages)
         head = calls[0].assistant
         response = NormalizedResponse(head.content, [ModelCall(c.call_id, c.name, c.arguments) for c in calls],
-                                      head.finish_reason)
+                                      head.finish_reason, provider_data=head.model_dump(
+                                          include={"reasoning_content", "reasoning_details"}, exclude_none=True))
         verdict = validate_tool_calls(agent, response, head.finish_reason, messages=messages,
                                       conversation_history=stage["history"], api_call_count=self.round_no,
                                       effective_task_id=self.task_id)
@@ -313,6 +314,11 @@ def _results(calls, rows):
             or {r.get("tool_call_id") for r in rows[1:]} != set(by_id)):
         raise RustTurnConflict("incomplete persisted round")
     changed = staged != [{"call_id": c.call_id, "name": c.name, "arguments": c.arguments} for c in calls]
+    # The parent can derive text from details or supply a provider's thinking pad.
+    raw = calls[0].assistant.reasoning_content
+    reasoning, content = rows[0].get("reasoning"), rows[0].get("reasoning_content")
+    staged_reasoning = (StagedReasoning(reasoning=reasoning, reasoning_content=content)
+                        if (reasoning, content) != (raw or None, raw) else None)
     results = []
     round_bytes = 0
     for i, row in enumerate(rows[1:], 1):
@@ -330,8 +336,9 @@ def _results(calls, rows):
                             resolved_name=name if name != c.name else None,
                             truncated=bool(extract_persisted_path(content)),
                             round_action="continue" if i == len(calls) else None,
-                            staged_calls=staged if changed and i == len(calls) else None)
-        wire = result.model_dump(exclude_none=False)
+                            staged_calls=staged if changed and i == len(calls) else None,
+                            staged_reasoning=staged_reasoning if i == len(calls) else None)
+        wire = result.model_dump(exclude={"staged_reasoning"} if result.staged_reasoning is None else set())
         wire_bytes = len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if wire_bytes > MAX_LINE_BYTES:
             raise RustTurnConflict("oversized tool result")

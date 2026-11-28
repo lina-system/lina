@@ -17,7 +17,7 @@ from hermes_state_store import TEXT_CACHE, StoreUnavailableError
 from tests._fixtures.memory_store import PROCESS_STORE
 from tests.tui_gateway._parity_network_guard import build_network_guard, guarded_arm
 from tests.tui_gateway._rust_tool_bridge_ws import ADMITTED, dashboard_ws
-from tests.tui_gateway._turn_host_parity_support import SESSION_KEY, SID, Reply, loopback_model, stored_rows
+from tests.tui_gateway._turn_host_parity_support import ROOT, SESSION_KEY, SID, Reply, loopback_model, stored_rows
 from tests.tui_gateway.test_turn_host_parity import _config, _host_pid, _normalized, _validate_row_identity
 from tests.waiting import wait_until
 from tools.tool_result_storage import extract_persisted_path
@@ -27,6 +27,8 @@ UNKNOWN = "parity_unknown_tool"
 ANSWER = "Synthetic bridge round complete."
 TAIL = "end of synthetic read"
 HIT = "sample hit " + "s" * 120
+REASONING = "Synthetic reasoning for the read."
+DETAILS = [{"type": "reasoning.summary", "summary": "Synthetic summary.", "index": 0}]
 EXCLUDED = (
     "write_file", "patch", "terminal", "clarify", "todo_list", "memory", "session_search",
     "delegate_task", "execute_code", "tool_call", "tool_search", "computer_use",
@@ -73,10 +75,7 @@ def network_guard(tmp_path_factory):
 
 @pytest.fixture
 def binary():
-    path = shutil.which("lina-turn-host")
-    if not path:
-        pytest.fail("Put the freshly built lina-turn-host on PATH")
-    return Path(path).resolve(strict=True)
+    return Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve(strict=True)
 
 
 def script(case):
@@ -88,7 +87,7 @@ def script(case):
     search = call("search_files", {"pattern": "sample hit", "path": ".", "file_glob": "b.txt"})
     return {
         "single_read": (read,), "single_search": (search,), "two_calls": (read, search),
-        "mixed_invalid": (read, call(UNKNOWN, {})),
+        "mixed_invalid": (read, call(UNKNOWN, {})), "reasoning_read": (read,),
     }[case]
 
 
@@ -235,16 +234,29 @@ def check_round(run, calls, home, impl, spill):
     return requests[0], requests[1], rows, check_events(events, valid)
 
 
-@pytest.mark.parametrize("case", ("single_read", "single_search", "two_calls", "mixed_invalid"))
+@pytest.mark.parametrize("case", ("single_read", "single_search", "two_calls", "mixed_invalid", "reasoning_read"))
 def test_ws_tool_bridge_parity(case, tmp_path, binary, network_guard):
     calls = script(case)
     spill = case == "two_calls"
-    with loopback_model((Reply(calls=calls), Reply(text=ANSWER))) as model:
+    reply = (Reply(calls=calls, reasoning_content=REASONING, reasoning_details=DETAILS)
+             if case == "reasoning_read" else Reply(calls=calls))
+    with loopback_model((reply, Reply(text=ANSWER))) as model:
         runs = {}
         for impl in ("python", "rust"):
             run = observe(tmp_path, impl, binary, network_guard, model, spill=spill)
             home = tmp_path / "home"
             runs[impl] = check_round(run, calls, home, impl, spill)
+            if case == "reasoning_read":
+                _, followup, rows, _ = runs[impl]
+                replay = next(row for row in followup["messages"] if row.get("tool_calls"))
+                stored = next(row for row in rows if row.get("tool_calls"))
+                same(stored["reasoning"], REASONING + "\n\n" + DETAILS[0]["summary"], f"{impl} derived reasoning")
+                same(stored["reasoning_content"], REASONING, f"{impl} stored reasoning")
+                details = stored["reasoning_details"]
+                same(json.loads(details) if isinstance(details, str) else details, DETAILS, f"{impl} stored details")
+                same(replay.get("reasoning_content"), REASONING, f"{impl} replay reasoning")
+                same(replay.get("reasoning"), REASONING, f"{impl} replay alias")
+                same("reasoning_details" in replay, False, f"{impl} local route details policy")
             if impl == "python":
                 # Keep path-bearing prompts and spill references byte-identical.
                 home.rename(tmp_path / "python-home")

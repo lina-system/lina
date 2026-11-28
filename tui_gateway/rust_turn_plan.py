@@ -378,6 +378,9 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
         }
         if bridge:
             plan["tool_bridge"] = "tool_bridge.v1"
+            pad, carriers = agent._reasoning_replay_route()
+            plan["reasoning_replay"] = {"content": "reasoning_content" in carriers, "alias": "reasoning" in carriers,
+                                        "details": "reasoning_details" in carriers, "pad": pad}
         # Reject non-JSON provider extensions before anything crosses the pipe.
         try:
             encoded = json.dumps(plan, allow_nan=False)
@@ -623,7 +626,7 @@ def _rust_suffix(stage: dict, frame: dict) -> list[dict]:
     for row in wire_rows:
         if not isinstance(row, dict) or set(row) - {
             "role", "content", "tool_calls", "tool_call_id", "tool_name",
-            "reasoning", "reasoning_content", "finish_reason",
+            "reasoning", "reasoning_content", "reasoning_details", "finish_reason",
         }:
             raise RustTurnConflict("unsupported Rust transcript fields")
         if row.get("role") not in {"user", "assistant", "tool"}:
@@ -643,6 +646,9 @@ def _rust_suffix(stage: dict, frame: dict) -> list[dict]:
                             "finish_reason": stored["finish_reason"],
                             "tool_calls": [{k: call[k] for k in ("type", "id", "function")}
                                            for call in stored["tool_calls"]]}
+                for field in ("reasoning", "reasoning_content", "reasoning_details"):
+                    if stored.get(field) is not None:
+                        expected[field] = stored[field]
             if expected != wire:
                 raise RustTurnConflict("completion changed a committed tool round")
         tail = wire_rows[len(committed):]

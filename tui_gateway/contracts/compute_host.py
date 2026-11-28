@@ -34,6 +34,13 @@ def _contains_credential_field(value: JsonValue) -> bool:
     return False
 
 
+class ReasoningReplay(_WireModel):
+    content: bool
+    alias: bool
+    details: bool
+    pad: bool
+
+
 class TurnPlan(_WireModel):
     """Resolved model request configuration. The child supplies provider authentication."""
 
@@ -47,6 +54,7 @@ class TurnPlan(_WireModel):
     max_iterations: int = Field(default=500, description="Effective iteration budget of the planning agent.")
     read_file_hints: bool = False
     tool_bridge: Literal["tool_bridge.v1"] | None = None
+    reasoning_replay: ReasoningReplay | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -327,6 +335,8 @@ class _RoundSlot(_WireModel):
 class AssistantHead(_WireModel):
     content: str | None = Field(repr=False)
     finish_reason: Literal["tool_calls", "stop", "length"]
+    reasoning_content: str | None = Field(default=None, repr=False)
+    reasoning_details: list[JsonObject] | None = Field(default=None, repr=False)
 
 
 class ToolCall(_RoundSlot):
@@ -353,6 +363,11 @@ class AssistantCall(_WireModel):
     arguments: str = Field(repr=False)
 
 
+class StagedReasoning(_WireModel):
+    reasoning: str | None = Field(repr=False)
+    reasoning_content: str | None = Field(repr=False)
+
+
 class ToolResult(_RoundSlot):
     type: Literal["tool.result"]
     content: str = Field(repr=False)
@@ -361,10 +376,11 @@ class ToolResult(_RoundSlot):
     truncated: bool
     round_action: Literal["continue", "stop"] | None
     staged_calls: list[AssistantCall] | None = None
+    staged_reasoning: StagedReasoning | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def _valid_staging(self) -> ToolResult:
-        if self.staged_calls is not None and self.round_action is None:
+        if (self.staged_calls is not None or self.staged_reasoning is not None) and self.round_action is None:
             raise PydanticCustomError("bridge_staging", "only the final result can reconcile calls")
         return self
 

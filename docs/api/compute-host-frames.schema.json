@@ -70,6 +70,36 @@
           ],
           "title": "Finish Reason",
           "type": "string"
+        },
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Content"
+        },
+        "reasoning_details": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Details"
         }
       },
       "required": [
@@ -1680,6 +1710,35 @@
       "title": "ReadFileRedactAck",
       "type": "object"
     },
+    "ReasoningReplay": {
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "title": "Alias",
+          "type": "boolean"
+        },
+        "content": {
+          "title": "Content",
+          "type": "boolean"
+        },
+        "details": {
+          "title": "Details",
+          "type": "boolean"
+        },
+        "pad": {
+          "title": "Pad",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "alias",
+        "details",
+        "pad"
+      ],
+      "title": "ReasoningReplay",
+      "type": "object"
+    },
     "ReloadMcp": {
       "additionalProperties": false,
       "properties": {
@@ -2008,6 +2067,39 @@
         "request_id"
       ],
       "title": "ShutdownAck",
+      "type": "object"
+    },
+    "StagedReasoning": {
+      "additionalProperties": false,
+      "properties": {
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning"
+        },
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning Content"
+        }
+      },
+      "required": [
+        "reasoning",
+        "reasoning_content"
+      ],
+      "title": "StagedReasoning",
       "type": "object"
     },
     "ToolCall": {
@@ -2380,6 +2472,17 @@
           ],
           "default": null,
           "title": "Staged Calls"
+        },
+        "staged_reasoning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StagedReasoning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "truncated": {
           "title": "Truncated",
@@ -2952,6 +3055,17 @@
           "default": false,
           "title": "Read File Hints",
           "type": "boolean"
+        },
+        "reasoning_replay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningReplay"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "stream": {
           "title": "Stream",

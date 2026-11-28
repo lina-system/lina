@@ -157,6 +157,45 @@ fn parent_order_and_staged_calls_reach_the_model_in_every_round() {
 }
 
 #[test]
+fn tool_call_reasoning_reaches_parent_next_request_and_transcript() {
+    let (listener, url) = model();
+    let mut host = Host::spawn();
+    let mut frame = start(&url);
+    frame["turn_plan"]["reasoning_replay"] =
+        json!({"content":true,"alias":false,"details":true,"pad":false});
+    host.send(&frame);
+    assert_eq!(host.next()["type"], "turn.started");
+    assert_eq!(event(&host.next())["type"], "message.start");
+    let (socket, _) = request(&listener);
+    let mut response: Value = serde_json::from_str(&model_calls(&["read_file"])).unwrap();
+    let message = &mut response["choices"][0]["message"];
+    let details = json!([{"type":"reasoning.text","text":"synthetic","index":0}]);
+    message["reasoning_content"] = json!("synthetic");
+    message["reasoning_details"] = details.clone();
+    reply(socket, "application/json", &response.to_string());
+    let call = host.next();
+    assert_eq!(call["type"], "tool.call");
+    let check = |row: &Value| {
+        assert_eq!(row["reasoning_content"], "synthetic");
+        assert_eq!(row["reasoning_details"], details);
+    };
+    check(&call["assistant"]);
+    host.send(&result(&call, "read", Some("continue")));
+    let (socket, next) = request(&listener);
+    check(&next["messages"][2]);
+    reply(
+        socket,
+        "application/json",
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#,
+    );
+    assert_eq!(event(&host.next())["type"], "message.complete");
+    let end = host.next();
+    assert_eq!(end["type"], "turn.end");
+    check(&end["messages"][1]);
+    host.close();
+}
+
+#[test]
 fn a_duplicate_slot_or_a_premature_continue_terminates_the_turn() {
     for duplicate in [false, true] {
         let (listener, url) = model();
