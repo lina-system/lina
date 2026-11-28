@@ -833,10 +833,15 @@ impl Message {
 
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct ToolCall {
+    #[serde(default, deserialize_with = "nullable_call_id")]
     pub(crate) id: String,
     #[serde(rename = "type")]
     kind: String,
     pub(crate) function: Function,
+}
+
+fn nullable_call_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ToolCall {
