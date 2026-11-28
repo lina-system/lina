@@ -696,7 +696,9 @@ impl TurnContext<'_> {
                 assistant.insert("finish_reason".into(), json!(reason));
             }
             if let Some(reasoning) = &answer.reasoning_content {
-                assistant.insert("reasoning".into(), json!(reasoning));
+                if !reasoning.is_empty() || plan.tool_bridge.is_none() {
+                    assistant.insert("reasoning".into(), json!(reasoning));
+                }
                 assistant.insert("reasoning_content".into(), json!(reasoning));
             }
             if answer.tool_calls.is_empty() {
@@ -711,9 +713,14 @@ impl TurnContext<'_> {
                 let rows = tokio::select! {
                     biased;
                     _ = &mut *cancel => return Err(TurnError::Interrupted),
-                    rows = bridge_round::exchange(events, number, &mut answer, self.worker.secret.as_deref()) => rows?,
+                    rows = bridge_round::exchange(events, number, &mut answer, &mut assistant, self.worker.secret.as_deref()) => rows?,
                 };
                 assistant.insert("tool_calls".into(), json!(answer.tool_calls));
+                if let Some(details) = &answer.reasoning_details
+                    && !details.is_empty()
+                {
+                    assistant.insert("reasoning_details".into(), json!(details));
+                }
                 transcript.messages.push(assistant);
                 transcript.messages.extend(rows);
                 transcript.partial.clear();

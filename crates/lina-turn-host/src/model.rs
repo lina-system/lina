@@ -529,6 +529,34 @@ fn request_body(
             .filter(|(key, _)| MESSAGE_FIELDS.contains(&key.as_str()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        if let Some(replay) = &plan.reasoning_replay
+            && item.get("role").and_then(Value::as_str) == Some("assistant")
+        {
+            // The parent already shaped history. Locally staged rows carry a finish reason.
+            if !item.contains_key("finish_reason") {
+                if let Some(alias) = item.get("reasoning") {
+                    wire.insert("reasoning".into(), alias.clone());
+                }
+            } else {
+                let text = ["reasoning_content", "reasoning"]
+                    .into_iter()
+                    .find_map(|key| item.get(key)?.as_str().filter(|s| !s.trim().is_empty()));
+                wire.shift_remove("reasoning_content");
+                if replay.content
+                    && let Some(value) = text.or(replay.pad.then_some(" "))
+                {
+                    wire.insert("reasoning_content".into(), json!(value));
+                }
+                if replay.alias
+                    && let Some(value) = text
+                {
+                    wire.insert("reasoning".into(), json!(value));
+                }
+                if !replay.details {
+                    wire.shift_remove("reasoning_details");
+                }
+            }
+        }
         if item.get("role").and_then(Value::as_str) == Some("tool") {
             wire.shift_remove("name");
         }

@@ -105,8 +105,18 @@ pub(crate) struct Start {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ReasoningReplay {
+    pub(crate) content: bool,
+    pub(crate) alias: bool,
+    pub(crate) details: bool,
+    pub(crate) pad: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TurnPlan {
     pub(crate) tool_bridge: Option<bridge::Capability>,
+    pub(crate) reasoning_replay: Option<ReasoningReplay>,
     pub(crate) system: String,
     pub(crate) tools: Vec<Map<String, Value>>,
     pub(crate) model: String,

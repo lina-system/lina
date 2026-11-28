@@ -91,17 +91,29 @@ impl Round {
     }
 }
 
+fn contains_secret(value: &Value, secret: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(secret),
+        Value::Array(values) => values.iter().any(|v| contains_secret(v, secret)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| k.contains(secret) || contains_secret(v, secret)),
+        _ => false,
+    }
+}
+
 pub(crate) async fn exchange(
     events: &Events<'_>,
     number: NonZeroUsize,
     answer: &mut Message,
+    assistant: &mut Map<String, Value>,
     secret: Option<&str>,
 ) -> Result<Vec<Map<String, Value>>, BridgeError> {
     let count = NonZeroUsize::new(answer.tool_calls.len())
         .filter(|count| count.get() <= MAX_CALLS)
         .ok_or(BridgeError::Invalid)?;
-    if answer.reasoning_content.is_some() || answer.reasoning_details.is_some() {
-        return Err(BridgeError::Invalid);
+    if let Some(details) = &mut answer.reasoning_details {
+        details.retain(Value::is_object);
     }
     if let Some(secret) = secret
         && (events.sid.contains(secret)
@@ -110,6 +122,13 @@ pub(crate) async fn exchange(
                 .content
                 .as_deref()
                 .is_some_and(|s| s.contains(secret))
+            || answer
+                .reasoning_content
+                .as_deref()
+                .is_some_and(|s| s.contains(secret))
+            || answer.reasoning_details.as_ref().is_some_and(|details| {
+                details.iter().any(|detail| contains_secret(detail, secret))
+            })
             || answer.tool_calls.iter().any(|c| {
                 c.id.contains(secret)
                     || c.function.name.contains(secret)
@@ -120,6 +139,8 @@ pub(crate) async fn exchange(
     }
     let mut head = Some(AssistantHead {
         content: answer.content.clone(),
+        reasoning_content: answer.reasoning_content.clone(),
+        reasoning_details: answer.reasoning_details.clone(),
         finish_reason: match answer.finish_reason.as_deref() {
             Some("tool_calls") => FinishReason::ToolCalls,
             Some("stop") => FinishReason::Stop,
@@ -185,17 +206,30 @@ pub(crate) async fn exchange(
     })
     .await
     .map_err(|_| BridgeError::Timeout)??;
-    reconcile(answer, results)
+    reconcile(answer, assistant, results)
 }
 
 fn reconcile(
     answer: &mut Message,
+    assistant: &mut Map<String, Value>,
     mut results: Vec<ResultFrame>,
 ) -> Result<Vec<Map<String, Value>>, BridgeError> {
     let last = results.last_mut().ok_or(BridgeError::Invalid)?;
     let staged = last.staged_calls.take();
     if matches!(last.round_action, Some(Action::Stop)) {
         return Err(BridgeError::Stopped);
+    }
+    if let Some(text) = last.staged_reasoning.take() {
+        for (key, value) in [
+            ("reasoning", text.reasoning),
+            ("reasoning_content", text.reasoning_content),
+        ] {
+            if let Some(value) = value {
+                assistant.insert(key.into(), Value::String(value));
+            } else {
+                assistant.shift_remove(key);
+            }
+        }
     }
     if let Some(calls) = staged {
         if calls.len() != answer.tool_calls.len() {

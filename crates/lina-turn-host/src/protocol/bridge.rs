@@ -70,6 +70,10 @@ pub(crate) struct AssistantHead {
     #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) content: Option<String>,
     pub(crate) finish_reason: FinishReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_details: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -158,6 +162,15 @@ enum ResultTag {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct StagedReasoning {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(crate) reasoning: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(crate) reasoning_content: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ResultFrame {
     #[serde(rename = "type")]
     kind: ResultTag,
@@ -173,12 +186,16 @@ pub(crate) struct ResultFrame {
     pub(crate) round_action: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) staged_calls: Option<Vec<StagedCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) staged_reasoning: Option<StagedReasoning>,
 }
 
 impl ResultFrame {
     pub(crate) fn decode(line: &[u8]) -> Option<Self> {
         let frame: Self = serde_json::from_slice(line).ok()?;
-        (frame.staged_calls.is_none() || frame.round_action.is_some()).then_some(frame)
+        ((frame.staged_calls.is_none() && frame.staged_reasoning.is_none())
+            || frame.round_action.is_some())
+        .then_some(frame)
     }
 }
 
