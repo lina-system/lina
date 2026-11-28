@@ -16,6 +16,15 @@ def pytest_configure(config):
 
 
 @pytest.fixture
+def python_store_reader():
+    """The in-memory recall ranking fixtures implement the Python reader interface."""
+    from hermes_constants import get_hermes_home
+    from utils import atomic_roundtrip_yaml_update
+
+    atomic_roundtrip_yaml_update(get_hermes_home() / "config.yaml", "memory.store_reader", "python")
+
+
+@pytest.fixture
 def lina_env(monkeypatch):
     from hermes_cli.plugins import _reset_plugin_managers_for_tests
 

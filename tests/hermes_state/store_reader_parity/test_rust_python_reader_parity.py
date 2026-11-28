@@ -16,11 +16,14 @@ import pytest
 
 from hermes_cli.external_messages import disabled_sources, enabled
 from hermes_state_store import MemoryRow, MessageStore
+from plugins.memory.lina import store_reader
 from plugins.memory.lina.search import MemorySearch, Readers
 from plugins.memory.lina import links
 from plugins.memory.lina.identity import IdentityRegistry
 from tests._fixtures.memory_store import _connect
+from .benchmark import benchmark_full_rows
 from .fixtures import CASES
+from .production import ROLES, check_production_reader
 
 pytestmark = pytest.mark.skipif(shutil.which("cargo") is None, reason="store reader parity requires Cargo on PATH")
 
@@ -55,37 +58,51 @@ class ObservedStore(MessageStore):
         return rows
 
 
-def _rust_batch(dataset, observations, tmp_path):
+def _rust_binary(dataset, tmp_path):
+    if binary := shutil.which("lina-store-reader"):
+        return Path(binary).resolve()
     target = Path(os.environ.get("CARGO_TARGET_DIR", tmp_path / "target"))
     root = Path(__file__).resolve().parents[3]
     subprocess.run(
         [dataset.cargo, "build", "--locked", "-p", "lina-store-reader", "--target-dir", target],
         cwd=root, check=True, timeout=600,
     )
-    binary = target / "debug" / ("lina-store-reader.exe" if os.name == "nt" else "lina-store-reader")
+    return target / "debug" / ("lina-store-reader.exe" if os.name == "nt" else "lina-store-reader")
+
+
+def _rust_batch(dataset, observations, binary):
     # Each disconnected backend increments sessions. This fixture owns the
     # database and keeps the witness connected throughout the Rust batch.
     with _connect(dataset.dsn) as witness:
         sessions = "SELECT sessions FROM pg_stat_database WHERE datname = current_database()"
         before = witness.execute(sessions).fetchone()[0]
         process = subprocess.run(
-            [binary], input=json.dumps([o.request for o in observations]), capture_output=True,
-            text=True, timeout=120, env={**os.environ, "LINA_STORE_DSN": dataset.dsn}, check=False,
+            [binary], input=json.dumps([o.request for o in observations]), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, encoding="utf-8", timeout=120,
+            env={**os.environ, "LINA_STORE_DSN": dataset.dsn}, check=False,
         )
-        assert process.returncode == 0, f"reader exited {process.returncode}: {process.stderr.strip()}"
+        assert process.returncode == 0, f"reader exited {process.returncode}"
         opened = witness.execute(sessions).fetchone()[0] - before
         assert opened == 1, f"Rust opened {opened} PostgreSQL sessions for one batch"
     return json.loads(process.stdout)
 
 
-def test_order_content_and_visibility_across_reused_connection(parity_store, tmp_path, record_property):
+def test_order_content_and_visibility_across_reused_connection(
+    parity_store, tmp_path, record_property, monkeypatch, request,
+):
     dataset = parity_store
     assert enabled(), "the lexical messages leg must run"
     record_property("timezone", f"{os.environ['TZ']} {time.strftime('%Z %z')}")
     observations = []
     labels = []
     summary = {}
+    binary = _rust_binary(dataset, tmp_path)
+    monkeypatch.setenv("PATH", str(binary.parent), prepend=os.pathsep)
     with ExitStack() as stack:
+        # The batch oracle must keep collecting Python's lexical legs after the
+        # production default switches to Rust.
+        patch = stack.enter_context(monkeypatch.context())
+        patch.setattr(store_reader, "backend", lambda: "python")
         registry = stack.enter_context(closing(IdentityRegistry()))
         stores = {role: stack.enter_context(closing(ObservedStore(agent, dataset.dsn)))
                   for role, agent in dataset.agents.items()}
@@ -94,7 +111,7 @@ def test_order_content_and_visibility_across_reused_connection(parity_store, tmp
 
         for case in CASES:
             lexical = []
-            for role in ("bot_a", "bot_b", "bot_a", "missing_owner", "bot_b", "owner"):
+            for role in ROLES:
                 store = stores[role]
                 store.observations.clear()
                 args = dict(sources=case.sources, limit=case.limit, authors=case.authors, speakers=case.speakers)
@@ -124,7 +141,7 @@ def test_order_content_and_visibility_across_reused_connection(parity_store, tmp
                 labels.append(label)
                 observations.append(leg)
 
-    results = _rust_batch(dataset, observations, tmp_path)
+    results = _rust_batch(dataset, observations, binary)
     for label, obs, actual in zip(labels, observations, results, strict=True):
         role = label[0]
         foreign = set().union(*(ids for other, ids in dataset.private_uids.items() if other != role))
@@ -148,3 +165,6 @@ def test_order_content_and_visibility_across_reused_connection(parity_store, tmp
     record_property("matched_requests", len(results))
     record_property("rust_sessions", 1)
     record_property("foreign_private_rows", 0)
+    check_production_reader(dataset, monkeypatch, record_property)
+    if request.config.getoption("--reader-benchmark"):
+        record_property("reader_benchmark", benchmark_full_rows(dataset, binary))

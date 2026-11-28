@@ -2,6 +2,8 @@
 # Run from the checkout root. An unexpected pass, skip, or unrelated error fails this check.
 set -euo pipefail
 : "${TMPDIR:?set TMPDIR to the disposable run directory}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 scratch=$(mktemp -d "$TMPDIR/store-reader-mutations.XXXXXX")
 file=
 restore() {
@@ -10,13 +12,22 @@ restore() {
         cmp "$scratch/original" "$file"
     fi
 }
-trap restore EXIT
+cleanup() {
+    restore
+    # A restored source also needs a restored binary on the next production call.
+    if [[ -n ${rust_changed:-} ]]; then
+        cargo build --locked -p lina-store-reader
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-for mutation in scope ordering; do
+for mutation in scope ordering fallback; do
     case $mutation in
-        scope) target=crates/lina-store-reader/src/main.rs; role=bot_b ;;
-        ordering) target=crates/lina-store-reader/src/search.sql; role=bot_a ;;
+        scope) target=crates/lina-store-reader/src/main.rs; reason='ordered UID/excerpt mismatch' ;;
+        ordering) target=crates/lina-store-reader/src/search.rs; reason='ordered UID/content hash mismatch' ;;
+        fallback) target=plugins/memory/lina/search.py; reason='Rust request reached the Python lexical reader' ;;
     esac
     cp "$target" "$scratch/original"
     file=$target
@@ -28,16 +39,27 @@ mutation, filename = sys.argv[1:]
 path = Path(filename)
 source = path.read_text()
 if mutation == "scope":
-    # Transaction-local scope expires at commit; subsequent requests lose their own private rows.
-    start = "        transaction\n            .query_one("
-    end = "        let hits = search("
-    assert source.count(start) == source.count(end) == 1
-    source = source.replace(start, "        if results.is_empty() {\n" + start).replace(end, "        }\n" + end)
-else:
+    # In serve mode skip binding after the first transaction. The previous
+    # transaction's LOCAL setting expires, so the next role loses its own rows.
+    marker = "    let client = match connection {"
+    start = "    transaction\n        .query_one("
+    end = "    let rows = query("
+    assert all(source.count(s) == 1 for s in (marker, start, end))
+    source = source.replace(marker, '    let bind = connection.is_none() || env::args().nth(1).as_deref() != Some("serve");\n' + marker)
+    source = source.replace(start, "    if bind {\n" + start).replace(end, "    }\n" + end)
+elif mutation == "ordering":
     assert source.count("ORDER BY score DESC, at DESC") == 1
-    source = source.replace("ORDER BY score DESC, at DESC", "ORDER BY score DESC")
+    source = source.replace("ORDER BY score DESC, at DESC", "ORDER BY score DESC, at ASC")
+else:
+    selector = 'store_reader.backend() == "python"'
+    assert source.count(selector) == 1
+    source = source.replace(selector, "True")
 path.write_text(source)
 PY
+    if [[ $mutation != fallback ]]; then
+        rust_changed=1
+        cargo build --locked -p lina-store-reader
+    fi
     log="$scratch/$mutation.log"
     if scripts/run_tests.sh -j 1 --file-retries 0 tests/hermes_state/store_reader_parity/ -- \
         -p tests.hermes_state.store_reader_parity.zone --reader-zone=UTC --tb=short \
@@ -46,8 +68,12 @@ PY
         echo "Expected $mutation to fail. See $log" >&2
         exit 1
     fi
-    grep -F "('$role', 'visibility', 'store', 'ordered UID/content hash mismatch')" "$log"
+    grep -Fq "$reason" "$log" || { echo "Failure did not identify $mutation" >&2; exit 1; }
     restore
     file=
+    if [[ -n ${rust_changed:-} ]]; then
+        cargo build --locked -p lina-store-reader
+        unset rust_changed
+    fi
     echo "$mutation detected and source restored"
 done
