@@ -120,6 +120,11 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           cargo +1.100.0 build --locked --package lina-turn-host
 
+      - name: Build Rust reader for memory search and store parity tests
+        run: |
+          cargo +1.100.0 build --locked --package lina-store-reader
+          install -m 755 target/debug/lina-store-reader "$HOME/.cargo/bin/lina-store-reader"
+
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
         with:

@@ -39,6 +39,14 @@ its settings are under the LINA root, not a profile home, in `store/`:
 
 ## Roles and row-level security
 
+Lexical memory search uses `lina-store-reader` by default. Install it on the service's `PATH` with
+`cargo install --locked --path crates/lina-store-reader`. The reader connects as `lina_app` and sets
+the requesting profile's `lina.agent_id` inside each read transaction. If the executable is missing
+or a read fails, search reports the affected sources in `skipped`. Set `memory.store_reader` to
+`python` in the profile configuration to switch back, or to `rust` to resume using the executable.
+Run `python -m plugins.memory.lina.store_reader doctor` in the service environment to check the
+selected reader and diagnose executable or connection failures.
+
 | Role | Used by | Can |
 | --- | --- | --- |
 | `lina` | `lina store` (over the container's local socket) | everything (cluster superuser) |
