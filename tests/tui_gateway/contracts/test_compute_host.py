@@ -243,3 +243,27 @@ def test_turn_plan_rejects_credentials(override, error_type) -> None:
 
 def test_compute_host_schema_is_current() -> None:
     assert COMPUTE_HOST_OUT.read_bytes() == render_compute_host().encode("utf-8")
+
+
+def test_bridge_frames_roundtrip_in_their_pipe_direction() -> None:
+    fixture = REPO / "crates/lina-turn-host/tests/fixtures/tool_bridge.jsonl"
+    for line in fixture.read_bytes().splitlines():
+        frame = json.loads(line)
+        receiver, other = (RESPONSE, REQUEST) if frame["type"] == "tool.call" else (REQUEST, RESPONSE)
+        parsed = receiver.validate_json(line)
+        assert json.loads(receiver.dump_json(parsed, exclude_unset=True)) == frame
+        with pytest.raises(ValidationError):
+            other.validate_json(line)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"count": 0}, {"index": 2}, {"index": 1}, {"assistant": None}, {"v": True}, {"skip_approval": True},
+])
+def test_bridge_rejects_invalid_slots(overrides: dict) -> None:
+    frame = {
+        "type": "tool.call", "v": 1, "sid": "s", "turn_id": "t", "round_no": 1, "index": 0,
+        "count": 2, "call_id": "a", "name": "read_file", "arguments": "{}",
+        "assistant": {"content": None, "finish_reason": "tool_calls"},
+    }
+    with pytest.raises(ValidationError):
+        RESPONSE.validate_python({**frame, **overrides})

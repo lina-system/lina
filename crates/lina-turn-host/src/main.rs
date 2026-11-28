@@ -1,3 +1,4 @@
+mod bridge_round;
 mod host;
 mod model;
 mod protocol;

@@ -273,6 +273,9 @@ class HostSupervisor:
 
     def submit_turn(self, frame: dict[str, Any], *, on_complete: Callable[[dict], None] | None = None) -> str:
         self.start()
+        return self._submit_started_turn(frame, on_complete=on_complete)
+
+    def _submit_started_turn(self, frame: dict[str, Any], *, on_complete: Callable[[dict], None] | None) -> str:
         request_id = str(frame.get("request_id") or uuid.uuid4().hex)
         sid = str(frame.get("sid") or "")
         payload = {**frame, "type": "turn.start", "request_id": request_id}
@@ -456,11 +459,14 @@ class HostSupervisor:
             proc.stdin.write(json.dumps(frame, separators=(",", ":"), ensure_ascii=False) + "\n")
             proc.stdin.flush()
 
-    def _drain_stdout(self, proc: subprocess.Popen[str]) -> None:
+    def _stdout_lines(self, proc: subprocess.Popen[str]):
         assert proc.stdout is not None
+        yield from proc.stdout
+
+    def _drain_stdout(self, proc: subprocess.Popen[str]) -> None:
         active: dict[str, str] = {}
         failed: dict[str, threading.Event] = {}
-        for raw in proc.stdout:
+        for raw in self._stdout_lines(proc):
             if self._proc is not proc:
                 break
             if self._retiring_for_frame_failure:

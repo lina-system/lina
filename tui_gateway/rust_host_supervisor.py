@@ -16,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from tui_gateway.contracts.compute_host import ModelRetry, ProviderError, TransportError
 from tui_gateway.host_supervisor import HostSupervisor, NativeHostBuildError, _build_sha
+from tui_gateway.rust_tool_bridge import CAPABILITY, RustToolRound, bounded_stdout_lines, supports_tool_bridge
 from tui_gateway.rust_turn_plan import rust_plan_state
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,8 @@ class RustHostSupervisor(HostSupervisor):
         self.settlement_lock = threading.Lock()
         self._retired = False
         self._event_source = None
+        self._tool_round = None
+        self._reader = threading.local()
         self._final_event = None
         self.pending_goal = None
         self._failure_status = None
@@ -82,6 +85,9 @@ class RustHostSupervisor(HostSupervisor):
             if self._retired:
                 raise RuntimeError("Rust compute host was retired")
             super().start()
+            stage = self.session.get("_rust_turn_stage")
+            if stage and stage.get("tool_bridge") and supports_tool_bridge(self._hello):
+                stage.setdefault("tool_proc", self._proc)
 
     def _stdout_end(self, proc):
         with self._stdout_lock:
@@ -90,8 +96,28 @@ class RustHostSupervisor(HostSupervisor):
     def _drain_stdout(self, proc):
         try:
             super()._drain_stdout(proc)
+        except (ValueError, RecursionError):
+            self._stop_pipe(proc)
         finally:
             self._stdout_end(proc).set()
+
+    def _stdout_lines(self, proc):
+        for raw in bounded_stdout_lines(proc.stdout.buffer):
+            self._reader.size = len(raw)
+            yield raw.decode("utf-8")
+
+    def _drain_stderr(self, proc):
+        # Native diagnostics may include provider or file content.
+        while proc.stderr.buffer.read(8192):
+            pass
+
+    @staticmethod
+    def _stop_pipe(proc):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
 
     def _wait_for_exit(self, proc):
         proc.wait()
@@ -110,6 +136,10 @@ class RustHostSupervisor(HostSupervisor):
                         or self.session.get("_compute_host_turn_host") is not self
                         or self.session.get("_compute_host_turn_id") != frame.get("turn_id")):
                     raise RuntimeError("Rust turn lost ownership before dispatch")
+            self._tool_round = None
+            if (frame.get("turn_plan") or {}).get("tool_bridge") == CAPABILITY:
+                self._tool_round = RustToolRound(self, self._proc, frame)
+                return self._submit_started_turn(frame, on_complete=on_complete)
             return super().submit_turn(frame, on_complete=on_complete)
 
     def interrupt(self, sid, *, request_id=None, turn_id=None):
@@ -162,6 +192,8 @@ class RustHostSupervisor(HostSupervisor):
                 return
             if name == "message.complete":
                 self._final_event = payload
+                return
+            if self._tool_round is not None and name in {"tool.start", "tool.progress", "tool.complete"}:
                 return
         if name == "thinking.delta":
             text = payload["text"]
@@ -297,6 +329,7 @@ class RustHostSupervisor(HostSupervisor):
         with self.session["history_lock"]:
             payload, self._final_event = self._final_event, None
             self._event_source = None
+            self._tool_round = None
             self._read_grant = None
             failure_status, self._failure_status = self._failure_status, None
         if persisted and payload is not None:
@@ -320,6 +353,22 @@ class RustHostSupervisor(HostSupervisor):
             server._emit("message.complete", self.sid, payload)
 
     def _dispatch_stdout_frame(self, proc, frame, active, failed):
+        kind = frame.get("type")
+        bridge = self._tool_round
+        if kind in ("tool.call", "tool.result", "tool.progress"):
+            try:
+                if (kind != "tool.call" or bridge is None or bridge.proc is not proc
+                        or active.get(self.sid) != bridge.turn_id):
+                    raise ValueError("unexpected tool frame")
+                bridge.receive(frame, self._reader.size)
+            except Exception:
+                self._stop_pipe(proc)
+            return
+        if bridge and bridge.proc is proc:
+            if (kind == "read_file.policy" or
+                    (bridge.pending and kind in ("turn.end", "context.preflight", "iteration.summary"))):
+                self._stop_pipe(proc)
+                return
         super()._dispatch_stdout_frame(proc, frame, active, failed)
         pending = self.pending_goal
         if pending is not None and frame.get("type") == "turn.end" and frame.get("request_id") == pending[0]:
@@ -384,6 +433,7 @@ class RustHostSupervisor(HostSupervisor):
         with self.session["history_lock"]:
             owns_read = (
                 self.session.get("_compute_host_turn_host") is self
+                and not (self.session.get("_rust_turn_stage") or {}).get("tool_bridge")
                 and self.session.get("running")
                 and not self.session.get("_closing")
                 and frame.get("sid") == self.sid
@@ -592,6 +642,14 @@ def select_host(sid, session, cfg, frame, leases):
             session.pop("_rust_ready_info", None)
         return _select_python_host(session, cfg)
     # This lease may persist the user row, so acquire it only after hello validates.
+    if plan.get("tool_bridge") and (
+        plan["tool_bridge"] != CAPABILITY or not supports_tool_bridge(host._hello)
+    ):
+        with session["history_lock"]:
+            session.pop("_rust_turn_stage", None)
+            session.pop("_rust_pre_model_info", None)
+            session.pop("_rust_ready_info", None)
+        return _select_python_host(session, cfg)
     leases.enter_context(rust_turn_lease(session, rust_frame))
     if session.get("_rust_plan_state") is not None:
         if (info := session.pop("_rust_parent_info", None)) is not None:
