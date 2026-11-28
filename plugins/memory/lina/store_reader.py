@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from agent.memory_provider import spawn_context_thread
 from hermes_platform.resolver import LookupContext, locate_command
 from hermes_state_store import MemoryRow, MessageStore, StoreUnavailableError, _memory_row
 
@@ -193,7 +194,7 @@ class _Client:
             payload = (json.dumps(request) + "\n").encode("utf-8")
             proc = self._start(dsn, binary)
             reply: queue.Queue[bytes | ReaderError] = queue.Queue(maxsize=1)
-            threading.Thread(target=_exchange, args=(proc, payload, reply), daemon=True).start()
+            spawn_context_thread(_exchange, name="lina-store-reader", args=(proc, payload, reply)).start()
             try:
                 result = reply.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
