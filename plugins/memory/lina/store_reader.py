@@ -54,7 +54,12 @@ def backend() -> Literal["rust", "python"]:
     from hermes_cli.config_effective import load_user_config_effective
 
     memory = load_user_config_effective().get("memory", {})
-    selected = memory.get("store_reader", "rust") if isinstance(memory, dict) else None
+    if isinstance(memory, dict) and "store_reader" not in memory:
+        if resolve_binary() is not None:
+            return "rust"
+        _client.warn_once(ReaderError("lina-store-reader was not found on PATH, using Python"), category="fallback")
+        return "python"
+    selected = memory.get("store_reader") if isinstance(memory, dict) else None
     if selected == "rust":
         return "rust"
     if selected == "python":
@@ -119,7 +124,7 @@ class _Client:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._warning_lock = threading.Lock()
-        self._warned = False
+        self._warned: set[str] = set()
         self._proc: subprocess.Popen[bytes] | None = None
         self._dsn: str | None = None
 
@@ -143,7 +148,7 @@ class _Client:
         self._discard(inherited=True)
         self._lock = threading.Lock()
         self._warning_lock = threading.Lock()
-        self._warned = False
+        self._warned = set()
 
     def close(self) -> None:
         if self._lock.acquire(timeout=_TIMEOUT + 0.5):
@@ -152,11 +157,11 @@ class _Client:
             finally:
                 self._lock.release()
 
-    def warn_once(self, error: ReaderError) -> None:
+    def warn_once(self, error: ReaderError, *, category: Literal["fallback", "failure"] = "failure") -> None:
         with self._warning_lock:
-            if self._warned:
+            if category in self._warned:
                 return
-            self._warned = True
+            self._warned.add(category)
         logger.warning("brain_search: %s. Run python -m plugins.memory.lina.store_reader doctor", error)
 
     def _start(self, dsn: str, binary: str | None) -> subprocess.Popen[bytes]:

@@ -39,11 +39,13 @@ its settings are under the LINA root, not a profile home, in `store/`:
 
 ## Roles and row-level security
 
-Lexical memory search uses `lina-store-reader` by default. Install it on the service's `PATH` with
-`cargo install --locked --path crates/lina-store-reader`. The reader connects as `lina_app` and sets
-the requesting profile's `lina.agent_id` inside each read transaction. If the executable is missing
-or a read fails, search reports the affected sources in `skipped`. Set `memory.store_reader` to
-`python` in the profile configuration to switch back, or to `rust` to resume using the executable.
+With `memory.store_reader` unset, lexical memory search uses `lina-store-reader` when it is on the
+service's `PATH`. If the executable is absent, search uses the Python reader and logs one warning
+per process. Install the executable with `cargo install --locked --path crates/lina-store-reader`.
+The Rust reader connects as `lina_app` and sets the requesting profile's `lina.agent_id` inside
+each read transaction. Set `memory.store_reader` to `python` to select the Python reader or to
+`rust` to require the executable. A missing required executable or a failed Rust read reports
+the affected sources in `skipped`.
 Run `python -m plugins.memory.lina.store_reader doctor` in the service environment to check the
 selected reader and diagnose executable or connection failures.
 
