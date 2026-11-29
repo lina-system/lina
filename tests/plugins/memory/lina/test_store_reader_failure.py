@@ -1,24 +1,43 @@
 """Memory search selects an available default and reports an unusable Rust reader."""
 
+import importlib.util
 import logging
+import shutil
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli.config import save_config
 from hermes_state_store import MemoryRow, MessageStore, PartRow
-from plugins.memory.lina import store_reader
+from plugins.memory import lina
+from plugins.memory.lina import store_reader as checkout_reader
 from plugins.memory.lina.search import MemorySearch, Readers
 
 
-@pytest.mark.parametrize("binary", [None, sys.executable], ids=["missing", "exits-without-response"])
-def test_reader_failure_is_visible_without_substitution(binary, monkeypatch, caplog):
-    if binary is None:
-        save_config({"memory": {"store_reader": "rust"}}, strip_defaults=False, merge_existing=True)
-    # The Python executable exits when asked to open the non-existent script "serve".
-    monkeypatch.setattr(store_reader, "resolve_binary", lambda: binary)
-    monkeypatch.setattr(store_reader, "_client", store_reader._Client())
+@pytest.fixture
+def store_reader(tmp_path, monkeypatch):
+    # Load a fresh installation that has neither a built checkout reader nor
+    # warning state from an earlier test in this pytest process.
+    location = tmp_path / "installation/plugins/memory/lina/store_reader.py"
+    location.parent.mkdir(parents=True)
+    shutil.copyfile(checkout_reader.__file__, location)
+    spec = importlib.util.spec_from_file_location(checkout_reader.__name__, location)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(lina, "store_reader", module)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    yield module
+    module.close()
+
+
+@pytest.mark.parametrize("binary", ["missing", "exits-without-response"])
+def test_reader_failure_is_visible_without_substitution(binary, tmp_path, store_reader, monkeypatch, caplog):
+    save_config({"memory": {"store_reader": "rust"}}, strip_defaults=False, merge_existing=True)
+    if binary != "missing":
+        name = "lina-store-reader" + Path(sys.executable).suffix
+        shutil.copy(sys.executable, tmp_path / name)
     store = MessageStore("synthetic", dsn="unused-connection-marker")
     note = PartRow(11, "parent", "note", "gateway", None, None, None, "needle in a note")
     vector = MemoryRow(12, "related", "agent", "user", None, None, None, None, None,
@@ -43,13 +62,17 @@ def test_reader_failure_is_visible_without_substitution(binary, monkeypatch, cap
     assert "unused-connection-marker" not in str((status, result, caplog.text))
 
 
-def test_unset_reader_without_binary_returns_python_lexical_hits(tmp_path, monkeypatch, caplog):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setattr(store_reader, "_client", store_reader._Client())
-    store = MessageStore("synthetic", dsn="unused-connection-marker")
-    row = MemoryRow(13, "lexical", "agent", "user", None, None, None, None, None,
-                    "needle in a message", False, "owner")
-    monkeypatch.setattr(store, "search_memory", lambda *args, **kwargs: [row])
+@pytest.mark.parametrize("present", [False, True], ids=["absent", "cannot-execute"])
+def test_automatic_reader_falls_back_to_python(tmp_path, present, store_reader, memory_store_sql, caplog):
+    if present:
+        binary = tmp_path / ("lina-store-reader" + Path(sys.executable).suffix)
+        binary.write_bytes(b"invalid executable format\n")
+        binary.chmod(0o755)
+    memory_store_sql("""
+        INSERT INTO memory.messages (uid, source, agent_id, role, speaker, content, content_sha256)
+        VALUES ('lexical', 'agent', 'synthetic', 'user', 'owner', 'needle in a message', 'fixture')
+    """)
+    store = MessageStore("synthetic")
     search = MemorySearch(Readers(store=lambda: store))
 
     with caplog.at_level(logging.WARNING, logger=store_reader.__name__):
@@ -57,6 +80,12 @@ def test_unset_reader_without_binary_returns_python_lexical_hits(tmp_path, monke
             result = search.search("needle", sources=["agent"], speakers=["owner"])
             assert [hit["ref"] for hit in result["results"]] == ["msg:lexical"]
             assert result["skipped"] == []
+        status = store_reader.status()
+        assert status["backend"] == "python"
+        assert not status["ok"]
+        assert bool(status["binary"]) == present
+        assert ("could not start" if present else "not found") in status["reason"]
     warnings = [r.getMessage() for r in caplog.records if r.name == store_reader.__name__]
+    store.close()
     assert len(warnings) == 1
     assert "python" in warnings[0].lower()
