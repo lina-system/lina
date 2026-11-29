@@ -34,8 +34,9 @@ def store_reader(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("binary", ["missing", "exits-without-response"])
 def test_reader_failure_is_visible_without_substitution(binary, tmp_path, store_reader, monkeypatch, caplog):
-    save_config({"memory": {"store_reader": "rust"}}, strip_defaults=False, merge_existing=True)
-    if binary != "missing":
+    if binary == "missing":
+        save_config({"memory": {"store_reader": "rust"}}, strip_defaults=False, merge_existing=True)
+    else:
         name = "lina-store-reader" + Path(sys.executable).suffix
         shutil.copy(sys.executable, tmp_path / name)
     store = MessageStore("synthetic", dsn="unused-connection-marker")
