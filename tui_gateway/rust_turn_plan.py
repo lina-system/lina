@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from tui_gateway.rust_plan_input import (
-    BRIDGE_TOOLS, admitted_tool_names, bridge_agent_ready, bridge_websocket, compatible_tool_pin,
+    NATIVE_TOOLS, admitted_tool_names, bridge_agent_ready, bridge_websocket, compatible_tool_pin,
 )
 
 if TYPE_CHECKING:
@@ -89,11 +89,12 @@ def _planning_state(sid: str, session: dict):
                 yield None
                 return
             session["_rust_plan_state"] = state
-        if admitted_tool_names(state.tools) == BRIDGE_TOOLS:
+        names = admitted_tool_names(state.tools)
+        if names and names != NATIVE_TOOLS:
             # The lightweight planner has no authorized executor. Attach the same
             # deferred AIAgent that an inline prompt would use for this session.
             session.pop("_rust_plan_state", None)
-            if not bridge_websocket(session) or not compatible_tool_pin(row, BRIDGE_TOOLS):
+            if not bridge_websocket(session) or not compatible_tool_pin(row, names):
                 yield None
                 return
             seen = session.get("config_model_seen")
@@ -108,7 +109,7 @@ def _planning_state(sid: str, session: dict):
                 session.pop("config_model_seen", None)
             else:
                 session["config_model_seen"] = seen
-            yield agent if agent and admitted_tool_names(agent.tools) == BRIDGE_TOOLS else None
+            yield agent if agent and admitted_tool_names(agent.tools) == names else None
             return
         state._session_db = db
         try:
@@ -124,7 +125,7 @@ def _planning_state(sid: str, session: dict):
 
 
 def _compatible_agent(agent) -> bool:
-    """Require the actual OpenAI transport and the complete read-only tool set."""
+    """Require the actual OpenAI transport and an eligible tool surface."""
     from agent.context_compressor import ContextCompressor
     from agent.fast_mode import BOUNDED_MODES
     from agent.reasoning_promotion import answer_in_reasoning_capability
@@ -214,7 +215,8 @@ def _refresh_request_prompt(session, agent, history):
     if session.get("_rust_plan_state") is agent:
         agent.refresh_plan_prompt(history)
         return
-    if admitted_tool_names(agent.tools) == BRIDGE_TOOLS:
+    names = admitted_tool_names(agent.tools)
+    if names and names != NATIVE_TOOLS:
         from tui_gateway.rust_plan_prompt import refresh_prompt_and_tools
 
         refresh_prompt_and_tools(agent, history)
@@ -265,7 +267,9 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
         if agent is None or not _compatible_agent(agent):
             return None
         surface = admitted_tool_names(agent.tools)
-        if surface == BRIDGE_TOOLS and not bridge_agent_ready(session, agent):
+        if surface != agent.valid_tool_names:
+            return None
+        if surface != NATIVE_TOOLS and not bridge_agent_ready(session, agent, surface):
             return None
         with session["history_lock"]:
             if frame.get("history_version", 0) != int(session.get("history_version", 0)):
@@ -337,14 +341,13 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
         model = kwargs.pop("model")
         tools = kwargs.pop("tools", [])
         names = admitted_tool_names(tools)
-        if names != surface or names != admitted_tool_names(agent.tools):
+        if (names != surface or names != admitted_tool_names(agent.tools)
+                or names != agent.valid_tool_names
+                or not compatible_tool_pin(agent._session_db.get_session(key), names)):
             return None
-        bridge = names == BRIDGE_TOOLS
-        if bridge and (
-            agent is not session.get("agent") or names != agent.valid_tool_names
-            or not compatible_tool_pin(agent._session_db.get_session(key), names)
-            or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)
-        ):
+        bridge = names != NATIVE_TOOLS
+        if bridge and (agent is not session.get("agent")
+                       or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)):
             return None
         kwargs.pop("stream", None)
         if (stream and not is_native_gemini_base_url(agent.base_url)
@@ -403,7 +406,7 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
                 "context_system": plan["system"],
                 "wire_history": copy.deepcopy(wire[1:-1]),
                 "session_affinity": session_affinity,
-                "tool_bridge": bridge,
+                "tool_bridge": bridge, "tool_names": names,
             }
             frame["history"] = wire[1:-1]
             frame["history_version"] = version
@@ -490,11 +493,10 @@ def _durable_lease(session: dict, frame: dict) -> Iterator[None]:
             # its frozen prompt/tool pin only after durable ownership.
             planned = session.get("_rust_plan_state") is agent
             pending = None
-            if stage.get("tool_bridge") and (
-                not compatible_tool_pin(agent._session_db.get_session(agent.session_id), BRIDGE_TOOLS)
-                or admitted_tool_names(agent.tools) != BRIDGE_TOOLS or agent.valid_tool_names != BRIDGE_TOOLS
-            ):
-                raise RustTurnConflict("bridge tool set changed during lease admission")
+            names = stage["tool_names"]
+            if (not compatible_tool_pin(agent._session_db.get_session(agent.session_id), names)
+                    or admitted_tool_names(agent.tools) != names or agent.valid_tool_names != names):
+                raise RustTurnConflict("tool set changed during lease admission")
             if planned:
                 row = agent._session_db.get_session(agent.session_id)
                 if row is None or row.get("tool_names") != stage["saved_tool_pin"]:
@@ -635,7 +637,9 @@ def _rust_suffix(stage: dict, frame: dict) -> list[dict]:
         raise RustTurnConflict("completion contains additional user turns")
     if stage.get("tool_bridge"):
         committed = stage["rows"]
-        if len(wire_rows) < len(committed):
+        if len(wire_rows) < len(committed) and not (
+            stage.get("bridge_stopped") and frame.get("type") == "turn.end" and frame.get("interrupted") is True
+        ):
             raise RustTurnConflict("missing committed tool round")
         for stored, wire in zip(committed[1:], wire_rows[1:]):
             if stored["role"] == "tool":
@@ -658,7 +662,7 @@ def _rust_suffix(stage: dict, frame: dict) -> list[dict]:
     return copy.deepcopy(stage["rows"]) + wire_rows[1:]
 
 
-def _rust_terminal_status(frame: dict, rows: list[dict]) -> str:
+def _rust_terminal_status(frame: dict, rows: list[dict], *, bridge_stopped: bool) -> str:
     """Validate terminal semantics before appending any child-provided rows."""
     status = frame.get("status")
     if frame.get("type") == "turn.error":
@@ -682,7 +686,7 @@ def _rust_terminal_status(frame: dict, rows: list[dict]) -> str:
         if rows[-1].get("role") != "assistant" or rows[-1].get("tool_calls"):
             raise RustTurnConflict("successful Rust turn has no final assistant row")
         return status
-    if rows[-1].get("tool_calls"):
+    if rows[-1].get("tool_calls") and not (bridge_stopped and status == "interrupted"):
         raise RustTurnConflict("terminal transcript is missing actual tool results")
     return status
 
@@ -996,7 +1000,7 @@ def persist_rust_turn(session: dict, frame: dict) -> dict | None:
         context_response = _pending_context_response(stage, frame)
         if frame.get("max_iterations_reached") or frame.get("summary_outcome") is not None:
             _finish_iteration_summary(session, stage, frame, rows)
-        status = _rust_terminal_status(frame, rows)
+        status = _rust_terminal_status(frame, rows, bridge_stopped=bool(stage.get("bridge_stopped")))
         # An interrupted assistant tail needs its hidden/API or partial
         # presentation before its first insert; settled rows are immutable.
         actual = rows[:-1] if status == "interrupted" and rows[-1].get("role") == "assistant" else rows

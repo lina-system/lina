@@ -121,6 +121,9 @@ class RustHostSupervisor(HostSupervisor):
 
     def _wait_for_exit(self, proc):
         proc.wait()
+        bridge = self._tool_round
+        if bridge is not None and bridge.proc is proc and bridge.pending:
+            bridge.stop()
         if not self._closing:
             # Flush already-written progress before publishing a crash. A slow
             # parent read-policy callback cannot indefinitely hold settlement.
@@ -146,11 +149,14 @@ class RustHostSupervisor(HostSupervisor):
         with self._lock:
             if self._retired or not self.is_running():
                 return
-            if turn_id is None or turn_id not in self._pending_turns:
+            if sid != self.sid or turn_id is None or turn_id not in self._pending_turns:
                 return
+            reason = "window_close" if self.session.get("_closing") else "interrupt"
+            if self._tool_round is not None:
+                self._tool_round.stop()
             self._send_frame({
                 "type": "interrupt", "sid": sid, "request_id": request_id or f"interrupt-{turn_id}",
-                "turn_id": turn_id,
+                "turn_id": turn_id, "reason": reason,
             })
 
     def _receive_activity(self, params):
@@ -365,8 +371,9 @@ class RustHostSupervisor(HostSupervisor):
                 self._stop_pipe(proc)
             return
         if bridge and bridge.proc is proc:
-            if (kind == "read_file.policy" or
-                    (bridge.pending and kind in ("turn.end", "context.preflight", "iteration.summary"))):
+            stopped_end = kind == "turn.end" and frame.get("interrupted") is True and bridge.stopped
+            if (kind == "read_file.policy" or (bridge.pending and not stopped_end and
+                    kind in ("turn.end", "context.preflight", "iteration.summary"))):
                 self._stop_pipe(proc)
                 return
         super()._dispatch_stdout_frame(proc, frame, active, failed)

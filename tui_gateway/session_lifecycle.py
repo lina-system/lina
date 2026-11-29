@@ -652,6 +652,21 @@ def _teardown_popped_session(session: dict | None, *, end_reason: str = "tui_clo
     """Finish a close after the caller has atomically detached the session."""
     if session is None:
         return False
+    host = session.get("_compute_host_turn_host")
+    bridge = getattr(host, "_tool_round", None)
+    if bridge is not None and bridge.turn_id == session.get("_compute_host_turn_id"):
+        from agent.memory_provider import spawn_context_thread
+
+        # The window is detached. Finalization uses the agent's DB and releases
+        # its writer slot, so it belongs after the last possible tool effect.
+        _interrupt_session_turn(_lifecycle_own_sid(session), session)
+
+        def close_after_settlement():
+            bridge.settled.wait()
+            _teardown_popped_session(session, end_reason=end_reason)
+
+        spawn_context_thread(close_after_settlement, name="rust-tool-window-close").start()
+        return True
     run_thread = session.get("_run_thread")
     if end_reason != "tui_shutdown" and run_thread is not None and run_thread is not threading.current_thread():
         try:

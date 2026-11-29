@@ -1,4 +1,4 @@
-"""Execute one negotiated read-only model round in the session's owning process."""
+"""Execute one negotiated tool round in the session's owning process."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import json
 import re
 import threading
 import time
+from functools import partial
 
 from tui_gateway.contracts.compute_host import StagedReasoning, ToolCall, ToolProgress, ToolResult
-from tui_gateway.rust_plan_input import BRIDGE_TOOLS
+from tui_gateway.rust_plan_input import BRIDGE_TOOLS, NATIVE_TOOLS, admitted_tool_names
 from tui_gateway.rust_turn_plan import RustTurnConflict
 
 CAPABILITY = "tool_bridge.v1"
@@ -95,11 +96,14 @@ class RustToolRound:
         self.task_id = self.stage["session_key"]
         self.agent = self.session["agent"]
         self.lease = self.stage.get("tool_lease")
-        names = [t["function"]["name"] for t in frame["turn_plan"]["tools"]]
+        self.tool_names = admitted_tool_names(frame["turn_plan"]["tools"])
         if (not self.stage.get("tool_bridge") or self.lease is None or proc is None
                 or proc is not self.stage.get("tool_proc") or proc.poll() is not None
                 or frame.get("turn_id") != self.turn_id or not supports_tool_bridge(host._hello)
-                or sorted(names) != sorted(BRIDGE_TOOLS)):
+                or not self.tool_names or self.tool_names == NATIVE_TOOLS
+                or self.tool_names != self.stage.get("tool_names")
+                or self.tool_names != admitted_tool_names(self.agent.tools)
+                or self.tool_names != self.agent.valid_tool_names):
             raise RustTurnConflict("tool bridge was not admitted")
         self.home = str(server._session_home(self.session))
         self.cwd = str(server._session_cwd(self.session))
@@ -109,7 +113,13 @@ class RustToolRound:
         self.slots = {}
         self.byte_count = 0
         self.executing = False
-        self.lock = threading.Lock()
+        self.lock = threading.Condition(threading.RLock())
+        self.stopped = False
+        self.settled = threading.Event()
+        self._workers = 0
+        self._calls = {}
+        self._states = {}
+        self._saved = {}
 
     @property
     def pending(self):
@@ -121,7 +131,7 @@ class RustToolRound:
 
         host, session, stage, agent = self.host, self.session, self.stage, self.agent
         with session["history_lock"]:
-            if (host._proc is not self.proc or self.proc.poll() is not None
+            if (self.stopped or host._proc is not self.proc or self.proc.poll() is not None
                     or host._tool_round is not self or host._event_source != (self.reader, self.turn_id)
                     or host._final_event is not None or not session.get("running")
                     or session.get("_closing") or session.get("_turn_cancel_requested")
@@ -130,7 +140,9 @@ class RustToolRound:
                     or session.get("_rust_turn_stage") is not stage or session.get("agent") is not agent
                     or session.get("session_key") != stage["session_key"] or agent.session_id != stage["session_key"]
                     or session.get("history_version") != stage["history_version"]
-                    or session.get("history") != stage["history"] or agent.valid_tool_names != BRIDGE_TOOLS
+                    or session.get("history") != stage["history"]
+                    or agent.valid_tool_names != self.tool_names
+                    or admitted_tool_names(agent.tools) != self.tool_names
                     or self.home != str(server._session_home(session)) or self.cwd != str(server._session_cwd(session))
                     or self.home != host.expected_hermes_home
                     or self.vouch != server._active_session_lease_vouch(session)):
@@ -145,14 +157,26 @@ class RustToolRound:
         from agent.memory_provider import spawn_context_thread
 
         slot = ToolCall.model_validate(frame, strict=True)
-        with self.lock:
+        with self.host._lock, self.lock:
             if self.reader is None:
                 self.reader = threading.current_thread()
             if (self.reader is not threading.current_thread() or slot.sid != self.host.sid
-                    or slot.turn_id != self.turn_id or slot.round_no != self.round_no
+                    or slot.turn_id != self.turn_id or self.host._proc is not self.proc
                     or slot.count > MAX_CALLS or size > MAX_LINE_BYTES
                     or self.host._event_source != (self.reader, self.turn_id)):
                 raise RustTurnConflict("invalid tool round")
+            if self.stopped:
+                return
+            key = slot.round_no, slot.call_id
+            if key in self._calls:
+                if self._calls[key] != slot:
+                    raise RustTurnConflict("conflicting tool call identity")
+                if key in self._saved:
+                    self._check_owner()
+                    self.host._send_frame(self._saved[key])
+                return
+            if slot.round_no != self.round_no:
+                raise RustTurnConflict("invalid tool round number")
             previous = self.slots.get(slot.index)
             if previous == slot:
                 return
@@ -160,6 +184,8 @@ class RustToolRound:
                     or any(s.count != slot.count or s.call_id == slot.call_id for s in self.slots.values())):
                 raise RustTurnConflict("conflicting tool round")
             self.slots[slot.index] = slot
+            self._calls[key] = slot
+            self._states[key] = "collected"
             self.byte_count += size
             if len(self.slots) != slot.count:
                 return
@@ -167,24 +193,77 @@ class RustToolRound:
             calls = [self.slots[i] for i in range(slot.count)]
         spawn_context_thread(self._run, name="rust-tool-round", args=(calls,)).start()
 
+    def stop(self):
+        from agent.interrupt_compat import request_hard_interrupt
+        from tui_gateway import server_requests
+
+        with self.lock:
+            if self.stopped:
+                return
+            self.stopped = True
+            self.stage["bridge_stopped"] = True
+            for key, state in self._states.items():
+                if state == "running":
+                    self._states[key] = "outcome_unknown"
+        request_hard_interrupt(self.agent)
+        server_requests.cancel(self.host.sid, "interrupted", method="approval")
+
+    @contextlib.contextmanager
+    def dispatch(self, round_no, call_id):
+        key = round_no, call_id
+        with self.lock:
+            admitted = (not self.stopped and self.proc.poll() is None
+                        and not self.session.get("_closing") and not self.session.get("_turn_cancel_requested")
+                        and self._states.get(key) == "reserved")
+            if admitted:
+                self._states[key] = "running"
+                self._workers += 1
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self.lock:
+                    self._workers -= 1
+                    self.lock.notify_all()
+
+    def has_workers(self):
+        with self.lock:
+            return bool(self.executing or self._workers)
+
+    def wait_workers(self):
+        with self.lock:
+            self.lock.wait_for(lambda: not self.executing and not self._workers)
+
     def _run(self, calls):
         try:
-            with self.host.settlement_lock:
+            self._check_owner()
+            with _worker_scope(self.host.sid, self.session, self.agent):
+                results = self._execute(calls)
+            with self.host._lock, self.lock:
                 self._check_owner()
-                with _worker_scope(self.host.sid, self.session, self.agent):
-                    results = self._execute(calls)
-                with self.lock, self.host._lock:
-                    self._check_owner()
-                    for result in results:
-                        self.host._send_frame(result)
-                    self.slots.clear()
-                    self.byte_count = 0
-                    self.executing = False
-                    self.round_no += 1
+                if self._workers:
+                    # A timed-out effect can still change the workspace. Rust
+                    # must finish this turn before it requests any more tools.
+                    results[-1]["round_action"] = "stop"
+                for result in results:
+                    key = result["round_no"], result["call_id"]
+                    self._saved[key] = result
+                    effect = (result["error"] or {}).get("effect")
+                    self._states[key] = "outcome_unknown" if effect == "unknown" else "saved"
+                    self.host._send_frame(result)
+                self.slots.clear()
+                self.byte_count = 0
+                self.round_no += 1
+                self.executing = False
+                self.lock.notify_all()
         except Exception:
             # Termination enters the ordinary crash settlement, which preserves
             # the committed prefix. Never log exceptions containing private rows.
-            self.host._stop_pipe(self.proc)
+            with self.lock:
+                if not self.stopped and not self.session.get("_turn_cancel_requested"):
+                    self.host._stop_pipe(self.proc)
+                self.executing = False
+                self.lock.notify_all()
 
     def _execute(self, calls):
         from agent.conversation_loop import _invalid_tool_name_error_content
@@ -213,10 +292,10 @@ class RustToolRound:
                 agent, assistant_message=response, finish_reason=head.finish_reason, messages=messages)
             messages.append(assistant)
             for tc in response.tool_calls:
-                if tc.name not in BRIDGE_TOOLS:
+                if tc.name not in self.tool_names:
                     messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name,
                                      "content": _invalid_tool_name_error_content(tc.name, agent.valid_tool_names)})
-            response.tool_calls = [tc for tc in response.tool_calls if tc.name in BRIDGE_TOOLS]
+            response.tool_calls = [tc for tc in response.tool_calls if tc.name in self.tool_names]
         self._check_owner()
         if agent._flush_messages_to_session_db(messages, stage["history"]) is False:
             raise RustTurnConflict("tool call persistence failed")
@@ -227,12 +306,29 @@ class RustToolRound:
                 agent._emit_interim_assistant_message(assistant)
             with self._relay_progress(calls):
                 self._check_owner()
-                agent._execute_tool_calls(response, messages, self.task_id, self.round_no)
+                from agent.tool_executor import tool_dispatch_scope
+
+                with self.lock:
+                    for c in calls:
+                        self._states[c.round_no, c.call_id] = "reserved"
+                token = tool_dispatch_scope.set(partial(self.dispatch, self.round_no))
+                try:
+                    agent._execute_tool_calls(response, messages, self.task_id, self.round_no)
+                finally:
+                    tool_dispatch_scope.reset(token)
+                    # A stopped executor can have committed only a prefix of its
+                    # result rows. Never manufacture the remaining outcomes.
+                    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+                    if self.stopped and not getattr(agent, "_incremental_persistence_failed", False):
+                        offset = len(stage["history"])
+                        committed = [m for m in messages[offset:] if m.get(_DB_PERSISTED_MARKER)]
+                        self._adopt_committed([*stage["history"], *committed])
         if (getattr(agent, "_incremental_persistence_failed", False)
                 or getattr(agent, "_tool_guardrail_halt_decision", None) is not None):
             raise RustTurnConflict("tool batch failed")
         rows = messages[start:]
-        results = _results(calls, rows)
+        results = _results(calls, rows, tool_names=self.tool_names)
         # The budget may rewrite an already-flushed row. That operation can
         # fail independently of the first flush, so verify the actual store.
         stored = self.lease.db.get_messages_as_conversation(stage["session_key"])[-len(calls):]
@@ -249,13 +345,23 @@ class RustToolRound:
         sequences = {}
         active = True
 
+        def live():
+            return active and not self.stopped and self.host._proc is self.proc and self.proc.poll() is None
+
+        def fenced(fn):
+            def call(*args, **kwargs):
+                with self.lock:
+                    if live():
+                        return fn(*args, **kwargs)
+            return call if fn is not None else None
+
         def relay(event, *args, **kwargs):
-            if callback is not None:
-                callback(event, *args, **kwargs)
-            if event != "tool.progress" or (c := by_id.get(kwargs.get("tool_call_id"))) is None:
-                return
-            with self.lock, self.host._lock:
-                if not active or self.host._proc is not self.proc or self.proc.poll() is not None:
+            with self.host._lock, self.lock:
+                if not live():
+                    return
+                if callback is not None:
+                    callback(event, *args, **kwargs)
+                if event != "tool.progress" or (c := by_id.get(kwargs.get("tool_call_id"))) is None:
                     return
                 seq = sequences.get(c.call_id, 0) + 1
                 frame = ToolProgress(**_identity(c), type=event, seq=seq, progress=kwargs["progress"],
@@ -264,12 +370,17 @@ class RustToolRound:
                 self.host._send_frame(frame.model_dump())
 
         self.agent.tool_progress_callback = relay
+        start, complete = self.agent.tool_start_callback, self.agent.tool_complete_callback
+        self.agent.tool_start_callback = fenced(start)
+        self.agent.tool_complete_callback = fenced(complete)
         try:
             yield
         finally:
             with self.lock:
                 active = False
             self.agent.tool_progress_callback = callback
+            self.agent.tool_start_callback = start
+            self.agent.tool_complete_callback = complete
 
     def _adopt_committed(self, messages):
         from agent.context_compressor import _DB_PERSISTED_MARKER
@@ -305,8 +416,9 @@ def _identity(c):
     return c.model_dump(include={"v", "sid", "turn_id", "round_no", "index", "call_id", "name"})
 
 
-def _results(calls, rows):
+def _results(calls, rows, *, tool_names: frozenset[str] = BRIDGE_TOOLS):
     from agent.tool_executor import _detect_tool_failure, extract_persisted_path
+    from utils import safe_json_loads
 
     by_id = {c.call_id: c for c in calls}
     staged = [{"call_id": c["id"], **c["function"]} for c in rows[0]["tool_calls"]]
@@ -328,10 +440,23 @@ def _results(calls, rows):
         if row["role"] != "tool" or not isinstance(content, str) or name != staged[c.index]["name"]:
             raise RustTurnConflict("unsupported tool result")
         error = None
-        if name not in BRIDGE_TOOLS:
+        if row.get("effect_disposition") == "unknown":
+            error = {"code": "outcome_unknown", "effect": "unknown"}
+        elif name not in tool_names:
             error = {"code": "unavailable", "effect": "none"}
         elif _detect_tool_failure(name, content)[0]:
-            error = {"code": "tool_error", "effect": "none"}
+            data = safe_json_loads(content)
+            message = data.get("error") if isinstance(data, dict) else None
+            # The Python write and plugin gates return legacy BLOCKED errors
+            # before any effect. Preserve their persisted model-facing text.
+            denied = isinstance(data, dict) and (
+                data.get("user_consent") is False
+                or isinstance(message, str) and message.startswith((
+                    "BLOCKED: Action ", "BLOCKED: write to protected agent-instruction file",
+                    "BLOCKED: write to SSH config file", "BLOCKED: plugin approval",
+                ))
+            )
+            error = {"code": "denied" if denied else "tool_error", "effect": "none"}
         result = ToolResult(**_identity(c), type="tool.result", content=content, error=error,
                             resolved_name=name if name != c.name else None,
                             truncated=bool(extract_persisted_path(content)),

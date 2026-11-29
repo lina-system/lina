@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
@@ -17,6 +18,8 @@ pub(crate) enum Command {
         route: Route,
         #[serde(default)]
         turn_id: Option<String>,
+        #[serde(default)]
+        reason: Option<InterruptReason>,
     },
     #[serde(rename = "respond")]
     Respond {
@@ -43,6 +46,13 @@ pub(crate) enum Command {
         #[serde(default)]
         request_id: Value,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InterruptReason {
+    Interrupt,
+    WindowClose,
 }
 
 impl Command {
@@ -141,11 +151,17 @@ impl TurnPlan {
                 .then(|| schema.get("function")?.get("name")?.as_str())?
         });
         match self.tool_bridge {
-            Some(bridge::Capability::V1) => matches!(
-                (names.next(), names.next(), names.next()),
-                (Some(Some("read_file")), Some(Some("search_files")), None)
-                    | (Some(Some("search_files")), Some(Some("read_file")), None)
-            ),
+            Some(bridge::Capability::V1) => {
+                let mut seen = HashSet::new();
+                names.all(|name| {
+                    let Some(name @ ("read_file" | "search_files" | "write_file" | "patch")) = name
+                    else {
+                        return false;
+                    };
+                    seen.insert(name)
+                }) && !seen.is_empty()
+                    && (seen.len() > 1 || !seen.contains("read_file"))
+            }
             None => names.all(|name| name == Some("read_file")),
         }
     }

@@ -77,6 +77,12 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                     "marker is ownership evidence and the owner clears it", session_key,
                     marker.get("writer_pid"), os.getpid())
         return None
+    from agent.replay_cleanup import PARENT_RESTART_TOOL_OUTCOME
+
+    history = session.get("history") or []
+    if history and history[-1].get("role") == "tool" and history[-1].get("content") == PARENT_RESTART_TOOL_OUTCOME:
+        clear_turn_marker(home, session_key)
+        return None
     enabled, freshness_secs, max_attempts = _auto_continue_config()
     age = time.time() - marker["started_at"]
     if not enabled or age > freshness_secs or marker["attempts"] >= max_attempts:

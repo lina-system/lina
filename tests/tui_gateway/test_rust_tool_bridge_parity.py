@@ -29,8 +29,9 @@ TAIL = "end of synthetic read"
 HIT = "sample hit " + "s" * 120
 REASONING = "Synthetic reasoning for the read."
 DETAILS = [{"type": "reasoning.summary", "summary": "Synthetic summary.", "index": 0}]
+WRITE_TOOLS = ("write_file", "patch")
 EXCLUDED = (
-    "write_file", "patch", "terminal", "clarify", "todo_list", "memory", "session_search",
+    "terminal", "clarify", "todo_list", "memory", "session_search",
     "delegate_task", "execute_code", "tool_call", "tool_search", "computer_use",
     "mcp_parity_lookup", "parity_plugin_lookup", "image",
 )
@@ -91,7 +92,7 @@ def script(case):
     }[case]
 
 
-def observe(root, impl, binary, guard, model, *, spill=False, excluded=None, kill_after_effect=False):
+def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_after_effect=False):
     workspace = root / "workspace"
     workspace.mkdir(exist_ok=True)
     (workspace / "a.txt").write_text(("r" * 85 + "\n") * 21 + TAIL + "\n", encoding="utf-8")
@@ -101,8 +102,8 @@ def observe(root, impl, binary, guard, model, *, spill=False, excluded=None, kil
     _config(home, workspace, model.url, impl)
     (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}')
     options = {"PARITY_SPILL": "1"} if spill else {}
-    if excluded and excluded != "image":
-        options["PARITY_EXTRA_SCHEMA"] = excluded
+    if extra and extra != "image":
+        options["PARITY_EXTRA_SCHEMA"] = extra
     if kill_after_effect:
         options["PARITY_KILL_AFTER_EFFECT"] = "1"
     try:
@@ -113,12 +114,12 @@ def observe(root, impl, binary, guard, model, *, spill=False, excluded=None, kil
     with guarded_arm(guard, home, options) as env, dashboard_ws(home, binary, store, env) as ws:
         created = ws.rpc("session.create", cwd=str(workspace), messages=[])
         same((created["session_id"], created["stored_session_id"]), (SID, SESSION_KEY), "session IDs")
-        if excluded == "image":
+        if extra == "image":
             attached = ws.rpc("image.attach_bytes", session_id=SID, filename="sample.png", content_base64=PNG)
             same(attached["attached"], True, "staged image")
         submitted = ws.rpc("prompt.submit", session_id=SID, text="bridge parity")
         same(submitted.get("turn_isolation"), True, "isolated submit")
-        host_pid = _host_pid(home, "python" if excluded else impl, binary)
+        host_pid = _host_pid(home, "python" if extra in EXCLUDED else impl, binary)
         after = 0
         if kill_after_effect:
             wait_until((home / "result-ready").is_file, timeout=30, what="parent worker ready to send result")
@@ -279,14 +280,15 @@ def test_ws_tool_bridge_parity(case, tmp_path, binary, network_guard):
             pytest.fail("\n".join(failures), pytrace=False)
 
 
-@pytest.mark.parametrize("excluded", EXCLUDED)
-def test_excluded_capability_uses_python_before_turn_start(excluded, tmp_path, binary, network_guard):
+@pytest.mark.parametrize("extra", (*WRITE_TOOLS, *EXCLUDED))
+def test_capability_selects_host_before_turn_start(extra, tmp_path, binary, network_guard):
     with loopback_model((Reply(text=ANSWER),)) as model:
-        requests, _, _, probes, _, _ = observe(tmp_path, "rust", binary, network_guard, model, excluded=excluded)
-    same(len(requests), 1, "excluded turn model count")
-    check_surface(requests[0], excluded)
+        requests, _, _, probes, _, _ = observe(tmp_path, "rust", binary, network_guard, model, extra=extra)
+    same(len(requests), 1, "routed turn model count")
+    check_surface(requests[0], extra)
+    rust = extra in WRITE_TOOLS
     same([(p["kind"], p.get("rust"), p.get("bridge")) for p in probes],
-         [("start", False, None)], "excluded turn pre-start route")
+         [("start", rust, "tool_bridge.v1" if rust else None)], "pre-start route")
 
 
 def test_sigkill_after_parent_effect_recovers_next_turn(tmp_path, binary, network_guard):
