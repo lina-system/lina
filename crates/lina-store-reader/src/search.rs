@@ -1,4 +1,4 @@
-use postgres::Transaction;
+use postgres::{Row, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -98,6 +98,44 @@ pub(crate) fn search(
     request: &Request,
     patterns: &[String],
 ) -> Result<Vec<Hit>, postgres::Error> {
+    query(transaction, request, patterns, "uid, content")?
+        .into_iter()
+        .map(|row| {
+            let uid = row.try_get(0)?;
+            let content: &str = row.try_get(1)?;
+            Ok(Hit {
+                uid,
+                content_hash: format!("{:x}", Sha256::digest(content.as_bytes())),
+            })
+        })
+        .collect()
+}
+
+// Keep the positional layout consumed by Python's hermes_state_store._memory_row.
+pub(crate) fn search_full(
+    transaction: &mut Transaction<'_>,
+    request: &Request,
+    patterns: &[String],
+) -> Result<Vec<String>, postgres::Error> {
+    let fields = r#"json_build_array(
+        message_id, uid, source, role, author, agent_id, conversation_id, session_id,
+        regexp_replace(to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '\.000000$', '')
+            || '+00:00',
+        content, forgotten_at IS NOT NULL, speaker, speaker_ref, grade, source_id, platform,
+        native->>'native_id', native->>'display_url', native->>'permalink'
+    )::text"#;
+    query(transaction, request, patterns, fields)?
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect()
+}
+
+fn query(
+    transaction: &mut Transaction<'_>,
+    request: &Request,
+    patterns: &[String],
+    fields: &str,
+) -> Result<Vec<Row>, postgres::Error> {
     let scaffolds = transaction.query(
         "SELECT message_id, content FROM memory.messages
          WHERE source = 'agent' AND role = 'user' AND forgotten_at IS NULL AND content LIKE $1",
@@ -110,8 +148,12 @@ pub(crate) fn search(
         instructions.push(skill_instruction(row.try_get(1)?));
     }
 
-    let hits = transaction.query(
-        include_str!("search.sql"),
+    let sql = format!(
+        "{} SELECT {fields} FROM hits ORDER BY score DESC, at DESC LIMIT $9",
+        include_str!("search.sql")
+    );
+    transaction.query(
+        &sql,
         &[
             &ids,
             &instructions,
@@ -124,17 +166,7 @@ pub(crate) fn search(
             &request.limit,
             &request.disabled_sources,
         ],
-    )?;
-    hits.into_iter()
-        .map(|row| {
-            let uid = row.try_get(0)?;
-            let content: &str = row.try_get(1)?;
-            Ok(Hit {
-                uid,
-                content_hash: format!("{:x}", Sha256::digest(content.as_bytes())),
-            })
-        })
-        .collect()
+    )
 }
 
 #[cfg(test)]

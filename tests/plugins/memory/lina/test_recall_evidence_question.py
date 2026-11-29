@@ -4,12 +4,15 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli.memory_eval_search import load_questions
 from plugins.memory.lina import grade
 from plugins.memory.lina.search import MemorySearch, Readers, handle_tool_call
 from tests.plugins.memory.lina.test_recall_origin import _Store
 
 
+@pytest.mark.usefixtures("python_store_reader")
 def test_prior_answer_is_not_evidence_for_the_memory_question():
     fixtures = Path(__file__).resolve().parents[3] / "fixtures" / "memory_eval"
     question = next(item for item in load_questions(fixtures / "questions.jsonl") if item.id == "a13")

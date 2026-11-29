@@ -59,6 +59,7 @@ class _Store:
 
 
 @pytest.mark.parametrize("semantic", [False, True])
+@pytest.mark.usefixtures("python_store_reader")
 def test_original_turn_survives_source_limit_and_open_preserves_origin(semantic):
     store = _Store()
     if semantic:
@@ -75,6 +76,7 @@ def test_original_turn_survives_source_limit_and_open_preserves_origin(semantic)
 
 
 @pytest.mark.parametrize("semantic", [False, True])
+@pytest.mark.usefixtures("python_store_reader")
 def test_unattributed_records_stay_searchable_without_becoming_owner_evidence(semantic):
     store = _Store()
     store.rows = [SimpleNamespace(

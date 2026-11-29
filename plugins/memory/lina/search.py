@@ -46,6 +46,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Optional, Protocol
 
 from hermes_state_store import MEMORY_RECENCY_FLOOR, MEMORY_RECENCY_HALF_LIFE_DAYS
@@ -395,13 +396,15 @@ class MemorySearch:
         lists: list[list[Hit]] = []
         skipped: list[dict[str, str]] = []
 
-        def leg(names: Sequence[str], run: Callable[[], list[list[Hit]]]) -> None:
+        def leg(names: Sequence[str], run: Callable[[], list[list[Hit]]]) -> bool:
             try:
                 lists.extend(run())
+                return True
             except Exception as exc:  # health: allow BLE001 -- one source failing must not fail the search
                 if not isinstance(exc, SourceOff):
                     logger.warning("brain_search: %s skipped: %s", "+".join(names), exc)
                 skipped.extend({"source": name, "reason": _reason(exc)} for name in names)
+                return False
 
         store_sources = [s for s in _STORE_SOURCES if s in wanted]
         if "messages" in store_sources:
@@ -410,9 +413,9 @@ class MemorySearch:
                 store_sources.remove("messages")
                 skipped.append({"source": "messages", "reason": "External messages are off."})
         if store_sources:
-            leg(store_sources, lambda: self._store_lists(query, terms, store_sources, limit, kinds, authors,
-                                                         session_id=session_id))
-            if not any(s["source"] in store_sources for s in skipped) and authors is None:
+            store_available = leg(store_sources, lambda: self._store_lists(
+                query, terms, store_sources, limit, kinds, authors, session_id=session_id, skipped=skipped))
+            if store_available and authors is None:
                 leg(["vectors"], lambda: self._vector_lists(query, terms, store_sources, limit, kinds))
         if "brain" in wanted:
             leg(["brain"], lambda: self._brain_lists(query, terms, limit, page_types, skipped))
@@ -494,15 +497,28 @@ class MemorySearch:
 
     def _store_lists(self, query: str, terms: Sequence[str], sources: Sequence[str], limit: int,
                      kinds: Optional[Sequence[str]], authors: Optional[Sequence[str]], *,
-                     session_id: str) -> list[list[Hit]]:
+                     session_id: str, skipped: list[dict[str, str]]) -> list[list[Hit]]:
         # One query per source, narrowed in the store before its limit: a better-ranked row of another source or
         # speaker never takes a place of the rows asked for.
+        from . import store_reader
+
         store = self._readers.store()
         groups = [[kind for kind in group if not kinds or kind in kinds]
                   for group in (("owner", "outside"), ("agent", "gateway", "unknown"))]
-        lists = [[_row_hit(row, terms) for row in store.search_memory(query, sources=[source], limit=limit,
-                                                                      authors=authors, speakers=group)]
-                 for source in sources for group in groups if group]
+        try:
+            if store_reader.backend() == "python":
+                store_reader.close()
+                read_memory = store.search_memory
+            else:
+                read_memory = partial(store_reader.search_memory, store, session_id=session_id)
+            lists = [[_row_hit(row, terms) for row in read_memory(query, sources=[source], limit=limit,
+                                                                  authors=authors, speakers=group)]
+                     for source in sources for group in groups if group]
+        except store_reader.ReaderError as exc:
+            # The Rust child serves lexical rows only. Parts and vectors still use the Python store.
+            store_reader.warn_once(exc)
+            skipped.extend({"source": source, "reason": _reason(exc)} for source in sources)
+            lists = []
         if "agent" in sources and authors is None and (not kinds or "gateway" in kinds):
             lists.append([_part_hit(part, terms) for part in store.search_parts(query, limit=limit)])
         return lists

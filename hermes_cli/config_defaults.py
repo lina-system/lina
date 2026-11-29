@@ -1313,6 +1313,7 @@ DEFAULT_CONFIG = {
         "shared_user_char_limit": 2500,  # the install's shared owner profile, read by every agent (lina#467)
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
+        "store_reader": "rust",  # Lina lexical message search. Set to "python" to use the Python reader.
         "external_messages": {"enabled": True, "spool": "", "sources": {k: source_defaults(k) for k in CALL_LIMITS}},
         "provider": "",  # One external provider; empty = built-in only.
         "auto_recall_append": False, "prefix_fingerprints": False,  # Recall in the user message (#21); prefix hashes, no text (#25).
