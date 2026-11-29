@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from contextvars import ContextVar
 
 from .method_ctx import bind_module
@@ -268,6 +269,15 @@ def _connector_lifecycle_is_stale(sid: str, name: str, args: dict) -> bool:
 
 
 def _emit_tool_lifecycle(event, sid, name, args, payload):
+    if event == "tool.complete" and (session := _sessions.get(sid)) and session.get("_turn_cancel_requested"):
+        if os.environ.get("HERMES_COMPUTE_HOST_CHILD") == "1":
+            from tui_gateway.rust_plan_input import BRIDGE_TOOLS, NATIVE_TOOLS
+
+            # The isolated Python executor owns the live tool surface. Match the
+            # stopped bridge round, while allowing native reads to close in grace.
+            names = getattr(session.get("agent"), "valid_tool_names", None)
+            if names and names <= BRIDGE_TOOLS and names != NATIVE_TOOLS:
+                return
     if not _connector_tool_lifecycle(name, args):
         return _emit(event, sid, payload)
     from tui_gateway.connector_payload import connector_ui_payload

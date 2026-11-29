@@ -25,33 +25,34 @@ ProgressReporter = Callable[[float, Optional[float], Optional[str]], None]
 _current: contextvars.ContextVar[Optional[ProgressReporter]] = contextvars.ContextVar("tool_progress_reporter", default=None)
 
 
-def _reporter(callback, tool_name: str, tool_call_id: str) -> ProgressReporter:
-    lock = threading.Lock()
-    last = [0.0]
-
-    def report(progress: float, total: Optional[float] = None, message: Optional[str] = None) -> None:
-        done = total is not None and total > 0 and progress >= total
-        now = time.monotonic()
-        with lock:
-            if last[0] and not done and now - last[0] < _MIN_INTERVAL_S:
-                return
-            last[0] = now
-        percent = round(min(max(progress / total, 0.0), 1.0) * 100) if total else None
-        try:
-            callback(TOOL_PROGRESS_EVENT, tool_name, message or None, None, tool_call_id=tool_call_id,
-                     progress=float(progress), total=None if total is None else float(total), percent=percent)
-        except Exception:  # health: allow BLE001 -- a UI sink failing must never fail the tool call
-            logger.debug("tool.progress callback failed for %s", tool_name, exc_info=True)
-    return report
-
-
 @contextlib.contextmanager
 def bound_tool_progress(callback, tool_name: str, tool_call_id: str) -> Iterator[None]:
-    """Bind this call's relay for the block (no-op when the agent has no progress callback)."""
-    token = _current.set(_reporter(callback, tool_name, tool_call_id or "") if callback else None)
+    """Bind a reporter whose delivery ends when this tool dispatch returns."""
+    lock = threading.Lock()
+    last = 0.0
+
+    def report(progress: float, total: Optional[float] = None, message: Optional[str] = None) -> None:
+        nonlocal last
+        done = total is not None and total > 0 and progress >= total
+        with lock:
+            now = time.monotonic()
+            if callback is None or (last and not done and now - last < _MIN_INTERVAL_S):
+                return
+            last = now
+            percent = round(min(max(progress / total, 0.0), 1.0) * 100) if total else None
+            try:
+                callback(TOOL_PROGRESS_EVENT, tool_name, message or None, None, tool_call_id=tool_call_id or "",
+                         progress=float(progress), total=None if total is None else float(total), percent=percent)
+            except Exception:  # health: allow BLE001 -- a UI sink failing must never fail the tool call
+                logger.debug("tool.progress callback failed for %s", tool_name, exc_info=True)
+
+    token = _current.set(report if callback else None)
     try:
         yield
     finally:
+        # A tool can keep the callable on another thread after its context is reset.
+        with lock:
+            callback = None
         _current.reset(token)
 
 

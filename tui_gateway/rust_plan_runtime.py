@@ -12,6 +12,7 @@ from agent.stream_delivery import StreamDeliveryMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from run_agent import AIAgent
 from tui_gateway.rust_plan_accounting import RustPlanAccounting, init_plan_accounting
+from tui_gateway.rust_plan_input import AdmissionReason
 from tui_gateway.rust_plan_prompt import RustPlanPrompt, init_plan_prompt
 
 
@@ -184,8 +185,8 @@ def _project_request_policy(state, server, overrides, cfg) -> bool:
     return True
 
 
-def build_plan_state(sid: str, session: dict, db) -> RustPlanState | None:
-    """Borrow the caller's profile scope and DB. Return None to use normal agent construction."""
+def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionReason | None:
+    """Borrow the caller's profile and DB. A refusal or None selects normal agent construction."""
     from agent.agent_init import (
         _build_context_engine, _configure_ollama_num_ctx, _enforce_minimum_context, _parse_compression_config,
         _setup_logging,
@@ -194,13 +195,15 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | None:
     from agent.onboarding_session import onboarding_toolsets
     from hermes_cli.config import load_config_readonly
     from tui_gateway import server
-    from tui_gateway.rust_turn_plan import _compatible_agent
+    from tui_gateway.rust_turn_plan import _agent_refusal
     from utils import is_truthy_value
 
     if db is None or session.get("agent") is not None or not session.get("session_key"):
         return None
     overrides = server._deferred_build_agent_kwargs(session, db)
-    if server._load_fallback_model() or not _plain_route_requested(server, overrides):
+    if server._load_fallback_model():
+        return AdmissionReason.FALLBACK_CHAIN
+    if not _plain_route_requested(server, overrides):
         return None
     model, runtime = server._resolve_agent_model_runtime(
         overrides.get("model_override"), overrides.get("provider_override"),
@@ -224,13 +227,13 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | None:
         setattr(state, name, callbacks.get(name))
     enabled = onboarding_toolsets(server._load_enabled_toolsets(state.platform), db, state.session_id)
     init_plan_accounting(state, cfg=cfg, session=session, db=db)
-    if not init_plan_prompt(
+    if refusal := init_plan_prompt(
         state, cfg=cfg, session=session, enabled_toolsets=enabled,
         disabled_toolsets=server._load_disabled_toolsets(),
         system_prompt=server._startup_system_prompt(factory_cfg, state.session_id),
         ignore_rules=is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")),
     ):
-        return None
+        return refusal
     if state.context_compressor is None:
         # Prompt initialization has already ruled out a plugin context engine.
         # Let the production compressor discover the window with this route's
@@ -239,8 +242,8 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | None:
             state, cfg, _parse_compression_config(state, cfg), state._custom_providers,
             state._config_context_length, db,
         )
-    if not _compatible_agent(state):
-        return None
+    if refusal := _agent_refusal(state):
+        return refusal
     _configure_ollama_num_ctx(state, cfg.get("model"), state._config_context_length)
     if state._ollama_num_ctx:
         # Native chat bodies cannot carry the provider-specific num_ctx option.
