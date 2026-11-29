@@ -123,7 +123,12 @@ jobs:
       - name: Build Rust reader for memory search and store parity tests
         run: |
           cargo +1.100.0 build --locked --package lina-store-reader
-          install -m 755 target/debug/lina-store-reader "$HOME/.cargo/bin/lina-store-reader"
+          reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
+          echo "$reader_bin" >> "$GITHUB_PATH"
+
+      - name: Require the Rust store reader
+        run: bash scripts/ci/check_store_reader.sh
 
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
