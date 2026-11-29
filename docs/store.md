@@ -39,6 +39,16 @@ its settings are under the LINA root, not a profile home, in `store/`:
 
 ## Roles and row-level security
 
+With `memory.store_reader` unset, lexical memory search uses `lina-store-reader` when it is on the
+service's `PATH`. If the executable is absent, search uses the Python reader and logs one warning
+per process. Install the executable with `cargo install --locked --path crates/lina-store-reader`.
+The Rust reader connects as `lina_app` and sets the requesting profile's `lina.agent_id` inside
+each read transaction. Set `memory.store_reader` to `python` to select the Python reader or to
+`rust` to require the executable. A missing required executable or a failed Rust read reports
+the affected sources in `skipped`.
+Run `python -m plugins.memory.lina.store_reader doctor` in the service environment to check the
+selected reader and diagnose executable or connection failures.
+
 | Role | Used by | Can |
 | --- | --- | --- |
 | `lina` | `lina store` (over the container's local socket) | everything (cluster superuser) |
