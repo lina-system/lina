@@ -407,9 +407,8 @@ def test_refused_round_has_no_effect(turn, tmp_path, monkeypatch, real_build_rev
     assert result["type"] == "turn.error" and result["reason"] == "crash"
     assert effects == []
     assert [m["type"] for m in wire] == ["turn.start"]
-    if lost != "closing":
-        expected = ["user", "assistant"] if lost == "lease" else ["user"]
-        assert [r["role"] for r in db.get_messages_as_conversation("stored")] == expected
+    expected = ["user", "assistant"] if lost in ("lease", "closing") else ["user"]
+    assert [r["role"] for r in db.get_messages_as_conversation("stored")] == expected
 
 
 @pytest.mark.usefixtures("real_build_revision")

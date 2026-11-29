@@ -5,13 +5,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 import os
 import sys
-from threading import Lock
+from threading import Event, Lock
 from types import SimpleNamespace
 
 import pytest
 
 from hermes_constants import get_hermes_home
-from tui_gateway import host_supervisor, server
+from tui_gateway import server
 from tui_gateway.contracts.registry import EVENTS
 from tui_gateway.host_supervisor import HostSupervisor
 from tui_gateway.rust_host_supervisor import RustHostSupervisor
@@ -323,7 +323,6 @@ def test_stderr_startup_failure_reports_bounded_counts_without_content(tmp_path,
     )
     host_bin.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setattr(host_supervisor, "_HELLO_TIMEOUT_SECS", 0.3)
     cfg = {"turn_isolation": True, "compute_host_impl": "rust",
            "compute_host_heartbeat_secs": 15, "compute_host_respawn_max": 0}
     session = {"session_key": "stored", "history_lock": Lock(), "running": True,
@@ -331,6 +330,16 @@ def test_stderr_startup_failure_reports_bounded_counts_without_content(tmp_path,
     host = RustHostSupervisor("sid", session, home=str(tmp_path),
                               credentials={"OPENAI_API_KEY": "synthetic"},
                               endpoint="https://model.example/v1", cfg=cfg)
+
+    def wait_for_startup_outcome(*, timeout):
+        proc = host._proc
+        with host._stdout_lock:
+            drained = host._stderr_drained.setdefault(proc, Event())
+        assert drained.wait(timeout), "child stderr did not reach EOF"
+        proc.wait(timeout=timeout)
+        return host._hello_event.is_set()
+
+    monkeypatch.setattr(host._hello_event, "wait", wait_for_startup_outcome)
     expected_bytes = len(b"private-fixture\n") * 2000
     try:
         with pytest.raises(RuntimeError) as caught:
