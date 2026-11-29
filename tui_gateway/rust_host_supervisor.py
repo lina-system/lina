@@ -16,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from tui_gateway.contracts.compute_host import ModelRetry, ProviderError, TransportError
 from tui_gateway.host_supervisor import HostSupervisor, NativeHostBuildError, _build_sha
+from tui_gateway.rust_plan_input import AdmissionReason
 from tui_gateway.rust_tool_bridge import CAPABILITY, RustToolRound, bounded_stdout_lines, supports_tool_bridge
 from tui_gateway.rust_turn_plan import rust_plan_state
 
@@ -592,38 +593,50 @@ def _select_python_host(session, cfg):
 
 def select_host(sid, session, cfg, frame, leases):
     """Prepare the eligible session before launching a child with its provider credential."""
+    if cfg.get("compute_host_impl") != "rust":
+        return _select_python_host(session, cfg)
+    reason = AdmissionReason.SELECTION_ERROR
+    try:
+        host, reason = _select_rust_host(sid, session, cfg, frame, leases)
+        return host
+    finally:
+        # A refusal, including a startup/lease exception, goes through the same
+        # diagnostic boundary as success. Never attach a frame or exception.
+        level = logging.WARNING if reason in {
+            AdmissionReason.BUILD_UNKNOWN, AdmissionReason.BUILD_MISMATCH, AdmissionReason.SELECTION_ERROR,
+        } else logging.INFO
+        logger.log(level, "rust_admission reason=%s", reason.value)
+
+
+def _select_rust_host(sid, session, cfg, frame, leases):
     from agent.process_bootstrap import _get_proxy_for_base_url
     from hermes_constants import get_hermes_home
     from tui_gateway import server
-    from tui_gateway.rust_turn_plan import prepare_rust_turn, rust_turn_lease
+    from tui_gateway.rust_turn_plan import plan_rust_admission, rust_turn_lease
 
-    rust = cfg.get("compute_host_impl") == "rust"
-    if rust:
-        with session["history_lock"]:
-            recover_context = session.pop("_rust_context_recovery_pending", False)
-        if recover_context:
-            server._retire_session_rust_host(session)
-            return None  # Continue inline with the settled transcript and Python compaction.
-        if _build_sha() == "unknown":
-            logger.warning("Rust compute host unavailable: parent build SHA is unknown")
-            return _select_python_host(session, cfg)
-
-    ready = not rust or not session.get("_compute_host_active") or server._restore_compute_host_history(session)
-    if rust and ready and session.get("_compute_host_active"):
+    with session["history_lock"]:
+        recover_context = session.pop("_rust_context_recovery_pending", False)
+    if recover_context:
+        server._retire_session_rust_host(session)
+        return None, AdmissionReason.CONTEXT_RECOVERY  # Continue inline for Python compaction.
+    if _build_sha() == "unknown":
+        return _select_python_host(session, cfg), AdmissionReason.BUILD_UNKNOWN
+    if session.get("_compute_host_active") and not server._restore_compute_host_history(session):
+        return _select_python_host(session, cfg), AdmissionReason.HISTORY_UNAVAILABLE
+    if session.get("_compute_host_active"):
         frame.update(history=list(session["history"]), history_version=session.get("history_version", 0))
+    rust_frame = frame.copy()
     prepared = None
-    if rust and ready:
-        rust_frame = frame.copy()
-        session["_rust_host_preparing"] = True
-        try:
-            prepared = prepare_rust_turn(sid, session, rust_frame)
-        finally:
-            session.pop("_rust_host_preparing", None)
-            if prepared is None:
-                session.pop("_rust_pre_model_info", None)
-                session.pop("_rust_ready_info", None)
-    if prepared is None:
-        return _select_python_host(session, cfg)
+    session["_rust_host_preparing"] = True
+    try:
+        prepared = plan_rust_admission(sid, session, rust_frame)
+    finally:
+        session.pop("_rust_host_preparing", None)
+        if prepared is None or isinstance(prepared, AdmissionReason):
+            session.pop("_rust_pre_model_info", None)
+            session.pop("_rust_ready_info", None)
+    if isinstance(prepared, AdmissionReason):
+        return _select_python_host(session, cfg), prepared
     with session["history_lock"]:
         host = session.get("_rust_host")
     plan, env = prepared
@@ -635,28 +648,27 @@ def select_host(sid, session, cfg, frame, leases):
         host = None
     with session["history_lock"]:
         if session.get("_closing") or session.get("_turn_cancel_requested"):
-            return None
+            return None, AdmissionReason.TURN_UNAVAILABLE
         if host is None:
             host = RustHostSupervisor(sid, session, home=home, credentials=env, endpoint=plan["base_url"], cfg=cfg)
             session["_rust_host"] = host
     try:
         host.start()
-    except NativeHostBuildError as exc:
-        logger.warning("Rust compute host unavailable: %s", exc)
-        with session["history_lock"]:
-            session.pop("_rust_turn_stage", None)
-            session.pop("_rust_pre_model_info", None)
-            session.pop("_rust_ready_info", None)
-        return _select_python_host(session, cfg)
+    except NativeHostBuildError:
+        refusal = AdmissionReason.BUILD_MISMATCH
+    else:
+        refusal = None
+        if plan.get("tool_bridge") and (
+            plan["tool_bridge"] != CAPABILITY or not supports_tool_bridge(host._hello)
+        ):
+            refusal = AdmissionReason.MISSING_CAPABILITY
     # This lease may persist the user row, so acquire it only after hello validates.
-    if plan.get("tool_bridge") and (
-        plan["tool_bridge"] != CAPABILITY or not supports_tool_bridge(host._hello)
-    ):
+    if refusal:
         with session["history_lock"]:
             session.pop("_rust_turn_stage", None)
             session.pop("_rust_pre_model_info", None)
             session.pop("_rust_ready_info", None)
-        return _select_python_host(session, cfg)
+        return _select_python_host(session, cfg), refusal
     leases.enter_context(rust_turn_lease(session, rust_frame))
     if session.get("_rust_plan_state") is not None:
         if (info := session.pop("_rust_parent_info", None)) is not None:
@@ -665,4 +677,4 @@ def select_host(sid, session, cfg, frame, leases):
         session["_rust_planner_announced"] = True
     frame.update(rust_frame)
     frame["turn_plan"] = plan
-    return host
+    return host, AdmissionReason.BRIDGED if plan.get("tool_bridge") else AdmissionReason.NATIVE

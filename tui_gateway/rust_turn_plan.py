@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from tui_gateway.rust_plan_input import (
-    NATIVE_TOOLS, admitted_tool_names, bridge_agent_ready, bridge_websocket, compatible_tool_pin,
+    NATIVE_TOOLS, AdmissionReason, admitted_tool_names, bridge_agent_refusal, bridge_websocket, compatible_tool_pin,
 )
 
 if TYPE_CHECKING:
@@ -71,22 +71,22 @@ def _planning_state(sid: str, session: dict):
         yield session["agent"]
         return
     if not session.get("session_key") or session.get("agent_build_started") or not server._await_resume_history(sid, session):
-        yield None
+        yield AdmissionReason.RUNTIME_UNAVAILABLE
         return
     with server._session_db(session) as db:
         if db is None:
-            yield None
+            yield AdmissionReason.STORE_UNAVAILABLE
             return
         row = db.get_session(session["session_key"])
         if not compatible_tool_pin(row):
-            yield None
+            yield AdmissionReason.TOOL_PIN_MISMATCH
             return
         saved_tool_pin = (row or {}).get("tool_names")
         state = session.get("_rust_plan_state")
         if state is None:
             state = build_plan_state(sid, session, db)
-            if state is None:
-                yield None
+            if state is None or isinstance(state, AdmissionReason):
+                yield state or AdmissionReason.UNSUPPORTED_RUNTIME
                 return
             session["_rust_plan_state"] = state
         names = admitted_tool_names(state.tools)
@@ -94,13 +94,16 @@ def _planning_state(sid: str, session: dict):
             # The lightweight planner has no authorized executor. Attach the same
             # deferred AIAgent that an inline prompt would use for this session.
             session.pop("_rust_plan_state", None)
-            if not bridge_websocket(session) or not compatible_tool_pin(row, names):
-                yield None
+            if not bridge_websocket(session):
+                yield AdmissionReason.BRIDGE_TRANSPORT
+                return
+            if not compatible_tool_pin(row, names):
+                yield AdmissionReason.TOOL_PIN_MISMATCH
                 return
             seen = session.get("config_model_seen")
             server._start_agent_build(sid, session)
             if not session.get("agent_build_started") or server._wait_agent_for_prompt(session, sid, sid):
-                yield None
+                yield AdmissionReason.RUNTIME_UNAVAILABLE
                 return
             agent = session.get("agent")
             # Deferred attachment records today's config for inline turns. A fresh
@@ -109,7 +112,7 @@ def _planning_state(sid: str, session: dict):
                 session.pop("config_model_seen", None)
             else:
                 session["config_model_seen"] = seen
-            yield agent if agent and admitted_tool_names(agent.tools) == names else None
+            yield agent if agent and admitted_tool_names(agent.tools) == names else AdmissionReason.TOOL_SURFACE_MISMATCH
             return
         state._session_db = db
         try:
@@ -124,7 +127,7 @@ def _planning_state(sid: str, session: dict):
             state._session_db = None
 
 
-def _compatible_agent(agent) -> bool:
+def _agent_refusal(agent) -> AdmissionReason | None:
     """Require the actual OpenAI transport and an eligible tool surface."""
     from agent.context_compressor import ContextCompressor
     from agent.fast_mode import BOUNDED_MODES
@@ -136,30 +139,35 @@ def _compatible_agent(agent) -> bool:
     if isinstance(agent, RustPlanState):
         # A session can enable a Python-managed fast window after its first native turn.
         if agent.service_tier in BOUNDED_MODES:
-            return False
+            return AdmissionReason.UNSUPPORTED_RUNTIME
     else:
         from openai import OpenAI
         from run_agent import AIAgent
 
         if not isinstance(agent, AIAgent) or not isinstance(agent.client, OpenAI):
-            return False
-    return (
-        agent.api_mode == "chat_completions"
-        and bool(admitted_tool_names(agent.tools))
-        and not getattr(agent, "_persist_disabled", False)
-        and not getattr(agent, "credential_pool", None)
-        and not getattr(agent, "_fallback_chain", None)
-        and not answer_in_reasoning_capability(agent)
-        and not getattr(agent, "prefill_messages", None)
-        and not getattr(agent, "_memory_manager", None)
-        and type(agent.context_compressor) is ContextCompressor
-        # Python captures held transforms before streaming and rewrites before
-        # persistence. The Rust host can publish deltas and commit raw output.
-        and not stream_held()
-        and not any(has_hook(name) for name in _PYTHON_TURN_HOOKS)
-        and not any(has_middleware(name) for name in (
-            "llm_request", "llm_execution", "tool_request", "tool_execution"))
-    )
+            return AdmissionReason.UNSUPPORTED_RUNTIME
+    if agent.api_mode != "chat_completions":
+        return AdmissionReason.UNSUPPORTED_RUNTIME
+    if not admitted_tool_names(agent.tools):
+        if "setup_beat" in agent.valid_tool_names:
+            return AdmissionReason.BOT_MODE
+        return AdmissionReason.UNSUPPORTED_TOOL
+    if getattr(agent, "_persist_disabled", False) or getattr(agent, "credential_pool", None):
+        return AdmissionReason.UNSUPPORTED_RUNTIME
+    if getattr(agent, "_fallback_chain", None):
+        return AdmissionReason.FALLBACK_CHAIN
+    if (answer_in_reasoning_capability(agent) or getattr(agent, "prefill_messages", None)
+            or getattr(agent, "_memory_manager", None)):
+        return AdmissionReason.UNSUPPORTED_RUNTIME
+    if type(agent.context_compressor) is not ContextCompressor:
+        return AdmissionReason.COMPRESSION_POLICY
+    # Python captures held transforms before streaming and rewrites before
+    # persistence. The Rust host can publish deltas and commit raw output.
+    if stream_held() or any(has_hook(name) for name in _PYTHON_TURN_HOOKS):
+        return AdmissionReason.PYTHON_HOOK
+    if any(has_middleware(name) for name in ("llm_request", "llm_execution", "tool_request", "tool_execution")):
+        return AdmissionReason.PYTHON_MIDDLEWARE
+    return None
 
 
 def _model_environment(agent) -> dict[str, str] | None:
@@ -230,6 +238,11 @@ def _refresh_request_prompt(session, agent, history):
 
 
 def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[str, str]] | None:
+    result = plan_rust_admission(sid, session, frame)
+    return None if isinstance(result, AdmissionReason) else result
+
+
+def plan_rust_admission(sid: str, session: dict, frame: dict) -> tuple[dict, dict[str, str]] | AdmissionReason:
     """Return the real assembled request and minimal auth, or refuse this route.
 
     Caller owns the admitted running slot and supplies a server-built turn.start,
@@ -241,179 +254,204 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
     from hermes_platform.host.facts import os_family
 
     if os_family() != "linux" or not Path("/proc/self/fd").is_dir():
-        return None
+        return AdmissionReason.UNSUPPORTED_PLATFORM
 
-    from agent.chat_completion_helpers import _StreamingCall, build_api_kwargs
+    from tui_gateway import server
+
+    if not session.get("running") or session.get("_closing") or session.get("_turn_cancel_requested"):
+        return AdmissionReason.TURN_UNAVAILABLE
+    if session.get("pending_model_switch"):
+        return AdmissionReason.MODEL_SWITCH
+    if (frame.get("attached_images") or session.get("attached_images")
+            or not isinstance(frame.get("text"), str) or "@" in frame["text"]):
+        return AdmissionReason.UNSUPPORTED_INPUT
+    if session.get("seeded") and not session.get("_branch_seed_persisted"):
+        return AdmissionReason.HISTORY_UNAVAILABLE
+    if session.get("session_key") and server._active_goal_manager(session) is not None:
+        return AdmissionReason.ACTIVE_GOAL
+    with server._session_profile_runtime_scope(session), _planning_state(sid, session) as agent:
+        if isinstance(agent, AdmissionReason):
+            return agent
+        if refusal := _agent_refusal(agent):
+            return refusal
+        surface = admitted_tool_names(agent.tools)
+        if surface != agent.valid_tool_names:
+            return AdmissionReason.TOOL_SURFACE_MISMATCH
+        if surface != NATIVE_TOOLS and (refusal := bridge_agent_refusal(session, agent, surface)):
+            return refusal
+        with session["history_lock"]:
+            if frame.get("history_version", 0) != int(session.get("history_version", 0)):
+                return AdmissionReason.HISTORY_CHANGED
+        # Like ComputeHost._run_real_turn, create the owning row before the
+        # prologue: a model-sync marker is already a durable transcript write.
+        if not server._ensure_session_db_row(session):
+            return AdmissionReason.STORE_UNAVAILABLE
+        prepared = _prepare_input(sid, session, frame["text"], agent)
+        if prepared is None:
+            return AdmissionReason.RUNTIME_UNAVAILABLE
+        if isinstance(prepared, AdmissionReason):
+            return prepared
+        return _assemble_prepared_plan(session, frame, prepared, surface)
+
+
+def _assemble_local_request(session, frame, prepared, key):
+    from agent.chat_completion_helpers import build_api_kwargs
     from agent.opencode_affinity import resolve_affinity_key
-    from agent.turn_api_call import _should_stream
     from agent.turn_context import (
         _merge_gateway_notes, compose_user_api_content, stage_date_note, stage_skills_index_note,
     )
     from agent.turn_request_assembly import assemble_api_request
-    from agent.gemini_native_adapter import is_native_gemini_base_url
     from tools.environments.local import LocalEnvironment
     from tools.file_tools import _get_file_ops
     from tui_gateway import server
 
-    if (not session.get("running") or session.get("_closing")
-            or session.get("_turn_cancel_requested") or session.get("pending_model_switch")
-            or frame.get("attached_images") or session.get("attached_images")
-            or not isinstance(frame.get("text"), str) or "@" in frame["text"]
-            or (session.get("seeded") and not session.get("_branch_seed_persisted"))):
-        return None
-    if session.get("session_key") and server._active_goal_manager(session) is not None:
-        return None
-    with server._session_profile_runtime_scope(session), _planning_state(sid, session) as agent:
-        if agent is None or not _compatible_agent(agent):
-            return None
-        surface = admitted_tool_names(agent.tools)
-        if surface != agent.valid_tool_names:
-            return None
-        if surface != NATIVE_TOOLS and not bridge_agent_ready(session, agent, surface):
-            return None
-        with session["history_lock"]:
-            if frame.get("history_version", 0) != int(session.get("history_version", 0)):
-                return None
-        # Like ComputeHost._run_real_turn, create the owning row before the
-        # prologue: a model-sync marker is already a durable transcript write.
-        if not server._ensure_session_db_row(session):
-            return None
-        prepared = _prepare_input(sid, session, frame["text"], agent)
-        if prepared is None:
-            return None
-        agent, prompt, run_message, history, version = prepared
-        if not _compatible_agent(agent):
-            return None
-        env = _model_environment(agent)
-        if env is None:
-            return None
-        key = str(session.get("session_key") or "")
-        if not key or str(agent.session_id) != key or frame.get("session_key") != key:
-            return None
-        if (agent._session_db is None
-                or Path(agent._session_db.db_path).resolve().parent != server._session_home(session).resolve()):
-            return None
-        # This resolves the actual per-task backend, including overrides and
-        # refusal scopes. A host-path-capable remote backend is still ineligible.
-        tokens = server._set_session_context(key, cwd=server._session_cwd(session))
-        try:
-            file_ops = _get_file_ops(key)
-            if type(file_ops.env) is not LocalEnvironment:
-                return None
-            _refresh_request_prompt(session, agent, history)
-            # Both a restored pin and a between-turn rebuild can widen the surface.
-            if not _compatible_agent(agent):
-                return None
-            agent._current_turn_timestamp = time.time()
-            user = {"role": "user", "content": run_message}
-            messages = [*copy.deepcopy(history), user]
-            stage_skills_index_note(agent, agent._cached_system_prompt, messages)
-            stage_date_note(agent, messages)
-            plugin_context = _merge_gateway_notes(agent, messages, len(history), "")
-            user_api_content = compose_user_api_content(run_message, "", plugin_context)
-            if user_api_content is None and run_message != prompt:
-                user_api_content = run_message
-            # Python repairs adjacent user rows before substituting historical
-            # api_content. Work on the request copy to preserve the lease snapshot.
-            agent._repair_message_sequence(messages)
-            assembled = assemble_api_request(
-                agent, messages=messages, current_turn_user_idx=len(messages) - 1,
-                _ext_prefetch_cache="", _plugin_user_context=plugin_context,
-                moa_config=None, active_system_prompt=agent._cached_system_prompt,
-                original_user_message=frame["text"], pending_moa_prepared_request=None,
-                request_logger=server.logger)
-            if agent.context_compressor.should_compress(assembled.request_pressure_tokens):
-                return None
-            kwargs = build_api_kwargs(agent, assembled.api_messages, assembled.tools_for_api)
-            affinity_key = resolve_affinity_key(agent.session_id)
-        finally:
-            server._clear_session_context(tokens)
-        stream = _should_stream(agent)
-        read_timeout = None
-        if stream:
-            # The stale-stream policy uses the full request's model and context size.
-            call = _StreamingCall(agent, kwargs, None)
-            call._resolve_stale_timeout()
-            _, read_timeout, _ = call._stream_timeouts()
-            if not 0 <= read_timeout < 2**64:
-                return None  # Outside the native Duration range.
-        wire = kwargs.pop("messages")
-        model = kwargs.pop("model")
-        tools = kwargs.pop("tools", [])
-        names = admitted_tool_names(tools)
-        if (names != surface or names != admitted_tool_names(agent.tools)
-                or names != agent.valid_tool_names
-                or not compatible_tool_pin(agent._session_db.get_session(key), names)):
-            return None
-        bridge = names != NATIVE_TOOLS
-        if bridge and (agent is not session.get("agent")
-                       or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)):
-            return None
-        kwargs.pop("stream", None)
-        if (stream and not is_native_gemini_base_url(agent.base_url)
-                and not getattr(agent, "_stream_options_unsupported", False)):
-            kwargs["stream_options"] = {"include_usage": True}
-        headers = kwargs.pop("extra_headers", {})
-        session_affinity: dict[ConversationHeader, str] = {
-            name: affinity_key for name in _AFFINITY_HEADERS if name in headers
+    agent, prompt, run_message, history, _ = prepared
+    # This resolves the actual per-task backend, including overrides and
+    # refusal scopes. A host-path-capable remote backend is still ineligible.
+    tokens = server._set_session_context(key, cwd=server._session_cwd(session))
+    try:
+        file_ops = _get_file_ops(key)
+        if type(file_ops.env) is not LocalEnvironment:
+            return AdmissionReason.UNSUPPORTED_BACKEND
+        _refresh_request_prompt(session, agent, history)
+        # Both a restored pin and a between-turn rebuild can widen the surface.
+        if refusal := _agent_refusal(agent):
+            return refusal
+        agent._current_turn_timestamp = time.time()
+        user = {"role": "user", "content": run_message}
+        messages = [*copy.deepcopy(history), user]
+        stage_skills_index_note(agent, agent._cached_system_prompt, messages)
+        stage_date_note(agent, messages)
+        plugin_context = _merge_gateway_notes(agent, messages, len(history), "")
+        user_api_content = compose_user_api_content(run_message, "", plugin_context)
+        if user_api_content is None and run_message != prompt:
+            user_api_content = run_message
+        # Python repairs adjacent user rows before substituting historical
+        # api_content. Work on the request copy to preserve the lease snapshot.
+        agent._repair_message_sequence(messages)
+        assembled = assemble_api_request(
+            agent, messages=messages, current_turn_user_idx=len(messages) - 1,
+            _ext_prefetch_cache="", _plugin_user_context=plugin_context,
+            moa_config=None, active_system_prompt=agent._cached_system_prompt,
+            original_user_message=frame["text"], pending_moa_prepared_request=None,
+            request_logger=server.logger)
+        if agent.context_compressor.should_compress(assembled.request_pressure_tokens):
+            return AdmissionReason.CONTEXT_PRESSURE
+        kwargs = build_api_kwargs(agent, assembled.api_messages, assembled.tools_for_api)
+        affinity_key = resolve_affinity_key(agent.session_id)
+    finally:
+        server._clear_session_context(tokens)
+    return kwargs, affinity_key, user_api_content
+
+
+def _assemble_prepared_plan(session, frame, prepared, surface):
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.gemini_native_adapter import is_native_gemini_base_url
+    from agent.turn_api_call import _should_stream
+    from tui_gateway import server
+
+    agent, prompt, _, history, version = prepared
+    if refusal := _agent_refusal(agent):
+        return refusal
+    env = _model_environment(agent)
+    if env is None:
+        return AdmissionReason.UNSUPPORTED_RUNTIME
+    key = str(session.get("session_key") or "")
+    if not key or str(agent.session_id) != key or frame.get("session_key") != key:
+        return AdmissionReason.SESSION_MISMATCH
+    if (agent._session_db is None
+            or Path(agent._session_db.db_path).resolve().parent != server._session_home(session).resolve()):
+        return AdmissionReason.SESSION_MISMATCH
+    request = _assemble_local_request(session, frame, prepared, key)
+    if isinstance(request, AdmissionReason):
+        return request
+    kwargs, affinity_key, user_api_content = request
+    stream = _should_stream(agent)
+    read_timeout = None
+    if stream:
+        # The stale-stream policy uses the full request's model and context size.
+        call = _StreamingCall(agent, kwargs, None)
+        call._resolve_stale_timeout()
+        _, read_timeout, _ = call._stream_timeouts()
+        if not 0 <= read_timeout < 2**64:
+            return AdmissionReason.UNSUPPORTED_REQUEST  # Outside the native Duration range.
+    wire = kwargs.pop("messages")
+    model = kwargs.pop("model")
+    tools = kwargs.pop("tools", [])
+    names = admitted_tool_names(tools)
+    if names != surface or names != admitted_tool_names(agent.tools) or names != agent.valid_tool_names:
+        return AdmissionReason.TOOL_SURFACE_MISMATCH
+    if not compatible_tool_pin(agent._session_db.get_session(key), names):
+        return AdmissionReason.TOOL_PIN_MISMATCH
+    bridge = names != NATIVE_TOOLS
+    if bridge and (agent is not session.get("agent")
+                   or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)):
+        return AdmissionReason.UNSUPPORTED_INPUT
+    kwargs.pop("stream", None)
+    if (stream and not is_native_gemini_base_url(agent.base_url)
+            and not getattr(agent, "_stream_options_unsupported", False)):
+        kwargs["stream_options"] = {"include_usage": True}
+    headers = kwargs.pop("extra_headers", {})
+    session_affinity: dict[ConversationHeader, str] = {
+        name: affinity_key for name in _AFFINITY_HEADERS if name in headers
+    }
+    if (headers != session_affinity or (headers and not affinity_key)
+            or "\r" in affinity_key or "\n" in affinity_key
+            or (headers and (len(affinity_key) > 128 or not affinity_key.isascii()
+                            or not all(c.isalnum() or c in "._:-" for c in affinity_key)))
+            or set(kwargs) - _BODY_PARAMS):
+        return AdmissionReason.UNSUPPORTED_REQUEST
+    if session_affinity:
+        kwargs["session_affinity"] = session_affinity
+    if read_timeout is not None:
+        kwargs["stream_read_timeout"] = read_timeout
+    if (not wire or wire[0].get("role") != "system"
+            or not isinstance(wire[0].get("content"), str)
+            or wire[-1].get("role") != "user"
+            or not isinstance(wire[-1].get("content"), str)):
+        return AdmissionReason.UNSUPPORTED_REQUEST
+    plan = {
+        "system": wire[0]["content"], "tools": tools, "model": model,
+        "base_url": str(agent.base_url), "params": kwargs, "stream": bool(stream),
+        "max_iterations": agent.max_iterations,
+        "api_max_retries": min(agent._api_max_retries, sys.maxsize),
+        "read_file_hints": agent._subdirectory_hints.enabled,
+    }
+    if bridge:
+        plan["tool_bridge"] = "tool_bridge.v1"
+        pad, carriers = agent._reasoning_replay_route()
+        plan["reasoning_replay"] = {"content": "reasoning_content" in carriers, "alias": "reasoning" in carriers,
+                                    "details": "reasoning_details" in carriers, "pad": pad}
+    # Reject non-JSON provider extensions before anything crosses the pipe.
+    try:
+        encoded = json.dumps(plan, allow_nan=False)
+    except (TypeError, ValueError):
+        return AdmissionReason.UNSUPPORTED_REQUEST
+    if env["OPENAI_API_KEY"] in encoded:
+        return AdmissionReason.UNSUPPORTED_REQUEST
+    with session["history_lock"]:
+        if (session.get("history_version", 0) != version
+                or session.get("session_key") != key or session.get("_closing")):
+            return AdmissionReason.HISTORY_CHANGED
+        session["_rust_turn_stage"] = {
+            "session_key": key, "history_version": version, "history": history,
+            "compression_count": getattr(agent.context_compressor, "compression_count", None),
+            "text": prompt, "api_text": wire[-1]["content"],
+            "user_api_content": user_api_content,
+            "request_id": frame.get("request_id"), "turn_id": frame.get("turn_id"),
+            "display_kind": frame.get("display_kind"),
+            "display_metadata": copy.deepcopy(frame.get("display_metadata")),
+            "context_system": plan["system"],
+            "wire_history": copy.deepcopy(wire[1:-1]),
+            "session_affinity": session_affinity,
+            "tool_bridge": bridge, "tool_names": names,
         }
-        if (headers != session_affinity or (headers and not affinity_key)
-                or "\r" in affinity_key or "\n" in affinity_key
-                or (headers and (len(affinity_key) > 128 or not affinity_key.isascii()
-                                or not all(c.isalnum() or c in "._:-" for c in affinity_key)))
-                or set(kwargs) - _BODY_PARAMS):
-            return None
-        if session_affinity:
-            kwargs["session_affinity"] = session_affinity
-        if read_timeout is not None:
-            kwargs["stream_read_timeout"] = read_timeout
-        if (not wire or wire[0].get("role") != "system"
-                or not isinstance(wire[0].get("content"), str)
-                or wire[-1].get("role") != "user"
-                or not isinstance(wire[-1].get("content"), str)):
-            return None
-        plan = {
-            "system": wire[0]["content"], "tools": tools, "model": model,
-            "base_url": str(agent.base_url), "params": kwargs, "stream": bool(stream),
-            "max_iterations": agent.max_iterations,
-            "api_max_retries": min(agent._api_max_retries, sys.maxsize),
-            "read_file_hints": agent._subdirectory_hints.enabled,
-        }
-        if bridge:
-            plan["tool_bridge"] = "tool_bridge.v1"
-            pad, carriers = agent._reasoning_replay_route()
-            plan["reasoning_replay"] = {"content": "reasoning_content" in carriers, "alias": "reasoning" in carriers,
-                                        "details": "reasoning_details" in carriers, "pad": pad}
-        # Reject non-JSON provider extensions before anything crosses the pipe.
-        try:
-            encoded = json.dumps(plan, allow_nan=False)
-        except (TypeError, ValueError):
-            return None
-        if env["OPENAI_API_KEY"] in encoded:
-            return None
-        with session["history_lock"]:
-            if (session.get("history_version", 0) != version
-                    or session.get("session_key") != key or session.get("_closing")):
-                return None
-            session["_rust_turn_stage"] = {
-                "session_key": key, "history_version": version, "history": history,
-                "compression_count": getattr(agent.context_compressor, "compression_count", None),
-                "text": prompt, "api_text": wire[-1]["content"],
-                "user_api_content": user_api_content,
-                "request_id": frame.get("request_id"), "turn_id": frame.get("turn_id"),
-                "display_kind": frame.get("display_kind"),
-                "display_metadata": copy.deepcopy(frame.get("display_metadata")),
-                "context_system": plan["system"],
-                "wire_history": copy.deepcopy(wire[1:-1]),
-                "session_affinity": session_affinity,
-                "tool_bridge": bridge, "tool_names": names,
-            }
-            frame["history"] = wire[1:-1]
-            frame["history_version"] = version
-            frame["text"] = wire[-1]["content"]
-            frame["cwd"] = str(server._session_cwd(session))
-            frame["terminal_backend"] = "local"
-        return plan, env
+        frame["history"] = wire[1:-1]
+        frame["history_version"] = version
+        frame["text"] = wire[-1]["content"]
+        frame["cwd"] = str(server._session_cwd(session))
+        frame["terminal_backend"] = "local"
+    return plan, env
 
 
 def _stage_plan_info(sid: str, session: dict, state) -> None:

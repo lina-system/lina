@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from enum import StrEnum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,42 @@ NATIVE_TOOLS = frozenset({"read_file"})
 BRIDGE_TOOLS = frozenset({"read_file", "search_files", "write_file", "patch"})
 
 
+class AdmissionReason(StrEnum):
+    """Closed local diagnostic values. Only NATIVE and BRIDGED admit Rust."""
+
+    NATIVE = auto()
+    BRIDGED = auto()
+    CONTEXT_RECOVERY = auto()
+    BUILD_UNKNOWN = auto()
+    BUILD_MISMATCH = auto()
+    MISSING_CAPABILITY = auto()
+    HISTORY_UNAVAILABLE = auto()
+    UNSUPPORTED_PLATFORM = auto()
+    TURN_UNAVAILABLE = auto()
+    UNSUPPORTED_INPUT = auto()
+    ACTIVE_GOAL = auto()
+    RUNTIME_UNAVAILABLE = auto()
+    UNSUPPORTED_RUNTIME = auto()
+    PYTHON_HOOK = auto()
+    PYTHON_MIDDLEWARE = auto()
+    FALLBACK_CHAIN = auto()
+    BOT_MODE = auto()
+    COMPRESSION_POLICY = auto()
+    UNSUPPORTED_TOOL = auto()
+    TOOL_PIN_MISMATCH = auto()
+    TOOL_SURFACE_MISMATCH = auto()
+    BRIDGE_TRANSPORT = auto()
+    VOICE_TURN = auto()
+    STORE_UNAVAILABLE = auto()
+    SESSION_MISMATCH = auto()
+    MODEL_SWITCH = auto()
+    UNSUPPORTED_BACKEND = auto()
+    CONTEXT_PRESSURE = auto()
+    UNSUPPORTED_REQUEST = auto()
+    HISTORY_CHANGED = auto()
+    SELECTION_ERROR = auto()
+
+
 def bridge_websocket(session: dict) -> bool:
     from tui_gateway.transport import FanoutTransport
     from tui_gateway.ws import WSTransport
@@ -25,17 +62,21 @@ def bridge_websocket(session: dict) -> bool:
     return any(isinstance(peer, WSTransport) for peer in peers)
 
 
-def bridge_agent_ready(session: dict, agent, names: frozenset[str]) -> bool:
+def bridge_agent_refusal(session: dict, agent, names: frozenset[str]) -> AdmissionReason | None:
     from tui_gateway import server
 
-    return (
-        agent is session.get("agent") and bridge_websocket(session)
-        and agent.valid_tool_names == names and not session.get("voice_turn")
-        and not server._voice_mode_enabled() and not server._voice_tts_enabled()
-        and agent._session_db is not None and str(agent.session_id) == session.get("session_key")
-        and Path(agent._session_db.db_path).resolve().parent == server._session_home(session).resolve()
-        and compatible_tool_pin(agent._session_db.get_session(agent.session_id), names)
-    )
+    if agent is not session.get("agent") or not bridge_websocket(session):
+        return AdmissionReason.BRIDGE_TRANSPORT
+    if agent.valid_tool_names != names:
+        return AdmissionReason.TOOL_SURFACE_MISMATCH
+    if session.get("voice_turn") or server._voice_mode_enabled() or server._voice_tts_enabled():
+        return AdmissionReason.VOICE_TURN
+    if (agent._session_db is None or str(agent.session_id) != session.get("session_key")
+            or Path(agent._session_db.db_path).resolve().parent != server._session_home(session).resolve()):
+        return AdmissionReason.SESSION_MISMATCH
+    if not compatible_tool_pin(agent._session_db.get_session(agent.session_id), names):
+        return AdmissionReason.TOOL_PIN_MISMATCH
+    return None
 
 
 def admitted_tool_names(tools: list, *, legacy_pin: bool = False) -> frozenset[str]:
@@ -134,8 +175,8 @@ def _adopt_provider_identity(session: dict, state: RustPlanState, provider: str)
 
 def prepare_plan_input(
     sid: str, session: dict, state: RustPlanState, text: str, *, before_prepare: Callable[[], None] | None = None,
-) -> tuple[RustPlanState, str, str, list[dict], int] | None:
-    """Return the state, prompt, model input, detached history and version, or defer to Python.
+) -> tuple[RustPlanState, str, str, list[dict], int] | AdmissionReason:
+    """Return the prepared state and input, or the reason to defer to Python.
 
     ``before_prepare`` snapshots readiness after eligibility and before a model marker or note.
     The caller owns the running slot and the state's profile DB handle.
@@ -143,18 +184,22 @@ def prepare_plan_input(
     from hermes_cli.fallback_config import get_fallback_chain
     from tui_gateway import server
 
-    if (not isinstance(text, str) or "@" in text or session.get("attached_images")
-            or session.get("pending_model_switch") or session.get("one_turn_model_restore")
-            or session.get("voice_turn") or server._voice_mode_enabled() or server._voice_tts_enabled()):
-        return None
+    if not isinstance(text, str) or "@" in text or session.get("attached_images"):
+        return AdmissionReason.UNSUPPORTED_INPUT
+    if session.get("pending_model_switch") or session.get("one_turn_model_restore"):
+        return AdmissionReason.MODEL_SWITCH
+    if session.get("voice_turn") or server._voice_mode_enabled() or server._voice_tts_enabled():
+        return AdmissionReason.VOICE_TURN
     run = server._TurnRun(state, None, None, receipt_committed=False)
     try:
         server._bind_turn_input_scopes(sid, session, run.scopes)
         cfg = server._load_cfg() or {}
-        if (not compatible_tool_pin(state._session_db.get_session(state.session_id), NATIVE_TOOLS)
-                or get_fallback_chain(cfg) or server._is_bot_mode_session(session, runtime=state)
-                or "setup_beat" in state.valid_tool_names):
-            return None
+        if not compatible_tool_pin(state._session_db.get_session(state.session_id), NATIVE_TOOLS):
+            return AdmissionReason.TOOL_PIN_MISMATCH
+        if get_fallback_chain(cfg):
+            return AdmissionReason.FALLBACK_CHAIN
+        if server._is_bot_mode_session(session, runtime=state) or "setup_beat" in state.valid_tool_names:
+            return AdmissionReason.BOT_MODE
         target = server._config_model_target()
         sync = server._config_model_sync_due(session, target)
         canonical = None
@@ -162,12 +207,12 @@ def prepare_plan_input(
             model, provider = target
             if model != state.model or (provider and provider != state.provider):
                 if session.get("slash_worker") is not None:
-                    return None
+                    return AdmissionReason.MODEL_SWITCH
                 canonical = _same_transport_provider(state, target, cfg)
                 if canonical is None:
-                    return None
+                    return AdmissionReason.MODEL_SWITCH
         elif not _pin_matches(state, session.get("model_override") or {}, cfg):
-            return None
+            return AdmissionReason.MODEL_SWITCH
 
         if before_prepare is not None:
             before_prepare()

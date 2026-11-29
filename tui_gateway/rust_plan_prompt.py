@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from agent import agent_runtime_helpers as runtime
 from agent import system_prompt as prompts
 from agent.reasoning_params import ReasoningParamsMixin
+from tui_gateway.rust_plan_input import AdmissionReason
 
 
 class _PlanningPromptDB:
@@ -108,11 +109,11 @@ def refresh_prompt_and_tools(agent, history: list[dict[str, Any]]) -> None:
 def init_plan_prompt(
     state: Any, *, cfg: dict[str, Any], session: dict[str, Any], enabled_toolsets: list[str] | None,
     disabled_toolsets: list[str] | None, system_prompt: str | None, ignore_rules: bool,
-) -> bool:
+) -> AdmissionReason | None:
     """Initialize a fresh state's full tool snapshot under the owning session's profile.
 
     The caller supplies resolved model/provider/base_url/api_mode, platform, session_id
-    and the borrowed _session_db. False declines the Rust path. The caller checks the
+    and the borrowed _session_db. A reason declines the Rust path. The caller checks the
     resulting tools and hooks, then uses the normal turn-time restore/build path with history.
     That path owns prompt and tool persistence and can widen the surface on restore.
     """
@@ -129,20 +130,22 @@ def init_plan_prompt(
 
     safe_worker = safe_worker_enabled()
     skip_rules = ignore_rules or safe_worker
-    if state.api_mode != "chat_completions" or state.provider == "moa" or selected_engine_name(cfg) is not None:
-        return False
+    if state.api_mode != "chat_completions" or state.provider == "moa":
+        return AdmissionReason.UNSUPPORTED_RUNTIME
+    if selected_engine_name(cfg) is not None:
+        return AdmissionReason.COMPRESSION_POLICY
     if not skip_rules and not is_core_memory_provider(get_builtin_memory_config(cfg).get("provider")):
-        return False
+        return AdmissionReason.UNSUPPORTED_RUNTIME
     # bind_module publishes these TUI helpers against the live server namespace.
     if not safe_worker and server._load_prefill_messages():
-        return False
+        return AdmissionReason.UNSUPPORTED_RUNTIME
 
     # A deferred agent gets a late refresh when a slow MCP server registers. A
     # planner cannot freeze a partial snapshot in the session's tools[] pin.
     mcp_startup.wait_for_mcp_discovery()
     entry.wait_for_mcp_discovery()
     if entry.mcp_discovery_in_flight():
-        return False
+        return AdmissionReason.RUNTIME_UNAVAILABLE
     register_from_config(cfg)
     state.quiet_mode = True
     state.enabled_toolsets = enabled_toolsets
@@ -174,4 +177,4 @@ def init_plan_prompt(
         setattr(state, f"_{key}", bool(agent_cfg.get(key, True)))
     # The normal turn prologue can add this authorized tool even on a fresh, unpinned session.
     ensure_message_agent_tool(state)
-    return True
+    return None
