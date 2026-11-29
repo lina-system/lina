@@ -216,11 +216,10 @@ def _relay_compute_host_rpc(message: dict) -> bool:
         _broadcast_global_event(str(params.get("type") or ""), params.get("payload"))
         return True
     if (isinstance(params, dict) and message.get("method") == "event"
-            and params.get("type") in ("tool.start", "tool.progress", "tool.complete")):
+            and params.get("type") in ("tool.start", "tool.progress")):
         session = _sessions.get(str(params.get("session_id") or ""))
         if session is not None:
-            # Stop fences new child events here. An event already admitted may finish
-            # sending after Stop; the WebSocket write must not hold the session lock.
+            # Snapshot Stop at admission. A previously admitted write can finish later.
             with _history_lock(session):
                 if session.get("_turn_cancel_requested"):
                     return True
