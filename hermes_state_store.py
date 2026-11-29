@@ -790,7 +790,9 @@ class MessageStore:
             f" SELECT DISTINCT ON (split_part(uid, '#', 1)) {_MEMORY_COLUMNS},"
             f" (ts_rank(tsv, plainto_tsquery('simple', %s), 1)"
             f" + ({hit_sum})::float / %s / (1 + ln(1 + length(content) / %s::float)))"
-            " * greatest(%s, least(1.0, power(0.5, extract(epoch FROM now() - coalesce(ts, observed_at)) / %s)))"
+            # 2^-1022 is the smallest normal float8. The score floor applies after power().
+            " * greatest(%s, least(1.0, power(0.5,"
+            " least(1022, extract(epoch FROM now() - coalesce(ts, observed_at)) / %s))))"
             " AS score"
             " FROM searchable_messages"
             " WHERE forgotten_at IS NULL AND content IS NOT NULL AND source = ANY(%s)"
