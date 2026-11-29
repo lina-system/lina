@@ -2,14 +2,31 @@ use std::collections::HashSet;
 
 use crate::model::ToolCall;
 
+fn py_trim(raw: &str) -> &str {
+    raw.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}'))
+}
+
+fn coalesce(raw: &str) -> &str {
+    let value = py_trim(raw);
+    if value.is_empty() {
+        return "";
+    }
+    let primary = py_trim(value.split('|').next().unwrap_or_default());
+    if primary.is_empty() { value } else { primary }
+}
+
 pub(crate) fn normalize(calls: &mut [ToolCall], taken: &mut HashSet<String>) {
     let repair_provider = calls.len() > 1
         && calls
             .iter()
-            .all(|c| c.id.trim().starts_with("chatcmpl-tool-"));
-    let mut round_ids = HashSet::new();
+            .all(|c| coalesce(&c.id).starts_with("chatcmpl-tool-"));
+    let mut pre_taken = if repair_provider {
+        taken.clone()
+    } else {
+        HashSet::new()
+    };
     for (index, call) in calls.iter_mut().enumerate() {
-        let primary = call.id.split('|').next().unwrap_or_default().trim();
+        let primary = coalesce(&call.id);
         let base = if primary.is_empty() {
             short_hash(&format!(
                 "{}:{}:{index}",
@@ -19,7 +36,7 @@ pub(crate) fn normalize(calls: &mut [ToolCall], taken: &mut HashSet<String>) {
             primary.to_owned()
         };
         call.id = if repair_provider {
-            unique(short_hash(&unique(base, &mut round_ids)), taken)
+            unique(short_hash(&unique(base, &mut pre_taken)), taken)
         } else {
             unique(base, taken)
         };
@@ -93,4 +110,83 @@ fn short_hash(seed: &str) -> String {
         }
     }
     format!("call_{:08x}{:04x}", state[0], state[1] >> 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_call(id: &str, name: &str, arguments: &str) -> ToolCall {
+        serde_json::from_value(json!({
+            "id": id,
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn short_hash_matches_python_sha256_across_block_boundaries() {
+        for (len, expected) in [
+            (0, "call_e3b0c44298fc"),
+            (1, "call_ca978112ca1b"),
+            (54, "call_a3f01b693925"),
+            (55, "call_9f4390f8d30c"),
+            (56, "call_b35439a4ac6f"),
+            (57, "call_f13b2d724659"),
+            (63, "call_7d3e74a05d7d"),
+            (64, "call_ffe054fe7ae0"),
+            (65, "call_635361c48bb9"),
+            (118, "call_879dc4f05b19"),
+            (119, "call_31eba51c313a"),
+            (120, "call_2f3d335432c7"),
+            (121, "call_e9615320128c"),
+            (127, "call_c57e9278af78"),
+            (128, "call_6836cf13bac4"),
+            (129, "call_c12cb024a2e5"),
+        ] {
+            assert_eq!(short_hash(&"a".repeat(len)), expected, "len={len}");
+        }
+        assert_eq!(short_hash("abc"), "call_ba7816bf8f01");
+        assert_eq!(
+            short_hash(r#"read_file:{"path":"demo"}:0"#),
+            "call_ee2ee516cf0c"
+        );
+        let mixed: String = (0..120u8).map(|i| char::from(b'a' + (i % 26))).collect();
+        assert_eq!(short_hash(&mixed), "call_c9512b08619c");
+    }
+
+    #[test]
+    fn normalize_aligns_with_python_on_pipe_suffixes_and_ascii_separators() {
+        let mut taken = HashSet::from(["call_a".to_owned(), "chatcmpl-tool-1".to_owned()]);
+        let mut calls = vec![
+            make_call("|item", "read_file", "{}"),
+            make_call("  |item  ", "read_file", "{}"),
+            make_call("\u{001c}call_a\u{001f}|fc_1", "read_file", "{}"),
+            make_call("\u{001c}\u{001d}\u{001e}\u{001f}", "read_file", "{}"),
+        ];
+        normalize(&mut calls, &mut taken);
+        let expected_blank = short_hash("read_file:{}:3");
+        assert_eq!(
+            calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["|item", "|item_d2", "call_a_d2", expected_blank.as_str()]
+        );
+
+        let mut provider_calls = vec![
+            make_call("\u{001f}chatcmpl-tool-1|fc_a", "read_file", "{}"),
+            make_call("chatcmpl-tool-2|fc_b", "search_files", "{}"),
+        ];
+        normalize(&mut provider_calls, &mut taken);
+        assert_eq!(
+            provider_calls
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                short_hash("chatcmpl-tool-1_d2"),
+                short_hash("chatcmpl-tool-2"),
+            ]
+        );
+    }
 }

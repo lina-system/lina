@@ -407,7 +407,7 @@ class HostSupervisor:
             threading.Thread(target=target, args=(proc,), name=name, daemon=True).start()
         try:
             if not self._hello_event.wait(timeout=_HELLO_TIMEOUT_SECS):
-                raise RuntimeError(f"compute host did not send hello; stderr={self._stderr_tail[-5:]}")
+                raise RuntimeError(f"compute host did not send hello; {self._hello_timeout_detail(proc)}")
             self._validate_hello()
             self._persist_registry()
         except (RuntimeError, OSError):
@@ -416,6 +416,9 @@ class HostSupervisor:
             self._terminate_process(proc)
             raise
         logger.info("compute host started pid=%s reason=%s", proc.pid, reason)
+
+    def _hello_timeout_detail(self, proc: subprocess.Popen[str]) -> str:
+        return f"stderr={self._stderr_tail[-5:]}"
 
     def _validate_hello(self) -> None:
         hello = self._hello

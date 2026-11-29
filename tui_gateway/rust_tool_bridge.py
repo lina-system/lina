@@ -120,6 +120,8 @@ class RustToolRound:
         self._calls = {}
         self._states = {}
         self._saved = {}
+        self.agent._invalid_json_retries = 0
+        self.agent._invalid_tool_retries = 0
 
     @property
     def pending(self):
@@ -281,13 +283,17 @@ class RustToolRound:
         verdict = validate_tool_calls(agent, response, head.finish_reason, messages=messages,
                                       conversation_history=stage["history"], api_call_count=self.round_no,
                                       effective_task_id=self.task_id)
-        if verdict.action == "return" or (verdict.action == "continue" and len(messages) == start):
+        if verdict.action == "return":
             raise RustTurnConflict("validation cannot produce a tool round")
-        if verdict.action == "ok":
-            response.tool_calls = agent._deduplicate_tool_calls(response.tool_calls)
+        if verdict.action == "continue" and len(messages) == start:
+            return _wire_results([
+                _empty_result(c, "retry" if i == len(calls) - 1 else None)
+                for i, c in enumerate(calls)
+            ])
         if [tc.id for tc in response.tool_calls] != [slot.call_id for slot in calls]:
             raise RustTurnConflict("validation changed tool slots")
         if verdict.action == "ok":
+            response.tool_calls = agent._deduplicate_tool_calls(response.tool_calls)
             assistant, duplicate = stage_tool_call_message(
                 agent, assistant_message=response, finish_reason=head.finish_reason, messages=messages)
             messages.append(assistant)
@@ -331,7 +337,7 @@ class RustToolRound:
         results = _results(calls, rows, tool_names=self.tool_names)
         # The budget may rewrite an already-flushed row. That operation can
         # fail independently of the first flush, so verify the actual store.
-        stored = self.lease.db.get_messages_as_conversation(stage["session_key"])[-len(calls):]
+        stored = self.lease.db.get_messages_as_conversation(stage["session_key"])[-(len(rows) - 1):]
         if [(r.get("tool_call_id"), r.get("content")) for r in stored] != [
                 (r["tool_call_id"], r["content"]) for r in rows[1:]]:
             raise RustTurnConflict("model input differs from persisted results")
@@ -430,14 +436,21 @@ def _identity(c):
     return c.model_dump(include={"v", "sid", "turn_id", "round_no", "index", "call_id", "name"})
 
 
+def _empty_result(call, action=None):
+    return ToolResult(**_identity(call), type="tool.result", content="", error=None,
+                      truncated=False, round_action=action)
+
+
 def _results(calls, rows, *, tool_names: frozenset[str] = BRIDGE_TOOLS):
     from agent.tool_executor import _detect_tool_failure, extract_persisted_path
     from utils import safe_json_loads
 
     by_id = {c.call_id: c for c in calls}
     staged = [{"call_id": c["id"], **c["function"]} for c in rows[0]["tool_calls"]]
-    if (len(rows) != len(calls) + 1 or [c["call_id"] for c in staged] != list(by_id)
-            or {r.get("tool_call_id") for r in rows[1:]} != set(by_id)):
+    staged_by_id = {c["call_id"]: c for c in staged}
+    retained = [c.call_id for c in calls if c.call_id in staged_by_id]
+    if (not retained or [c["call_id"] for c in staged] != retained
+            or len(rows) != len(retained) + 1 or {r.get("tool_call_id") for r in rows[1:]} != set(retained)):
         raise RustTurnConflict("incomplete persisted round")
     changed = staged != [{"call_id": c.call_id, "name": c.name, "arguments": c.arguments} for c in calls]
     # The parent can derive text from details or supply a provider's thinking pad.
@@ -445,13 +458,15 @@ def _results(calls, rows, *, tool_names: frozenset[str] = BRIDGE_TOOLS):
     reasoning, content = rows[0].get("reasoning"), rows[0].get("reasoning_content")
     staged_reasoning = (StagedReasoning(reasoning=reasoning, reasoning_content=content)
                         if (reasoning, content) != (raw or None, raw) else None)
-    results = []
-    round_bytes = 0
+    expected_content = (calls[0].assistant.content or "").strip()
+    actual_content = rows[0].get("content") or ""
+    staged_content = actual_content if actual_content != expected_content else None
+    results = [_empty_result(c) for c in calls if c.call_id not in staged_by_id]
     for i, row in enumerate(rows[1:], 1):
         c = by_id[row["tool_call_id"]]
         name = row.get("name") or row.get("tool_name")
         content = row["content"]
-        if row["role"] != "tool" or not isinstance(content, str) or name != staged[c.index]["name"]:
+        if row["role"] != "tool" or not isinstance(content, str) or name != staged_by_id[c.call_id]["name"]:
             raise RustTurnConflict("unsupported tool result")
         error = None
         if row.get("effect_disposition") == "unknown":
@@ -471,18 +486,29 @@ def _results(calls, rows, *, tool_names: frozenset[str] = BRIDGE_TOOLS):
                 ))
             )
             error = {"code": "denied" if denied else "tool_error", "effect": "none"}
+        last = i == len(retained)
         result = ToolResult(**_identity(c), type="tool.result", content=content, error=error,
                             resolved_name=name if name != c.name else None,
                             truncated=bool(extract_persisted_path(content)),
-                            round_action="continue" if i == len(calls) else None,
-                            staged_calls=staged if changed and i == len(calls) else None,
-                            staged_reasoning=staged_reasoning if i == len(calls) else None)
-        wire = result.model_dump(exclude={"staged_reasoning"} if result.staged_reasoning is None else set())
+                            round_action="continue" if last else None,
+                            staged_calls=staged if changed and last else None,
+                            staged_reasoning=staged_reasoning if last else None,
+                            staged_content=staged_content if last else None)
+        results.append(result)
+    return _wire_results(results)
+
+
+def _wire_results(results):
+    frames = []
+    round_bytes = 0
+    for result in results:
+        excluded = {k for k in ("staged_content", "staged_reasoning") if getattr(result, k) is None}
+        wire = result.model_dump(exclude=excluded)
         wire_bytes = len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if wire_bytes > MAX_LINE_BYTES:
             raise RustTurnConflict("oversized tool result")
         round_bytes += wire_bytes
         if round_bytes > MAX_ROUND_BYTES:
             raise RustTurnConflict("oversized tool result round")
-        results.append(wire)
-    return results
+        frames.append(wire)
+    return frames

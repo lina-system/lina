@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::bridge_round::{self, BridgeError};
+use crate::bridge_round::{self, BridgeError, RoundOutcome};
 use crate::model::{
     self, Message, ModelClient, ModelError, RequestMode, ToolCall, TurnUsage, Usage,
 };
@@ -678,7 +678,8 @@ impl TurnContext<'_> {
                 return Err(TurnError::ResponseTruncated);
             }
             if plan.tool_bridge.is_some() {
-                bridge_round::normalize(&mut answer.tool_calls, &mut tool_ids);
+                let mut round_tool_ids = tool_ids.clone();
+                bridge_round::normalize(&mut answer.tool_calls, &mut round_tool_ids);
             }
             if answer.tool_calls.iter().any(|call| !call.valid_function()) {
                 return Err(ModelError::InvalidResponse.into());
@@ -726,22 +727,49 @@ impl TurnContext<'_> {
             if plan.tool_bridge.is_some() {
                 bridge_round += 1;
                 let number = NonZeroUsize::new(bridge_round).ok_or(BridgeError::Invalid)?;
-                let rows = tokio::select! {
+                let outcome = tokio::select! {
                     biased;
                     _ = &mut *cancel => return Err(TurnError::Interrupted),
-                    rows = bridge_round::exchange(events, number, &mut answer, &mut assistant, self.worker.secret.as_deref()) => rows?,
+                    outcome = bridge_round::exchange(
+                        events,
+                        number,
+                        &mut answer,
+                        &mut assistant,
+                        self.worker.secret.as_deref(),
+                    ) => outcome?,
                 };
-                assistant.insert("tool_calls".into(), json!(answer.tool_calls));
-                if let Some(details) = &answer.reasoning_details
-                    && !details.is_empty()
-                {
-                    assistant.insert("reasoning_details".into(), json!(details));
+                match outcome {
+                    RoundOutcome::Retry => {
+                        transcript.partial.clear();
+                        transcript.empty_recovery_used = true;
+                        tokio::select! {
+                            biased;
+                            _ = &mut *cancel => return Err(TurnError::Interrupted),
+                            result = self.record_empty_attempt(
+                                transcript,
+                                events.turn_id,
+                                None,
+                            ) => {
+                                result?;
+                            }
+                        }
+                        continue;
+                    }
+                    RoundOutcome::Continue(rows) => {
+                        tool_ids.extend(answer.tool_calls.iter().map(|call| call.id.clone()));
+                        assistant.insert("tool_calls".into(), json!(answer.tool_calls));
+                        if let Some(details) = &answer.reasoning_details
+                            && !details.is_empty()
+                        {
+                            assistant.insert("reasoning_details".into(), json!(details));
+                        }
+                        transcript.messages.push(assistant);
+                        transcript.messages.extend(rows);
+                        transcript.partial.clear();
+                        events.after_tools();
+                        continue;
+                    }
                 }
-                transcript.messages.push(assistant);
-                transcript.messages.extend(rows);
-                transcript.partial.clear();
-                events.after_tools();
-                continue;
             }
             let has_reads = answer
                 .tool_calls
