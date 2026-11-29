@@ -22,6 +22,7 @@ from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
 from hermes_state_store import StoreUnavailableError
 from tests._fixtures.memory_store import APP_PASSWORD, PROCESS_STORE
 from tests.tui_gateway._parity_network_guard import build_network_guard, guarded_arm
+from tests.tui_gateway._turn_host_fixture_clock import session_noon
 from tests.tui_gateway._turn_host_parity_support import (
     MODEL,
     MODEL_KEY,
@@ -29,6 +30,7 @@ from tests.tui_gateway._turn_host_parity_support import (
     SESSION_KEY,
     SID,
     UID_PREFIX,
+    UID_STARTUP,
     GatewayClient,
     Json,
     ModelServer,
@@ -125,7 +127,7 @@ class Observations:
 
 @pytest.fixture(scope="module")
 def parity_root() -> Iterator[Path]:
-    root = ROOT / "out" / "parity-tmp"
+    root = Path(os.environ.get("SCRATCH", ROOT / ".cache" / "t734" / "measurement")) / "parity-tmp"
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root, prefix="turn-host-") as path:
         yield Path(path)
@@ -174,6 +176,12 @@ def _script(case: str, workspace: Path) -> tuple[Reply, ...]:
 
 
 def _config(home: Path, workspace: Path, url: str, impl: str, *, max_turns: int | None = None) -> None:
+    startup = home / "parity-startup"
+    startup.mkdir(exist_ok=True)
+    (startup / "sitecustomize.py").write_text(
+        "from tests.tui_gateway._turn_host_fixture_clock import install\ninstall()\n" + UID_STARTUP,
+        encoding="utf-8",
+    )
     settings = {
         "dashboard": {"turn_isolation": True, "compute_host_impl": impl},
         "model": {"provider": "custom:parity", "default": MODEL, "context_length": 131072},
@@ -510,6 +518,7 @@ def test_compute_hosts_have_identical_turn_observations(
     case: str, parity_root: Path, network_guard: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(registry, "STRICT", True)
+    monkeypatch.setattr("hermes_time.now", session_noon)
     binary = Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve()
     if not binary.is_file():
         pytest.fail(f"Rust compute host binary does not exist: {binary}")
@@ -567,3 +576,13 @@ def test_compute_hosts_have_identical_turn_observations(
             rust = _normalized(getattr(runs["rust"], surface))
             failures.extend(_parity_differences(surface, python, rust))
     assert not failures, "\n".join(failures)
+
+
+# The verifier's normal parity suite stays at its original size. Measurements
+# require an explicit run so they can use the machine exclusively.
+if os.environ.get("T734_MEASURE") in {"smoke", "aggregate"}:
+    def test_bridged_turn_overhead() -> None:
+        from tests.tui_gateway._bridge_overhead import experiment
+
+        blocks, pairs = (1, 1) if os.environ["T734_MEASURE"] == "smoke" else (3, 10)
+        experiment(blocks, pairs)
