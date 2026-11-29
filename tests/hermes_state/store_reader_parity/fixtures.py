@@ -77,7 +77,7 @@ class ParityStore:
 class _Message:
     name: str
     content: str
-    at: str | datetime = "2020-01-01T00:00:00Z"
+    at: str | datetime | None = "2020-01-01T00:00:00Z"
     forgotten_at: str | None = None
     author: str | None = None
     platform: str = "kakao"
@@ -95,6 +95,11 @@ _PRIVATE: Final = (
     # The recency floor is the same for both dates. The newer hit sorts last by UID and was inserted first.
     _Message("tie_newer", "paritytie", at="2020-01-02T00:00:00Z"),
     _Message("tie_older", "paritytie"),
+    # Equal text isolates the recency multiplier. NULL ts uses the fresh observed_at.
+    _Message("age_century", "parityage", at="1926-01-01T00:00:00Z"),
+    _Message("age_epoch", "parityage", at="1970-01-01T00:00:00Z"),
+    _Message("age_floor", "parityage"),
+    _Message("age_observed", "parityage", at=None),
     _Message("wildcards", "literal percent and underscore: %_"),
     _Message("wildcard_percent_decoy", "percent by itself: %x"),
     _Message("wildcard_underscore_decoy", "underscore by itself: x_"),
@@ -143,6 +148,8 @@ def _expected(*names: str, owner_only: bool = False) -> Mapping[str, tuple[str, 
 CASES: Final = (
     SearchCase("visibility", "parityvisibility", _BOTH_SOURCES, _expected("external", "private")),
     SearchCase("tie", "paritytie", _AGENT_SOURCE, _expected("tie_newer", "tie_older")),
+    SearchCase("age", "parityage", _AGENT_SOURCE,
+               _expected("age_observed", "age_floor", "age_epoch", "age_century")),
     SearchCase("edited", "parityedit", _SHARED_SOURCE, _expected("edit_latest"), expected_content=_EDITED_TEXT),
     SearchCase("forgotten", "parityforgotten", _AGENT_SOURCE, _expected("private")),
     SearchCase("injected", "parityinjected", _AGENT_SOURCE, _expected("private")),
