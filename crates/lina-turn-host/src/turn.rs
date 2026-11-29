@@ -80,7 +80,11 @@ impl TurnError {
 }
 
 enum TurnReply {
-    Model(Message),
+    Model {
+        text: String,
+        reasoning: Option<String>,
+        assistant: Map<String, Value>,
+    },
     Empty {
         reasoning: Option<String>,
         prefilled: bool,
@@ -227,10 +231,14 @@ impl Worker {
             worker: &self,
         };
         let mut read_state = ReadState::default();
-        let result = match context
+        let result = context
             .run_model(&mut transcript, &mut events, &mut read_state, &mut cancel)
-            .await
-        {
+            .await;
+        // Close before publishing the outcome; a successful send before this point
+        // must still interrupt a worker that was between its final await and settlement.
+        cancel.close();
+        let result = match result {
+            _ if cancel.try_recv().is_ok() => None,
             Err(TurnError::Interrupted) => None,
             result => Some(result),
         };
@@ -263,9 +271,14 @@ impl Worker {
             _ => None,
         };
         let (status, mut completion, summary_outcome) = match result {
-            Some(Ok(TurnReply::Model(answer))) => {
-                let mut payload = json!({"text": answer.content.unwrap_or_default()});
-                if let Some(reasoning) = answer.reasoning_content {
+            Some(Ok(TurnReply::Model {
+                text,
+                reasoning,
+                assistant,
+            })) => {
+                transcript.messages.push(assistant);
+                let mut payload = json!({"text": text});
+                if let Some(reasoning) = reasoning {
                     payload["reasoning"] = json!(reasoning);
                 }
                 ("complete", payload, None)
@@ -702,8 +715,11 @@ impl TurnContext<'_> {
                 assistant.insert("reasoning_content".into(), json!(reasoning));
             }
             if answer.tool_calls.is_empty() {
-                transcript.messages.push(assistant);
-                return Ok(TurnReply::Model(answer));
+                return Ok(TurnReply::Model {
+                    text: answer.content.unwrap_or_default(),
+                    reasoning: answer.reasoning_content,
+                    assistant,
+                });
             }
 
             empty_recovery.tool_round();
