@@ -524,6 +524,25 @@ def _check_store_models(should_fix: bool, f: Finding) -> None:
     check_ok("Honcho has its model keys and reaches every *_BASE_URL in honcho.env")
 
 
+@doctor_check("Memory store reader status unavailable", "(could not check the reader)")
+def _check_store_reader(should_fix: bool, f: Finding) -> None:
+    """Report the configured lexical reader and Rust executable health."""
+    from plugins.memory import import_provider_module
+
+    result = import_provider_module("lina-memory", "store_reader").status()
+    check_info(f"Memory store reader selected: {result['backend']}")
+    if binary := result["binary"]:
+        identity = f"version {result['version'] or 'unknown'}"
+        if result["version"] is None and result["sha256"]:
+            identity += f", SHA-256 {result['sha256']}"
+        check_info(f"Reader executable: {binary} ({identity})")
+    else:
+        check_info("Reader executable: missing")
+    if reason := result["reason"]:
+        report = check_info if result["backend"] == "python" else check_warn
+        report(reason)
+
+
 def _plugin_provenance_rows(plugins_dir) -> list:
     """Report local provenance using the update checker's admission rules."""
     from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance

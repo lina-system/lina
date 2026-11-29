@@ -39,15 +39,25 @@ its settings are under the LINA root, not a profile home, in `store/`:
 
 ## Roles and row-level security
 
-With `memory.store_reader` unset, lexical memory search uses `lina-store-reader` when it is on the
-service's `PATH`. If the executable is absent, search uses the Python reader and logs one warning
-per process. Install the executable with `cargo install --locked --path crates/lina-store-reader`.
-The Rust reader connects as `lina_app` and sets the requesting profile's `lina.agent_id` inside
-each read transaction. Set `memory.store_reader` to `python` to select the Python reader or to
-`rust` to require the executable. A missing required executable or a failed Rust read reports
-the affected sources in `skipped`.
-Run `python -m plugins.memory.lina.store_reader doctor` in the service environment to check the
-selected reader and diagnose executable or connection failures.
+The default `memory.store_reader` setting is `auto`. With `auto` or an unset key, lexical search
+looks for `lina-store-reader` on the service's `PATH`, in the installation's `bin` directory,
+then in the checkout's `target/debug`. `lina install` uses Cargo to install the locked reader
+in the managed `bin` directory. When the executable is missing or the OS cannot launch it,
+search returns Python lexical results and logs one fallback warning per process.
+
+Set `memory.store_reader` to `rust` to require the executable or to `python` to select Python.
+A required executable that cannot start, or a Rust child that starts but fails a read, reports
+the affected sources in `skipped`. Run `python -m plugins.memory.lina.store_reader doctor`
+in the service environment to see the effective backend, binary path, managed Cargo version,
+binary digest and probe result. A binary supplied outside the managed installation has no
+managed version receipt. The digest identifies the file that doctor found.
+
+Each process keeps up to eight store connections, with one child and one pipe worker per DSN.
+This caps the number of idle PostgreSQL sessions while allowing different stores to read concurrently.
+When the pool is full it evicts the least recently used idle child. A request waits up to its
+deadline if all children are busy. Requests to the same store share a connection and run in order
+of acquisition. Each transaction sets the requesting profile's `lina.agent_id` and runs read-only.
+Selecting Python closes the cached Rust connection for that store.
 
 | Role | Used by | Can |
 | --- | --- | --- |

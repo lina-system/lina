@@ -8,13 +8,13 @@ from plugins.memory.lina import store_reader
 
 
 def test_exchange_writes_request_under_calling_profile(tmp_path, monkeypatch):
-    client = store_reader._Client()
     profiles_seen = []
     request = store_reader.Request(agent_id="synthetic", query="needle", sources=["agent"], limit=1,
                                    authors=None, speakers=None, disabled_sources=[], session_id=None)
-    with subprocess.Popen([sys.executable, "-c", "input(); print('[]')"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, bufsize=0) as proc:
-        monkeypatch.setattr(client, "_start", lambda dsn, binary: proc)
+    popen = subprocess.Popen
+
+    def start(args, **kwargs):
+        proc = popen([sys.executable, "-uc", "import sys\nfor line in sys.stdin: print('[]')"], **kwargs)
         write = proc.stdin.write
 
         def write_request(payload):
@@ -22,10 +22,18 @@ def test_exchange_writes_request_under_calling_profile(tmp_path, monkeypatch):
             return write(payload)
 
         monkeypatch.setattr(proc.stdin, "write", write_request)
-        profile = tmp_path / "calling-profile"
-        token = set_hermes_home_override(profile)
-        try:
-            assert client.request(request, "synthetic") == []
-        finally:
-            reset_hermes_home_override(token)
-    assert profiles_seen == [profile]
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    client = store_reader._Client()
+    profiles = [tmp_path / "first", tmp_path / "second"]
+    try:
+        for profile in profiles:
+            token = set_hermes_home_override(profile)
+            try:
+                assert client.request(request, "synthetic", binary=sys.executable) == []
+            finally:
+                reset_hermes_home_override(token)
+    finally:
+        client.close()
+    assert profiles_seen == profiles

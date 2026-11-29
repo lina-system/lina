@@ -507,7 +507,7 @@ class MemorySearch:
                   for group in (("owner", "outside"), ("agent", "gateway", "unknown"))]
         try:
             if store_reader.backend() == "python":
-                store_reader.close()
+                store_reader.close_store(store)
                 read_memory = store.search_memory
             else:
                 read_memory = partial(store_reader.search_memory, store, session_id=session_id)
