@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 NATIVE_TOOLS = frozenset({"read_file"})
-BRIDGE_TOOLS = frozenset({"read_file", "search_files"})
+BRIDGE_TOOLS = frozenset({"read_file", "search_files", "write_file", "patch"})
 
 
 def bridge_websocket(session: dict) -> bool:
@@ -25,16 +25,16 @@ def bridge_websocket(session: dict) -> bool:
     return any(isinstance(peer, WSTransport) for peer in peers)
 
 
-def bridge_agent_ready(session: dict, agent) -> bool:
+def bridge_agent_ready(session: dict, agent, names: frozenset[str]) -> bool:
     from tui_gateway import server
 
     return (
         agent is session.get("agent") and bridge_websocket(session)
-        and agent.valid_tool_names == BRIDGE_TOOLS and not session.get("voice_turn")
+        and agent.valid_tool_names == names and not session.get("voice_turn")
         and not server._voice_mode_enabled() and not server._voice_tts_enabled()
         and agent._session_db is not None and str(agent.session_id) == session.get("session_key")
         and Path(agent._session_db.db_path).resolve().parent == server._session_home(session).resolve()
-        and compatible_tool_pin(agent._session_db.get_session(agent.session_id), BRIDGE_TOOLS)
+        and compatible_tool_pin(agent._session_db.get_session(agent.session_id), names)
     )
 
 
@@ -51,23 +51,26 @@ def admitted_tool_names(tools: list, *, legacy_pin: bool = False) -> frozenset[s
         if not isinstance(name, str) or name in names:
             return frozenset()
         names.add(name)
-    return frozenset(names) if names in (NATIVE_TOOLS, BRIDGE_TOOLS) else frozenset()
+    return frozenset(names) if names <= BRIDGE_TOOLS else frozenset()
+
+
+def pinned_tool_names(row: dict | None) -> frozenset[str] | None:
+    """Return None for an absent pin and an empty set for an invalid pin."""
+    saved = (row or {}).get("tool_names")
+    if not saved:
+        return None
+    try:
+        pin = json.loads(saved)
+    except (ValueError, TypeError):
+        return frozenset()
+    entries = pin.get("tools") if isinstance(pin, dict) else pin
+    return admitted_tool_names(entries, legacy_pin=True) if isinstance(entries, list) else frozenset()
 
 
 def compatible_tool_pin(row: dict | None, expected: frozenset[str] | None = None) -> bool:
     """Inspect the stored prefix before restore can narrow and rewrite a wider pin."""
-    saved = (row or {}).get("tool_names")
-    if not saved:
-        return True
-    try:
-        pin = json.loads(saved)
-    except (ValueError, TypeError):
-        return False
-    entries = pin.get("tools") if isinstance(pin, dict) else pin
-    if not isinstance(entries, list):
-        return False
-    names = admitted_tool_names(entries, legacy_pin=True)
-    return bool(names) and (expected is None or names == expected)
+    names = pinned_tool_names(row)
+    return names is None or (bool(names) and (expected is None or names == expected))
 
 
 def _pin_matches(state: RustPlanState, pin: dict | str, cfg: dict) -> bool:
@@ -148,7 +151,7 @@ def prepare_plan_input(
     try:
         server._bind_turn_input_scopes(sid, session, run.scopes)
         cfg = server._load_cfg() or {}
-        if (not compatible_tool_pin(state._session_db.get_session(state.session_id))
+        if (not compatible_tool_pin(state._session_db.get_session(state.session_id), NATIVE_TOOLS)
                 or get_fallback_chain(cfg) or server._is_bot_mode_session(session, runtime=state)
                 or "setup_beat" in state.valid_tool_names):
             return None

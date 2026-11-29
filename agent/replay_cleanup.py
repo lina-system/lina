@@ -29,6 +29,7 @@ _DANGLING_NOTICES = (
     "[Orphan recovery: this tool may have executed before Hermes stopped; its effect is UNKNOWN. Inspect current state before retrying.]",
     "[Orphan recovery: this read-only tool did not complete and had no effect.]",
 )
+PARENT_RESTART_TOOL_OUTCOME = '{"code":"outcome_unknown","error":"No result was recorded before the parent stopped. Do not retry this call automatically."}'
 
 
 # Every executor ends the killed run's ``output`` with a bracketed marker line: "[Command
@@ -149,6 +150,29 @@ def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[st
     if not agent_history:
         return agent_history
     return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
+
+
+def recover_parent_restart_tool_round(history: list[dict[str, Any]]) -> None:
+    """Close the last durable tool round in the replay view without inventing actual results."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.message_sanitization import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
+
+    head = len(history) - 1
+    while head >= 0 and history[head].get("role") == "tool":
+        head -= 1
+    if head < 0 or history[head].get("role") != "assistant":
+        return
+    assistant = history[head]
+    answered = set().union(*(tool_result_id_variants(row.get("tool_call_id")) for row in history[head + 1:]))
+    for call in assistant.get("tool_calls") or ():
+        if tool_call_id_variants(call) & answered or not (call_id := coalesce_tool_call_id(call)):
+            continue
+        result = make_tool_result_message(
+            _call_name(call), PARENT_RESTART_TOOL_OUTCOME, call_id, effect_disposition="unknown")
+        result["timestamp"] = assistant["timestamp"]
+        # The unpaired call remains the durable evidence. Never flush this projection as tool output.
+        result[_DB_PERSISTED_MARKER] = True
+        history.append(result)
 
 
 def canonicalize_replay_history(

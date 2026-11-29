@@ -15,13 +15,14 @@ use uuid::Uuid;
 use crate::bridge_round::{MAX_ACTIVE_ROUNDS, Round};
 use crate::model::ModelClient;
 use crate::protocol::bridge::{MAX_LINE_BYTES, Progress, ResultFrame, valid_id};
-use crate::protocol::{Command, ParentRequestKind, Route, Start, Update, now_ns};
+use crate::protocol::{Command, InterruptReason, ParentRequestKind, Route, Start, Update, now_ns};
 use crate::turn::Worker;
 
 mod input;
 
 struct Active {
     turn_id: Option<String>,
+    bridged: bool,
     cancel: Option<oneshot::Sender<()>>,
     pending: Option<ParentRequest>,
     round: Option<Round>,
@@ -190,8 +191,12 @@ impl Host {
         };
         match command {
             Command::Start(start) => self.start(*start).await?,
-            Command::Interrupt { route, turn_id } => {
-                self.cancel(&route, turn_id.as_deref()).await?
+            Command::Interrupt {
+                route,
+                turn_id,
+                reason,
+            } => {
+                self.cancel(&route, turn_id.as_deref(), reason).await?;
             }
             Command::Respond { route, params } => {
                 let failure = if !self.active.contains_key(&route.sid)
@@ -355,6 +360,7 @@ impl Host {
             route.sid.clone(),
             Active {
                 turn_id: start.turn_id.clone(),
+                bridged: start.turn_plan.tool_bridge.is_some(),
                 cancel: Some(cancel),
                 pending: None,
                 round: None,
@@ -375,16 +381,34 @@ impl Host {
         Ok(())
     }
 
-    async fn cancel(&mut self, route: &Route, turn_id: Option<&str>) -> io::Result<()> {
-        let applied = self
+    async fn cancel(
+        &mut self,
+        route: &Route,
+        turn_id: Option<&str>,
+        reason: Option<InterruptReason>,
+    ) -> io::Result<()> {
+        let applied_ns = self
             .active
             .get_mut(&route.sid)
-            .filter(|turn| turn_id.is_none() || turn.turn_id.as_deref() == turn_id)
-            .and_then(|turn| turn.cancel.take())
-            .is_some_and(|cancel| cancel.send(()).is_ok());
-        let mut fields = Map::from_iter([("applied".into(), json!(applied))]);
-        if applied {
-            fields.insert("applied_ns".into(), json!(now_ns()));
+            .filter(|turn| {
+                let matches_turn = turn.turn_id.as_deref() == turn_id;
+                if turn.bridged {
+                    turn_id.is_some() && matches_turn && reason.is_some()
+                } else {
+                    turn_id.is_none() || matches_turn
+                }
+            })
+            .and_then(|turn| {
+                let cancel = turn.cancel.take()?;
+                let applied_ns = now_ns();
+                cancel.send(()).ok()?;
+                // Signal the worker before closing the exchange so it settles as interrupted.
+                turn.round = None;
+                Some(applied_ns)
+            });
+        let mut fields = Map::from_iter([("applied".into(), json!(applied_ns.is_some()))]);
+        if let Some(applied_ns) = applied_ns {
+            fields.insert("applied_ns".into(), json!(applied_ns));
         }
         self.write(route.reply("interrupt.ack", fields)).await
     }

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import contextvars
 import json
 from pathlib import Path
 import logging
@@ -64,6 +65,10 @@ from tools.tool_result_storage import (
 )
 from tools.budget_config import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
+
+# Propagated into the actual dispatch thread, including a worker abandoned by
+# its batch timeout. Its context outlives the caller until execute() returns.
+tool_dispatch_scope = contextvars.ContextVar("tool_dispatch_scope", default=None)
 
 # A tool result this large (raw stdout, file dumps) is the biggest allocation a turn ever drops.
 # The commit only flags it: the string is still referenced by the publish frames here, so the
@@ -756,7 +761,12 @@ def _dispatch_authorized_once(
     from tools.connectors.data_use import collect_data_use
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use:
         try:
-            return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            scope = tool_dispatch_scope.get()
+            with scope(ref.call_id) if scope is not None else contextlib.nullcontext(True) as admitted:
+                if not admitted:
+                    state.blocked = True
+                    return json.dumps({"error": "Tool execution cancelled", "status": "cancelled"})
+                return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
             state.data_use = frozenset(data_use)
 

@@ -1311,7 +1311,7 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 4002, "id and an object result required")
     from tui_gateway import server_requests
     frame = {"jsonrpc": "2.0", "id": request_id, "result": result}
-    if server_requests.resolve_response(frame) or _relay_compute_host_response(frame):
+    if server_requests.resolve_response(frame, current_transport()) or _relay_compute_host_response(frame):
         return _ok(rid, {"status": "ok"})
     return _ok(rid, {"status": "expired"})
 
@@ -1346,6 +1346,18 @@ def _(rid, params: dict) -> dict:
         session = _approval_respond_session_fallback(params)
         if session is None:
             return err
+    if (session.get("_rust_turn_stage") or {}).get("tool_bridge"):
+        from tui_gateway import server_requests
+
+        # Bind the legacy RPC to the same parent request and resolver as a WS response.
+        pending = server_requests.open_requests(_lifecycle_own_sid(session))
+        for request in pending:
+            if (request["method"] == "approval" and params.get("request_id")
+                    and request["params"].get("request_id") == params["request_id"]):
+                frame = {"id": request["id"], "result": {"choice": params.get("choice", "deny")}}
+                resolved = server_requests.resolve_response(frame, current_transport())
+                return _ok(rid, {"resolved": int(resolved)})
+        return _ok(rid, {"resolved": 0})
     return _approval_reply(
         rid, "resolved",
         lambda a: a.resolve_gateway_approval(

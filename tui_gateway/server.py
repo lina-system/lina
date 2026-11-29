@@ -594,7 +594,10 @@ def _emit(event: str, sid: str, payload: dict | None = None) -> bool:
     from agent.notification_presentation import event_presentation_muted
     if event_presentation_muted(event, sid):
         return False
-    return write_json(_event_frame(event, sid, stream_segments.stamp_session_frame(_sessions.get(sid), event, payload)))
+    with _tool_publication() as live:
+        if not live:
+            return False
+        return write_json(_event_frame(event, sid, stream_segments.stamp_session_frame(_sessions.get(sid), event, payload)))
 
 
 from tui_gateway import server_requests as _server_requests
@@ -701,6 +704,13 @@ def _pending_approval_request_payload(session_key: str) -> dict | None:
     return _approval_request_payload(approval) if approval else None
 
 
+def _bridged_approval_active(session: dict, stage: dict) -> bool:
+    proc = stage.get("tool_proc")
+    return (session.get("_rust_turn_stage") is stage and not stage.get("bridge_stopped")
+            and bool(session.get("running")) and not session.get("_closing")
+            and not session.get("_turn_cancel_requested") and proc is not None and proc.poll() is None)
+
+
 def _emit_approval_request(sid: str, data: dict | None) -> None:
     """Send an ``approval`` server request with the command redacted: a credential-shaped value
     would otherwise echo verbatim to the TUI (third egress alongside chat platforms and the SSE/API stream).
@@ -711,26 +721,48 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
     interrupt) withdraws the request with ``request.cancel``."""
     from tui_gateway import server_requests
     from tools import approval as _approval
+    from tools.approval_context import get_current_session_key
     payload = _approval_request_payload(data)
     request_id = str(payload.get("request_id") or "")
-    session_key = str((_sessions.get(sid) or {}).get("session_key") or "")
+    session = _sessions.get(sid)
+    if session is None:
+        _approval.withdraw_gateway_approval(get_current_session_key(default=""), request_id,
+                                            "the session ended before the prompt was answered")
+        return
+    session_key = str(session.get("session_key") or "")
+    stage = session.get("_rust_turn_stage")
+    bridged = bool(stage and stage.get("tool_bridge"))
+
+    def bridge_active() -> bool:
+        # Stop marks the round before entering cancel() in the same registry. Either this
+        # registration is visible to cancel(), or it sees the stop and withdraws the queue entry.
+        return _sessions.get(sid) is session and stage is not None and _bridged_approval_active(session, stage)
 
     def on_result(result: dict | None) -> None:
-        if result is None:
+        bridge_ended = bridged and not bridge_active()
+        if result is None or bridge_ended:
             # No client can answer this prompt: the request was never sent (the only attached client predates
             # server→client requests) or the client answered -32601 (no handler). Without withdrawing the
             # queue entry the agent would idle for the whole approvals.timeout with no prompt anywhere
             # (#112548). A withdrawal, not a deny: nobody refused the command.
             if request_id:
-                _approval.withdraw_gateway_approval(session_key, request_id,
-                                                    "the attached client cannot answer approval requests "
-                                                    "(update the Hermes app)")
+                cause = ("the bridged turn ended before the prompt was answered" if bridge_ended else
+                         "the attached client cannot answer approval requests (update the Hermes app)")
+                _approval.withdraw_gateway_approval(session_key, request_id, cause)
             return
         choice = str(result.get("choice") or "deny")
+        if bridged and choice not in payload["choices"]:
+            choice = "deny"
         _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
                                            request_id=request_id or None)
 
-    settle = server_requests.send_async("approval", sid, payload, on_result)
+    def authorize_response(transport: Transport | None) -> bool:
+        # Check the live slot so a reattached client can answer a replayed request.
+        return bridge_active() and _transport_is_live_peer(transport) and _session_transport_contains(session, transport)
+
+    settle = server_requests.send_async("approval", sid, payload, on_result,
+                                        admit=bridge_active if bridged else None,
+                                        authorize_response=authorize_response if bridged else None)
     # The wait can end between the frame going out and the hook attaching (the client answered by RPC, another
     # surface resolved it): withdraw now, or the request stays in ``open_requests`` for every later resume.
     if request_id and not _approval.register_gateway_settle(session_key, request_id, settle):

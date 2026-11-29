@@ -44,6 +44,7 @@ import uuid
 from typing import Any, Callable
 
 from tools.clarify_batch import settle_batch
+from tui_gateway.transport import Transport
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 class ServerRequest:
     __slots__ = (
         "answered",
+        "authorize_response",
         "created_at",
         "declined",
         "event",
@@ -67,7 +69,8 @@ class ServerRequest:
     )
 
     def __init__(self, sid: str, method: str, params: dict, *, qids: list[str] | None = None,
-                 on_result: Callable[[dict | None], None] | None = None) -> None:
+                 on_result: Callable[[dict | None], None] | None = None,
+                 authorize_response: Callable[[Transport | None], bool] | None = None) -> None:
         self.id = f"srq-{uuid.uuid4().hex[:12]}"
         self.sid = sid
         self.method = method
@@ -80,6 +83,7 @@ class ServerRequest:
         self.qids = list(qids) if qids else None
         self.locked: dict[str, str | None] = {}
         self.on_result = on_result
+        self.authorize_response = authorize_response
         # Client transports that answered NOT_SHOWN_CODE (no window there shows this session).
         self.declined: set = set()
         # Published but frame not yet written; a cancel in that gap parks its reason in ``withdrawn`` for _register.
@@ -165,7 +169,7 @@ def _emit_cancel(req: ServerRequest, reason: str) -> None:
     _emit("request.cancel", req.sid, {"id": req.id, "method": req.method, "reason": reason})
 
 
-def _register(req: ServerRequest) -> None:
+def _register(req: ServerRequest, admit: Callable[[], bool] | None = None) -> bool:
     from tui_gateway.contracts import registry as contracts
 
     contract = contracts.SERVER_REQUESTS.get(req.method)
@@ -175,6 +179,8 @@ def _register(req: ServerRequest) -> None:
     if problem is not None:
         raise ValueError(problem)  # a key the renderer's typed handler would never read: our bug
     with _lock:
+        if admit is not None and not admit():
+            return False
         req.writing = True
         _open[req.id] = req
     try:
@@ -186,6 +192,7 @@ def _register(req: ServerRequest) -> None:
     if withdrawn is not None:
         # cancel() landed between publish and write: its request.cancel must follow the frame, not precede it.
         _emit_cancel(req, withdrawn)
+    return True
 
 
 def send(method: str, sid: str, params: dict, *, timeout: float | None,
@@ -227,15 +234,18 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
     return None
 
 
-def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None]) -> Callable[[str], None]:
+def send_async(
+    method: str, sid: str, params: dict, on_result: Callable[[dict | None], None],
+    *, admit: Callable[[], bool] | None = None, authorize_response: Callable[[Transport | None], bool] | None = None,
+) -> Callable[[str], None]:
     """Send one request whose wait is owned elsewhere (the approval queue's own timeout). ``on_result``
     runs on the dispatching thread when the response lands. Returns ``settle(reason)``: call it when
-    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``."""
-    if _unanswerable(method, sid):
+    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``.
+    ``admit`` and ``authorize_response`` run under the same lock as cancellation."""
+    req = ServerRequest(sid, method, params, on_result=on_result, authorize_response=authorize_response)
+    if _unanswerable(method, sid) or not _register(req, admit):
         on_result(None)
         return lambda reason: None
-    req = ServerRequest(sid, method, params, on_result=on_result)
-    _register(req)
 
     def settle(reason: str) -> None:
         with _lock:
@@ -265,6 +275,8 @@ def _decline(rid: str, transport: Any) -> bool:
     with _lock:
         if _open.get(rid) is not req:
             return True  # settled meanwhile
+        if req.authorize_response is not None and not req.authorize_response(transport):
+            return False
         if transport is not None:
             req.declined.add(transport)
         if not clients or not clients <= req.declined:
@@ -294,12 +306,15 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
             # another process; say so — a dropped answer used to vanish without a trace.
             logger.debug("server request %s: response dropped, request no longer open", rid)
             return False
+        if req.authorize_response is not None and not req.authorize_response(transport):
+            return False
         # Removing the request and committing its outcome are one settlement.
         # ``cancel()`` also settles under this lock, so the first side to get
         # here wins instead of a later cancellation overwriting a response.
         _open.pop(rid, None)
         if "error" in frame:
-            logger.debug("server request %s (%s) answered with error: %s", rid, req.method, frame.get("error"))
+            detail = "approval response details withheld" if req.method == "approval" else frame["error"]
+            logger.debug("server request %s (%s) answered with error: %s", rid, req.method, detail)
             req.result, req.answered = None, False
         else:
             result = frame.get("result")

@@ -55,10 +55,15 @@ class RuntimeSessionCompressionMixin:
         return self._apply('compression.boundary', {'session_key': session_key, 'source': source})['value']
 
     def get_messages_as_conversation(self, session_id, include_ancestors=False, include_inactive=False,
-                                     repair_alternation=False, include_row_ids=False, include_compacted=False):
-        return self._apply('compression.history', dict(target=session_id, include_ancestors=include_ancestors,
+                                     repair_alternation=False, include_row_ids=False, include_compacted=False, *,
+                                     recover_parent_tool_round: bool = False):
+        payload = dict(target=session_id, include_ancestors=include_ancestors,
             include_inactive=include_inactive, repair_alternation=repair_alternation,
-            include_row_ids=include_row_ids, include_compacted=include_compacted))['messages']
+            include_row_ids=include_row_ids, include_compacted=include_compacted)
+        # Keep the default request shape for existing owners and receipt digests.
+        if recover_parent_tool_round is not False:
+            payload['recover_parent_tool_round'] = recover_parent_tool_round
+        return self._apply('compression.history', payload)['messages']
 
     def get_active_message_watermark(self, session_id):
         self._session(session_id)

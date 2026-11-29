@@ -340,7 +340,7 @@ _NO_FORWARDED_SWITCH = object()
 
 def _on_compute_host_turn_done(
     rid: str, sid: str, session: dict, frame: dict, *, forwarded_switch=_NO_FORWARDED_SWITCH,
-    crash_info: dict | None = None, drain_queue: bool = True,
+    crash_info: dict | None = None, drain_queue: bool = True, terminal_emitted: bool = False,
 ) -> None:
     _apply_compute_host_metadata_mirror(session, frame)
     with session["history_lock"]:
@@ -368,7 +368,7 @@ def _on_compute_host_turn_done(
     _release_deferred_active_session_lease(session)
     if session.get("_closing"):
         return
-    if frame.get("type") == "turn.error":
+    if frame.get("type") == "turn.error" and not terminal_emitted:
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
     if not frame.get("session_info_emitted"):
@@ -449,7 +449,7 @@ def _submit_prompt_to_compute_host(
         session["_compute_host_turn_id"] = turn_id
         session.pop("_compute_host_activity_ns", None)
 
-    def _complete(done: dict) -> None:
+    def _settle(done: dict, terminal_emitted: bool = False) -> None:
         # submit_turn reports a synchronous pipe failure via the callback before re-raising;
         # leave the session untouched so prompt.submit can fail open to the in-process path.
         if done.get("reason") == "send_failed":
@@ -509,7 +509,8 @@ def _submit_prompt_to_compute_host(
                             with _session_profile_runtime_scope(session, hydrate_secrets=False):
                                 rust_host.finish_events(
                                     persisted=persisted and done.get("type") == "turn.end"
-                                    and not session.get("_closing"), receipt=receipt, handoff=handoff)
+                                    and not session.get("_closing") and not terminal_emitted,
+                                    receipt=receipt, handoff=handoff)
                                 if persisted and goal_reply is not None and not session.get("_closing"):
                                     goal_followup = _goal_followup_after_turn(
                                         sid, session, handoff, "complete", goal_reply)
@@ -523,7 +524,42 @@ def _submit_prompt_to_compute_host(
                     rust_host.pending_goal = (turn_id, rid, goal_followup, session["history_version"])
                 _on_compute_host_turn_done(
                     rid, sid, session, done, forwarded_switch=frame.get("pending_model_switch"),
-                    crash_info=crash_info, drain_queue=not goal_followup)
+                    crash_info=crash_info, drain_queue=not goal_followup, terminal_emitted=terminal_emitted)
+
+    def _complete(done: dict) -> None:
+        bridge = rust_host._tool_round if rust_host is not None else None
+        if bridge is None or done.get("reason") == "send_failed":
+            _settle(done)
+            return
+        def settle_bridge(early=False):
+            try:
+                if bridge.stopped:
+                    bridge.agent.clear_interrupt(hard_cancel=True)
+                _settle(done, terminal_emitted=bool(early))
+            finally:
+                bridge.settled.set()
+
+        if not bridge.has_workers():
+            settle_bridge()
+            return
+        from agent.memory_provider import spawn_context_thread
+
+        bridge.stop()
+        early = done.get("interrupted") or done["type"] == "turn.error"
+        if early and not session.get("_closing"):
+            with _session_profile_runtime_scope(session, hydrate_secrets=False):
+                if done["type"] == "turn.error":
+                    payload = {"status": "error", "text": f"Error: {done.get('message') or 'compute host turn failed'}"}
+                else:
+                    payload = {**(rust_host._final_event or {}), "status": "interrupted"}
+                    payload["text"] = payload.get("text") or None
+                _emit("message.complete", sid, payload)
+
+        def after_workers():
+            bridge.wait_workers()
+            settle_bridge(early)
+
+        spawn_context_thread(after_workers, name="rust-tool-settlement").start()
 
     rust_host = None
     claimed_images = []

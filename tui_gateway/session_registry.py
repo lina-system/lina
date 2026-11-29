@@ -576,13 +576,25 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
     timer.start()
 
 
-def _load_resume_transcript(db, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
+def _parent_restart_replay_options(row: dict | None) -> dict[str, bool]:
+    """Identify bridge sessions from the tool pin written before their first durable call."""
+    from tui_gateway.rust_plan_input import NATIVE_TOOLS, pinned_tool_names
+
+    names = pinned_tool_names(row)
+    if names and names != NATIVE_TOOLS:
+        return {"recover_parent_tool_round": True}
+    return {}
+
+
+def _load_resume_transcript(db, stored_id: str, *, model_history_only: bool = False,
+                            recover_parent_tool_round: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
     only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone."""
     from hermes_state import SessionResumeTooLargeError
+    recovery = {"recover_parent_tool_round": True} if recover_parent_tool_round else {}
     if model_history_only:
         raw_history = db.get_messages_as_conversation(
-            stored_id, repair_alternation=True, include_row_ids=True)
+            stored_id, repair_alternation=True, include_row_ids=True, **recovery)
         return raw_history, [], []
     prefix_fits = True
     guard = getattr(db, "assert_resume_safe", None)
@@ -596,14 +608,17 @@ def _load_resume_transcript(db, stored_id: str, *, model_history_only: bool = Fa
         except Exception:
             logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        raw_history, display_history = db.get_resume_conversations(stored_id)
+        raw_history, display_history = db.get_resume_conversations(stored_id, **recovery)
         return raw_history, display_history, db.get_ancestor_display_prefix(stored_id)
     raw_history = db.get_messages_as_conversation(stored_id, repair_alternation=True, include_row_ids=True)
+    if recovery:
+        return db.get_messages_as_conversation(
+            stored_id, repair_alternation=True, include_row_ids=True, **recovery), raw_history, []
     return raw_history, raw_history, []
 
 
 def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool = False,
-                               model_history_only: bool = False) -> None:
+                               model_history_only: bool = False, recover_parent_tool_round: bool = False) -> None:
     """Load a cold resume's transcript off the JSON-RPC response path."""
 
     def _run() -> None:
@@ -621,7 +636,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             if callable(retire):
                 retire(stored_id)
             raw_history, display_history, prefix = _load_resume_transcript(
-                db, stored_id, model_history_only=model_history_only)
+                db, stored_id, model_history_only=model_history_only, recover_parent_tool_round=recover_parent_tool_round)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)

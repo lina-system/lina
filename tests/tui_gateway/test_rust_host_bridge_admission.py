@@ -1,6 +1,7 @@
 """Verify host ownership at the point preceding lease and turn.start."""
 
 from contextlib import ExitStack
+from itertools import combinations
 from unittest.mock import sentinel
 
 import pytest
@@ -41,7 +42,7 @@ def test_only_negotiated_bridge_obtains_durable_turn(turn, monkeypatch, capabili
 
 
 @pytest.mark.parametrize("extra", [
-    "write_file", "terminal", "clarify", "todo", "memory", "session_search", "delegate_task",
+    "terminal", "clarify", "todo", "memory", "session_search", "delegate_task",
     "execute_code", "tool_call", "tool_search", "mcp_example", "plugin_example", "computer", "image_generate",
 ])
 def test_excluded_advertisement_selects_python_before_rust_start(turn, monkeypatch, extra):
@@ -57,7 +58,36 @@ def test_excluded_advertisement_selects_python_before_rust_start(turn, monkeypat
     assert "turn_plan" not in frame
 
 
-@pytest.mark.parametrize("case", ["stdio", "image", "restored-pin", "executor-inventory"])
+@pytest.mark.parametrize("names", [
+    names for count in range(1, 5)
+    for names in combinations(("read_file", "search_files", "write_file", "patch"), count)
+])
+def test_advertised_subset_with_matching_pin_obtains_durable_turn(turn, monkeypatch, names):
+    session, frame, db = turn
+    agent = session["agent"]
+    session["transport"] = WSTransport(None, None)
+    agent.tools.clear()
+    agent.valid_tool_names.clear()
+    for name in names:
+        advertise(agent, name)
+    # Legacy names and current schemas can coexist in a persisted pin.
+    pin = [schema if index % 2 else name for index, (schema, name) in enumerate(zip(agent.tools, names))]
+    db.update_session_tool_names(frame["session_key"], {"tools": pin})
+    monkeypatch.setattr(RustHostSupervisor, "start",
+                        lambda host: host._hello.update(capabilities=["tool_bridge.v1"]))
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: sentinel.python)
+    with ExitStack() as leases:
+        selected = select_host(frame["sid"], session, CFG, frame, leases)
+        assert isinstance(selected, RustHostSupervisor)
+        plan = frame["turn_plan"]
+        assert tuple(tool["function"]["name"] for tool in plan["tools"]) == names
+        assert plan.get("tool_bridge") == (None if names == ("read_file",) else "tool_bridge.v1")
+        assert [row["role"] for row in db.get_messages_as_conversation(frame["session_key"])] == ["user"]
+
+
+@pytest.mark.parametrize("case", [
+    "stdio", "image", "restored-pin", "different-valid-pin", "executor-inventory", "different-valid-executor",
+])
 def test_ineligible_text_session_leaves_transcript_untouched(turn, monkeypatch, case):
     session, frame, db = turn
     advertise(session["agent"], "search_files")
@@ -67,8 +97,12 @@ def test_ineligible_text_session_leaves_transcript_untouched(turn, monkeypatch, 
         session["attached_images"] = ["synthetic.png"]
     elif case == "restored-pin":
         db.update_session_tool_names(frame["session_key"], ["read_file", "search_files", "terminal"])
+    elif case == "different-valid-pin":
+        db.update_session_tool_names(frame["session_key"], ["read_file", "patch"])
     elif case == "executor-inventory":
         session["agent"].valid_tool_names.add("terminal")
+    elif case == "different-valid-executor":
+        session["agent"].valid_tool_names.add("write_file")
     monkeypatch.setattr(RustHostSupervisor, "start", lambda host: pytest.fail("ineligible Rust host started"))
     monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: sentinel.python)
     with ExitStack() as leases:

@@ -115,6 +115,8 @@ class _SessionRequest(_WireModel):
 
 class Interrupt(_SessionRequest):
     type: Literal["interrupt"]
+    turn_id: str | None = None
+    reason: Literal["interrupt", "window_close"] | None = None
 
 
 class Respond(_SessionRequest):
