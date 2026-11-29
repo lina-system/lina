@@ -215,6 +215,15 @@ def _relay_compute_host_rpc(message: dict) -> bool:
         # on this process's stdio; fan it out to every connected client like a local broadcast.
         _broadcast_global_event(str(params.get("type") or ""), params.get("payload"))
         return True
+    if (isinstance(params, dict) and message.get("method") == "event"
+            and params.get("type") in ("tool.start", "tool.progress", "tool.complete")):
+        session = _sessions.get(str(params.get("session_id") or ""))
+        if session is not None:
+            # Stop fences new child events here. An event already admitted may finish
+            # sending after Stop; the WebSocket write must not hold the session lock.
+            with _history_lock(session):
+                if session.get("_turn_cancel_requested"):
+                    return True
     if isinstance(message, dict) and isinstance(message.get("id"), str) and message.get("method") not in (None, "event"):
         # A server request minted by the child: remember it against its session until it is answered/withdrawn.
         session = _sessions.get(str((params or {}).get("session_id") or "")) if isinstance(params, dict) else None
