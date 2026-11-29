@@ -275,7 +275,7 @@ def _emit_tool_lifecycle(event, sid, name, args, payload):
 
             # The isolated Python executor owns the live tool surface. Match the
             # stopped bridge round, while allowing native reads to close in grace.
-            names = session["agent"].valid_tool_names
+            names = getattr(session.get("agent"), "valid_tool_names", None)
             if names and names <= BRIDGE_TOOLS and names != NATIVE_TOOLS:
                 return
     if not _connector_tool_lifecycle(name, args):
