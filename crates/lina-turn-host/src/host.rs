@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead as _};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,14 +12,19 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
+use crate::bridge_round::{MAX_ACTIVE_ROUNDS, Round};
 use crate::model::ModelClient;
+use crate::protocol::bridge::{MAX_LINE_BYTES, Progress, ResultFrame, valid_id};
 use crate::protocol::{Command, ParentRequestKind, Route, Start, Update, now_ns};
 use crate::turn::Worker;
+
+mod input;
 
 struct Active {
     turn_id: Option<String>,
     cancel: Option<oneshot::Sender<()>>,
     pending: Option<ParentRequest>,
+    round: Option<Round>,
     activity_ns: Option<u64>,
 }
 
@@ -41,17 +46,10 @@ struct Host {
 }
 
 pub(crate) async fn run() -> io::Result<()> {
-    let (input, mut commands) = mpsc::channel(32);
+    let (input, mut commands) = mpsc::channel(1);
     std::thread::Builder::new()
         .name("turn-host-stdin".into())
-        .spawn(move || {
-            for line in io::stdin().lock().lines() {
-                let Ok(line) = line else { break };
-                if input.blocking_send(line).is_err() {
-                    break;
-                }
-            }
-        })?;
+        .spawn(move || input::read_lines(io::stdin().lock(), input))?;
     let (updates, mut output) = mpsc::channel(64);
     let home = std::env::var_os("HERMES_HOME").map(PathBuf::from);
     let secret = std::env::var("OPENAI_API_KEY")
@@ -76,6 +74,7 @@ pub(crate) async fn run() -> io::Result<()> {
     host.write(json!({
         "type": "hello", "host_pid": std::process::id(), "boot_id": Uuid::new_v4().simple().to_string(),
         "build_sha": env!("LINA_TURN_HOST_BUILD_SHA"), "cwd": std::env::current_dir()?,
+        "capabilities": [crate::protocol::bridge::CAPABILITY],
         "hermes_home": host.home.as_ref().map_or_else(String::new, |path| path.to_string_lossy().into_owned())
     })).await?;
     let interval = std::env::var("HERMES_COMPUTE_HOST_HEARTBEAT_SECS")
@@ -99,7 +98,8 @@ pub(crate) async fn run() -> io::Result<()> {
         tokio::select! {
             line = commands.recv(), if !eof => {
                 match line {
-                    Some(line) => if host.command(&line).await? { break; },
+                    Some(input::Line::Frame(line)) => if host.command(&line).await? { break; },
+                    Some(input::Line::Invalid) => host.write(json!({"type":"error","message":"incomplete or oversized frame"})).await?,
                     None => {
                         eof = true;
                         deadline.as_mut().reset(Instant::now() + Duration::from_secs(2));
@@ -157,12 +157,24 @@ impl Host {
         Ok(())
     }
 
-    async fn command(&mut self, line: &str) -> io::Result<bool> {
-        let Ok(frame) = serde_json::from_str::<Value>(line) else {
+    async fn command(&mut self, line: &[u8]) -> io::Result<bool> {
+        if line.len() > MAX_LINE_BYTES && !input::large_control(line, false) {
+            self.write(json!({"type":"error","message":"frame too large"}))
+                .await?;
+            return Ok(false);
+        }
+        let Ok(frame) = serde_json::from_slice::<Value>(line) else {
             self.write(json!({"type": "error", "message": "invalid json"}))
                 .await?;
             return Ok(false);
         };
+        if matches!(
+            frame["type"].as_str(),
+            Some("tool.result" | "tool.progress" | "tool.call")
+        ) {
+            self.bridge_input(&frame, line).await?;
+            return Ok(false);
+        }
         let command = match Command::from_frame(frame.clone()) {
             Ok(command) => command,
             Err(_) => {
@@ -234,6 +246,46 @@ impl Host {
         Ok(false)
     }
 
+    async fn bridge_input(&mut self, frame: &Value, line: &[u8]) -> io::Result<()> {
+        let active = frame["sid"]
+            .as_str()
+            .and_then(|sid| self.active.get_mut(sid))
+            .filter(|turn| turn.cancel.is_some());
+        if let Some(turn) = active
+            && let Some(round) = turn.round.as_mut()
+            && frame["turn_id"].as_str() == Some(&round.turn_id.0)
+            && frame["round_no"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                == Some(round.number.get())
+        {
+            use crate::bridge_round::BridgeError;
+            let ready = match frame["type"].as_str() {
+                Some("tool.result") if line.len() <= MAX_LINE_BYTES => ResultFrame::decode(line)
+                    .ok_or(BridgeError::Invalid)
+                    .and_then(|result| round.result(result, line.len())),
+                Some("tool.progress") if line.len() <= MAX_LINE_BYTES => Progress::decode(line)
+                    .ok_or(BridgeError::Invalid)
+                    .and_then(|progress| round.progress(progress))
+                    .map(|activity| {
+                        if activity {
+                            turn.activity_ns = Some(now_ns());
+                        }
+                        false
+                    }),
+                _ => Err(BridgeError::Invalid),
+            };
+            if !matches!(ready, Ok(false))
+                && let Some(round) = turn.round.take()
+            {
+                round.finish(ready.is_ok());
+            }
+            return Ok(());
+        }
+        self.write(json!({"type":"error","message":"no matching tool bridge round"}))
+            .await
+    }
+
     fn acknowledge(&mut self, kind: ParentRequestKind, route: Route, frame: Value) {
         if let Some(turn) = self.active.get_mut(&route.sid)
             && frame["turn_id"].as_str() == turn.turn_id.as_deref()
@@ -249,6 +301,9 @@ impl Host {
     async fn start(&mut self, mut start: Start) -> io::Result<()> {
         let route = &start.route;
         let eligible = !route.sid.is_empty()
+            && start.turn_plan.admitted_tools()
+            && (start.turn_plan.tool_bridge.is_none()
+                || (valid_id(&route.sid) && start.turn_id.as_deref().is_some_and(valid_id)))
             && start.cwd.is_absolute()
             && start.attached_images.is_empty()
             && start.terminal_backend.as_deref() == Some("local")
@@ -302,6 +357,7 @@ impl Host {
                 turn_id: start.turn_id.clone(),
                 cancel: Some(cancel),
                 pending: None,
+                round: None,
                 activity_ns: None,
             },
         );
@@ -344,6 +400,23 @@ impl Host {
                     turn.activity_ns = Some(now_ns());
                 }
                 self.write(frame).await
+            }
+            Update::Bridge { round, frames } => {
+                if round.waiting()
+                    && self.active.values().filter(|t| t.round.is_some()).count()
+                        < MAX_ACTIVE_ROUNDS
+                    && let Some(turn) = self.active.get_mut(&round.sid.0)
+                    && turn.cancel.is_some()
+                    && turn.turn_id.as_deref() == Some(&round.turn_id.0)
+                    && turn.round.is_none()
+                {
+                    turn.round = Some(round);
+                    for frame in frames {
+                        self.stdout.write_all(&frame).await?;
+                    }
+                    self.stdout.flush().await?;
+                }
+                Ok(())
             }
             Update::ParentRequest {
                 kind,

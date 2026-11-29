@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::bridge_round::{self, BridgeError};
 use crate::model::{
     self, Message, ModelClient, ModelError, RequestMode, ToolCall, TurnUsage, Usage,
 };
@@ -27,6 +29,8 @@ pub(crate) struct Worker {
 
 #[derive(Debug, thiserror::Error)]
 enum TurnError {
+    #[error(transparent)]
+    Bridge(#[from] BridgeError),
     #[error(transparent)]
     Model(#[from] ModelError),
     #[error("The model hit its output limit before finishing the response.")]
@@ -52,7 +56,8 @@ impl TurnError {
         match self {
             Self::ContextPressure => Some("context_pressure"),
             Self::ContextPreflightUnavailable => Some("context_preflight_unavailable"),
-            Self::Model(_)
+            Self::Bridge(_)
+            | Self::Model(_)
             | Self::ResponseTruncated
             | Self::UnknownToolLimit(_)
             | Self::ContentPolicyBlocked(_)
@@ -64,7 +69,8 @@ impl TurnError {
         match self {
             Self::ResponseTruncated => Some(("truncated", true)),
             Self::ContentPolicyBlocked(_) => Some(("content_policy_blocked", false)),
-            Self::Model(_)
+            Self::Bridge(_)
+            | Self::Model(_)
             | Self::UnknownToolLimit(_)
             | Self::ContextPressure
             | Self::ContextPreflightUnavailable
@@ -229,6 +235,16 @@ impl Worker {
             result => Some(result),
         };
         if events.request_active && !events.end_request().await {
+            return;
+        }
+        if let Some(Err(TurnError::Bridge(error))) = &result {
+            let reason = match error {
+                BridgeError::Invalid => "tool_bridge_invalid",
+                BridgeError::Timeout => "tool_bridge_timeout",
+                BridgeError::Stopped => "tool_bridge_stopped",
+            };
+            self.finish(sid, vec![start.route.error(reason, &error.to_string())])
+                .await;
             return;
         }
         let provider_error = match &result {
@@ -616,6 +632,7 @@ impl TurnContext<'_> {
     ) -> Result<TurnReply, TurnError> {
         let plan = &self.start.turn_plan;
         let mut unknown_rounds = 0;
+        let mut bridge_round = 0usize;
         let mut empty_recovery = EmptyRecovery::default();
         let mut tool_ids: HashSet<String> = transcript
             .messages
@@ -642,8 +659,13 @@ impl TurnContext<'_> {
                 return Err(TurnError::ContentPolicyBlocked(detail));
             }
             // A capped response cannot supply a final answer or executable tool arguments.
-            if answer.finish_reason.as_deref() == Some("length") {
+            if answer.finish_reason.as_deref() == Some("length")
+                && (plan.tool_bridge.is_none() || answer.tool_calls.is_empty())
+            {
                 return Err(TurnError::ResponseTruncated);
+            }
+            if plan.tool_bridge.is_some() {
+                bridge_round::normalize(&mut answer.tool_calls, &mut tool_ids);
             }
             if answer.tool_calls.iter().any(|call| !call.valid_function()) {
                 return Err(ModelError::InvalidResponse.into());
@@ -674,7 +696,9 @@ impl TurnContext<'_> {
                 assistant.insert("finish_reason".into(), json!(reason));
             }
             if let Some(reasoning) = &answer.reasoning_content {
-                assistant.insert("reasoning".into(), json!(reasoning));
+                if !reasoning.is_empty() || plan.tool_bridge.is_none() {
+                    assistant.insert("reasoning".into(), json!(reasoning));
+                }
                 assistant.insert("reasoning_content".into(), json!(reasoning));
             }
             if answer.tool_calls.is_empty() {
@@ -683,6 +707,26 @@ impl TurnContext<'_> {
             }
 
             empty_recovery.tool_round();
+            if plan.tool_bridge.is_some() {
+                bridge_round += 1;
+                let number = NonZeroUsize::new(bridge_round).ok_or(BridgeError::Invalid)?;
+                let rows = tokio::select! {
+                    biased;
+                    _ = &mut *cancel => return Err(TurnError::Interrupted),
+                    rows = bridge_round::exchange(events, number, &mut answer, &mut assistant, self.worker.secret.as_deref()) => rows?,
+                };
+                assistant.insert("tool_calls".into(), json!(answer.tool_calls));
+                if let Some(details) = &answer.reasoning_details
+                    && !details.is_empty()
+                {
+                    assistant.insert("reasoning_details".into(), json!(details));
+                }
+                transcript.messages.push(assistant);
+                transcript.messages.extend(rows);
+                transcript.partial.clear();
+                events.after_tools();
+                continue;
+            }
             let has_reads = answer
                 .tool_calls
                 .iter()

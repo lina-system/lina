@@ -4,6 +4,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+pub(crate) mod bridge;
+
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 pub(crate) enum Command {
@@ -103,7 +105,18 @@ pub(crate) struct Start {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ReasoningReplay {
+    pub(crate) content: bool,
+    pub(crate) alias: bool,
+    pub(crate) details: bool,
+    pub(crate) pad: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TurnPlan {
+    pub(crate) tool_bridge: Option<bridge::Capability>,
+    pub(crate) reasoning_replay: Option<ReasoningReplay>,
     pub(crate) system: String,
     pub(crate) tools: Vec<Map<String, Value>>,
     pub(crate) model: String,
@@ -119,6 +132,23 @@ pub(crate) struct TurnPlan {
         deserialize_with = "deserialize_max_iterations"
     )]
     pub(crate) max_iterations: Option<usize>,
+}
+
+impl TurnPlan {
+    pub(crate) fn admitted_tools(&self) -> bool {
+        let mut names = self.tools.iter().map(|schema| {
+            (schema.get("type")?.as_str()? == "function")
+                .then(|| schema.get("function")?.get("name")?.as_str())?
+        });
+        match self.tool_bridge {
+            Some(bridge::Capability::V1) => matches!(
+                (names.next(), names.next(), names.next()),
+                (Some(Some("read_file")), Some(Some("search_files")), None)
+                    | (Some(Some("search_files")), Some(Some("read_file")), None)
+            ),
+            None => names.all(|name| name == Some("read_file")),
+        }
+    }
 }
 
 fn default_max_iterations() -> Option<usize> {
@@ -196,6 +226,10 @@ pub(crate) enum ParentRequestKind {
 
 pub(crate) enum Update {
     Frame(Value),
+    Bridge {
+        round: crate::bridge_round::Round,
+        frames: Vec<Vec<u8>>,
+    },
     ParentRequest {
         kind: ParentRequestKind,
         route: Route,
