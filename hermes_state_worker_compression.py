@@ -181,7 +181,7 @@ def worker_boundary(db, conn, sid, payload):
 
 def worker_history(db, conn, sid, payload):
     _fields(payload, ('target', 'include_ancestors', 'include_inactive', 'repair_alternation',
-                      'include_row_ids', 'include_compacted'))
+                      'include_row_ids', 'include_compacted'), ('recover_parent_tool_round',))
     if any(type(v) is not bool for k, v in payload.items() if k != 'target'):
         raise RuntimeStoreError('invalid_params')
     view = CompressionSnapshot(db, conn)
@@ -200,7 +200,8 @@ def worker_history(db, conn, sid, payload):
         rows = db._dedupe_display_generations(rows, drop_removed=display)
     return {'messages': db._rows_to_conversation(rows, session_id=target,
         include_ancestors=payload['include_ancestors'], repair_alternation=payload['repair_alternation'],
-        include_row_ids=payload['include_row_ids'])}
+        include_row_ids=payload['include_row_ids'],
+        recover_parent_tool_round=payload.get('recover_parent_tool_round', False))}
 
 
 

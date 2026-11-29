@@ -21,9 +21,12 @@ class TestTuiApprovalEmitRedaction:
         from tui_gateway import server as tui_server, server_requests
 
         sent = {}
-        monkeypatch.setattr(server_requests, "send_async",
-                            lambda method, sid, params, on_result: (sent.update(method=method, sid=sid, params=params),
-                                                                    lambda reason: None)[1])
+
+        def fake_send_async(method, sid, params, on_result, *, admit=None, authorize_response=None):
+            sent.update(method=method, sid=sid, params=params)
+            return lambda reason: None
+
+        monkeypatch.setattr(server_requests, "send_async", fake_send_async)
         monkeypatch.setattr(tui_server, "_sessions", {"sess-1": {"session_key": "key-1"}})
         return tui_server, sent
 

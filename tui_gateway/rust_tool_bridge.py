@@ -340,6 +340,8 @@ class RustToolRound:
 
     @contextlib.contextmanager
     def _relay_progress(self, calls):
+        from tui_gateway.tool_progress import lifecycle_publish_scope
+
         callback = self.agent.tool_progress_callback
         by_id = {c.call_id: c for c in calls}
         sequences = {}
@@ -348,11 +350,23 @@ class RustToolRound:
         def live():
             return active and not self.stopped and self.host._proc is self.proc and self.proc.poll() is None
 
+        @contextlib.contextmanager
+        def publication():
+            with self.lock:
+                yield live()
+
         def fenced(fn):
             def call(*args, **kwargs):
                 with self.lock:
-                    if live():
-                        return fn(*args, **kwargs)
+                    if not live():
+                        return
+                # Snapshot reads and diff preparation can block. Recheck round
+                # ownership at publication, after that work has completed.
+                token = lifecycle_publish_scope.set(publication)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    lifecycle_publish_scope.reset(token)
             return call if fn is not None else None
 
         def relay(event, *args, **kwargs):
