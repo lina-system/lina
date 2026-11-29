@@ -5,13 +5,56 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tui_gateway.rust_plan_runtime import RustPlanState
 
 
-def compatible_tool_pin(row: dict | None) -> bool:
+NATIVE_TOOLS = frozenset({"read_file"})
+BRIDGE_TOOLS = frozenset({"read_file", "search_files"})
+
+
+def bridge_websocket(session: dict) -> bool:
+    from tui_gateway.transport import FanoutTransport
+    from tui_gateway.ws import WSTransport
+
+    transport = session.get("transport")
+    peers = transport.transports() if isinstance(transport, FanoutTransport) else [transport]
+    return any(isinstance(peer, WSTransport) for peer in peers)
+
+
+def bridge_agent_ready(session: dict, agent) -> bool:
+    from tui_gateway import server
+
+    return (
+        agent is session.get("agent") and bridge_websocket(session)
+        and agent.valid_tool_names == BRIDGE_TOOLS and not session.get("voice_turn")
+        and not server._voice_mode_enabled() and not server._voice_tts_enabled()
+        and agent._session_db is not None and str(agent.session_id) == session.get("session_key")
+        and Path(agent._session_db.db_path).resolve().parent == server._session_home(session).resolve()
+        and compatible_tool_pin(agent._session_db.get_session(agent.session_id), BRIDGE_TOOLS)
+    )
+
+
+def admitted_tool_names(tools: list, *, legacy_pin: bool = False) -> frozenset[str]:
+    names = set()
+    for entry in tools:
+        if legacy_pin and isinstance(entry, str):
+            name = entry
+        elif (isinstance(entry, dict) and entry.get("type") == "function"
+              and isinstance(fn := entry.get("function"), dict)):
+            name = fn.get("name")
+        else:
+            return frozenset()
+        if not isinstance(name, str) or name in names:
+            return frozenset()
+        names.add(name)
+    return frozenset(names) if names in (NATIVE_TOOLS, BRIDGE_TOOLS) else frozenset()
+
+
+def compatible_tool_pin(row: dict | None, expected: frozenset[str] | None = None) -> bool:
     """Inspect the stored prefix before restore can narrow and rewrite a wider pin."""
     saved = (row or {}).get("tool_names")
     if not saved:
@@ -23,14 +66,8 @@ def compatible_tool_pin(row: dict | None) -> bool:
     entries = pin.get("tools") if isinstance(pin, dict) else pin
     if not isinstance(entries, list):
         return False
-    for entry in entries:
-        if isinstance(entry, str):
-            if entry != "read_file":
-                return False
-        elif not (isinstance(entry, dict) and entry.get("type") == "function"
-                  and isinstance(fn := entry.get("function"), dict) and fn.get("name") == "read_file"):
-            return False
-    return True
+    names = admitted_tool_names(entries, legacy_pin=True)
+    return bool(names) and (expected is None or names == expected)
 
 
 def _pin_matches(state: RustPlanState, pin: dict | str, cfg: dict) -> bool:

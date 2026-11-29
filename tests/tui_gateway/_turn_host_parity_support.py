@@ -69,6 +69,8 @@ class Reply:
     error_body: Json | None = None
     reset_header: str | None = None
     sse_frames: tuple[Json, ...] = ()
+    reasoning_content: str | None = None
+    reasoning_details: list[Json] | None = None
 
 
 class ModelServer(ThreadingHTTPServer):
@@ -151,6 +153,10 @@ class ModelHandler(BaseHTTPRequestHandler):
         finish = reply.finish_reason or ("tool_calls" if reply.calls else "stop")
         envelope = {"id": f"parity-{index}", "created": 1, "model": MODEL}
         message = {"role": "assistant", "content": reply.text}
+        if reply.reasoning_content is not None:
+            message["reasoning_content"] = reply.reasoning_content
+        if reply.reasoning_details is not None:
+            message["reasoning_details"] = reply.reasoning_details
         if reply.calls:
             message["tool_calls"] = list(reply.calls)
         usage = reply.usage if reply.usage is not None else {

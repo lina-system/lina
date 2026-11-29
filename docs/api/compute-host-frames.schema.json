@@ -20,6 +20,95 @@
       "title": "ActiveSessionLease",
       "type": "object"
     },
+    "AssistantCall": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "title": "Arguments",
+          "type": "string"
+        },
+        "call_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id",
+        "name",
+        "arguments"
+      ],
+      "title": "AssistantCall",
+      "type": "object"
+    },
+    "AssistantHead": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content"
+        },
+        "finish_reason": {
+          "enum": [
+            "tool_calls",
+            "stop",
+            "length"
+          ],
+          "title": "Finish Reason",
+          "type": "string"
+        },
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Content"
+        },
+        "reasoning_details": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Details"
+        }
+      },
+      "required": [
+        "content",
+        "finish_reason"
+      ],
+      "title": "AssistantHead",
+      "type": "object"
+    },
     "ContextPreflight": {
       "additionalProperties": false,
       "properties": {
@@ -628,6 +717,13 @@
         "build_sha": {
           "title": "Build Sha",
           "type": "string"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
         },
         "cwd": {
           "title": "Cwd",
@@ -1614,6 +1710,35 @@
       "title": "ReadFileRedactAck",
       "type": "object"
     },
+    "ReasoningReplay": {
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "title": "Alias",
+          "type": "boolean"
+        },
+        "content": {
+          "title": "Content",
+          "type": "boolean"
+        },
+        "details": {
+          "title": "Details",
+          "type": "boolean"
+        },
+        "pad": {
+          "title": "Pad",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "alias",
+        "details",
+        "pad"
+      ],
+      "title": "ReasoningReplay",
+      "type": "object"
+    },
     "ReloadMcp": {
       "additionalProperties": false,
       "properties": {
@@ -1944,6 +2069,123 @@
       "title": "ShutdownAck",
       "type": "object"
     },
+    "StagedReasoning": {
+      "additionalProperties": false,
+      "properties": {
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning"
+        },
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning Content"
+        }
+      },
+      "required": [
+        "reasoning",
+        "reasoning_content"
+      ],
+      "title": "StagedReasoning",
+      "type": "object"
+    },
+    "ToolCall": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "title": "Arguments",
+          "type": "string"
+        },
+        "assistant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantHead"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "call_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "count": {
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "round_no": {
+          "minimum": 1,
+          "title": "Round No",
+          "type": "integer"
+        },
+        "sid": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sid",
+          "type": "string"
+        },
+        "turn_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool.call",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "sid",
+        "turn_id",
+        "round_no",
+        "index",
+        "call_id",
+        "name",
+        "type",
+        "count",
+        "arguments"
+      ],
+      "title": "ToolCall",
+      "type": "object"
+    },
     "ToolLabel": {
       "additionalProperties": false,
       "description": "``tools.tool_labels.ToolLabel`` \u2014 what one call executed through the tool_search bridge is,\nin words. Clients render ``text`` (or ``app``/``action`` in their own columns) and never parse\nthe tool name themselves.",
@@ -1997,6 +2239,289 @@
       ],
       "title": "ToolLabelKind",
       "type": "string"
+    },
+    "ToolProblem": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "tool_error",
+            "invalid_arguments",
+            "unavailable",
+            "denied",
+            "interrupted",
+            "timeout",
+            "outcome_unknown"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "none",
+            "known",
+            "unknown"
+          ],
+          "title": "Effect",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "effect"
+      ],
+      "title": "ToolProblem",
+      "type": "object"
+    },
+    "ToolProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percent"
+        },
+        "progress": {
+          "title": "Progress",
+          "type": "number"
+        },
+        "round_no": {
+          "minimum": 1,
+          "title": "Round No",
+          "type": "integer"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "sid": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sid",
+          "type": "string"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        },
+        "turn_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool.progress",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "sid",
+        "turn_id",
+        "round_no",
+        "index",
+        "call_id",
+        "name",
+        "type",
+        "seq",
+        "progress"
+      ],
+      "title": "ToolProgress",
+      "type": "object"
+    },
+    "ToolResult": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "resolved_name": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved Name"
+        },
+        "round_action": {
+          "anyOf": [
+            {
+              "enum": [
+                "continue",
+                "stop"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Round Action"
+        },
+        "round_no": {
+          "minimum": 1,
+          "title": "Round No",
+          "type": "integer"
+        },
+        "sid": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sid",
+          "type": "string"
+        },
+        "staged_calls": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AssistantCall"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Staged Calls"
+        },
+        "staged_reasoning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StagedReasoning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "truncated": {
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "turn_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool.result",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "sid",
+        "turn_id",
+        "round_no",
+        "index",
+        "call_id",
+        "name",
+        "type",
+        "content",
+        "error",
+        "truncated",
+        "round_action"
+      ],
+      "title": "ToolResult",
+      "type": "object"
     },
     "TranscriptMessage": {
       "additionalProperties": true,
@@ -2531,6 +3056,17 @@
           "title": "Read File Hints",
           "type": "boolean"
         },
+        "reasoning_replay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningReplay"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "stream": {
           "title": "Stream",
           "type": "boolean"
@@ -2538,6 +3074,19 @@
         "system": {
           "title": "System",
           "type": "string"
+        },
+        "tool_bridge": {
+          "anyOf": [
+            {
+              "const": "tool_bridge.v1",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Bridge"
         },
         "tools": {
           "items": {
@@ -3005,6 +3554,9 @@
       "rpc": "#/$defs/Rpc",
       "shutdown": "#/$defs/Shutdown",
       "shutdown.ack": "#/$defs/ShutdownAck",
+      "tool.call": "#/$defs/ToolCall",
+      "tool.progress": "#/$defs/ToolProgress",
+      "tool.result": "#/$defs/ToolResult",
       "turn.end": "#/$defs/TurnEnd",
       "turn.error": "#/$defs/TurnError",
       "turn.start": "#/$defs/TurnStart",
@@ -3055,6 +3607,12 @@
     },
     {
       "$ref": "#/$defs/ModelRetryAck"
+    },
+    {
+      "$ref": "#/$defs/ToolResult"
+    },
+    {
+      "$ref": "#/$defs/ToolProgress"
     },
     {
       "$ref": "#/$defs/Hello"
@@ -3130,6 +3688,9 @@
     },
     {
       "$ref": "#/$defs/ModelRetry"
+    },
+    {
+      "$ref": "#/$defs/ToolCall"
     }
   ],
   "title": "Hermes compute-host frames"

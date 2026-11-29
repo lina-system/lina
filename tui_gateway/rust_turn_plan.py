@@ -23,6 +23,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
+from tui_gateway.rust_plan_input import (
+    BRIDGE_TOOLS, admitted_tool_names, bridge_agent_ready, bridge_websocket, compatible_tool_pin,
+)
+
 if TYPE_CHECKING:
     from tui_gateway.contracts.compute_host import ContextPreflight, ContextResponseUsage, JsonObject
 
@@ -60,7 +64,6 @@ def rust_plan_state(session: dict):
 @contextlib.contextmanager
 def _planning_state(sid: str, session: dict):
     from tui_gateway import server
-    from tui_gateway.rust_plan_input import compatible_tool_pin
     from tui_gateway.rust_plan_runtime import build_plan_state
 
     if session.get("agent") is not None:
@@ -86,6 +89,27 @@ def _planning_state(sid: str, session: dict):
                 yield None
                 return
             session["_rust_plan_state"] = state
+        if admitted_tool_names(state.tools) == BRIDGE_TOOLS:
+            # The lightweight planner has no authorized executor. Attach the same
+            # deferred AIAgent that an inline prompt would use for this session.
+            session.pop("_rust_plan_state", None)
+            if not bridge_websocket(session) or not compatible_tool_pin(row, BRIDGE_TOOLS):
+                yield None
+                return
+            seen = session.get("config_model_seen")
+            server._start_agent_build(sid, session)
+            if not session.get("agent_build_started") or server._wait_agent_for_prompt(session, sid, sid):
+                yield None
+                return
+            agent = session.get("agent")
+            # Deferred attachment records today's config for inline turns. A fresh
+            # isolated host applies its first config sync in the turn prologue.
+            if seen is None:
+                session.pop("config_model_seen", None)
+            else:
+                session["config_model_seen"] = seen
+            yield agent if agent and admitted_tool_names(agent.tools) == BRIDGE_TOOLS else None
+            return
         state._session_db = db
         try:
             previous_stage = session.get("_rust_turn_stage")
@@ -120,9 +144,7 @@ def _compatible_agent(agent) -> bool:
             return False
     return (
         agent.api_mode == "chat_completions"
-        and bool(agent.tools)
-        and all(t.get("type") == "function" and t.get("function", {}).get("name") == "read_file"
-                for t in agent.tools)
+        and bool(admitted_tool_names(agent.tools))
         and not getattr(agent, "_persist_disabled", False)
         and not getattr(agent, "credential_pool", None)
         and not getattr(agent, "_fallback_chain", None)
@@ -192,6 +214,11 @@ def _refresh_request_prompt(session, agent, history):
     if session.get("_rust_plan_state") is agent:
         agent.refresh_plan_prompt(history)
         return
+    if admitted_tool_names(agent.tools) == BRIDGE_TOOLS:
+        from tui_gateway.rust_plan_prompt import refresh_prompt_and_tools
+
+        refresh_prompt_and_tools(agent, history)
+        return
     from agent.conversation_loop import _restore_or_build_system_prompt
     from agent.prompt_refresh import refresh_warm_prompt
 
@@ -236,6 +263,9 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
         return None
     with server._session_profile_runtime_scope(session), _planning_state(sid, session) as agent:
         if agent is None or not _compatible_agent(agent):
+            return None
+        surface = admitted_tool_names(agent.tools)
+        if surface == BRIDGE_TOOLS and not bridge_agent_ready(session, agent):
             return None
         with session["history_lock"]:
             if frame.get("history_version", 0) != int(session.get("history_version", 0)):
@@ -306,6 +336,16 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
         wire = kwargs.pop("messages")
         model = kwargs.pop("model")
         tools = kwargs.pop("tools", [])
+        names = admitted_tool_names(tools)
+        if names != surface or names != admitted_tool_names(agent.tools):
+            return None
+        bridge = names == BRIDGE_TOOLS
+        if bridge and (
+            agent is not session.get("agent") or names != agent.valid_tool_names
+            or not compatible_tool_pin(agent._session_db.get_session(key), names)
+            or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)
+        ):
+            return None
         kwargs.pop("stream", None)
         if (stream and not is_native_gemini_base_url(agent.base_url)
                 and not getattr(agent, "_stream_options_unsupported", False)):
@@ -336,6 +376,11 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
             "api_max_retries": min(agent._api_max_retries, sys.maxsize),
             "read_file_hints": agent._subdirectory_hints.enabled,
         }
+        if bridge:
+            plan["tool_bridge"] = "tool_bridge.v1"
+            pad, carriers = agent._reasoning_replay_route()
+            plan["reasoning_replay"] = {"content": "reasoning_content" in carriers, "alias": "reasoning" in carriers,
+                                        "details": "reasoning_details" in carriers, "pad": pad}
         # Reject non-JSON provider extensions before anything crosses the pipe.
         try:
             encoded = json.dumps(plan, allow_nan=False)
@@ -358,6 +403,7 @@ def prepare_rust_turn(sid: str, session: dict, frame: dict) -> tuple[dict, dict[
                 "context_system": plan["system"],
                 "wire_history": copy.deepcopy(wire[1:-1]),
                 "session_affinity": session_affinity,
+                "tool_bridge": bridge,
             }
             frame["history"] = wire[1:-1]
             frame["history_version"] = version
@@ -444,6 +490,11 @@ def _durable_lease(session: dict, frame: dict) -> Iterator[None]:
             # its frozen prompt/tool pin only after durable ownership.
             planned = session.get("_rust_plan_state") is agent
             pending = None
+            if stage.get("tool_bridge") and (
+                not compatible_tool_pin(agent._session_db.get_session(agent.session_id), BRIDGE_TOOLS)
+                or admitted_tool_names(agent.tools) != BRIDGE_TOOLS or agent.valid_tool_names != BRIDGE_TOOLS
+            ):
+                raise RustTurnConflict("bridge tool set changed during lease admission")
             if planned:
                 row = agent._session_db.get_session(agent.session_id)
                 if row is None or row.get("tool_names") != stage["saved_tool_pin"]:
@@ -463,6 +514,8 @@ def _durable_lease(session: dict, frame: dict) -> Iterator[None]:
             user = _accepted_rust_user(session, stage)
             _append_rust_rows(session, stage, [user])
             stage["rows"] = [user]
+            if stage.get("tool_bridge"):
+                stage["tool_lease"] = lease
             # A send failure can fall back to the Python runner. Its existing
             # adoption path must reuse this committed send rather than append it.
             session["_submit_user_row"] = user
@@ -573,13 +626,35 @@ def _rust_suffix(stage: dict, frame: dict) -> list[dict]:
     for row in wire_rows:
         if not isinstance(row, dict) or set(row) - {
             "role", "content", "tool_calls", "tool_call_id", "tool_name",
-            "reasoning", "reasoning_content", "finish_reason",
+            "reasoning", "reasoning_content", "reasoning_details", "finish_reason",
         }:
             raise RustTurnConflict("unsupported Rust transcript fields")
         if row.get("role") not in {"user", "assistant", "tool"}:
             raise RustTurnConflict("unsupported Rust transcript role")
     if any(row.get("role") == "user" for row in wire_rows[1:]):
         raise RustTurnConflict("completion contains additional user turns")
+    if stage.get("tool_bridge"):
+        committed = stage["rows"]
+        if len(wire_rows) < len(committed):
+            raise RustTurnConflict("missing committed tool round")
+        for stored, wire in zip(committed[1:], wire_rows[1:]):
+            if stored["role"] == "tool":
+                expected = {"role": "tool", "tool_name": stored.get("name") or stored.get("tool_name"),
+                            "tool_call_id": stored["tool_call_id"], "content": stored["content"]}
+            else:
+                expected = {"role": "assistant", "content": stored.get("content") or "",
+                            "finish_reason": stored["finish_reason"],
+                            "tool_calls": [{k: call[k] for k in ("type", "id", "function")}
+                                           for call in stored["tool_calls"]]}
+                for field in ("reasoning", "reasoning_content", "reasoning_details"):
+                    if stored.get(field) is not None:
+                        expected[field] = stored[field]
+            if expected != wire:
+                raise RustTurnConflict("completion changed a committed tool round")
+        tail = wire_rows[len(committed):]
+        if len(tail) > 1 or any(r["role"] != "assistant" or "tool_calls" in r for r in tail):
+            raise RustTurnConflict("unexpected bridge completion tail")
+        return copy.deepcopy(committed) + tail
     return copy.deepcopy(stage["rows"]) + wire_rows[1:]
 
 
@@ -771,7 +846,7 @@ def _stage_context_recovery(session: dict, stage: dict, history: list[dict]) -> 
     appended = anchor["base_count"] - len(stage["wire_history"]) - 1
     if appended < 0:
         return
-    priced_count = len(stage["history"]) + len(stage["rows"]) + appended
+    priced_count = len(stage["history"]) + 1 + appended
     if priced_count <= len(history):
         rebased = capture_usage_anchor(anchor["prompt_tokens"], anchor["completion_tokens"], history[:priced_count])
         with server._session_profile_runtime_scope(session, hydrate_secrets=False):

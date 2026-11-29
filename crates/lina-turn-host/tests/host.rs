@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "cases/bridge.rs"]
+mod bridge;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 const KEY: &str = "synthetic-turn-host-key";
 const AFFINITY: [&str; 4] = [
@@ -77,6 +80,7 @@ impl Host {
         };
         let hello = host.next();
         assert_eq!(hello["type"], "hello");
+        assert_eq!(hello["capabilities"], json!(["tool_bridge.v1"]));
         assert_eq!(hello["host_pid"], host.child.id());
         assert!(!hello["build_sha"].as_str().unwrap().is_empty());
         host

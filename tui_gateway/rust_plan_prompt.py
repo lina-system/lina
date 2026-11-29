@@ -81,25 +81,28 @@ class RustPlanPrompt:
 
     def refresh_plan_prompt(self, history: list[dict[str, Any]]) -> None:
         """Prepare the session's prompt and complete tool array for this turn's admission check."""
-        from agent.conversation_loop import _restore_or_build_system_prompt
-        from agent.delegation_backends import apply_requested_tool_rebuild
-        from agent.prompt_refresh import refresh_warm_prompt
-        from agent.turn_context import _refresh_mcp_tools_between_turns
-        from tools.bot_mode_dm import ensure_message_agent_tool
-
         with self._stage_tool_pins():
-            # An MCP change stages a replacement pin. On a cold resume that
-            # append-only refresh must start from the persisted prefix.
-            cold_resume = bool(history) and self._cached_system_prompt is None
-            if not cold_resume:
-                _refresh_mcp_tools_between_turns(self)
-            refresh_warm_prompt(self, None, history)
-            if self._cached_system_prompt is None:
-                _restore_or_build_system_prompt(self, None, history)
-            if cold_resume:
-                _refresh_mcp_tools_between_turns(self)
-            apply_requested_tool_rebuild(self)
-            ensure_message_agent_tool(self)
+            refresh_prompt_and_tools(self, history)
+
+
+def refresh_prompt_and_tools(agent, history: list[dict[str, Any]]) -> None:
+    from agent.conversation_loop import _restore_or_build_system_prompt
+    from agent.delegation_backends import apply_requested_tool_rebuild
+    from agent.prompt_refresh import refresh_warm_prompt
+    from agent.turn_context import _refresh_mcp_tools_between_turns
+    from tools.bot_mode_dm import ensure_message_agent_tool
+
+    # On a cold resume, an append-only tool refresh starts from the persisted prefix.
+    cold_resume = bool(history) and agent._cached_system_prompt is None
+    if not cold_resume:
+        _refresh_mcp_tools_between_turns(agent)
+    refresh_warm_prompt(agent, None, history)
+    if agent._cached_system_prompt is None:
+        _restore_or_build_system_prompt(agent, None, history)
+    if cold_resume:
+        _refresh_mcp_tools_between_turns(agent)
+    apply_requested_tool_rebuild(agent)
+    ensure_message_agent_tool(agent)
 
 
 def init_plan_prompt(

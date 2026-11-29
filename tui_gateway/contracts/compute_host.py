@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, FiniteFloat, JsonValue, Tag, field_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, FiniteFloat, JsonValue, Tag, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from .common import TranscriptMessage
@@ -34,6 +34,13 @@ def _contains_credential_field(value: JsonValue) -> bool:
     return False
 
 
+class ReasoningReplay(_WireModel):
+    content: bool
+    alias: bool
+    details: bool
+    pad: bool
+
+
 class TurnPlan(_WireModel):
     """Resolved model request configuration. The child supplies provider authentication."""
 
@@ -46,6 +53,8 @@ class TurnPlan(_WireModel):
     api_max_retries: int = Field(default=1, ge=1, description="Total logical attempts per model round.")
     max_iterations: int = Field(default=500, description="Effective iteration budget of the planning agent.")
     read_file_hints: bool = False
+    tool_bridge: Literal["tool_bridge.v1"] | None = None
+    reasoning_replay: ReasoningReplay | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -310,10 +319,84 @@ ReadFilePolicyAck = Annotated[
     Discriminator(_policy_ack_kind),
 ]
 
+BridgeId = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class _RoundSlot(_WireModel):
+    v: int = Field(ge=1, le=1)
+    sid: BridgeId
+    turn_id: BridgeId
+    round_no: int = Field(ge=1)
+    index: int = Field(ge=0)
+    call_id: BridgeId
+    name: BridgeId
+
+
+class AssistantHead(_WireModel):
+    content: str | None = Field(repr=False)
+    finish_reason: Literal["tool_calls", "stop", "length"]
+    reasoning_content: str | None = Field(default=None, repr=False)
+    reasoning_details: list[JsonObject] | None = Field(default=None, repr=False)
+
+
+class ToolCall(_RoundSlot):
+    type: Literal["tool.call"]
+    count: int = Field(ge=1)
+    arguments: str = Field(repr=False)
+    assistant: AssistantHead | None = None
+
+    @model_validator(mode="after")
+    def _valid_slot(self) -> ToolCall:
+        if self.index >= self.count or (self.index == 0) != (self.assistant is not None):
+            raise PydanticCustomError("bridge_slot", "invalid slot or assistant head")
+        return self
+
+
+class ToolProblem(_WireModel):
+    code: Literal["tool_error", "invalid_arguments", "unavailable", "denied", "interrupted", "timeout", "outcome_unknown"]
+    effect: Literal["none", "known", "unknown"]
+
+
+class AssistantCall(_WireModel):
+    call_id: BridgeId
+    name: BridgeId
+    arguments: str = Field(repr=False)
+
+
+class StagedReasoning(_WireModel):
+    reasoning: str | None = Field(repr=False)
+    reasoning_content: str | None = Field(repr=False)
+
+
+class ToolResult(_RoundSlot):
+    type: Literal["tool.result"]
+    content: str = Field(repr=False)
+    resolved_name: BridgeId | None = None
+    error: ToolProblem | None
+    truncated: bool
+    round_action: Literal["continue", "stop"] | None
+    staged_calls: list[AssistantCall] | None = None
+    staged_reasoning: StagedReasoning | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def _valid_staging(self) -> ToolResult:
+        if (self.staged_calls is not None or self.staged_reasoning is not None) and self.round_action is None:
+            raise PydanticCustomError("bridge_staging", "only the final result can reconcile calls")
+        return self
+
+
+class ToolProgress(_RoundSlot):
+    type: Literal["tool.progress"]
+    seq: int = Field(ge=1)
+    progress: FiniteFloat
+    total: FiniteFloat | None = None
+    percent: int | None = Field(default=None, ge=0, le=100)
+    message: str | None = Field(default=None, repr=False)
+
 
 ComputeHostRequest = Annotated[
     TurnStart | Interrupt | Respond | ReloadMcp | Control | Shutdown | ReadFilePolicyAck
-    | IterationSummaryAck | ContextPreflightAck | ModelRetryAck,
+    | IterationSummaryAck | ContextPreflightAck | ModelRetryAck | ToolResult | ToolProgress,
     Field(discriminator="type"),
 ]
 
@@ -334,6 +417,7 @@ class Hello(_ChildFrame):
     build_sha: str
     cwd: str
     hermes_home: str
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class Heartbeat(_ChildFrame):
@@ -447,7 +531,7 @@ class Error(_ChildFrame):
 ComputeHostResponse = Annotated[
     Hello | Heartbeat | Orphan | Rpc | TurnStarted | TurnEnd | TurnError | InterruptAck
     | RespondAck | RespondError | ReloadMcpAck | ControlAck | ControlError | ShutdownAck | Error
-    | ReadFilePolicy | IterationSummary | ContextPreflight | ModelRetry,
+    | ReadFilePolicy | IterationSummary | ContextPreflight | ModelRetry | ToolCall,
     Field(discriminator="type"),
 ]
 
