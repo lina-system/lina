@@ -1,6 +1,5 @@
 """Install the Rust lexical memory reader into Lina's managed bin."""
 
-import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -23,9 +22,11 @@ def install_step(*, out: Callable[[str], None] = print) -> int:
         out("Store reader: install Lina from a source checkout containing crates/lina-store-reader.")
         return 1
 
+    from tools.environments.local import build_subprocess_env
+
     root = lina_root()
     runtime = root / "runtime"
-    env = os.environ.copy()
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     env.setdefault("CARGO_HOME", str(runtime / "cargo"))
     try:
         subprocess.run(
