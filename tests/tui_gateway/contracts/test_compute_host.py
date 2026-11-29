@@ -20,7 +20,14 @@ from tests.tui_gateway.test_compute_host_turn_protocol import (
 )
 from tui_gateway import server
 from tui_gateway.compute_host import ComputeHost
-from tui_gateway.contracts.compute_host import ComputeHostRequest, ComputeHostResponse, TurnPlan
+from tui_gateway.contracts.compute_host import (
+    LARGE_REQUEST_CONTROLS,
+    LARGE_RESPONSE_CONTROLS,
+    ComputeHostFrame,
+    ComputeHostRequest,
+    ComputeHostResponse,
+    TurnPlan,
+)
 
 __all__ = ["turn_env"]
 
@@ -267,3 +274,18 @@ def test_bridge_rejects_invalid_slots(overrides: dict) -> None:
     }
     with pytest.raises(ValidationError):
         RESPONSE.validate_python({**frame, **overrides})
+
+
+def test_large_control_lists_match_contract_and_bridge_scanner() -> None:
+    from tui_gateway.rust_tool_bridge import _LARGE_CONTROLS
+
+    schema = json.loads(COMPUTE_HOST_OUT.read_text(encoding="utf-8"))
+    assert schema["x-large-controls"] == {
+        "request": sorted(LARGE_REQUEST_CONTROLS),
+        "response": sorted(LARGE_RESPONSE_CONTROLS),
+    }
+    bridge_kinds = {"tool.call", "tool.result", "tool.progress"}
+    assert LARGE_REQUEST_CONTROLS.isdisjoint(bridge_kinds)
+    assert LARGE_RESPONSE_CONTROLS.isdisjoint(bridge_kinds)
+    assert _LARGE_CONTROLS == frozenset(name.encode("ascii") for name in LARGE_RESPONSE_CONTROLS)
+    assert TypeAdapter(ComputeHostFrame) is not None

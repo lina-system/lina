@@ -10,6 +10,11 @@ use crate::protocol::bridge::MAX_LINE_BYTES;
 
 // History and the existing native read-policy/summary exchanges carry larger payloads.
 const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
+const LARGE_REQUEST_CONTROLS: &[&str] = &[
+    "iteration.summary.ack",
+    "read_file.policy.ack",
+    "turn.start",
+];
 
 pub(super) fn large_control(bytes: &[u8], prefix: bool) -> bool {
     struct Header<'a> {
@@ -29,10 +34,7 @@ pub(super) fn large_control(bytes: &[u8], prefix: bool) -> bool {
                     if large {
                         return Ok(false);
                     }
-                    large = matches!(
-                        kind.as_str(),
-                        "turn.start" | "read_file.policy.ack" | "iteration.summary.ack"
-                    );
+                    large = LARGE_REQUEST_CONTROLS.contains(&kind.as_str());
                     if self.prefix || !large {
                         self.matched.set(large);
                         return Ok(large);
@@ -139,5 +141,30 @@ mod tests {
         assert!(matches!(receive.blocking_recv(), Some(Line::Invalid)));
         assert!(matches!(receive.blocking_recv(), Some(Line::Frame(line)) if line == b"{}"));
         assert!(matches!(receive.blocking_recv(), Some(Line::Invalid)));
+    }
+
+    #[test]
+    fn large_control_lists_match_the_generated_schema() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../docs/api/compute-host-frames.schema.json"
+        ))
+        .unwrap();
+        let request: Vec<&str> = schema["x-large-controls"]["request"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        let response: Vec<&str> = schema["x-large-controls"]["response"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(request, LARGE_REQUEST_CONTROLS);
+        for bridge_kind in ["tool.call", "tool.result", "tool.progress"] {
+            assert!(!request.contains(&bridge_kind));
+            assert!(!response.contains(&bridge_kind));
+        }
     }
 }

@@ -291,8 +291,12 @@ def _observe(
         # A cold catalog triggers a models.dev refresh during session.create.
         (home / "models_dev_cache.json").write_text(json.dumps({"parity": {"models": {}}}), encoding="utf-8")
         _config(home, workspace, model.url, impl, max_turns=TURN_CAP if case == "turn_cap" else None)
+        extra_env = dict(gate.env) if gate else {}
+        if impl == "python":
+            extra_env["PARITY_AGENT_PREWARM_DELAY"] = "600"
+            extra_env["PARITY_SYNC_PREWARM"] = "1"
         with (
-            guarded_arm(network_guard, home, gate.env if gate else {}) as env,
+            guarded_arm(network_guard, home, extra_env) as env,
             gateway(home, binary, env, store_dsn, (MODEL_KEY, APP_PASSWORD)) as client,
         ):
             if gate is None:

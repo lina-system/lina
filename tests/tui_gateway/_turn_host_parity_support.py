@@ -71,6 +71,7 @@ class Reply:
     sse_frames: tuple[Json, ...] = ()
     reasoning_content: str | None = None
     reasoning_details: list[Json] | None = None
+    reasoning_details_chunks: tuple[list[Json], ...] = ()
 
 
 class ModelServer(ThreadingHTTPServer):
@@ -169,6 +170,10 @@ class ModelHandler(BaseHTTPRequestHandler):
                     {"index": idx, **call} for idx, call in enumerate(reply.calls)
                 ]
             chunks = [
+                *(
+                    {"choices": [{"index": 0, "delta": {"reasoning_details": chunk}, "finish_reason": None}]}
+                    for chunk in reply.reasoning_details_chunks
+                ),
                 {"choices": [{"index": 0, "delta": message, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
                 {"choices": [], "usage": usage},
@@ -332,6 +337,7 @@ def _serve_parent() -> None:
 
     from tui_gateway import server
     from tui_gateway.host_supervisor import HostSupervisor
+    from tui_gateway.rust_host_supervisor import RustHostSupervisor
     from tui_gateway.transport import StdioTransport
 
     sys.stdout = sys.stderr
@@ -352,6 +358,11 @@ def _serve_parent() -> None:
     def observe_start(self: HostSupervisor) -> None:
         if self not in supervisors:
             supervisors.append(self)
+        if os.getenv("PARITY_SYNC_PREWARM") and not isinstance(self, RustHostSupervisor):
+            session = server._sessions.get(SID)
+            if session is not None and not session.get("_parent_agent_announced"):
+                server._prewarm_session_agent(SID, session)
+                session["agent_ready"].wait(TIMEOUT)
         start(self)
 
     def observe_host_frame(self: HostSupervisor, frame: Json) -> None:

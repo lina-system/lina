@@ -27,7 +27,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tui_gateway import contracts
-from tui_gateway.contracts.compute_host import ComputeHostFrame
+from tui_gateway.contracts.compute_host import (
+    LARGE_REQUEST_CONTROLS,
+    LARGE_RESPONSE_CONTROLS,
+    ComputeHostFrame,
+)
 from tui_gateway.contracts.connectors import (
     ConnectorAccountStatus,
     ConnectorErrorReason,
@@ -363,6 +367,10 @@ def render_compute_host() -> str:
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Hermes compute-host frames",
         "$comment": "Generated from tui_gateway/contracts by scripts/gen_gateway_contracts.py.",
+        "x-large-controls": {
+            "request": sorted(LARGE_REQUEST_CONTROLS),
+            "response": sorted(LARGE_RESPONSE_CONTROLS),
+        },
         **TypeAdapter(ComputeHostFrame).json_schema(schema_generator=_Schema),
     }
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"

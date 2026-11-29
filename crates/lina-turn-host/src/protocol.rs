@@ -65,11 +65,15 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    pub(crate) fn reply(&self, kind: &str, mut fields: Map<String, Value>) -> Value {
-        fields.insert("type".into(), json!(kind));
-        fields.insert("sid".into(), json!(self.sid));
-        fields.insert("request_id".into(), self.request_id.clone());
-        Value::Object(fields)
+    pub(crate) fn reply(&self, kind: &str, fields: Map<String, Value>) -> Value {
+        let mut frame = Map::with_capacity(fields.len() + 3);
+        frame.insert("type".into(), json!(kind));
+        frame.insert("sid".into(), json!(self.sid));
+        frame.insert("request_id".into(), self.request_id.clone());
+        for (key, value) in fields {
+            frame.entry(key).or_insert(value);
+        }
+        Value::Object(frame)
     }
 
     pub(crate) fn error(&self, reason: &str, message: &str) -> Value {

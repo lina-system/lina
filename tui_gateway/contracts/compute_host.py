@@ -13,6 +13,14 @@ from .common import TranscriptMessage
 JsonObject = dict[str, JsonValue]
 RequestId = str | int
 
+LARGE_REQUEST_CONTROLS: frozenset[str] = frozenset({
+    "turn.start", "read_file.policy.ack", "iteration.summary.ack",
+})
+LARGE_RESPONSE_CONTROLS: frozenset[str] = frozenset({
+    "turn.end", "turn.error", "read_file.policy", "iteration.summary",
+    "context.preflight", "model.retry", "rpc",
+})
+
 
 class _WireModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
@@ -374,14 +382,19 @@ class ToolResult(_RoundSlot):
     resolved_name: BridgeId | None = None
     error: ToolProblem | None
     truncated: bool
-    round_action: Literal["continue", "stop"] | None
+    round_action: Literal["continue", "retry", "stop"] | None
     staged_calls: list[AssistantCall] | None = None
     staged_reasoning: StagedReasoning | None = Field(default=None, repr=False)
+    staged_content: str | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def _valid_staging(self) -> ToolResult:
-        if (self.staged_calls is not None or self.staged_reasoning is not None) and self.round_action is None:
-            raise PydanticCustomError("bridge_staging", "only the final result can reconcile calls")
+        if (
+            self.staged_calls is not None
+            or self.staged_reasoning is not None
+            or self.staged_content is not None
+        ) and self.round_action != "continue":
+            raise PydanticCustomError("bridge_staging", "only the final continue result can reconcile calls")
         return self
 
 

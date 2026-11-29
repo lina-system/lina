@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
+import sys
 from threading import Lock
 from types import SimpleNamespace
 
 import pytest
 
 from hermes_constants import get_hermes_home
-from tui_gateway import server
+from tui_gateway import host_supervisor, server
 from tui_gateway.contracts.registry import EVENTS
 from tui_gateway.host_supervisor import HostSupervisor
 from tui_gateway.rust_host_supervisor import RustHostSupervisor
@@ -304,3 +306,38 @@ def test_queued_dispatch_failure_falls_back_inside_session_profile(rust_session,
     assert server._drain_queued_prompt("rpc", "sid", session)
 
     assert observed == [(session["profile_home"], "queued", ["queued.png"])]
+
+
+@pytest.mark.usefixtures("real_build_revision")
+def test_stderr_startup_failure_reports_bounded_counts_without_content(tmp_path, monkeypatch, caplog):
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    host_bin = bin_dir / "lina-turn-host"
+    host_bin.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stderr.write('private-fixture\\n' * 2000)\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(7)\n",
+        encoding="utf-8",
+    )
+    host_bin.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(host_supervisor, "_HELLO_TIMEOUT_SECS", 0.3)
+    cfg = {"turn_isolation": True, "compute_host_impl": "rust",
+           "compute_host_heartbeat_secs": 15, "compute_host_respawn_max": 0}
+    session = {"session_key": "stored", "history_lock": Lock(), "running": True,
+               "history": [], "profile_home": str(tmp_path)}
+    host = RustHostSupervisor("sid", session, home=str(tmp_path),
+                              credentials={"OPENAI_API_KEY": "synthetic"},
+                              endpoint="https://model.example/v1", cfg=cfg)
+    expected_bytes = len(b"private-fixture\n") * 2000
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            host.start()
+        msg = str(caught.value)
+        assert "exit_code=7" in msg and "stderr_lines=2000" in msg
+        assert f"stderr_bytes={expected_bytes}" in msg
+        assert "private-fixture" not in msg and "private-fixture" not in caplog.text
+    finally:
+        host.shutdown()

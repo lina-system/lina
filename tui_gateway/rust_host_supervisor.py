@@ -14,9 +14,13 @@ from weakref import WeakKeyDictionary
 
 from pydantic import TypeAdapter, ValidationError
 
-from tui_gateway.contracts.compute_host import ModelRetry, ProviderError, TransportError
+from tui_gateway.contracts.compute_host import (
+    LARGE_RESPONSE_CONTROLS, ModelRetry, ProviderError, TransportError,
+)
 from tui_gateway.host_supervisor import HostSupervisor, NativeHostBuildError, _build_sha
-from tui_gateway.rust_tool_bridge import CAPABILITY, RustToolRound, bounded_stdout_lines, supports_tool_bridge
+from tui_gateway.rust_tool_bridge import (
+    CAPABILITY, MAX_LINE_BYTES, RustToolRound, bounded_stdout_lines, supports_tool_bridge,
+)
 from tui_gateway.rust_turn_plan import rust_plan_state
 
 logger = logging.getLogger(__name__)
@@ -60,6 +64,8 @@ class RustHostSupervisor(HostSupervisor):
         self._read_grant = None
         self._stdout_lock = threading.Lock()
         self._stdout_drained = WeakKeyDictionary()
+        self._stderr_stats = WeakKeyDictionary()
+        self._stderr_drained = WeakKeyDictionary()
         self._started_child = False
         self._replacement_ready = False
         super().__init__(
@@ -108,8 +114,32 @@ class RustHostSupervisor(HostSupervisor):
 
     def _drain_stderr(self, proc):
         # Native diagnostics may include provider or file content.
-        while proc.stderr.buffer.read(8192):
-            pass
+        # Record only bounded content-free counts for startup failure messages.
+        with self._stdout_lock:
+            done = self._stderr_drained.setdefault(proc, threading.Event())
+        lines = 0
+        nbytes = 0
+        last_byte = None
+        try:
+            while chunk := proc.stderr.buffer.read(8192):
+                nbytes += len(chunk)
+                lines += chunk.count(b"\n")
+                last_byte = chunk[-1]
+                with self._stdout_lock:
+                    total_lines = lines + (1 if last_byte != 10 else 0)
+                    self._stderr_stats[proc] = (total_lines, nbytes)
+        finally:
+            done.set()
+
+    def _hello_timeout_detail(self, proc):
+        if proc.poll() is not None:
+            with self._stdout_lock:
+                done = self._stderr_drained.get(proc)
+            if done is not None:
+                done.wait(timeout=0.05)
+        with self._stdout_lock:
+            lines, nbytes = self._stderr_stats.get(proc, (0, 0))
+        return f"exit_code={proc.poll()} stderr_lines={lines} stderr_bytes={nbytes}"
 
     @staticmethod
     def _stop_pipe(proc):
@@ -354,6 +384,10 @@ class RustHostSupervisor(HostSupervisor):
 
     def _dispatch_stdout_frame(self, proc, frame, active, failed):
         kind = frame.get("type")
+        if getattr(self._reader, "size", 0) > MAX_LINE_BYTES and kind not in LARGE_RESPONSE_CONTROLS:
+            logger.warning("Oversized non-control Rust frame rejected")
+            self._stop_pipe(proc)
+            return
         bridge = self._tool_round
         if kind in ("tool.call", "tool.result", "tool.progress"):
             try:
@@ -361,7 +395,8 @@ class RustHostSupervisor(HostSupervisor):
                         or active.get(self.sid) != bridge.turn_id):
                     raise ValueError("unexpected tool frame")
                 bridge.receive(frame, self._reader.size)
-            except Exception:
+            except Exception as exc:  # health: allow BLE001 -- reject malformed or stale bridge frames without leaking private payloads
+                logger.warning("Rust tool bridge frame rejected (%s)", type(exc).__name__)
                 self._stop_pipe(proc)
             return
         if bridge and bridge.proc is proc:

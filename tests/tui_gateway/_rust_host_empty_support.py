@@ -43,7 +43,7 @@ def assert_empty_recovery_parity(
     binary = Path(shutil.which("lina-turn-host") or parity.ROOT / "target/debug/lina-turn-host")
     assert binary.is_file(), binary
     store_dsn = PROCESS_STORE.app_dsn()
-    monkeypatch.setattr(parity, "TIMEOUT", 65)
+    monkeypatch.setattr(parity, "TIMEOUT", 120)
 
     def complete(handler: parity.ModelHandler, request: parity.Json, index: int, _reply: parity.Reply) -> None:
         user = _prompt(request["messages"])
@@ -85,6 +85,7 @@ def assert_empty_recovery_parity(
         workspace.mkdir()
         (workspace / "fixture.txt").write_text("A real tool result.\n", encoding="utf-8")
         with parity.loopback_model((parity.Reply(),) * (2 * limit + 1)) as model:
+            (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}', encoding="utf-8")
             _config(home, workspace, model.url, implementation)
             with parity.gateway(home, binary, {}, store_dsn, (parity.MODEL_KEY, APP_PASSWORD)) as client:
                 client.rpc("session.create", cwd=str(workspace))

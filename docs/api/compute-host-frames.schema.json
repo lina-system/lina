@@ -2437,6 +2437,7 @@
             {
               "enum": [
                 "continue",
+                "retry",
                 "stop"
               ],
               "type": "string"
@@ -2472,6 +2473,18 @@
           ],
           "default": null,
           "title": "Staged Calls"
+        },
+        "staged_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Staged Content"
         },
         "staged_reasoning": {
           "anyOf": [
@@ -3693,5 +3706,21 @@
       "$ref": "#/$defs/ToolCall"
     }
   ],
-  "title": "Hermes compute-host frames"
+  "title": "Hermes compute-host frames",
+  "x-large-controls": {
+    "request": [
+      "iteration.summary.ack",
+      "read_file.policy.ack",
+      "turn.start"
+    ],
+    "response": [
+      "context.preflight",
+      "iteration.summary",
+      "model.retry",
+      "read_file.policy",
+      "rpc",
+      "turn.end",
+      "turn.error"
+    ]
+  }
 }
