@@ -54,7 +54,11 @@ impl Round {
     pub(crate) fn result(&mut self, frame: ResultFrame, bytes: usize) -> Result<bool, BridgeError> {
         let slot = self.slot(&frame.id)?;
         if slot.settled {
-            return Err(BridgeError::Invalid);
+            return self
+                .results
+                .contains(&frame)
+                .then_some(false)
+                .ok_or(BridgeError::Invalid);
         }
         slot.settled = true;
         self.bytes += bytes;

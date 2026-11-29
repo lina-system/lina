@@ -17,7 +17,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= 256
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(try_from = "String")]
 pub(crate) struct Id(pub(crate) String);
 
@@ -28,7 +28,7 @@ impl TryFrom<String> for Id {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub(crate) struct V1;
 
@@ -45,7 +45,7 @@ impl From<V1> for u8 {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Identity {
     pub(crate) v: V1,
     pub(crate) sid: Id,
@@ -112,7 +112,7 @@ impl TryFrom<CallFields> for Call {
         Ok(Self(fields))
     }
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ProblemCode {
     ToolError,
@@ -124,7 +124,7 @@ enum ProblemCode {
     OutcomeUnknown,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Effect {
     None,
@@ -132,14 +132,14 @@ enum Effect {
     Unknown,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Problem {
     code: ProblemCode,
     effect: Effect,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StagedCall {
     pub(crate) call_id: Id,
@@ -147,20 +147,20 @@ pub(crate) struct StagedCall {
     pub(crate) arguments: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Continue,
     Stop,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 enum ResultTag {
     #[serde(rename = "tool.result")]
     Result,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StagedReasoning {
     #[serde(deserialize_with = "Option::deserialize")]
@@ -169,7 +169,7 @@ pub(crate) struct StagedReasoning {
     pub(crate) reasoning_content: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ResultFrame {
     #[serde(rename = "type")]

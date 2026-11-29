@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 #[path = "cases/bridge.rs"]
 mod bridge;
+#[path = "cases/bridge_interrupt.rs"]
+mod bridge_interrupt;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const KEY: &str = "synthetic-turn-host-key";

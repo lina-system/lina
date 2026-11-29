@@ -762,6 +762,22 @@
     "Interrupt": {
       "additionalProperties": false,
       "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "interrupt",
+                "window_close"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
         "request_id": {
           "anyOf": [
             {
@@ -780,6 +796,18 @@
         "sid": {
           "title": "Sid",
           "type": "string"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn Id"
         },
         "type": {
           "const": "interrupt",
