@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Protocol
 
 import pytest
 
+from hermes_state_store import MessageStore
 from plugins.memory.lina import grade
 from plugins.memory.lina.search import Hit, MemorySearch, Readers, fuse, handle_tool_call
+
+_EMBEDDING = [1.0] + [0.0] * 1023
 
 
 @pytest.mark.parametrize("source,speaker", [("agent", "owner"), ("lcm", "summary"), ("repo", "file")])
@@ -28,46 +34,68 @@ def test_original_records_precede_repeated_recent_answers(source, speaker):
     assert "not evidence" in grade.recall_text(results).lower()
 
 
-class _Store:
-    def __init__(self):
-        self.rows = [
-            SimpleNamespace(uid=f"answer-{i}", source="agent", content="The hub is a herb garden.",
-                            at="2026-11-01T00:00:00+00:00", speaker="agent", speaker_ref=None,
-                            author="assistant", grade="agent")
-            for i in range(12)
-        ]
-        self.rows.append(SimpleNamespace(
-            uid="owner", source="agent", content="The hub is a server.",
-            at="2020-01-01T00:00:00+00:00", speaker="owner", speaker_ref=None, author="user", grade="owner"))
+class RecallSQL(Protocol):
+    def __call__(self, sql: str, params: tuple[str | int | None, ...], /) -> list[tuple[int]]: ...
 
-    def search_memory(self, query, *, sources, limit, authors, speakers):
-        return [row for row in self.rows if not speakers or row.speaker in speakers][:limit]
 
-    def search_memory_vectors(self, vector, *, model, sources, limit, speakers):
-        return [row for row in self.rows if not speakers or row.speaker in speakers][:limit]
+@pytest.fixture
+def recall_store() -> Iterator[MessageStore]:
+    with closing(MessageStore("default")) as store:
+        yield store
 
-    def search_parts(self, query, *, limit):
-        return []
 
-    def has_memory_vectors(self, **kwargs):
-        return True
+def seed_turn(
+    sql: RecallSQL,
+    uid: str,
+    text: str,
+    *,
+    role: str = "user",
+    speaker: str | None = None,
+    date: str = "2020-01-01",
+) -> int:
+    [(message_id,)] = sql(
+        """INSERT INTO memory.messages
+           (uid, source, agent_id, session_id, role, speaker, content, content_sha256, ts)
+           VALUES (%s, 'agent', 'default', 'synthetic', %s, %s, %s, 'fixture', %s)
+           RETURNING message_id""",
+        (uid, role, speaker, text, date),
+    )
+    return message_id
 
-    def open_memory(self, uid):
-        row = next(row for row in self.rows if row.uid == uid)
-        return SimpleNamespace(**vars(row), role="user" if row.speaker == "owner" else "assistant",
-                               source_id=None, conversation_id="synthetic", session_id="synthetic", forgotten=False)
+
+def _embed_turn(sql: RecallSQL, message_id: int, axis: int = 0) -> None:
+    vector = "[" + ",".join("1" if i == axis else "0" for i in range(len(_EMBEDDING))) + "]"
+    sql(
+        """WITH chunk AS (
+               INSERT INTO vec.chunks (source, agent_id, message_ids, text)
+               SELECT source, agent_id, ARRAY[message_id], content
+               FROM memory.messages WHERE message_id = %s
+               RETURNING chunk_id
+           )
+           INSERT INTO vec.embeddings (kind, item_id, agent_id, model, dim, embedding)
+           SELECT 'chunk', chunk_id, 'default', 'synthetic', 1024, %s::vector FROM chunk""",
+        (message_id, vector),
+    )
 
 
 @pytest.mark.parametrize("semantic", [False, True])
-@pytest.mark.usefixtures("python_store_reader")
-def test_original_turn_survives_source_limit_and_open_preserves_origin(semantic):
-    store = _Store()
+def test_original_turn_survives_source_limit_and_open_preserves_origin(
+    semantic: bool, recall_store: MessageStore, memory_store_sql: RecallSQL,
+) -> None:
+    for i in range(12):
+        # The repeated term gives the competing answers a lexical advantage even after recency decays.
+        text = "The hub is a herb garden." if i == 0 else "The hub is a herb garden. The hub has herbs."
+        answer = seed_turn(memory_store_sql, f"answer-{i}", text, role="assistant", date="2026-11-01")
+        if semantic:
+            _embed_turn(memory_store_sql, answer)
+    owner = seed_turn(memory_store_sql, "owner", "The hub is a server.", speaker="owner")
     if semantic:
-        store.search_memory = lambda *args, **kwargs: []
-    embedder = SimpleNamespace(model="synthetic", embed_one=lambda text: [1.0])
-    search = MemorySearch(Readers(store=lambda: store, embedder=lambda: embedder if semantic else None))
+        _embed_turn(memory_store_sql, owner, axis=1)
+    embedder = SimpleNamespace(model="synthetic", embed_one=lambda text: _EMBEDDING) if semantic else None
+    search = MemorySearch(Readers(store=lambda: recall_store, embedder=lambda: embedder))
+    query = "network appliance" if semantic else "hub"
 
-    result = json.loads(handle_tool_call(search, "memory_search", {"query": "hub", "sources": ["agent"], "limit": 1}))
+    result = json.loads(handle_tool_call(search, "memory_search", {"query": query, "sources": ["agent"], "limit": 1}))
     assert [hit["ref"] for hit in result["results"]] == ["msg:owner"]
     opened = json.loads(handle_tool_call(search, "memory_open", {"ref": "msg:answer-0"}))
     assert opened["origin"] == "agent_answer"
@@ -76,18 +104,17 @@ def test_original_turn_survives_source_limit_and_open_preserves_origin(semantic)
 
 
 @pytest.mark.parametrize("semantic", [False, True])
-@pytest.mark.usefixtures("python_store_reader")
-def test_unattributed_records_stay_searchable_without_becoming_owner_evidence(semantic):
-    store = _Store()
-    store.rows = [SimpleNamespace(
-        uid="unattributed", source="agent", content="The hub is a server.",
-        at="2020-01-01T00:00:00+00:00", speaker="unknown", speaker_ref=None, author=None, grade="external")]
+def test_unattributed_records_stay_searchable_without_becoming_owner_evidence(
+    semantic: bool, recall_store: MessageStore, memory_store_sql: RecallSQL,
+) -> None:
+    unattributed = seed_turn(memory_store_sql, "unattributed", "The hub is a server.")
     if semantic:
-        store.search_memory = lambda *args, **kwargs: []
-    embedder = SimpleNamespace(model="synthetic", embed_one=lambda text: [1.0])
-    search = MemorySearch(Readers(store=lambda: store, embedder=lambda: embedder if semantic else None))
+        _embed_turn(memory_store_sql, unattributed)
+    embedder = SimpleNamespace(model="synthetic", embed_one=lambda text: _EMBEDDING) if semantic else None
+    search = MemorySearch(Readers(store=lambda: recall_store, embedder=lambda: embedder))
+    query = "network appliance" if semantic else "hub"
 
-    found = search.search("hub", sources=["agent"], limit=1)["results"]
+    found = search.search(query, sources=["agent"], limit=1)["results"]
 
     assert [hit["ref"] for hit in found] == ["msg:unattributed"]
     assert found[0]["speaker"] == "unknown"
