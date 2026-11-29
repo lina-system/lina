@@ -20,6 +20,7 @@ Hermes Agent upstream changes are not listed here; see the upstream history on t
 - A card's `now` line no longer names who does the work: the writer's prompt says to write what is being done, not who, and `check_now` refuses a line whose first word is an agent's name (bare or with any particle) or that carries one with a subject or dative particle (the agents' ids and display names of the work record and of the Hermes board's old record, less the owner's), so a stored line like that is asked again once. `리나` before `웹`, `서버`, `코어` or `허브` is the product and passes.
 
 - Dashboard session teardown handles a missing history lock when reclaiming gateway and desktop sessions.
+- Dashboard tool progress stops when the tool finishes or the user interrupts the turn. The local gateway log records why a turn configured for Rust ran natively, used the Python tool bridge, or fell back to Python.
 - Dashboard turns with an output transform or active goal use Python so the profile can rewrite replies, withhold streamed text, and continue its goal.
 - The Rust dashboard host checks context pressure after tool results and before its iteration summary. A blocked request keeps the completed tool results for the next Python turn.
 - Local file reads reuse package manifest metadata across environment lookups and detect edits and replacements.
