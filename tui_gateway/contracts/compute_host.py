@@ -376,7 +376,7 @@ class ToolResult(_RoundSlot):
     resolved_name: BridgeId | None = None
     error: ToolProblem | None
     truncated: bool
-    round_action: Literal["continue", "retry", "stop"] | None
+    round_action: Literal["continue", "retry", "stop", "truncated"] | None
     staged_calls: list[AssistantCall] | None = None
     staged_reasoning: StagedReasoning | None = Field(default=None, repr=False)
     staged_content: str | None = Field(default=None, repr=False)

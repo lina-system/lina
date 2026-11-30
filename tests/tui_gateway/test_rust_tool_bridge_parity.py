@@ -115,7 +115,7 @@ def install_terminal_probe() -> None:
 
 
 def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_after_effect=False,
-            record_terminal=False, nonstreaming=False):
+            record_terminal=False, nonstreaming=False, completion=None):
     workspace = root / "workspace"
     workspace.mkdir(exist_ok=True)
     (workspace / "a.txt").write_text(("r" * 85 + "\n") * 21 + TAIL + "\n", encoding="utf-8")
@@ -167,7 +167,10 @@ def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_a
             after = len(ws.events)
             ws.rpc("prompt.submit", session_id=SID, text="Continue after the host exited.")
         finished = ws.finish(after)
-        same((finished.get("status"), finished.get("text")), ("complete", ANSWER), "terminal UI event")
+        if completion is None:
+            same((finished.get("status"), finished.get("text")), ("complete", ANSWER), "terminal UI event")
+        else:
+            completion.update(status=finished.get("status"), text=finished.get("text"))
         if record_terminal:
             wait_until(
                 lambda: '"kind": "terminal"' in (home / "probe.jsonl").read_text(encoding="utf-8"),
@@ -429,3 +432,39 @@ def test_ws_tool_bridge_followup_parity(case, tmp_path, binary, network_guard):
                 with model.condition:
                     model.requests.clear()
     _compare_parity_runs(runs)
+
+
+def test_ws_truncated_arguments_parity(tmp_path, binary, network_guard):
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE, site_copy
+
+    call = script("single_read")[0]
+    call["function"]["arguments"] = '{"path":'
+    observations = {}
+    for impl in ("python", "rust"):
+        completion = {}
+        with loopback_model((Reply(calls=(call,)),)) as model:
+            requests, rows, events, probes, _, _ = observe(
+                tmp_path, impl, binary, network_guard, model, nonstreaming=True,
+                record_terminal=True, completion=completion,
+            )
+        frames = [(p["type"], p["same_turn"]) for p in probes if p["kind"] == "terminal"]
+        observations[impl] = {
+            "terminal": frames, "completion": completion, "requests": len(requests),
+            "rows": [(r["role"], r["content"], r.get("tool_calls")) for r in rows],
+        }
+        print(impl, json.dumps(observations[impl], ensure_ascii=False), flush=True)
+        assert [request["stream"] for request in requests] == [False]
+        assert completion == {"status": "error", "text": site_copy("truncated_unreported")}
+        assert [(r["role"], r["content"], r.get("tool_calls")) for r in rows if r["role"] != "user"] == [
+            ("assistant", FAILED_TURN_NOTICE, None),
+        ]
+        assert frames == [("turn.end", True)]
+        assert [(p["rust"], p["bridge"]) for p in probes if p["kind"] == "start"] == [
+            (impl == "rust", "tool_bridge.v1" if impl == "rust" else None),
+        ]
+        assert not events
+        if impl == "python":
+            (tmp_path / "home").rename(tmp_path / "python-home")
+            TEXT_CACHE.clear()
+            PROCESS_STORE.reset()
+    assert observations["rust"] == observations["python"]

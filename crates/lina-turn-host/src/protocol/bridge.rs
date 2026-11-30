@@ -153,6 +153,7 @@ pub(crate) enum Action {
     Continue,
     Retry,
     Stop,
+    Truncated,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]

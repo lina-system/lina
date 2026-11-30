@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional, Tuple
 from agent.message_metadata import append_message
 from agent.message_sanitization import coalesce_tool_call_id, normalize_provider_tool_call_ids
 from agent.turn_preflight import compress_after_tool_results
-from agent.turn_tool_validation import validate_tool_calls
+from agent.turn_tool_validation import partial_tool_exit, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -82,6 +82,10 @@ def run_tool_round(
         conversation_history=conversation_history, api_call_count=api_call_count,
         effective_task_id=effective_task_id,
     )
+    if _tvv.action == "truncated":
+        return _verdict("return", partial_tool_exit(
+            agent, messages, conversation_history, api_call_count, _tvv.truncated_notice,
+        ))
     if _tvv.action == "return":
         return _verdict("return", _tvv.result)
     if _tvv.action == "continue":

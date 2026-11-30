@@ -29,13 +29,15 @@ class ToolValidationVerdict:
 
     ``action``: ``"ok"`` (dispatch the calls), ``"continue"`` (re-issue the API call —
     error results / retry state were recorded) or ``"return"`` (terminal partial
-    result in ``result``). ``mixed_invalid_batch`` is True when the batch contains BOTH
+    result in ``result``), or ``"truncated"`` (end with ``truncated_notice`` through
+    the host's terminal persistence path). ``mixed_invalid_batch`` is True when the batch contains BOTH
     valid and unknown tool names: only the invalid calls get error results, the valid
     ones run."""
 
     action: str
     result: Optional[dict[str, Any]]
     mixed_invalid_batch: bool
+    truncated_notice: str = ""
 
 
 def _preview_name(name: str) -> str:
@@ -53,7 +55,7 @@ def _append_tool_error_results(messages, tool_calls, content_for) -> None:
         })
 
 
-def _partial_exit(agent, messages, conversation_history, api_call_count, final_response: str) -> dict[str, Any]:
+def partial_tool_exit(agent, messages, conversation_history, api_call_count, final_response: str) -> dict[str, Any]:
     """Terminal partial result. Prior retries or an earlier tool batch leave a tool-result
     tail; close it as interrupt aborts do so the next turn is not tool→user (#48879).
     This path never reaches finalize_turn, so persist here."""
@@ -135,7 +137,7 @@ def validate_tool_calls(
             agent._flush_status_buffer()
             agent._vprint(f"{agent.log_prefix}❌ Max retries (3) for invalid tool calls exceeded. Stopping as partial.", force=True, diagnostic=True)
             agent._invalid_tool_retries = 0
-            return _verdict("return", _partial_exit(
+            return _verdict("return", partial_tool_exit(
                 agent, messages, conversation_history, api_call_count,
                 f"Model generated invalid tool call: {invalid_preview}",
             ))
@@ -198,9 +200,7 @@ def validate_tool_calls(
                 site_copy("truncated") if finish_reason == FINISH_REASON_LENGTH
                 else site_copy("truncated_unreported")
             )
-            return _verdict("return", _partial_exit(
-                agent, messages, conversation_history, api_call_count, _copy,
-            ))
+            return ToolValidationVerdict("truncated", None, _mixed_invalid_batch, _copy)
 
         agent._invalid_json_retries += 1
         tool_name, error_msg = invalid_json_args[0]

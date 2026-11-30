@@ -110,6 +110,7 @@ fn contains_secret(value: &Value, secret: &str) -> bool {
 pub(crate) enum RoundOutcome {
     Continue(Vec<Map<String, Value>>),
     Retry,
+    Truncated(String),
 }
 
 pub(crate) async fn exchange(
@@ -228,6 +229,9 @@ fn reconcile(
     match last.round_action {
         Some(Action::Stop) => return Err(BridgeError::Stopped),
         Some(Action::Retry) => return Ok(RoundOutcome::Retry),
+        Some(Action::Truncated) => {
+            return Ok(RoundOutcome::Truncated(std::mem::take(&mut last.content)));
+        }
         Some(Action::Continue) => {}
         None => return Err(BridgeError::Invalid),
     }
