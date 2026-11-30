@@ -29,17 +29,33 @@ MODEL: Final = "parity-model"
 MODEL_KEY: Final = "synthetic-loopback"
 TIMEOUT: Final = 30
 UID_PREFIX: Final = "504152495459400080000000"
+PARITY_DATE: Final = "2026-01-15T12:00:00+00:00"
 Json: TypeAlias = dict[str, JsonValue]
 
-# Startup code for the two real Python processes in an arm. flock protects the
-# shared sequence across the parent, the Python compute host, and its respawn.
+# Startup code shared by the stdio and WebSocket parity processes. Freeze the
+# prompt date at an instant that is January 15 in both UTC and Seoul. Keep the
+# process clocks live for retries, deadlines, and timestamps.
 UID_STARTUP: Final = f"""
+from datetime import datetime
 from fcntl import flock, LOCK_EX
+from os import getenv
 from pathlib import Path
+from sys import orig_argv
 from uuid import UUID
 
+import hermes_time
 from agent import message_metadata
 
+def parity_now():
+    return datetime.fromisoformat({PARITY_DATE!r}).astimezone(hermes_time.get_timezone())
+
+hermes_time.now = parity_now
+
+if getenv("PARITY_RECORD_TERMINAL") and "tests.tui_gateway._rust_tool_bridge_ws" in orig_argv:
+    from tests.tui_gateway.test_rust_tool_bridge_parity import install_terminal_probe
+    install_terminal_probe()
+
+# flock protects the shared sequence across the parent, child and respawn.
 counter = Path(__file__).with_name("uid-counter")
 
 def next_uuid():

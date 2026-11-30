@@ -2465,7 +2465,9 @@
             {
               "enum": [
                 "continue",
-                "stop"
+                "retry",
+                "stop",
+                "truncated"
               ],
               "type": "string"
             },
@@ -2500,6 +2502,18 @@
           ],
           "default": null,
           "title": "Staged Calls"
+        },
+        "staged_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Staged Content"
         },
         "staged_reasoning": {
           "anyOf": [

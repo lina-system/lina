@@ -23,6 +23,44 @@ const THINK_TAGS: [(&str, &str); 9] = [
     ("<推敲>", "</推敲>"),
 ];
 
+fn append_streamed_reasoning_detail(details: &mut Vec<Value>, detail: Value) {
+    let Value::Object(obj) = detail else {
+        return;
+    };
+    let merge_key = match obj.get("type").and_then(Value::as_str) {
+        Some("reasoning.text") => Some("text"),
+        Some("reasoning.summary") => Some("summary"),
+        _ => None,
+    };
+    if let Some(merge_key) = merge_key
+        && let Some(delta_text) = obj.get(merge_key).and_then(Value::as_str)
+        && let Some(Value::Object(last)) = details.last_mut()
+        && last.get("type") == obj.get("type")
+    {
+        let mut combined = last
+            .get(merge_key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        combined.push_str(delta_text);
+        last.insert(merge_key.into(), Value::String(combined));
+        for key in ["signature", "id", "format", "index"] {
+            let missing = last
+                .get(key)
+                .is_none_or(|value| value.is_null() || value.as_str() == Some(""));
+            if missing
+                && let Some(value) = obj
+                    .get(key)
+                    .filter(|value| !value.is_null() && value.as_str() != Some(""))
+            {
+                last.insert(key.into(), value.clone());
+            }
+        }
+        return;
+    }
+    details.push(Value::Object(obj));
+}
+
 #[derive(Default)]
 struct VisibleText {
     pending: String,
@@ -255,7 +293,9 @@ pub(crate) async fn stream(
                     return Err(ModelError::OutputClosed);
                 }
             }
-            reasoning_details.extend(delta.reasoning_details.into_iter().flatten());
+            for detail in delta.reasoning_details.into_iter().flatten() {
+                append_streamed_reasoning_detail(&mut reasoning_details, detail);
+            }
             for delta in delta.tool_calls.into_iter().flatten() {
                 let call = calls.entry(delta.index).or_insert_with(ToolCall::default);
                 let previously_named = !call.function.name.is_empty();
@@ -350,5 +390,53 @@ impl StreamText {
         let visible = std::mem::replace(&mut self.pending, pending);
         self.full.push_str(&visible);
         visible
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_streamed_reasoning_detail;
+    use serde_json::json;
+
+    #[test]
+    fn merges_consecutive_reasoning_detail_fragments_and_backfills_metadata() {
+        let mut details = Vec::new();
+        for delta in [
+            json!("ignored-non-object"),
+            json!({"type": "reasoning.text", "text": "Hello "}),
+            json!({"type": "reasoning.text", "text": "world", "signature": "sig-1", "index": 0}),
+            json!({"type": "reasoning.summary", "summary": "Part 1 "}),
+            json!({
+                "type": "reasoning.summary",
+                "summary": "Part 2",
+                "id": "sum-1",
+                "format": "openai-responses-v1",
+                "index": 1
+            }),
+            json!({"type": "reasoning.encrypted", "data": "abc"}),
+            json!({"type": "reasoning.encrypted", "data": "def"}),
+        ] {
+            append_streamed_reasoning_detail(&mut details, delta);
+        }
+        assert_eq!(
+            details,
+            vec![
+                json!({
+                    "type": "reasoning.text",
+                    "text": "Hello world",
+                    "signature": "sig-1",
+                    "index": 0
+                }),
+                json!({
+                    "type": "reasoning.summary",
+                    "summary": "Part 1 Part 2",
+                    "id": "sum-1",
+                    "format": "openai-responses-v1",
+                    "index": 1
+                }),
+                json!({"type": "reasoning.encrypted", "data": "abc"}),
+                json!({"type": "reasoning.encrypted", "data": "def"}),
+            ]
+        );
     }
 }

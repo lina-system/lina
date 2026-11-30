@@ -278,12 +278,189 @@ fn missing_model_id_is_stable_and_a_parent_stop_prevents_continuation() {
     let call = host.next();
     // hashlib.sha256(b'read_file:{"path":"demo"}:0').hexdigest()[:12]
     assert_eq!(call["call_id"], "call_ee2ee516cf0c");
-    host.send(&result(&call, "saved", Some("stop")));
-    assert_eq!(host.next()["reason"], "tool_bridge_stopped");
+    let mut stop = result(&call, "timed out", Some("stop"));
+    stop["error"] = json!({"code":"outcome_unknown","effect":"unknown"});
+    stop["staged_calls"] = json!([
+        {"call_id":call["call_id"],"name":"read_file","arguments":"{}"}
+    ]);
+    stop["staged_reasoning"] = json!({"reasoning":"staged","reasoning_content":null});
+    stop["staged_content"] = json!("");
+    host.send(&stop);
+    let error = host.next();
+    assert_eq!(error["type"], "turn.error");
+    assert_eq!(error["reason"], "tool_bridge_stopped");
     host.close();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn parent_retry_reissues_model_request_without_committing_rejected_round() {
+    let (listener, url) = model();
+    let server = std::thread::spawn(move || {
+        let (socket, first) = request(&listener);
+        assert_eq!(first["messages"].as_array().unwrap().len(), 2);
+        reply(
+            socket,
+            "application/json",
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"id-retry","type":"function","function":{"name":"read_file","arguments":"{"}}]}}]}"#,
+        );
+        let (socket, second) = request(&listener);
+        assert_eq!(second["messages"].as_array().unwrap().len(), 2);
+        reply(
+            socket,
+            "application/json",
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"id-retry","type":"function","function":{"name":"read_file","arguments":"{}"}}]}}]}"#,
+        );
+        let (socket, third) = request(&listener);
+        let rows = third["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2]["tool_calls"][0]["id"], "id-retry");
+        assert_eq!(
+            rows[3],
+            json!({"role":"tool","tool_call_id":"id-retry","content":"ok"})
+        );
+        reply(
+            socket,
+            "application/json",
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#,
+        );
+    });
+    let mut host = Host::spawn();
+    host.send(&start(&url));
+    assert_eq!(host.next()["type"], "turn.started");
+    assert_eq!(event(&host.next())["type"], "message.start");
+    let first = host.next();
+    assert_eq!(first["type"], "tool.call");
+    assert_eq!(first["call_id"], "id-retry");
+    host.send(&result(&first, "", Some("retry")));
+
+    let second = host.next();
+    assert_eq!(second["type"], "tool.call");
+    assert_eq!(second["round_no"], 2);
+    assert_eq!(second["call_id"], "id-retry");
+    host.send(&result(&second, "ok", Some("continue")));
+    assert_eq!(event(&host.next())["type"], "message.complete");
+    let end = host.next();
+    assert_eq!(end["type"], "turn.end");
+    assert_eq!(end["messages"].as_array().unwrap().len(), 4);
+    host.close();
+    server.join().unwrap();
+}
+
+#[test]
+fn staged_content_and_dedup_calls_update_followup_and_transcript() {
+    let (listener, url) = model();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = request(&listener);
+        reply(
+            socket,
+            "application/json",
+            &json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "[read_file]",
+                        "tool_calls": [
+                            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": r#"{"path":"a"}"#}},
+                            {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": r#"{"path": "a"}"#}}
+                        ]
+                    }
+                }]
+            })
+            .to_string(),
+        );
+        let (socket, next) = request(&listener);
+        let rows = next["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2]["content"], "");
+        assert_eq!(rows[2]["tool_calls"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[2]["tool_calls"][0]["id"], "c1");
+        assert_eq!(
+            rows[3],
+            json!({"role":"tool","tool_call_id":"c1","content":"file body"})
+        );
+        reply(
+            socket,
+            "application/json",
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#,
+        );
+    });
+    let mut host = Host::spawn();
+    host.send(&start(&url));
+    assert_eq!(host.next()["type"], "turn.started");
+    assert_eq!(event(&host.next())["type"], "message.start");
+    let first = host.next();
+    let second = host.next();
+    assert_eq!(first["assistant"]["content"], "[read_file]");
+    host.send(&result(&second, "", None));
+    let mut kept = result(&first, "file body", Some("continue"));
+    kept["staged_content"] = json!("");
+    kept["staged_calls"] = json!([
+        {"call_id": "c1", "name": "read_file", "arguments": r#"{"path":"a"}"#}
+    ]);
+    host.send(&kept);
+    assert_eq!(event(&host.next())["type"], "message.complete");
+    let end = host.next();
+    assert_eq!(end["type"], "turn.end");
+    assert_eq!(end["messages"][1]["content"], "");
+    assert_eq!(
+        end["messages"][1]["tool_calls"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(end["messages"].as_array().unwrap().len(), 4);
+    host.close();
+    server.join().unwrap();
+}
+
+#[test]
+fn streamed_reasoning_details_merge_fragments_for_parent_and_followup() {
+    let (listener, url) = model();
+    let mut host = Host::spawn();
+    let mut frame = start(&url);
+    frame["turn_plan"]["stream"] = json!(true);
+    frame["turn_plan"]["reasoning_replay"] =
+        json!({"content": true, "alias": false, "details": true, "pad": false});
+    host.send(&frame);
+    assert_eq!(host.next()["type"], "turn.started");
+    assert_eq!(event(&host.next())["type"], "message.start");
+    let (socket, _) = request(&listener);
+    reply(
+        socket,
+        "text/event-stream",
+        concat!(
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"step "}]}}]}"#,
+            "\n\n",
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"one","signature":"sig","index":0}],"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ),
+    );
+    let call = host.next();
+    assert_eq!(call["type"], "tool.call");
+    let expected = json!([{
+        "type": "reasoning.text",
+        "text": "step one",
+        "signature": "sig",
+        "index": 0,
+    }]);
+    assert_eq!(call["assistant"]["reasoning_details"], expected);
+    host.send(&result(&call, "read", Some("continue")));
+    let (socket, next) = request(&listener);
+    assert_eq!(next["messages"][2]["reasoning_details"], expected);
+    reply(
+        socket,
+        "application/json",
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#,
+    );
+    assert_eq!(event(&host.next())["type"], "message.complete");
+    let end = host.next();
+    assert_eq!(end["type"], "turn.end");
+    assert_eq!(end["messages"][1]["reasoning_details"], expected);
+    host.close();
 }

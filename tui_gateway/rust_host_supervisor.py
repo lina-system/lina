@@ -61,6 +61,8 @@ class RustHostSupervisor(HostSupervisor):
         self._read_grant = None
         self._stdout_lock = threading.Lock()
         self._stdout_drained = WeakKeyDictionary()
+        self._stderr_stats = WeakKeyDictionary()
+        self._stderr_drained = WeakKeyDictionary()
         self._started_child = False
         self._replacement_ready = False
         super().__init__(
@@ -109,8 +111,32 @@ class RustHostSupervisor(HostSupervisor):
 
     def _drain_stderr(self, proc):
         # Native diagnostics may include provider or file content.
-        while proc.stderr.buffer.read(8192):
-            pass
+        # Record only bounded content-free counts for startup failure messages.
+        with self._stdout_lock:
+            done = self._stderr_drained.setdefault(proc, threading.Event())
+        lines = 0
+        nbytes = 0
+        last_byte = None
+        try:
+            while chunk := proc.stderr.buffer.read(8192):
+                nbytes += len(chunk)
+                lines += chunk.count(b"\n")
+                last_byte = chunk[-1]
+                with self._stdout_lock:
+                    total_lines = lines + (1 if last_byte != 10 else 0)
+                    self._stderr_stats[proc] = (total_lines, nbytes)
+        finally:
+            done.set()
+
+    def _hello_timeout_detail(self, proc):
+        if proc.poll() is not None:
+            with self._stdout_lock:
+                done = self._stderr_drained.get(proc)
+            if done is not None:
+                done.wait(timeout=0.05)
+        with self._stdout_lock:
+            lines, nbytes = self._stderr_stats.get(proc, (0, 0))
+        return f"exit_code={proc.poll()} stderr_lines={lines} stderr_bytes={nbytes}"
 
     @staticmethod
     def _stop_pipe(proc):

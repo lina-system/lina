@@ -376,14 +376,19 @@ class ToolResult(_RoundSlot):
     resolved_name: BridgeId | None = None
     error: ToolProblem | None
     truncated: bool
-    round_action: Literal["continue", "stop"] | None
+    round_action: Literal["continue", "retry", "stop", "truncated"] | None
     staged_calls: list[AssistantCall] | None = None
     staged_reasoning: StagedReasoning | None = Field(default=None, repr=False)
+    staged_content: str | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def _valid_staging(self) -> ToolResult:
-        if (self.staged_calls is not None or self.staged_reasoning is not None) and self.round_action is None:
-            raise PydanticCustomError("bridge_staging", "only the final result can reconcile calls")
+        if (
+            self.staged_calls is not None
+            or self.staged_reasoning is not None
+            or self.staged_content is not None
+        ) and self.round_action not in ("continue", "stop"):
+            raise PydanticCustomError("bridge_staging", "only the final committed result can reconcile calls")
         return self
 
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -106,13 +107,19 @@ fn contains_secret(value: &Value, secret: &str) -> bool {
     }
 }
 
+pub(crate) enum RoundOutcome {
+    Continue(Vec<Map<String, Value>>),
+    Retry,
+    Truncated(String),
+}
+
 pub(crate) async fn exchange(
     events: &Events<'_>,
     number: NonZeroUsize,
     answer: &mut Message,
     assistant: &mut Map<String, Value>,
     secret: Option<&str>,
-) -> Result<Vec<Map<String, Value>>, BridgeError> {
+) -> Result<RoundOutcome, BridgeError> {
     let count = NonZeroUsize::new(answer.tool_calls.len())
         .filter(|count| count.get() <= MAX_CALLS)
         .ok_or(BridgeError::Invalid)?;
@@ -217,11 +224,19 @@ fn reconcile(
     answer: &mut Message,
     assistant: &mut Map<String, Value>,
     mut results: Vec<ResultFrame>,
-) -> Result<Vec<Map<String, Value>>, BridgeError> {
+) -> Result<RoundOutcome, BridgeError> {
     let last = results.last_mut().ok_or(BridgeError::Invalid)?;
-    let staged = last.staged_calls.take();
-    if matches!(last.round_action, Some(Action::Stop)) {
-        return Err(BridgeError::Stopped);
+    match last.round_action {
+        Some(Action::Stop) => return Err(BridgeError::Stopped),
+        Some(Action::Retry) => return Ok(RoundOutcome::Retry),
+        Some(Action::Truncated) => {
+            return Ok(RoundOutcome::Truncated(std::mem::take(&mut last.content)));
+        }
+        Some(Action::Continue) => {}
+        None => return Err(BridgeError::Invalid),
+    }
+    if let Some(content) = last.staged_content.take() {
+        assistant.insert("content".into(), Value::String(content));
     }
     if let Some(text) = last.staged_reasoning.take() {
         for (key, value) in [
@@ -235,43 +250,65 @@ fn reconcile(
             }
         }
     }
-    if let Some(calls) = staged {
-        if calls.len() != answer.tool_calls.len() {
+    if let Some(calls) = last.staged_calls.take() {
+        if calls.is_empty() || calls.len() > answer.tool_calls.len() {
             return Err(BridgeError::Invalid);
         }
-        for (staged, call) in calls.into_iter().zip(&mut answer.tool_calls) {
-            if staged.call_id.0 != call.id {
-                return Err(BridgeError::Invalid);
-            }
-            call.function.name = staged.name.0;
+        let mut original = std::mem::take(&mut answer.tool_calls)
+            .into_iter()
+            .enumerate();
+        let mut kept_calls = Vec::with_capacity(calls.len());
+        let mut kept_names = HashMap::with_capacity(calls.len());
+        for staged in calls {
+            let (index, mut call) = original
+                .find(|(_, call)| call.id == staged.call_id.0)
+                .ok_or(BridgeError::Invalid)?;
+            call.function.name = staged.name.0.clone();
             call.function.arguments = staged.arguments;
+            kept_names.insert(index, staged.name.0);
+            kept_calls.push(call);
         }
         if results.iter().any(|r| {
             r.resolved_name
                 .as_ref()
-                .is_some_and(|n| n.0 != answer.tool_calls[r.id.index].function.name)
+                .is_some_and(|n| kept_names.get(&r.id.index).is_some_and(|name| n.0 != *name))
         }) {
             return Err(BridgeError::Invalid);
         }
-    } else {
-        for result in &mut results {
-            if let Some(name) = result.resolved_name.take() {
-                answer.tool_calls[result.id.index].function.name = name.0;
-            }
+        answer.tool_calls = kept_calls;
+        let rows = results
+            .into_iter()
+            .filter_map(|r| {
+                let name = kept_names.get(&r.id.index)?;
+                Some(Map::from_iter([
+                    ("role".into(), json!("tool")),
+                    ("tool_call_id".into(), json!(r.id.call_id)),
+                    ("tool_name".into(), json!(name)),
+                    ("content".into(), Value::String(r.content)),
+                ]))
+            })
+            .collect();
+        return Ok(RoundOutcome::Continue(rows));
+    }
+    for result in &mut results {
+        if let Some(name) = result.resolved_name.take() {
+            answer.tool_calls[result.id.index].function.name = name.0;
         }
     }
-    Ok(results
-        .into_iter()
-        .map(|r| {
-            Map::from_iter([
-                ("role".into(), json!("tool")),
-                ("tool_call_id".into(), json!(r.id.call_id)),
-                (
-                    "tool_name".into(),
-                    json!(answer.tool_calls[r.id.index].function.name),
-                ),
-                ("content".into(), Value::String(r.content)),
-            ])
-        })
-        .collect())
+    Ok(RoundOutcome::Continue(
+        results
+            .into_iter()
+            .map(|r| {
+                Map::from_iter([
+                    ("role".into(), json!("tool")),
+                    ("tool_call_id".into(), json!(r.id.call_id)),
+                    (
+                        "tool_name".into(),
+                        json!(answer.tool_calls[r.id.index].function.name),
+                    ),
+                    ("content".into(), Value::String(r.content)),
+                ])
+            })
+            .collect(),
+    ))
 }
