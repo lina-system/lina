@@ -284,9 +284,9 @@ class RustToolRound:
                                       conversation_history=stage["history"], api_call_count=self.round_no,
                                       effective_task_id=self.task_id)
         if verdict.action == "truncated":
-            results = [_empty_result(c) for c in calls]
-            results[-1].round_action = "truncated"
-            results[-1].content = verdict.truncated_notice
+            results = [_empty_result(c, "truncated" if i == len(calls) - 1 else None)
+                       for i, c in enumerate(calls)]
+            results[-1] = results[-1].model_copy(update={"content": verdict.truncated_notice})
             return _wire_results(results)
         if verdict.action == "return":
             raise RustTurnConflict("validation cannot produce a tool round")
