@@ -215,6 +215,7 @@ def test_local_prefill_plan_matches_delayed_python_stream(turn, monkeypatch):
 @pytest.mark.parametrize("hook_name", [
     "transform_tool_result", "post_tool_call", "post_llm_call", "post_api_request",
     "on_stream_start", "on_stream_delta", "on_stream_end",
+    "on_interim_message", "api_request_error", "pre_verify",
 ])
 def test_registered_turn_hook_keeps_turn_on_python(turn, hook_name):
     from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
@@ -239,13 +240,10 @@ def test_registered_hook_routing_partitions_valid_hooks(turn):
 
     EXPECTED_PYTHON_ONLY = {
         "pre_llm_call", "post_llm_call", "transform_llm_output",
-        "pre_api_request", "post_api_request",
+        "pre_api_request", "post_api_request", "api_request_error",
         "pre_tool_call", "post_tool_call", "transform_tool_result",
-        "on_stream_start", "on_stream_delta", "on_stream_end",
-    }
-    # Python can fire these hooks, but their registration still admits a Rust plan (#919).
-    EXPECTED_RUST_GAPS = {
-        "on_interim_message", "api_request_error", "pre_verify", "on_session_start", "on_session_end",
+        "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
+        "pre_verify",
     }
     EXPECTED_RUST_PLAN = {
         "agent_loop_stopped", "gateway_platform_event",
@@ -254,15 +252,14 @@ def test_registered_hook_routing_partitions_valid_hooks(turn):
         "on_kanban_dispatch_tick", "on_kanban_task_updated",
         "on_kanban_worker_exited", "on_kanban_worker_spawned", "on_kanban_worker_stale_claim",
         "on_room_member_activity",
+        "on_session_start", "on_session_end",
         "on_session_delete", "on_session_finalize", "on_session_reset", "on_skill_lifecycle",
         "post_approval_response", "post_auxiliary_call", "post_compaction", "post_gateway_admission",
         "pre_approval_request", "pre_auxiliary_call", "pre_command", "pre_gateway_dispatch", "pre_transcription",
         "subagent_start", "subagent_stop", "transform_api_error_classification", "transform_terminal_output",
     }
-    assert not (EXPECTED_PYTHON_ONLY & EXPECTED_RUST_GAPS)
     assert not (EXPECTED_PYTHON_ONLY & EXPECTED_RUST_PLAN)
-    assert not (EXPECTED_RUST_GAPS & EXPECTED_RUST_PLAN)
-    assert EXPECTED_PYTHON_ONLY | EXPECTED_RUST_GAPS | EXPECTED_RUST_PLAN == VALID_HOOKS
+    assert EXPECTED_PYTHON_ONLY | EXPECTED_RUST_PLAN == VALID_HOOKS
     assert EXPECTED_PYTHON_ONLY == frozenset(_PYTHON_TURN_HOOKS)
 
     session, frame, _ = turn
@@ -822,6 +819,43 @@ def test_crash_keeps_real_accepted_user_open_for_cold_rehydration(turn):
     assert receipt is None
     assert agent._active_session_turn_lease_holder is None
     assert session["agent"] is None
+
+
+def _failed(frame):
+    failed = _done(frame)
+    failed.update(status="error", error="provider failed", failure_reason="server_error")
+    failed["messages"] = failed["messages"][:-1]
+    return failed
+
+
+def _crashed(frame):
+    return {
+        "type": "turn.error", "request_id": frame["request_id"],
+        "reason": "crash", "message": "synthetic host exited",
+    }
+
+
+@pytest.mark.parametrize("terminal,fires", [(_done, True), (_failed, False), (_crashed, False)])
+def test_persisted_turn_fires_turn_end_hook_like_python_finalizer(turn, terminal, fires):
+    from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
+    from tui_gateway import server
+
+    session, frame, _ = turn
+    ended = []
+    with server._session_profile_runtime_scope(session):
+        manager = get_plugin_manager()
+        manager.discover_and_load()
+        hook = PluginContext(PluginManifest(name="turn-observer"), manager).register_hook(
+            "on_session_end", lambda **kwargs: ended.append(kwargs))
+    try:
+        assert prepare_rust_turn("runtime", session, frame) is not None
+        with rust_turn_lease(session, frame):
+            persist_rust_turn(session, terminal(frame))
+    finally:
+        hook.dispose()
+    expected = [(frame["turn_id"], session["session_key"], True, False, False)] if fires else []
+    assert [(call["turn_id"], call["task_id"], call["completed"], call["failed"], call["interrupted"])
+            for call in ended] == expected
 
 
 @pytest.mark.usefixtures("real_build_revision")

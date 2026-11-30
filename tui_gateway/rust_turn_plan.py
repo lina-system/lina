@@ -47,9 +47,10 @@ _AFFINITY_HEADERS: tuple[ConversationHeader, ...] = (
 # These hooks run inside the Python turn loop. Rust cannot deliver them.
 _PYTHON_TURN_HOOKS = (
     "pre_llm_call", "post_llm_call", "transform_llm_output",
-    "pre_api_request", "post_api_request",
+    "pre_api_request", "post_api_request", "api_request_error",
     "pre_tool_call", "post_tool_call", "transform_tool_result",
-    "on_stream_start", "on_stream_delta", "on_stream_end",
+    "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
+    "pre_verify",
 )
 
 
@@ -1019,6 +1020,7 @@ def persist_rust_turn(session: dict, frame: dict) -> dict | None:
     failure row; no model text or tool result is reconstructed.
     A terminal receipt never turns an error/interrupt into successful delivery.
     """
+    from agent.turn_finalizer import _invoke_hook_safely
     from tui_gateway import server
 
     with session["history_lock"]:
@@ -1077,4 +1079,15 @@ def persist_rust_turn(session: dict, frame: dict) -> dict | None:
             _record_context_response_usage(agent, stage, context_response, frame["messages"])
         for settle_cost in stage.pop("pending_usage_costs", ()):
             settle_cost()
+    # Python fires this from finalize_turn. Its failed turns return before it, and so does a crash.
+    if status != "error":
+        with server._session_profile_runtime_scope(session):
+            _invoke_hook_safely(
+                "on_session_end", server.logger,
+                session_id=agent.session_id, task_id=stage["session_key"], turn_id=stage["turn_id"],
+                completed=status == "complete" and not frame.get("max_iterations_reached"),
+                failed=False, interrupted=status == "interrupted",
+                turn_exit_reason=frame.get("turn_exit_reason") or status,
+                model=agent.model, platform=getattr(agent, "platform", None) or "",
+            )
     return receipt
