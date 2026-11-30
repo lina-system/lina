@@ -4,7 +4,16 @@ name: CI
 # ci.yaml orchestrator: `detect` classifies the diff once (scripts/ci/classify_changes.py) and
 # the lanes a change cannot affect do not start a runner. Pushes to dev and manual runs have no
 # diff, so every lane runs (the classifier fails open).
-# GitHub-hosted runners only; no upstream organisation secrets, runners or apps.
+# No upstream organisation secrets, runners or apps.
+#
+# Runners (docs/ci.md, "Runners"). The heavy Linux jobs can run on the project's own runners
+# (label lina-ci). Their `runs-on` picks those runners only for the project's own runs: a push, a
+# merge queue run, a dispatch on dev, or a pull request from a branch of this repository, by an
+# actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only for a job whose key is listed in
+# vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything when the variables are unset,
+# runs on ubuntu-24.04. The runners themselves refuse any other job before a step runs; the
+# expression only keeps such a job from failing there. The macOS jobs and the light jobs stay on
+# GitHub's runners.
 
 on:
   pull_request:
@@ -63,7 +72,7 @@ jobs:
     # [tool.ruff.lint.select], with the ruff version pinned by scripts/code_health.
     # Runs on every change: it takes under a minute and a required check never waits on detect.
     name: Lint
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lint') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -86,7 +95,7 @@ jobs:
 
   rust:
     name: Rust turn host
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -101,12 +110,12 @@ jobs:
 
   linux:
     # Upstream tests.yml ran the suite in two slices on 32-core runners. A GitHub-hosted
-    # runner has 4 cores, so the same per-file runner is split into more slices; every slice
+    # runner has 4 cores (the project's own runners are given 4 as well), so the same per-file runner is split into more slices; every slice
     # computes the same partition from the checkout (scripts/run_tests_parallel.py).
     name: Python tests (Linux ${{ matrix.slice }}/8)
     needs: detect
     if: needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), format('linux-{0}', matrix.slice)) && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -114,6 +123,17 @@ jobs:
         slice: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Require pgvector on the project's runners
+        # The test Postgres fixture falls back to Docker when the local Postgres has no vector
+        # extension. The project's runners have no Docker, so say so here in one line.
+        if: runner.environment == 'self-hosted'
+        run: |
+          sharedir="$(pg_config --sharedir)"
+          if [ ! -f "$sharedir/extension/vector.control" ]; then
+            echo "::error::this runner's Postgres has no vector extension (sharedir=$sharedir)"
+            exit 1
+          fi
 
       - name: Build Rust turn host for compute-host parity and rollback tests
         run: |
@@ -181,7 +201,7 @@ jobs:
     name: Catalog tests
     needs: detect
     if: needs.detect.outputs.catalog == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'catalog') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -404,7 +424,7 @@ jobs:
     name: uv.lock check
     needs: detect
     if: needs.detect.outputs.uv_lock == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'uv-lockfile') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1

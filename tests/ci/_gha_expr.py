@@ -187,6 +187,11 @@ class _Parser:
             if isinstance(hay, list):
                 return any(_equal(h, needle) for h in hay)
             return to_string(needle).lower() in to_string(hay).lower()
+        if name == "format":
+            text = to_string(args[0])
+            for index, value in enumerate(args[1:]):
+                text = text.replace("{" + str(index) + "}", to_string(value))
+            return text
         raise Unsupported(f"function {name}() in {self.text!r}")
 
     def lookup(self, path: str) -> Any:
