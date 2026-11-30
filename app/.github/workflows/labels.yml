@@ -10,6 +10,6 @@ permissions:
   issues: write
 jobs:
   labels:
-    uses: lina-system/.github/.github/workflows/issue-labels.yml@91778e8fb14a2cea53a76a4b65fba69b7e457a88
+    uses: lina-system/.github/.github/workflows/issue-labels.yml@c7012fe94e2d6b0baaba9d68b437060bddc240bb
     with:
-      rules_ref: 91778e8fb14a2cea53a76a4b65fba69b7e457a88
+      rules_ref: c7012fe94e2d6b0baaba9d68b437060bddc240bb
