@@ -60,7 +60,8 @@ jobs:
 
   lint:
     # Required check. Upstream lint.yml "ruff enforcement (blocking)": the rules in
-    # [tool.ruff.lint.select], with the ruff version pinned by scripts/code_health.
+    # [tool.ruff.lint.select], with the ruff version pinned by scripts/code_health; then the
+    # aux-task-defaults rule (every call_llm task has an auxiliary default block, lina#760).
     # Runs on every change: it takes under a minute and a required check never waits on detect.
     name: Lint
     runs-on: ubuntu-24.04
@@ -80,6 +81,9 @@ jobs:
 
       - name: ruff check .
         run: ruff check .
+
+      - name: Auxiliary task defaults
+        run: python -m scripts.code_health.aux_task_defaults
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
