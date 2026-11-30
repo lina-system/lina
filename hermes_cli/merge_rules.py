@@ -13,7 +13,7 @@ Standard library only: ``kanban_gates.py`` loads this file by path when it runs 
 * dev green: the latest ``dev`` push CI passed and no check on the head failed or timed out, required or not; or a
   ``dev-red-fix`` pull request on whose head at least one check red on ``dev`` passes, that fails strictly fewer
   checks than ``dev`` and adds none; or the owner approved merging over the red ``dev`` with ``dev-red-approved``
-  for this dev run and pull request head, and the head adds no red check.
+  and a run-attempt/head marker for this dev run and pull request head, and the head adds no red check.
 * Linked issue: the body closes an open issue of this repository (the branch number among them), or ``no-issue``.
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ _BOX = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\b", re.IGNORECASE)
 _BRANCH = re.compile(r"^[a-z]+/(\d+)-")
+_DEV_APPROVAL = re.compile(r"^/dev-red-approved\s+([1-9]\d*)/([1-9]\d*)\s+([0-9a-z]{40})$", re.IGNORECASE)
 
 
 def worst(codes) -> int:
@@ -183,7 +184,8 @@ def codex_review(head: str, reviews: list[dict], review_comments: list[dict], is
 
 
 def owner_approved(labels: set[str], label_events: list[dict], owner_login: str | None,
-                   head: str | None = None, dev_run: dict | None = None) -> tuple[bool, str]:
+                   head: str | None = None, dev_run: dict | None = None,
+                   issue_comments: list[dict] | None = None) -> tuple[bool, str]:
     """Whether the owner's latest ``dev-red-approved`` label applies to this head and dev run."""
     if DEV_RED_APPROVED not in labels:
         return False, "no dev-red-approved label"
@@ -193,25 +195,34 @@ def owner_approved(labels: set[str], label_events: list[dict], owner_login: str 
              and (event.get("label") or {}).get("name") == DEV_RED_APPROVED]
     if not added:
         return False, "dev-red-approved has no labeled event in the timeline"
-    approval_index, approval = max(added, key=lambda item: (item[1].get("created_at") or "", item[0]))
+    _, approval = max(added, key=lambda item: (item[1].get("created_at") or "", item[0]))
     actor = str((approval.get("actor") or {}).get("login") or "")
     if actor.lower() != owner_login.lower():
         return False, f"dev-red-approved was added by {actor or 'an unknown account'}, not the owner"
     if head is None and dev_run is None:
         return True, "dev-red-approved added by the owner"
-    approved_head = next((event.get("sha") for event in reversed(label_events[:approval_index])
-                          if event.get("event") == "committed" and event.get("sha")), None)
-    if not approved_head:
-        return False, "dev-red-approved does not identify the head the owner approved"
+    run = dev_run or {}
+    run_id, run_attempt = run.get("id"), int(run.get("run_attempt") or 1)
+    if not run_id:
+        return False, "dev-red-approved does not identify its current dev run"
+    required_marker = f"/dev-red-approved {run_id}/{run_attempt} {head}"
+    markers = [(i, comment) for i, comment in enumerate(issue_comments or [])
+               if str((comment.get("user") or {}).get("login") or "").lower() == owner_login.lower()
+               and (comment.get("body") or "").lstrip().startswith("/dev-red-approved")]
+    if not markers:
+        return False, f"dev-red-approved needs owner marker {required_marker}"
+    _, marker = max(markers, key=lambda item: (item[1].get("created_at") or "", item[0]))
+    match = _DEV_APPROVAL.fullmatch((marker.get("body") or "").strip())
+    if not match:
+        return False, f"the owner's latest dev-red-approved marker is malformed; expected {required_marker}"
+    approved_id, approved_attempt, approved_head = int(match[1]), int(match[2]), match[3].lower()
     if approved_head != head:
         return False, f"dev-red-approved approval was for head {approved_head[:7]}, not current head {head[:7]}"
-    run = dev_run or {}
-    run_id, run_updated = run.get("id"), run.get("updated_at")
-    if not run_id or not run_updated:
-        return False, f"dev-red-approved for head {approved_head[:7]} does not identify its dev run"
-    if run_updated >= (approval.get("created_at") or ""):
-        return False, f"dev-red-approved approval for head {approved_head[:7]} predates dev run {run_id}'s red verdict"
-    return True, f"dev-red-approved added by the owner for dev run {run_id} and head {approved_head[:7]}"
+    if (approved_id, approved_attempt) != (int(run_id), run_attempt):
+        return False, (f"dev-red-approved approval was for dev run {approved_id} attempt {approved_attempt}, "
+                       f"not current dev run {run_id} attempt {run_attempt}")
+    return True, (f"dev-red-approved added by the owner for dev run {run_id} attempt {run_attempt} "
+                  f"and head {approved_head[:7]}")
 
 
 def dev_green(labels: set[str], head_runs: list[dict], dev_ok: bool, dev_failed: set[str],
@@ -315,7 +326,7 @@ def may_merge(pr: dict) -> Verdict:
                               pr.get("issue_comments") or []),
                  dev_green(labels, pr.get("runs") or [], bool(pr.get("dev_ok", True)), set(pr.get("dev_failed") or ()),
                            owner_approved(labels, pr.get("label_events") or [], pr.get("owner_login"),
-                                          pr["head"], pr.get("dev_run")),
+                                          pr["head"], pr.get("dev_run"), pr.get("issue_comments")),
                            pr.get("statuses")),
                  linked_issue(pr["repo"], pr.get("body"), labels, pr.get("head_ref") or "", pr.get("issues") or {})):
         verdict.lines.extend(part.lines)

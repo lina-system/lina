@@ -40,7 +40,8 @@ def snapshot(**over) -> dict:
 
 DEV_RED = {"dev_ok": False, "dev_failed": ["tests", "macOS tests"]}
 OWNER = "repo-owner"
-DEV_RUN = {"id": 5, "created_at": "2026-11-02T08:00:00Z", "updated_at": "2026-11-02T08:30:00Z"}
+DEV_RUN = {"id": 5, "run_attempt": 1, "created_at": "2026-11-02T08:00:00Z",
+           "updated_at": "2026-11-02T08:30:00Z"}
 
 
 def labeled(login, at="2026-11-02T09:00:00Z", event="labeled", name="dev-red-approved"):
@@ -51,8 +52,14 @@ def committed(sha):
     return {"event": "committed", "sha": sha}
 
 
+def approval_comment(run_id=5, attempt=1, head=HEAD, login=OWNER, body=None, at="2026-11-02T09:00:00Z"):
+    marker = body if body is not None else f"/dev-red-approved {run_id}/{attempt} {head}"
+    return {"user": {"login": login}, "body": marker, "created_at": at}
+
+
 APPROVED = {**DEV_RED, "labels": ["dev-red-approved"], "owner_login": OWNER,
-            "dev_run": DEV_RUN, "runs": [run("Lint"), run("tests", "failure", run_id=2)],
+            "dev_run": DEV_RUN, "issue_comments": [approval_comment()],
+            "runs": [run("Lint"), run("tests", "failure", run_id=2)],
             "required": ["Lint"]}
 CASES = [
     ("required green", {}, rules.PASS, "dev green, no red check on the head"),
@@ -115,18 +122,53 @@ CASES = [
      {**APPROVED, "label_events": [committed(HEAD), labeled(OWNER)]}, rules.PASS,
      "merging over it: dev-red-approved added by the owner"),
     ("dev red, a newer dev run started after the owner's approval",
-     {**APPROVED, "dev_run": {"id": 6, "created_at": "2026-11-02T10:00:00Z",
+     {**APPROVED, "dev_run": {"id": 6, "run_attempt": 1, "created_at": "2026-11-02T10:00:00Z",
                               "updated_at": "2026-11-02T10:30:00Z"},
       "label_events": [committed(HEAD), labeled(OWNER)]},
-     rules.FAIL, f"approval for head {HEAD[:7]} predates dev run 6"),
+     rules.FAIL, "approval was for dev run 5 attempt 1, not current dev run 6 attempt 1"),
     ("dev red, a red verdict in the same second as approval",
-     {**APPROVED, "dev_run": {"id": 6, "created_at": "2026-11-02T08:45:00Z",
+     {**APPROVED, "dev_run": {"id": 6, "run_attempt": 1, "created_at": "2026-11-02T08:45:00Z",
                               "updated_at": "2026-11-02T09:00:00Z"},
       "label_events": [committed(HEAD), labeled(OWNER)]},
-     rules.FAIL, "predates dev run 6's red verdict"),
+     rules.FAIL, "approval was for dev run 5 attempt 1, not current dev run 6 attempt 1"),
+    ("dev red, an approved run is rerun and cancelled",
+     {**APPROVED, "issue_comments": [approval_comment(6, 1)],
+      "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, "approval was for dev run 6 attempt 1, not current dev run 5 attempt 1"),
+    ("dev red, the deciding run is rerun",
+     {**APPROVED, "dev_run": {"id": 6, "run_attempt": 2},
+      "issue_comments": [approval_comment(6, 1)],
+      "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, "approval was for dev run 6 attempt 1, not current dev run 6 attempt 2"),
+    ("dev red, the current rerun attempt is approved",
+     {**APPROVED, "dev_run": {"id": 6, "run_attempt": 2},
+      "issue_comments": [approval_comment(6, 2)],
+      "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.PASS, "added by the owner for dev run 6 attempt 2"),
+    ("dev red, ignored runs leave the approved identity current",
+     {**APPROVED, "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.PASS, "added by the owner for dev run 5 attempt 1"),
     ("dev red, head moved after the owner's approval",
-     {**APPROVED, "label_events": [committed(OLD), labeled(OWNER), committed(HEAD)]},
+     {**APPROVED, "issue_comments": [approval_comment(head=OLD)],
+      "label_events": [committed(OLD), labeled(OWNER), committed(HEAD)]},
      rules.FAIL, f"approval was for head {OLD[:7]}"),
+    ("dev red, label without a run and head marker",
+     {**APPROVED, "issue_comments": [], "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, f"needs owner marker /dev-red-approved 5/1 {HEAD}"),
+    ("dev red, marker from someone else",
+     {**APPROVED, "issue_comments": [approval_comment(login="someone-else")],
+      "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, f"needs owner marker /dev-red-approved 5/1 {HEAD}"),
+    ("dev red, malformed owner marker",
+     {**APPROVED, "issue_comments": [approval_comment(body=f"/dev-red-approved 5 {HEAD}")],
+      "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, "latest dev-red-approved marker is malformed"),
+    ("dev red, latest owner marker is malformed",
+     {**APPROVED, "issue_comments": [
+         approval_comment(),
+         approval_comment(body=f"/dev-red-approved 5 {HEAD}", at="2026-11-02T09:10:00Z"),
+     ], "label_events": [committed(HEAD), labeled(OWNER)]},
+     rules.FAIL, "latest dev-red-approved marker is malformed"),
     ("dev red, dev-red-approved added by someone else", {**APPROVED, "label_events": [labeled("someone-else")]},
      rules.FAIL, "added by someone-else, not the owner"),
     ("dev red, dev-red-approved absent", {**APPROVED, "labels": [], "label_events": [labeled(OWNER)]}, rules.FAIL,
@@ -174,11 +216,13 @@ def test_approval_does_not_carry_to_a_dev_run_that_finishes_red_after_the_label(
     events = [committed(HEAD), labeled(OWNER)]
     assert rules.may_merge(snapshot(**{**APPROVED, "label_events": events})).code == rules.PASS
 
-    next_run = {"id": 6, "created_at": "2026-11-02T08:45:00Z", "updated_at": "2026-11-02T10:00:00Z"}
+    next_run = {"id": 6, "run_attempt": 1, "created_at": "2026-11-02T08:45:00Z",
+                "updated_at": "2026-11-02T10:00:00Z"}
     verdict = rules.may_merge(snapshot(**{**APPROVED, "dev_run": next_run, "label_events": events}))
 
     assert verdict.code == rules.FAIL, verdict.text()
-    assert any("predates dev run 6's red verdict" in line for line in verdict.text()), verdict.text()
+    assert any("approval was for dev run 5 attempt 1, not current dev run 6 attempt 1" in line
+               for line in verdict.text()), verdict.text()
 
 
 def test_tick_done_when_ticks_only_that_section():
@@ -208,7 +252,8 @@ def _github(snap: dict, *, queue: bool, queue_answers=(), issue_body="## Done wh
         f"repos/{REPO}/actions/runs/5/jobs": {"jobs": [{"name": n, "conclusion": "failure"} for n in snap["dev_failed"]]},
         f"repos/{REPO}/commits/{HEAD}/check-runs": {"total_count": len(snap["runs"]), "check_runs": snap["runs"]},
         f"repos/{REPO}/commits/{HEAD}/statuses": [], f"repos/{REPO}/pulls/7/reviews": snap["reviews"],
-        f"repos/{REPO}/pulls/7/comments": snap["review_comments"], f"repos/{REPO}/issues/7/comments": [],
+        f"repos/{REPO}/pulls/7/comments": snap["review_comments"],
+        f"repos/{REPO}/issues/7/comments": snap["issue_comments"],
         f"repos/{REPO}/issues/12": {"number": 12, "state": "open", "body": issue_body},
         f"repos/{REPO}/issues": [], f"repos/{REPO}/issues/7/timeline": snap.get("label_events") or [],
     }
@@ -446,6 +491,18 @@ def test_an_owner_approved_head_merges_over_a_red_dev_and_the_timeline_is_read(m
     assert _merge(gh, lines) == rules.PASS, lines
     assert any(path.startswith(f"repos/{REPO}/issues/7/timeline") for path in gh.reads)
     assert gh.commands[0][:2] == ["pr", "merge"]
+
+
+def test_a_cancelled_rerun_cannot_move_approval_to_the_fallback_run(monkeypatch):
+    from hermes_cli.delivery import settings
+    monkeypatch.setattr(settings, "owner_login", lambda base=None: OWNER)
+    snap = snapshot(**{**APPROVED, "issue_comments": [approval_comment(6, 1)],
+                       "label_events": [committed(HEAD), labeled(OWNER)]})
+    gh, lines = _github(snap, queue=False), []
+
+    assert _merge(gh, lines) == rules.FAIL, lines
+    assert any("approval was for dev run 6 attempt 1, not current dev run 5 attempt 1" in line for line in lines)
+    assert gh.commands == [] and gh.writes == []
 
 
 def test_a_label_by_someone_else_is_refused_through_the_merge_path(monkeypatch):
