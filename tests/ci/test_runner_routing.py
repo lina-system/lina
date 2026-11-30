@@ -42,7 +42,7 @@ def _context(event: str, *, actor: str = "owner", trigger: str | None = None, au
     listed = ALL_KEYS if keys is None else keys
     variables = {} if actors is None else {"LINA_CI_TRUSTED_ACTORS": actors,
                                            "LINA_CI_SELF_HOSTED_JOBS": "[" + ", ".join(f'"{k}"' for k in listed) + "]"}
-    slice_ = int(key.rsplit("-", 1)[1]) if key.startswith("linux-") else 1
+    slice_ = int(key.rsplit("-", 1)[1]) if key in SHARDS else 1
     return {"github": github, "vars": variables, "matrix": {"slice": slice_}}
 
 
