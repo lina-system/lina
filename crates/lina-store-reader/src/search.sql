@@ -28,9 +28,9 @@ WITH searchable_messages AS (
            (ts_rank(tsv, plainto_tsquery('simple', $3), 1)
             + (SELECT count(*) FROM unnest($4::text[]) AS p(pattern) WHERE content ILIKE p.pattern)::float
               / cardinality($4) / (1 + ln(1 + length(content) / 2000::float)))
-           -- 2^-1022 is the smallest normal float8. The score floor applies after power().
-           * greatest(0.5, least(1.0, power(0.5,
-               least(1022, extract(epoch FROM now() - coalesce(ts, observed_at)) / 1209600::float8))))
+           -- PostgreSQL power() raises on float8 underflow/overflow, so clamp the exponent before the score floor.
+           * greatest(0.5, power(0.5,
+               greatest(0, least(1022, extract(epoch FROM now() - coalesce(ts, observed_at)) / 1209600::float8))))
            AS score
     FROM searchable_messages
     WHERE forgotten_at IS NULL AND content IS NOT NULL AND source = ANY($5::text[])
