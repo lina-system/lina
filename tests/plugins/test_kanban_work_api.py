@@ -666,7 +666,13 @@ def test_finished_cards_come_as_a_newest_first_page_and_a_total_beside_every_unf
     assert page(finished_limit=2, finished_offset=9) == set()
     assert page(finished_offset=3) == set(newest[3:])
     clock[0] += 1
-    assert client.get(f"{WORK}/cards", params={"finished_limit": 1000}).json() == {**whole, "finishedTotal": 5}
+
+    def without_elapsed_seconds(reply):
+        return {**reply, "cards": [{k: v for k, v in card.items() if k != "elapsedSeconds"}
+                                   for card in reply["cards"]]}
+
+    paged = client.get(f"{WORK}/cards", params={"finished_limit": 1000}).json()
+    assert without_elapsed_seconds(paged) == without_elapsed_seconds({**whole, "finishedTotal": 5})
     for bad in ({"finished_limit": -1}, {"finished_limit": "x"}, {"finished_offset": -1},
                 {"finished_offset": "1.5"}, {"finished_limit": ""}):
         assert client.get(f"{WORK}/cards", params=bad).status_code == 422, bad
