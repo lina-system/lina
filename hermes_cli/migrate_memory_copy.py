@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -141,11 +142,13 @@ def _config_bytes(home: Path) -> bytes:
 
 def _honcho_identity_bytes(path: Path, profile: str) -> bytes:
     """Retain source selection and who the owner is, not transport credentials or another profile's host."""
-    from plugins.memory.honcho.client import _OBSERVATION_MODES, _HostLookup, _normalize_choice, profile_host_key
+    from plugins.memory.honcho.client import (
+        _OBSERVATION_MODES, _host_block, _HostLookup, _normalize_choice, profile_host_key,
+    )
 
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
     host = profile_host_key(profile)
-    block = raw.get("hosts", {}).get(host)
+    block = _host_block(raw, host)
     if not isinstance(block, dict):
         raise SnapshotError(path, "selected profile has no Honcho host block")
     identity = {field: block.get(field) for field in ("workspace", "aiPeer", "peerName")}
@@ -162,6 +165,31 @@ def _honcho_identity_bytes(path: Path, profile: str) -> bytes:
     if look.flag("pinUserPeer", "pinPeerName", default=False):
         identity["pinUserPeer"] = True
     return (json.dumps({"hosts": {host: identity}}, sort_keys=True, indent=2) + "\n").encode()
+
+
+def _honcho_config_path(profile_dir: Path, profile: str) -> Path | None:
+    """The honcho.json the runtime reads when profile_dir is the active home, if it holds the profile's host.
+
+    A fallback file (the root home's or the global one) may serve only other profiles; that is no
+    Honcho config for this profile, not a broken one.
+    """
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from plugins.memory.honcho.client import _host_block, _read_config, profile_host_key, resolve_config_path
+
+    # resolve_config_path finds the root home's file through HERMES_HOME in the process environment,
+    # not the context override, so both point at the source profile for the call.
+    previous = os.environ.get("HERMES_HOME")
+    os.environ["HERMES_HOME"] = str(profile_dir)
+    token = set_hermes_home_override(profile_dir)
+    try:
+        path = _safe(resolve_config_path())
+    finally:
+        reset_hermes_home_override(token)
+        if previous is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = previous
+    return path if _host_block(_read_config(path), profile_host_key(profile)) else None
 
 
 def _copied_file_bytes(path: Path, relative: Path, profile_dir: Path, profile: str) -> bytes:
@@ -202,8 +230,7 @@ def snapshot(
     inventory, skipped = _inventory(profile_dir)
     # Each tuple is (source, relative destination, online SQLite backup).
     inputs = [(path, Path("profile") / path.relative_to(profile_dir), False) for path in inventory]
-    honcho_config = _safe(profile_dir / "honcho.json")
-    if honcho_config.exists():
+    if honcho_config := _honcho_config_path(profile_dir, profile):
         inputs.append((honcho_config, Path("external/honcho-config.json"), False))
     state = _safe(profile_dir / "state.db")
     inputs.append((state, Path("profile/state.db"), True))
