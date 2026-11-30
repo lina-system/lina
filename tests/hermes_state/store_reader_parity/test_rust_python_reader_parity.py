@@ -22,7 +22,7 @@ from plugins.memory.lina import links
 from plugins.memory.lina.identity import IdentityRegistry
 from tests._fixtures.memory_store import _connect
 from .benchmark import benchmark_full_rows
-from .fixtures import CASES
+from .fixtures import CASES, check_scores
 from .production import ROLES, check_production_reader
 
 pytestmark = pytest.mark.skipif(shutil.which("cargo") is None, reason="store reader parity requires Cargo on PATH")
@@ -127,6 +127,7 @@ def test_order_content_and_visibility_across_reused_connection(
                 tool = search.search(case.query, sources=["agent", "messages"], limit=case.limit,
                                      speakers=case.speakers, senders=case.authors, person=person)
                 assert not tool["skipped"], (role, case.name, "lexical source skipped")
+                check_scores(case, tool["results"], (role, case.name))
                 direct, *legs = store.observations
                 assert legs, (role, case.name, "no lexical observations")
                 lexical_uids = {row["uid"] for leg in legs for row in leg.expected}

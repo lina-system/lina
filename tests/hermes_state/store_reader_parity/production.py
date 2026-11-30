@@ -17,7 +17,7 @@ from plugins.memory.lina.identity import IdentityRegistry
 from tests._fixtures.memory_store import _connect
 from tests.waiting import wait_until
 
-from .fixtures import CASES, ParityStore, SearchCase
+from .fixtures import CASES, ParityStore, SearchCase, check_scores
 
 ROLES = ("bot_a", "bot_b", "bot_a", "missing_owner", "bot_b", "owner")
 
@@ -114,6 +114,7 @@ def check_production_reader(
                 assert python_calls == before, (*label, "Rust request reached the Python lexical reader")
             assert not result["skipped"], (*label, "lexical source skipped")
             assert _project(result["results"]) == expected[role, case.name], (*label, "ordered UID/excerpt mismatch")
+            check_scores(case, result["results"], label)
             return len(result["results"])
 
         # The oracle has already opened all Python connections. Any new session

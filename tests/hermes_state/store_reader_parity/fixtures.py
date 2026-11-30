@@ -13,6 +13,7 @@ from typing import Final
 
 import pytest
 
+from plugins.memory.lina.search import RRF_K
 from tests._fixtures import memory_store
 
 _AGENTS: Final = MappingProxyType({
@@ -60,6 +61,7 @@ class SearchCase:
     authors: tuple[str, ...] | None = None
     speakers: tuple[str, ...] | None = None
     expected_content: str | None = None
+    expected_scores: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +98,8 @@ _PRIVATE: Final = (
     _Message("tie_newer", "paritytie", at="2020-01-02T00:00:00Z"),
     _Message("tie_older", "paritytie"),
     # Equal text isolates the recency multiplier. NULL ts uses the fresh observed_at.
+    _Message("age_far_future", "parityage", at="9999-12-31T00:00:00Z"),
+    _Message("age_future", "parityage", at="2100-01-01T00:00:00Z"),
     _Message("age_century", "parityage", at="1926-01-01T00:00:00Z"),
     _Message("age_epoch", "parityage", at="1970-01-01T00:00:00Z"),
     _Message("age_floor", "parityage"),
@@ -136,6 +140,14 @@ _PRIVATE_UIDS: Final = MappingProxyType({
 _SPEAKERS: Final = {"owner": "owner", "bot_a": "agent", "bot_b": "agent", "missing_owner": "unknown"}
 
 
+def check_scores(case: SearchCase, results: list[dict], label: tuple) -> None:
+    if case.expected_scores is None:
+        return
+    assert len(results) == len(case.expected_scores), (*label, "scored results")
+    for hit, expected in zip(results, case.expected_scores, strict=True):
+        assert hit["score"] == pytest.approx(expected, abs=1e-6), (*label, hit["ref"], "score")
+
+
 def _expected(*names: str, owner_only: bool = False) -> Mapping[str, tuple[str, ...]]:
     """Resolve named outcomes from the fixture input UIDs independently of either reader."""
     return MappingProxyType({
@@ -149,7 +161,9 @@ CASES: Final = (
     SearchCase("visibility", "parityvisibility", _BOTH_SOURCES, _expected("external", "private")),
     SearchCase("tie", "paritytie", _AGENT_SOURCE, _expected("tie_newer", "tie_older")),
     SearchCase("age", "parityage", _AGENT_SOURCE,
-               _expected("age_observed", "age_floor", "age_epoch", "age_century")),
+               _expected("age_far_future", "age_future", "age_observed", "age_floor", "age_epoch", "age_century"),
+               expected_scores=(1 / (RRF_K + 1), 1 / (RRF_K + 2), 1 / (RRF_K + 3),
+                                0.5 / (RRF_K + 4), 0.5 / (RRF_K + 5), 0.5 / (RRF_K + 6))),
     SearchCase("edited", "parityedit", _SHARED_SOURCE, _expected("edit_latest"), expected_content=_EDITED_TEXT),
     SearchCase("forgotten", "parityforgotten", _AGENT_SOURCE, _expected("private")),
     SearchCase("injected", "parityinjected", _AGENT_SOURCE, _expected("private")),
