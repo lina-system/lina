@@ -81,6 +81,26 @@ def memory(pid):
             for line in fields if line.startswith(("VmRSS:", "VmHWM:"))}
 
 
+def timings(ns):
+    started, completed, writable = ns["submit"], ns["public_terminal"], ns["next_admission_reply"]
+    settled, probe_sent = ns["parent_idle_reply"], ns["next_submit"]
+    result = {
+        "first_event_ms": (ns["first_event"] - started) / 1e6,
+        "tool_complete_to_terminal_ms": (completed - ns["tool_complete"]) / 1e6,
+        "turn_ms": (completed - started) / 1e6,
+        "public_settlement_ms": (completed - started) / 1e6,
+        "terminal_to_idle_event_ms": (ns["idle_event"] - completed) / 1e6,
+        "terminal_to_parent_idle_ms": (settled - completed) / 1e6,
+        "settled_to_probe_send_ms": (probe_sent - settled) / 1e6,
+        "next_writable_ms": (writable - started) / 1e6,
+        "terminal_to_next_writable_ms": (writable - completed) / 1e6,
+        "probe_ack_ms": (writable - probe_sent) / 1e6,
+    }
+    # Strict: the probe is sent after the terminal, so equal values mean one clock was reused.
+    assert result["next_writable_ms"] > result["public_settlement_ms"], "next writable must follow public settlement"
+    return result
+
+
 def run_turn(ws, home, impl, temperature, binary, arm):
     stats = arm["metrics"]
     child = registered_host(home, SID, impl)
@@ -123,18 +143,7 @@ def run_turn(ws, home, impl, temperature, binary, arm):
     arm["observer_ns"] = dict(submit=started, first_event=first_at, tool_complete=tool_end,
                               public_terminal=completed, idle_event=idle, parent_idle_reply=settled,
                               next_submit=probe_sent, next_admission_reply=writable)
-    stats.update({
-        "first_event_ms": (first_at - started) / 1e6,
-        "tool_complete_to_terminal_ms": (completed - tool_end) / 1e6,
-        "turn_ms": (completed - started) / 1e6,
-        "public_settlement_ms": (completed - started) / 1e6,
-        "terminal_to_idle_event_ms": (idle - completed) / 1e6,
-        "terminal_to_parent_idle_ms": (settled - completed) / 1e6,
-        "settled_to_probe_send_ms": (probe_sent - settled) / 1e6,
-        "next_writable_ms": (writable - started) / 1e6,
-        "terminal_to_next_writable_ms": (writable - completed) / 1e6,
-        "probe_ack_ms": (writable - probe_sent) / 1e6,
-    })
+    stats.update(timings(arm["observer_ns"]))
     return pid, completed, first_event["type"], [e for _, e in events if e["type"].startswith("tool.")]
 
 
