@@ -106,3 +106,12 @@ def test_excepted_file_is_listed_but_passes(repo, capsys, monkeypatch):
 def test_unknown_upstream_ref_is_a_git_error(repo, capsys):
     code = cpi.main(["--repo", str(repo), "--upstream", "no-such-ref"])
     assert code == 2
+
+
+def test_fully_pruned_namespace_package_is_deleted():
+    assert "pkg" in cpi.deleted_modules(["pkg/a.py"], [])
+
+
+def test_parent_package_a_kept_file_still_provides_is_not_deleted():
+    deleted = cpi.deleted_modules(["pkg/a.py", "pkg/sub/b.py"], ["pkg/c.py"])
+    assert deleted == {"pkg.a", "pkg.sub", "pkg.sub.b"}
