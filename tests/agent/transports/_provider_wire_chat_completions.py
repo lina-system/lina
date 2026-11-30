@@ -78,7 +78,7 @@ def _korean_body() -> list[dict[str, str]]:
         _chunk({}, "stop", USAGE),
     )).encode("utf-8") + b"data: [DONE]\n\n"
     # Split inside a three-byte Hangul syllable so the client must join bytes across chunks.
-    cut = raw.index("무".encode("utf-8")) + 1
+    cut = raw.index("무".encode()) + 1
     return [{"base64": base64.b64encode(part).decode("ascii")} for part in (raw[:cut], raw[cut:])]
 
 

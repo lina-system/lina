@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import socket
+import sys
 import threading
 import time
 from dataclasses import asdict
@@ -23,6 +25,8 @@ FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "fixtures" / "provider_wire
 FORMAT = 1
 API_KEY = "wire-fixture-key"
 SECRET = "<SECRET>"
+# The loopback base URL as fixtures spell it: the replay port changes every run.
+LOOPBACK = "http://127.0.0.1:<PORT>"
 
 # Request headers that name a credential: the value is replaced, keeping an auth scheme word.
 SECRET_HEADERS = frozenset({
@@ -34,6 +38,7 @@ VOLATILE_HEADERS = frozenset({
     "amz-sdk-invocation-id", "amz-sdk-request", "x-amz-user-agent",
 })
 VOLATILE_HEADER_PREFIXES = ("x-stainless-",)
+_AUTH_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,30}")
 
 
 def recorded_headers(headers: Any) -> dict[str, str]:
@@ -45,7 +50,7 @@ def recorded_headers(headers: Any) -> dict[str, str]:
             continue
         if key in SECRET_HEADERS:
             scheme, _, rest = value.partition(" ")
-            value = f"{scheme} {SECRET}" if rest and scheme.isalpha() and len(scheme) < 20 else SECRET
+            value = f"{scheme} {SECRET}" if rest and _AUTH_SCHEME.fullmatch(scheme) else SECRET
         out[key] = value
     return dict(sorted(out.items()))
 
@@ -63,6 +68,11 @@ class _ReplayServer(ThreadingHTTPServer):
         self.endpoint = endpoint
         self.requests: list[dict[str, Any]] = []
         self.lock = threading.Lock()
+
+    def handle_error(self, request, client_address):
+        # A client dropping its end of a scripted disconnect is part of the case, not a server fault.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
     @property
     def base_url(self) -> str:
@@ -142,6 +152,8 @@ def _error(agent: Any, exc: BaseException) -> dict[str, Any]:
     from agent.error_classifier import classify_api_error
 
     response = getattr(exc, "response", None)
+    # botocore's ClientError carries the response as a dict with the status in its metadata.
+    wire_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(response, dict) else None
     classified = classify_api_error(exc, provider=agent.provider, model=agent.model, base_url=agent.base_url)
     now = time.time()
     context = extract_api_error_context(exc)
@@ -151,7 +163,7 @@ def _error(agent: Any, exc: BaseException) -> dict[str, Any]:
         reset_after = None
     return {
         "type": type(exc).__name__,
-        "status": getattr(exc, "status_code", None) or getattr(response, "status_code", None),
+        "status": getattr(exc, "status_code", None) or getattr(response, "status_code", None) or wire_status,
         "reason": classified.reason.value,
         "retryable": classified.retryable,
         "provider_code": context.get("reason"),
@@ -163,8 +175,8 @@ def replay(fixture: dict[str, Any], mode: Any) -> dict[str, Any]:
     """Serve ``fixture``'s responses, run its input through ``mode``'s agent; return what happened."""
     from agent.chat_completion_helpers import build_api_kwargs, interruptible_streaming_api_call
 
-    spec = fixture["input"]
     server = _ReplayServer([exchange["response"] for exchange in fixture["exchanges"]], mode.ENDPOINT)
+    spec = json.loads(json.dumps(fixture["input"]).replace(LOOPBACK, server.base_url))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     deltas: list[str] = []
@@ -180,10 +192,8 @@ def replay(fixture: dict[str, Any], mode: Any) -> dict[str, Any]:
     finally:
         server.shutdown()
         server.server_close()
-    return {
-        "requests": server.requests,
-        "expected": {**outcome, "deltas": [d for d in deltas if d]},
-    }
+    observed = {"requests": server.requests, "expected": {**outcome, "deltas": [d for d in deltas if d]}}
+    return json.loads(json.dumps(observed, ensure_ascii=False).replace(server.base_url, LOOPBACK))
 
 
 def load_fixtures() -> list[tuple[Path, dict[str, Any]]]:
