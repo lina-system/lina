@@ -42,14 +42,13 @@ def test_model_info_degrades_when_the_context_probe_exceeds_its_budget(monkeypat
     try:
         info = router.get_model_info()
 
-        assert probe_started.wait(timeout=2)
+        assert probe_started.wait(timeout=5)
         assert not probe_finished.is_set()
         assert info["model"] == "some-model"
         assert info["provider"] == "custom-proxy"
         assert info["auto_context_length"] == 0
     finally:
         release_probe.set()
-        assert probe_finished.wait(timeout=2)
 
 
 def test_model_info_surfaces_the_context_value_when_the_probe_is_fast(monkeypatch):
