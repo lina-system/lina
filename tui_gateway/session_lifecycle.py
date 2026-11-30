@@ -459,13 +459,14 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # they fail closed under multiplex (tail never committed) or, on the Desktop backend serving a named
     # profile, commit a secondary's transcript to the launch profile's memory tenant (same class as #110622).
     with _session_profile_runtime_scope(session):
-        if agent is not None:
+        # A session whose turns all ran on the Rust host has only its plan state.
+        if (runtime := agent or session.get("_rust_plan_state")) is not None:
             with contextlib.suppress(Exception):
                 from hermes_cli.lifecycle import invoke_hook
                 invoke_hook(
                     "on_session_end", completed=False, interrupted=True,
-                    session_id=getattr(agent, "session_id", None) or session.get("session_key", ""),
-                    model=getattr(agent, "model", "unknown"), platform=getattr(agent, "platform", None) or "tui")
+                    session_id=getattr(runtime, "session_id", None) or session.get("session_key", ""),
+                    model=getattr(runtime, "model", "unknown"), platform=getattr(runtime, "platform", None) or "tui")
         if agent is not None and history and hasattr(agent, "commit_memory_session"):
             with contextlib.suppress(Exception):
                 agent.commit_memory_session(history)
