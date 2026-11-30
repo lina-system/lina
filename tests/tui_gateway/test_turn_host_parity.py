@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -26,11 +28,11 @@ from tests.tui_gateway._turn_host_fixture_clock import session_noon
 from tests.tui_gateway._turn_host_parity_support import (
     MODEL,
     MODEL_KEY,
+    PARITY_DATE,
     ROOT,
     SESSION_KEY,
     SID,
     UID_PREFIX,
-    UID_STARTUP,
     GatewayClient,
     Json,
     ModelServer,
@@ -53,6 +55,13 @@ TURN_CAP: Final = 3
 ANSWER: Final = "Parity model final answer."
 PROMPT: Final = "Execute the parity script."
 SECOND_PROMPT: Final = "Continue after the host was killed."
+# Both hosts take the start date from SESSION_KEY and today from PARITY_DATE,
+# never from the wall clock, so a run that crosses midnight sends the same days.
+DATE_LINE: Final = re.compile(r"(Conversation started|Today's date): (\w+, \w+ \d{2}, \d{4})")
+PINNED_DAYS: Final = {
+    ("Conversation started", f"{datetime.strptime(SESSION_KEY[:8], '%Y%m%d'):%A, %B %d, %Y}"),
+    ("Today's date", f"{datetime.fromisoformat(PARITY_DATE).astimezone():%A, %B %d, %Y}"),
+}
 HISTORY: Final = [
     {"role": "user", "content": "Earlier user turn."},
     {"role": "assistant", "content": "Earlier assistant turn."},
@@ -176,12 +185,6 @@ def _script(case: str, workspace: Path) -> tuple[Reply, ...]:
 
 
 def _config(home: Path, workspace: Path, url: str, impl: str, *, max_turns: int | None = None) -> None:
-    startup = home / "parity-startup"
-    startup.mkdir(exist_ok=True)
-    (startup / "sitecustomize.py").write_text(
-        "from tests.tui_gateway._turn_host_fixture_clock import install\ninstall()\n" + UID_STARTUP,
-        encoding="utf-8",
-    )
     settings = {
         "dashboard": {"turn_isolation": True, "compute_host_impl": impl},
         "model": {"provider": "custom:parity", "default": MODEL, "context_length": 131072},
@@ -373,6 +376,7 @@ def _validate(case: str, impl: str, result: Observations) -> None:
             invalid.append(str(exc))
     assert not invalid, "\n".join(invalid)
     assert result.requests, f"{impl} never reached the model"
+    assert set(DATE_LINE.findall(json.dumps(result.requests))) == PINNED_DAYS
     _validate_row_identity(result.transcript)
     completions = [event["payload"] for event in result.events if event["type"] == "message.complete"]
     match case:
