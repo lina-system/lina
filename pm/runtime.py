@@ -61,10 +61,12 @@ def is_runtime() -> bool:
 
 
 def _resident_runtime() -> tuple[Path, Path] | None:
+    from pm.environments import payload_manifest
     from pm.paths import repo_root
 
     project = repo_root()
-    payload = project.parent if (project.parent / "manifest.json").is_file() else None
+    discovered = payload_manifest(project.resolve())
+    payload = discovered[1] if discovered is not None else None
     if payload is not None:
         runtime = payload / "pm-runtime"
     else:
