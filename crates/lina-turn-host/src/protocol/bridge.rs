@@ -151,7 +151,9 @@ pub(crate) struct StagedCall {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Continue,
+    Retry,
     Stop,
+    Truncated,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -188,13 +190,17 @@ pub(crate) struct ResultFrame {
     pub(crate) staged_calls: Option<Vec<StagedCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) staged_reasoning: Option<StagedReasoning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) staged_content: Option<String>,
 }
 
 impl ResultFrame {
     pub(crate) fn decode(line: &[u8]) -> Option<Self> {
         let frame: Self = serde_json::from_slice(line).ok()?;
-        ((frame.staged_calls.is_none() && frame.staged_reasoning.is_none())
-            || frame.round_action.is_some())
+        ((frame.staged_calls.is_none()
+            && frame.staged_reasoning.is_none()
+            && frame.staged_content.is_none())
+            || matches!(frame.round_action, Some(Action::Continue | Action::Stop)))
         .then_some(frame)
     }
 }
@@ -282,9 +288,13 @@ mod tests {
                 "{key}"
             );
         }
-        let mut invalid = result;
+        let mut invalid = result.clone();
         invalid["staged_calls"] = json!([]);
         assert!(ResultFrame::decode(&serde_json::to_vec(&invalid).unwrap()).is_none());
+        let mut retry = result.clone();
+        retry["round_action"] = json!("retry");
+        retry["staged_content"] = json!("");
+        assert!(ResultFrame::decode(&serde_json::to_vec(&retry).unwrap()).is_none());
         invalid.as_object_mut().unwrap().remove("staged_calls");
         invalid["host_ns"] = json!(0);
         assert!(serde_json::from_value::<ResultFrame>(invalid).is_err());
