@@ -576,16 +576,6 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
     timer.start()
 
 
-def _parent_restart_replay_options(row: dict | None) -> dict[str, bool]:
-    """Identify bridge sessions from the tool pin written before their first durable call."""
-    from tui_gateway.rust_plan_input import NATIVE_TOOLS, pinned_tool_names
-
-    names = pinned_tool_names(row)
-    if names and names != NATIVE_TOOLS:
-        return {"recover_parent_tool_round": True}
-    return {}
-
-
 def _load_resume_transcript(db, stored_id: str, *, model_history_only: bool = False,
                             recover_parent_tool_round: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized

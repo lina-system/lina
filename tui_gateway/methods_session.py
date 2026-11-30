@@ -666,7 +666,7 @@ class _Resume:
 
     def child_history(self, repair: bool) -> list:
         """The child's OWN conversation (no ancestors), row ids included."""
-        recovery = _parent_restart_replay_options(self.found) if repair else {}
+        recovery = parent_restart_replay_options(self.found) if repair else {}
         return self.db.get_messages_as_conversation(
             self.target, repair_alternation=repair, include_row_ids=True, **recovery)
 
@@ -691,7 +691,7 @@ class _Resume:
             retire(self.target)
         if self.omit_messages:
             return self.child_history(repair=True), []
-        return self.db.get_resume_conversations(self.target, **_parent_restart_replay_options(self.found))
+        return self.db.get_resume_conversations(self.target, **parent_restart_replay_options(self.found))
 
     def display_prefix(self) -> list:
         """Ancestor display rows (model-fed history drops a dangling tool-call tail — display keeps it)."""
@@ -953,7 +953,7 @@ def _resume_deferred(ctx: _Resume) -> dict:
     # Desktop owns the visible transcript through bounded REST pages, not this model-history restore.
     _schedule_resume_hydration(
         sid, ctx.target, ctx.db, close_db=ctx.owns_db,
-        model_history_only=source == "desktop" and ctx.omit_messages, **_parent_restart_replay_options(ctx.found))
+        model_history_only=source == "desktop" and ctx.omit_messages, **parent_restart_replay_options(ctx.found))
     ctx.owns_db = False  # the hydration worker now owns (and closes) the profile-scoped handle
     _schedule_session_cap_enforcement()
     return _resume_response(ctx, sid, record, info=ctx.info(cwd, overrides), messages=[],

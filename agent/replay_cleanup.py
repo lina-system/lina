@@ -175,6 +175,17 @@ def recover_parent_restart_tool_round(history: list[dict[str, Any]]) -> None:
         history.append(result)
 
 
+def parent_restart_replay_options(row: dict | None) -> dict[str, bool]:
+    """History read options for a session row: bridge sessions carry the tool pin written before their
+    first durable call, so their last round is recovered instead of stripped and re-issued."""
+    from tui_gateway.rust_plan_input import NATIVE_TOOLS, pinned_tool_names
+
+    names = pinned_tool_names(row)
+    if names and names != NATIVE_TOOLS:
+        return {"recover_parent_tool_round": True}
+    return {}
+
+
 def canonicalize_replay_history(
     agent_history: list[dict[str, Any]], *, now: Optional[float] = None
 ) -> list[dict[str, Any]]:
