@@ -32,7 +32,6 @@ Hermes Agent upstream changes are not listed here; see the upstream history on t
 - Rust dashboard turns retry empty and reasoning-only replies, preserve completed tool results during recovery, and show the Python no-reply notice when retries are exhausted.
 - A compute-host frame handler failure settles the affected turn and lets the dashboard process later frames. The dashboard retires a child that cannot settle the interrupted turn.
 - Rust dashboard turns report truncated answers as retryable failures and show provider refusals without making an empty-response retry.
-- Rust dashboard turns fail with an error when the model proxy uses a scheme other than `http`, `https`, `socks`, `socks5` or `socks5h`, instead of reaching the model without the proxy.
 - Rust dashboard turns honor the configured model retry budget and count empty recovery attempts toward the iteration limit.
 - Reading the same file in a later Rust dashboard turn returns its contents again.
 - A goal set or resumed while a Rust dashboard turn is running receives the completed reply for evaluation.
