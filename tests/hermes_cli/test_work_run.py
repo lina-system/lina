@@ -174,7 +174,7 @@ def test_follow_up_run_clears_the_previous_end_fields(work):
     assert _rows(work, "SELECT ended_at IS NOT NULL, exit_code, cancelled_at IS NOT NULL "
                        "FROM run WHERE id = ?", (run_id,)) == [(1, 1, 1)]
 
-    job["state"] = "running"
+    job.update(state="running", started=job["created"])
     job_file.write_text(json.dumps(job), encoding="utf-8")
     assert "in_progress" in work.ok("run", "status", run_id)
     assert _rows(work, "SELECT ended_at, exit_code, cancelled_at FROM run WHERE id = ?", (run_id,)) == [
