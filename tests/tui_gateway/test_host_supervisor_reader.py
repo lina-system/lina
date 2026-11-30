@@ -4,12 +4,12 @@ import errno
 import queue
 import re
 import sys
-from threading import RLock
+from threading import Event, RLock
 
 import pytest
 
 from tests.waiting import wait_until
-from tui_gateway.host_supervisor import HostSupervisor
+from tui_gateway.host_supervisor import HostExitingError, HostSupervisor
 from tui_gateway.rust_host_supervisor import RustHostSupervisor
 
 
@@ -230,5 +230,122 @@ def test_reader_reaps_child_when_failed_turn_cannot_interrupt(tmp_path, caplog, 
             assert "synthetic private write" not in caplog.text
         else:
             assert host._last_progress_counter == 73
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.parametrize("write_fails", [False, True], ids=["ignored-interrupt", "interrupt-write"])
+def test_shared_host_retires_failed_turn_within_deadline(tmp_path, caplog, monkeypatch, write_fails):
+    completed = queue.Queue()
+
+    def receive(message):
+        if message["params"]["payload"].get("text") == "synthetic private frame":
+            raise ValueError("synthetic private exception")
+
+    monkeypatch.setattr("tui_gateway.host_supervisor._SHARED_FRAME_SETTLE_SECS", 0.2)
+    host = HostSupervisor(
+        argv=[sys.executable, "-u", "-c", _CHILD, "normal"],
+        registry_path=tmp_path / "host.json", expected_build_sha="unknown", rpc_sink=receive,
+    )
+    send = host._send_frame
+
+    def send_with_failed_interrupt(frame):
+        if frame["type"] == "interrupt":
+            raise BrokenPipeError("synthetic private write")
+        send(frame)
+
+    if write_fails:
+        monkeypatch.setattr(host, "_send_frame", send_with_failed_interrupt)
+    try:
+        # The child never settles "failed" without the "other" turn, so it ignores the interrupt.
+        host.submit_turn({"sid": "first", "request_id": "failed"}, on_complete=completed.put)
+        try:
+            failure = completed.get(timeout=10)
+        except queue.Empty as exc:
+            raise AssertionError("the shared host left a failed turn pending without a deadline") from exc
+        assert (failure["request_id"], failure["type"], failure["reason"]) == ("failed", "turn.error", "crash")
+        assert not host.has_pending_turn("first")
+        if write_fails:
+            assert "BrokenPipeError" in caplog.text
+        assert "synthetic private" not in caplog.text
+    finally:
+        host.shutdown()
+
+
+def test_submit_waits_out_exit_cleanup(tmp_path, monkeypatch):
+    completed = queue.Queue()
+    host = HostSupervisor(
+        argv=[sys.executable, "-u", "-c", _CHILD, "normal"],
+        registry_path=tmp_path / "host.json", expected_build_sha="unknown",
+    )
+    fail_pending, start_locked = host._fail_pending_turns, host._start_locked
+    refused = Event()
+
+    def observe_start():
+        try:
+            return start_locked()
+        except HostExitingError:
+            refused.set()
+            raise
+
+    def cleanup_after_refusal(**kwargs):
+        # Hold exit cleanup until a submit has seen the exiting child.
+        assert refused.wait(timeout=5)
+        return fail_pending(**kwargs)
+
+    monkeypatch.setattr(host, "_start_locked", observe_start)
+    monkeypatch.setattr(host, "_fail_pending_turns", cleanup_after_refusal)
+    try:
+        proc = host._proc
+        proc.terminate()
+        proc.wait(timeout=5)
+        host.submit_turn({"sid": "second", "request_id": "other"}, on_complete=completed.put)
+        terminal = completed.get(timeout=5)
+        assert (terminal["request_id"], terminal["type"]) == ("other", "turn.end")
+        assert host.pid != proc.pid
+    finally:
+        host.shutdown()
+
+
+def test_exhausted_exit_retry_has_clean_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(HostSupervisor, "exit_retry_secs", 0)
+    host = HostSupervisor(
+        argv=[sys.executable, "-u", "-c", _CHILD, "normal"],
+        registry_path=tmp_path / "host.json", expected_build_sha="unknown",
+    )
+    try:
+        with host._lock:
+            proc = host._proc
+            proc.terminate()
+            proc.wait(timeout=5)
+            with pytest.raises(BlockingIOError) as raised:
+                host.submit_turn({"sid": "second", "request_id": "other"})
+        assert raised.value.errno == errno.EAGAIN
+        assert "Errno" not in str(raised.value)
+    finally:
+        host.shutdown()
+
+
+def test_handler_log_names_root_cause_without_payload(tmp_path, caplog):
+    def lookup_payload(frame):
+        raise KeyError("private cause marker", frame)
+
+    def reject_payload(frame):
+        try:
+            lookup_payload(frame)
+        except KeyError as exc:
+            raise ValueError("private exception marker") from exc
+
+    host = HostSupervisor(
+        argv=[sys.executable, "-u", "-c", _CHILD, "normal"],
+        registry_path=tmp_path / "host.json", expected_build_sha="unknown",
+    )
+    try:
+        host.submit_turn({"sid": "private-session-marker", "request_id": "other"}, on_complete=reject_payload)
+        assert wait_until(lambda: "caused by" in caplog.text, timeout=5)
+        assert re.search(r"ValueError at .*in reject_payload; caused by KeyError at "
+                         r".*test_host_supervisor_reader\.py:\d+ in lookup_payload", caplog.text)
+        for value in ("private-session-marker", "private cause marker", "private exception marker"):
+            assert value not in caplog.text
     finally:
         host.shutdown()
