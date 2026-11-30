@@ -101,6 +101,23 @@ def test_cold_worker_bootstrap_reuses_the_requests_cache(tmp_path, monkeypatch):
     assert dict(os.environ) == before
 
 
+def test_unrelated_parent_manifest_uses_development_runtime(tmp_path, monkeypatch):
+    from pm import paths, runtime
+
+    project = tmp_path / "task" / "work"
+    project.mkdir(parents=True)
+    (project / ".git").mkdir()
+    (project.parent / "manifest.json").write_text(json.dumps({"name": "task"}))
+    python = tmp_path / "development" / "bin" / "python"
+    script = project / "worker.py"
+    monkeypatch.setattr(paths, "repo_root", lambda: project)
+    monkeypatch.setattr(runtime, "runtime_python", lambda **kwargs: python)
+
+    assert runtime.runtime_command(script, bootstrap=False) == [
+        str(python), "-I", "-B", str(script),
+    ]
+
+
 @pytest.mark.platforms("macos", "windows")
 def test_sealed_worker_command_uses_only_its_recorded_site(tmp_path, monkeypatch):
     from pm import paths
