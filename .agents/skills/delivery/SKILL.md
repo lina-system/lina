@@ -25,7 +25,7 @@ rules themselves are in `docs/delivery.md`; this skill does not restate them.
 
 Run each command with `terminal`.
 
-1. Check the issue can start (no open issue in its Blocked by list, current sprint):
+1. Check the issue can start (no open issue in its Blocked by list, current sprint, and a tool label — `claude`, `claude-fable`, `agy` or `cursor` — set on the issue):
    `gh issue view <n> --json body,labels,milestone`
 2. Branch from the latest `dev`: `git switch -c <type>/<n>-<slug> origin/dev`
 3. Open one pull request for the issue, into `dev`:
@@ -37,8 +37,9 @@ Run each command with `terminal`.
    `gh pr checks <pr> --required --watch`
 5. On a P0/P1 finding, fix it on the branch; the new head gets its own review.
 6. Merge: `lina-merge <owner/repo> <pr> --wait 30` (from #63: `lina work merge`).
-7. P2/P3 findings: `review-followups` adds each as a checkbox to the one open `follow-up` issue
-   of its area and sprint, skipping findings already listed.
+7. P2/P3 findings: follow-up bundle issues are no longer filed. Fix or decline small findings in
+   one post-merge follow-up round, or file any remaining finding as one ordinary issue with a
+   milestone, a size and a tool label (the path itself is #539).
 
 ## Pitfalls
 
