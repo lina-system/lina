@@ -10,6 +10,7 @@ Hermes Agent upstream changes are not listed here; see the upstream history on t
 
 ### Fixed
 
+- Daily agent reviews now post to the API server port that the gateway binds when `API_SERVER_PORT` overrides `config.yaml` (lina#983).
 - Due-date reminders reach an agent at most once per item per owner day, read in `work.timezone` (lina#869): the morning digest leaves out items a partial check already sent, and an item that becomes due after the digest is sent at the next morning check.
 - `lina work run accept` and `submit` now exit with code 75 when a freeze prevents them from reacquiring the record lock. Retrying keeps one acceptance note and evidence entry and one submission link per run.
 - `lina work run accept` exits unsuccessfully if writing evidence or the acceptance note fails, including after `work run review`. Retrying writes only the missing entries. Standalone `lina worker accept` reports a failed to-do command and still records the verdict.
