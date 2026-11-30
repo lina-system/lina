@@ -108,6 +108,7 @@ _GUARDS = {
     "detached-spawns": ["scripts/check_detached_spawns.py"],
     "config-writers": ["scripts/check_config_yaml_writers.py"],
     "config-readers": ["scripts/check_config_yaml_readers.py"],
+    "aux-task-defaults": ["-m", "scripts.code_health.aux_task_defaults"],
     "os-marker-fakes": ["scripts/ci/check_os_marker_fakes.py"],
     "agents-md": ["scripts/ci/check_agents_md_size.py"],
     "case-collisions": ["scripts/check-case-collisions.py"],
