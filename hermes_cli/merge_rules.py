@@ -206,12 +206,10 @@ def owner_approved(labels: set[str], label_events: list[dict], owner_login: str 
     if approved_head != head:
         return False, f"dev-red-approved approval was for head {approved_head[:7]}, not current head {head[:7]}"
     run = dev_run or {}
-    run_id, run_created, run_updated = run.get("id"), run.get("created_at"), run.get("updated_at")
-    if not run_id or not run_created or not run_updated:
+    run_id, run_updated = run.get("id"), run.get("updated_at")
+    if not run_id or not run_updated:
         return False, f"dev-red-approved for head {approved_head[:7]} does not identify its dev run"
-    if run_created > (approval.get("created_at") or ""):
-        return False, f"dev-red-approved approval for head {approved_head[:7]} predates dev run {run_id}"
-    if run_updated > (approval.get("created_at") or ""):
+    if run_updated >= (approval.get("created_at") or ""):
         return False, f"dev-red-approved approval for head {approved_head[:7]} predates dev run {run_id}'s red verdict"
     return True, f"dev-red-approved added by the owner for dev run {run_id} and head {approved_head[:7]}"
 
