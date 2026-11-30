@@ -3,9 +3,11 @@
 The auxiliary client reads ``auxiliary.<task>.*`` for any task name, but ``config set`` only
 recognizes the tasks ``DEFAULT_CONFIG`` seeds, so a task without a block made
 ``config set auxiliary.<task>.model`` warn about a key that is read. This rule collects task names
-from the call sites (literals, module constants, imported constants, ``call_llm(**kwargs)`` dicts,
-and functions that forward a ``task`` parameter such as ``run_oneshot``) and reports a name with no
-block, or a call site whose task name it cannot resolve.
+from the call sites (literals, module constants, imported constants, ``call_llm(**kwargs)`` mappings
+built inline, in a local or by a helper of the same module, and functions that forward a ``task``
+parameter such as ``run_oneshot``) and reports a name with no block, or a call site that may pass a
+task it cannot resolve (``**opaque``, ``*args``). A call whose task is chosen at run time and checked
+elsewhere is waived with ``# aux-task: dynamic -- <why>`` on its line or the line above.
 
     python -m scripts.code_health.aux_task_defaults   # also `python scripts/check --only aux-task-defaults`
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -25,6 +28,11 @@ LLM_CALLS = frozenset({"call_llm", "async_call_llm"})
 SKIP_DIRS = frozenset({"tests", "bench", "benchmarks", "benchmarking", "node_modules", "website"})
 STRING_METHODS = frozenset({"strip", "lower"})
 FORWARDED = "<forwarded>"
+# A call whose task is chosen at run time and checked elsewhere carries this marker with its reason,
+# on its line or the line above: ``# aux-task: dynamic -- <why>``.
+WAIVER = re.compile(r"# aux-task: dynamic\s*(?:—|--?)\s*\S")
+# task_argument's verdict for a call that may pass a task the rule cannot see (``**opaque``, ``*args``).
+UNSUPPORTED = ast.Constant(value=None)
 
 Module = tuple[str, ...]  # dotted module path as parts: ("agent", "oneshot")
 
@@ -58,6 +66,10 @@ def _imported_names(parts: Module, tree: ast.Module) -> dict[str, tuple[Module, 
     return imported
 
 
+def _waived(lines: list[str], lineno: int) -> bool:
+    return any(WAIVER.search(lines[n - 1]) for n in (lineno, lineno - 1) if 0 < n <= len(lines))
+
+
 def _callee(call: ast.Call) -> str | None:
     return call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
 
@@ -73,15 +85,91 @@ def _calls(tree: ast.Module) -> Iterator[tuple[ast.FunctionDef | ast.AsyncFuncti
     yield from walk(tree, None)
 
 
-def _kwargs_dict_task(func, name: str) -> ast.expr | None:
-    """``call_llm(**name)`` where ``name = {"task": ..., ...}`` in the same function."""
+def _mapping_items(node: ast.expr) -> list[tuple[str | None, ast.expr]] | None:
+    """(key, value) pairs of a dict display or ``dict(k=v, ...)`` call; key None for ``**x``."""
+    if isinstance(node, ast.Dict):
+        return [(k.value if isinstance(k, ast.Constant) else None if k is None else "<expr>", v)
+                for k, v in zip(node.keys, node.values)]
+    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict" and not node.args:
+        return [(kw.arg, kw.value) for kw in node.keywords]
+    return None
+
+
+def _stores_key(func, key_name: str) -> bool:
+    """``func`` assigns ``x[key_name] = ...`` somewhere (a mapping may get the key after it is built)."""
+    return any(isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store) and isinstance(n.slice, ast.Constant)
+               and n.slice.value == key_name for n in ast.walk(func)) if func else False
+
+
+def _mapping_task(node: ast.expr, owner, key_name: str) -> ast.expr | None:
+    """Task in a mapping built by ``owner``: its expression, None when the mapping has no such key,
+    or UNSUPPORTED when the rule cannot see every key."""
+    items = _mapping_items(node)
+    if items is None:
+        return UNSUPPORTED
+    for key, value in items:
+        if key == key_name:
+            return value
+    hidden = any(key is None or key == "<expr>" for key, _ in items) or _stores_key(owner, key_name)
+    return UNSUPPORTED if hidden else None
+
+
+def _binding(func, name: str) -> tuple[ast.expr, int | None] | None:
+    """(value, tuple position or None) that ``name = value`` / ``name, _ = value`` binds in ``func``."""
     for node in ast.walk(func) if func else ():
         targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-        if targets and isinstance(node.value, ast.Dict) and any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            for key, value in zip(node.value.keys, node.value.values):
-                if isinstance(key, ast.Constant) and key.value == "task":
-                    return value
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id == name and node.value is not None:
+                return node.value, None
+            if isinstance(target, ast.Tuple):
+                for i, elt in enumerate(target.elts):
+                    if isinstance(elt, ast.Name) and elt.id == name:
+                        return node.value, i
     return None
+
+
+def _helper(tree: ast.Module, call: ast.expr):
+    """The function or method of this module that ``call`` (``f(...)``, ``self.f(...)``) invokes."""
+    if not isinstance(call, ast.Call):
+        return None
+    name = call.func.id if isinstance(call.func, ast.Name) else (
+        call.func.attr if isinstance(call.func, ast.Attribute) and getattr(call.func.value, "id", "") in ("self", "cls")
+        else None)
+    return next((n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and n.name == name), None) if name else None
+
+
+def _helper_task(helper, position: int | None, key_name: str) -> ast.expr | None:
+    """Task in the mapping every ``return`` of ``helper`` builds (element ``position`` of a tuple)."""
+    found: list[ast.expr] = []
+    returns = [n.value for n in ast.walk(helper) if isinstance(n, ast.Return) and n.value is not None]
+    for value in returns or [None]:
+        if position is not None:
+            value = value.elts[position] if isinstance(value, ast.Tuple) and position < len(value.elts) else None
+        if isinstance(value, ast.Name):  # ``kwargs = {...}; return temperature, kwargs``
+            bound = _binding(helper, value.id)
+            value = bound[0] if bound and bound[1] is None else None
+        task = UNSUPPORTED if value is None else _mapping_task(value, helper, key_name)
+        if task is UNSUPPORTED:
+            return UNSUPPORTED
+        if task is not None:
+            found.append(task)
+    return None if not found else found[0] if len(found) == 1 else ast.BoolOp(op=ast.Or(), values=found)
+
+
+def _unpacked_task(value: ast.expr, func, tree: ast.Module, key_name: str) -> ast.expr | None:
+    """Task passed through ``**value``: a mapping built inline, bound to a local name, or returned
+    by a helper of this module. None when it carries no such key, UNSUPPORTED when unknowable."""
+    if not isinstance(value, ast.Name):
+        return _mapping_task(value, func, key_name)
+    bound = _binding(func, value.id)
+    if bound is None:
+        return UNSUPPORTED
+    source, position = bound
+    helper = _helper(tree, source)
+    if helper is not None:
+        return _helper_task(helper, position, key_name)
+    return UNSUPPORTED if position is not None else _mapping_task(source, func, key_name)
 
 
 def _param(func, name: str) -> tuple[int | None, ast.expr | None] | None:
@@ -109,6 +197,8 @@ class Scan:
     names: dict[str, set[str]] = field(default_factory=dict)
     unresolved: list[str] = field(default_factory=list)
     forwarders: dict[str, tuple[str, int | None]] = field(default_factory=dict)
+    # Functions that pass a parameter on as ``call_llm(**param)``: their callers' mapping is judged.
+    mapping_forwarders: set[str] = field(default_factory=set)
     trees: dict[Module, ast.Module] = field(default_factory=dict)
 
     def tree(self, parts: Module) -> ast.Module:
@@ -143,36 +233,61 @@ class Scan:
             return self.resolve(expr.func.value, scope, func)
         return set()
 
-    def task_argument(self, call: ast.Call, func, callee: str) -> ast.expr | None:
-        if callee in LLM_CALLS:
-            for kw in call.keywords:
-                if kw.arg == "task":
-                    return kw.value
-                if kw.arg is None and isinstance(kw.value, ast.Name):
-                    found = _kwargs_dict_task(func, kw.value.id)
-                    if found is not None:
-                        return found
-            return None
-        param, index = self.forwarders[callee]
+    def task_argument(self, call: ast.Call, func, callee: str, tree: ast.Module) -> ast.expr | None:
+        """The task expression ``call`` passes, None when it passes none (the callee's default
+        applies), or UNSUPPORTED when an unpacking may pass one the rule cannot see."""
+        # call_llm / async_call_llm take ``task`` as their first positional parameter.
+        param, index = ("task", 0) if callee in LLM_CALLS else self.forwarders[callee]
+        if callee in self.mapping_forwarders:
+            arg = self._argument(call, param, index)
+            return None if arg is None else UNSUPPORTED if arg is UNSUPPORTED else self._unpacked(arg, func, tree)
+        hidden = False
+        for kw in call.keywords:
+            if kw.arg is None:
+                found = self._unpacked(kw.value, func, tree)
+                if found is UNSUPPORTED:
+                    hidden = True
+                elif found is not None:
+                    return found
+        arg = self._argument(call, param, index)
+        return UNSUPPORTED if arg is None and hidden else arg
+
+    @staticmethod
+    def _argument(call: ast.Call, param: str, index: int | None) -> ast.expr | None:
+        """The expression bound to ``param`` (by keyword or at ``index``), UNSUPPORTED behind ``*args``."""
         for kw in call.keywords:
             if kw.arg == param:
                 return kw.value
-        if index is not None and index < len(call.args) and not isinstance(call.args[index], ast.Starred):
-            return call.args[index]
+        for i, arg in enumerate(call.args[:index + 1] if index is not None else ()):
+            if isinstance(arg, ast.Starred):
+                return UNSUPPORTED
+            if i == index:
+                return arg
+        return None
+
+    def _unpacked(self, value: ast.expr, func, tree: ast.Module) -> ast.expr | None:
+        """``_unpacked_task``, plus: a mapping that is a parameter of ``func`` makes ``func`` a mapping
+        forwarder, so its callers' mappings are judged instead."""
+        param = _param(func, value.id) if isinstance(value, ast.Name) else None
+        if param is None:
+            return _unpacked_task(value, func, tree, "task")
+        self.forwarders[func.name] = (value.id, param[0])
+        self.mapping_forwarders.add(func.name)
         return None
 
     def _visit(self, parts: Module, batch: set[str]) -> None:
         tree = self.tree(parts)
+        lines = self.sources[parts].splitlines()
         scope = (_module_constants(tree), _imported_names(parts, tree))
         for func, call in _calls(tree):
             callee = _callee(call)
             if callee not in batch or (func is not None and func.name == callee):
                 continue
-            expr = self.task_argument(call, func, callee)
-            if expr is None:
+            expr = self.task_argument(call, func, callee, tree)
+            if expr is None or _waived(lines, call.lineno):
                 continue
             site = f"{'/'.join(parts)}.py:{call.lineno}"
-            found = self.resolve(expr, scope, func)
+            found = set() if expr is UNSUPPORTED else self.resolve(expr, scope, func)
             if not found:
                 self.unresolved.append(site)
             for name in found - {FORWARDED}:
@@ -212,8 +327,9 @@ def main() -> int:
     for line in problems:
         print(line)
     if problems:
-        print(f"\n{len(problems)} call_llm task(s) without a default block: add an auxiliary.<task> block"
-              " (`_aux(<timeout>)`) to DEFAULT_CONFIG so `config set auxiliary.<task>.*` recognizes it.")
+        print(f"\n{len(problems)} call_llm site(s) to fix: add an auxiliary.<task> block (`_aux(<timeout>)`) to"
+              " DEFAULT_CONFIG so `config set auxiliary.<task>.*` recognizes it, or pass the task so this"
+              " rule can read it (a run-time task checked elsewhere: `# aux-task: dynamic -- <why>`).")
         return 1
     return 0
 
