@@ -35,6 +35,8 @@ enum TurnError {
     Model(#[from] ModelError),
     #[error("The model hit its output limit before finishing the response.")]
     ResponseTruncated,
+    #[error("{0}")]
+    TruncatedArguments(String),
     #[error("Model generated invalid tool call: {0}")]
     UnknownToolLimit(String),
     #[error("The model declined to respond to this request (safety refusal).")]
@@ -59,6 +61,7 @@ impl TurnError {
             Self::Bridge(_)
             | Self::Model(_)
             | Self::ResponseTruncated
+            | Self::TruncatedArguments(_)
             | Self::UnknownToolLimit(_)
             | Self::ContentPolicyBlocked(_)
             | Self::Interrupted => None,
@@ -67,7 +70,7 @@ impl TurnError {
 
     fn terminal_failure(&self) -> Option<(&'static str, bool)> {
         match self {
-            Self::ResponseTruncated => Some(("truncated", true)),
+            Self::ResponseTruncated | Self::TruncatedArguments(_) => Some(("truncated", true)),
             Self::ContentPolicyBlocked(_) => Some(("content_policy_blocked", false)),
             Self::Bridge(_)
             | Self::Model(_)
@@ -739,6 +742,18 @@ impl TurnContext<'_> {
                     ) => outcome?,
                 };
                 match outcome {
+                    RoundOutcome::Truncated(notice) => {
+                        if transcript
+                            .messages
+                            .last()
+                            .is_some_and(|row| row["role"] == "tool")
+                        {
+                            transcript
+                                .messages
+                                .push(message("assistant", json!(notice)));
+                        }
+                        return Err(TurnError::TruncatedArguments(notice));
+                    }
                     RoundOutcome::Retry => {
                         transcript.partial.clear();
                         transcript.empty_recovery_used = true;
