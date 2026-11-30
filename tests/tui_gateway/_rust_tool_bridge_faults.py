@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from shutil import which
+from time import monotonic
 from typing import Literal
 
 import pytest
@@ -27,6 +28,7 @@ Fault = Literal[
     "blocked_read", "between_slots", "same_result", "conflicting_result",
     "reserved", "running", "result_sent", "window_close", "mutated_progress",
 ]
+ACTION_BUDGET = 2.0
 NEXT_PROMPT = "Continue with a fresh turn."
 ANSWER = "Fresh turn completed."
 
@@ -172,6 +174,47 @@ def fault_dashboard(
                 yield ws
             finally:
                 (home / "release").touch()
+
+
+def settle_within_budget(
+    ws: dashboard.Client, *, child_pid: int | None, blocked: str, terminal: bool = True,
+) -> None:
+    """Require the real terminal event (unless ``terminal`` is false) and, for Stop, the RPC acknowledgement."""
+    deadline = monotonic() + ACTION_BUDGET
+    request_id = None
+    if child_pid is None:
+        ws.sequence += 1
+        request_id = ws.sequence
+        ws.connection.send(json.dumps({
+            "jsonrpc": "2.0", "id": request_id, "method": "session.interrupt",
+            "params": {"session_id": SID},
+        }))
+    else:
+        os.kill(child_pid, signal.SIGKILL)
+
+    expected_status = "interrupted" if child_pid is None else "error"
+    acknowledged = request_id is None
+    status = None
+    while (remaining := deadline - monotonic()) > 0:
+        try:
+            frame = json.loads(ws.connection.recv(timeout=remaining))
+        except TimeoutError:
+            break
+        if request_id is not None and frame.get("id") == request_id:
+            assert frame.get("result", {}).get("status") == "interrupted", frame
+            acknowledged = True
+        if frame.get("method") == "event":
+            event = frame["params"]
+            ws.events.append(event)
+            if event.get("session_id") == SID and event["type"] == "message.complete":
+                status = event["payload"]["status"]
+                assert status == expected_status
+        if acknowledged and (status == expected_status or not terminal) and monotonic() <= deadline:
+            return
+    pytest.fail(
+        f"Expected public {expected_status!r} settlement within {ACTION_BUDGET}s while {blocked} "
+        f"was pending (acknowledged={acknowledged}, terminal status={status!r})"
+    )
 
 
 def rust_binary() -> Path:

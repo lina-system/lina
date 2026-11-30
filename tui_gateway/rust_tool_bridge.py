@@ -363,8 +363,11 @@ class RustToolRound:
 
         @contextlib.contextmanager
         def publication():
+            # Admit under the lock, write after it: a stalled transport must not
+            # hold off Stop or child-death settlement.
             with self.lock:
-                yield live()
+                admitted = live()
+            yield admitted
 
         def fenced(fn):
             def call(*args, **kwargs):
@@ -380,13 +383,13 @@ class RustToolRound:
                     lifecycle_publish_scope.reset(token)
             return call if fn is not None else None
 
+        public = fenced(callback)
+
         def relay(event, *args, **kwargs):
+            if public is not None:
+                public(event, *args, **kwargs)
             with self.host._lock, self.lock:
-                if not live():
-                    return
-                if callback is not None:
-                    callback(event, *args, **kwargs)
-                if event != "tool.progress" or (c := by_id.get(kwargs.get("tool_call_id"))) is None:
+                if not live() or event != "tool.progress" or (c := by_id.get(kwargs.get("tool_call_id"))) is None:
                     return
                 seq = sequences.get(c.call_id, 0) + 1
                 frame = ToolProgress(**_identity(c), type=event, seq=seq, progress=kwargs["progress"],
