@@ -115,7 +115,8 @@ CASES = [
      {**APPROVED, "label_events": [committed(HEAD), labeled(OWNER)]}, rules.PASS,
      "merging over it: dev-red-approved added by the owner"),
     ("dev red, a newer dev run started after the owner's approval",
-     {**APPROVED, "dev_run": {"id": 6, "created_at": "2026-11-02T10:00:00Z"},
+     {**APPROVED, "dev_run": {"id": 6, "created_at": "2026-11-02T10:00:00Z",
+                              "updated_at": "2026-11-02T10:30:00Z"},
       "label_events": [committed(HEAD), labeled(OWNER)]},
      rules.FAIL, f"approval for head {HEAD[:7]} predates dev run 6"),
     ("dev red, head moved after the owner's approval",
@@ -194,6 +195,7 @@ def _github(snap: dict, *, queue: bool, queue_answers=(), issue_body="## Done wh
     rule_list = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
         {"context": c} for c in snap["required"]]}}] + ([{"type": "merge_queue"}] if queue else [])
     dev_runs = [{"id": 5, "name": "CI", "status": "completed", "created_at": "2026-11-02T08:00:00Z",
+                 "updated_at": "2026-11-02T08:30:00Z",
                  "conclusion": "success" if snap["dev_ok"] else "failure"}]
     routes = {
         f"repos/{REPO}/pulls/7": pull, f"repos/{REPO}/rules/branches/dev": rule_list,
