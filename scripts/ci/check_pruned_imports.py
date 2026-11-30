@@ -5,7 +5,7 @@ LINA deletes the upstream paths ``prune-list.txt`` names (docs/forking.md). Dele
 safe only while no kept file still imports it; this check finds such links with an AST scan.
 
 The deleted modules are the ``.py`` files of the upstream revision (``--upstream``, default
-``origin/upstream``) that this checkout does not track, minus every module name a tracked file
+``origin/upstream``) that this checkout does not track, with their parent packages, minus every module name a tracked file
 still provides (a kept ``pkg/x.py`` keeps ``pkg`` importable). Every tracked ``.py`` file is
 scanned for:
 
@@ -78,7 +78,8 @@ def _with_parents(names: Iterable[str]) -> set[str]:
 def deleted_modules(upstream_py: Iterable[str], kept_py: Iterable[str]) -> set[str]:
     kept = set(kept_py)
     still_provided = _with_parents(module_name(p) for p in kept)
-    return {module_name(p) for p in upstream_py if p not in kept} - still_provided
+    # Parents count too: a pruned namespace package (no __init__.py) leaves no file of its own.
+    return _with_parents(module_name(p) for p in upstream_py if p not in kept) - still_provided
 
 
 def _package(path: str) -> list[str]:
