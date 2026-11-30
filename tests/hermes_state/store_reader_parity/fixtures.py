@@ -67,6 +67,7 @@ class SearchCase:
 @dataclass(frozen=True, slots=True)
 class ParityStore:
     dsn: str = field(repr=False)
+    admin_dsn: str = field(repr=False)
     cargo: str
     agents: Mapping[str, str]
     people: Mapping[str, str]
@@ -265,12 +266,13 @@ def parity_store(
         assert named is not None, "Docker store helper must report its exact container name"
         name = named[1]
         memory_store.bootstrap(cluster.dsn)
-        _seed(memory_store._with_db(cluster.dsn, memory_store.TEMPLATE_DB))
+        admin_dsn = memory_store._with_db(cluster.dsn, memory_store.TEMPLATE_DB)
+        _seed(admin_dsn)
         dsn = memory_store._as_app(cluster.dsn, memory_store.TEMPLATE_DB)
         monkeypatch.setenv("LINA_STORE_DSN", dsn)
         monkeypatch.setattr(hermes_state_store, "resolve_dsn", lambda: dsn)
         monkeypatch.setattr(hermes_state_store, "resolve_owner_dsn", lambda: dsn)
-        yield ParityStore(dsn, cargo, _AGENTS, _PEOPLE, _ALIASES, _DOCUMENTS, _PRIVATE_UIDS)
+        yield ParityStore(dsn, admin_dsn, cargo, _AGENTS, _PEOPLE, _ALIASES, _DOCUMENTS, _PRIVATE_UIDS)
     finally:
         cluster.stop()
         if named is not None:

@@ -23,11 +23,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-for mutation in scope ordering fallback; do
+for mutation in scope ordering fallback write prefix; do
     case $mutation in
         scope) target=crates/lina-store-reader/src/main.rs; reason='ordered UID/excerpt mismatch' ;;
         ordering) target=crates/lina-store-reader/src/search.rs; reason='ordered UID/content hash mismatch' ;;
         fallback) target=plugins/memory/lina/search.py; reason='Rust request reached the Python lexical reader' ;;
+        write) target=crates/lina-store-reader/src/main.rs; reason='the reads changed the store' ;;
+        prefix) target=agent/turn_context.py; reason='changed the system message' ;;
     esac
     cp "$target" "$scratch/original"
     file=$target
@@ -50,13 +52,26 @@ if mutation == "scope":
 elif mutation == "ordering":
     assert source.count("ORDER BY score DESC, at DESC") == 1
     source = source.replace("ORDER BY score DESC, at DESC", "ORDER BY score DESC, at ASC")
+elif mutation == "write":
+    # The same values, written back: only the row versions change.
+    marker = "    let rows = query("
+    assert source.count(marker) == 1 and source.count("SET TRANSACTION READ ONLY") == 1
+    source = source.replace("SET TRANSACTION READ ONLY", "SET TRANSACTION READ WRITE")
+    update = '    transaction.execute("UPDATE memory.messages SET content = content", &[]).map_err(|_| Error::Read)?;\n'
+    source = source.replace(marker, update + marker)
+elif mutation == "prefix":
+    marker = "    if agent.ephemeral_system_prompt:\n        effective_system ="
+    assert source.count(marker) == 1
+    leak = ("    from plugins.memory.lina import store_reader\n"
+            '    effective_system = f"{effective_system}\\n{store_reader.backend()}"\n')
+    source = source.replace(marker, leak + marker)
 else:
     selector = 'store_reader.backend() == "python"'
     assert source.count(selector) == 1
     source = source.replace(selector, "True")
 path.write_text(source)
 PY
-    if [[ $mutation != fallback ]]; then
+    if [[ $target == *.rs ]]; then
         rust_changed=1
         cargo build --locked -p lina-store-reader
     fi

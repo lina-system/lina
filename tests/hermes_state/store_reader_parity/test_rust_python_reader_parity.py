@@ -24,6 +24,7 @@ from tests._fixtures.memory_store import _connect
 from .benchmark import benchmark_full_rows
 from .fixtures import CASES, check_scores
 from .production import ROLES, check_production_reader
+from .witness import changed, snapshot
 
 pytestmark = pytest.mark.skipif(shutil.which("cargo") is None, reason="store reader parity requires Cargo on PATH")
 
@@ -93,6 +94,7 @@ def test_order_content_and_visibility_across_reused_connection(
     dataset = parity_store
     assert enabled(), "the lexical messages leg must run"
     record_property("timezone", f"{os.environ['TZ']} {time.strftime('%Z %z')}")
+    stored = snapshot(dataset.admin_dsn)
     observations = []
     labels = []
     summary = {}
@@ -169,3 +171,11 @@ def test_order_content_and_visibility_across_reused_connection(
     check_production_reader(dataset, monkeypatch, record_property)
     if request.config.getoption("--reader-benchmark"):
         record_property("reader_benchmark", benchmark_full_rows(dataset, binary))
+    after = snapshot(dataset.admin_dsn)
+    touched = changed(stored, after)
+    assert not touched, f"the reads changed the store: {touched}"
+    tables = [value for key, value in after.items() if key.startswith("table:")]
+    assert after["table:memory.messages"][0], "the witness must see the seeded rows"
+    record_property("witness_tables", len(tables))
+    record_property("witness_rows", sum(count for count, _ in tables))
+    record_property("witness_changes", 0)
