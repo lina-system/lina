@@ -95,3 +95,40 @@ def test_record_matches_host_and_durable_admission(turn, monkeypatch, caplog, sc
     records = [r for r in caplog.records if r.getMessage().startswith("rust_admission ")]
     assert [r.getMessage() for r in records] == ([f"rust_admission reason={reason}"] if reason else [])
     assert all(r.exc_info is None and r.stack_info is None for r in records)
+
+
+@pytest.mark.parametrize("failure", ["plan", "start", "lease"])
+def test_unexpected_selection_failure_records_selection_error_and_rejects_turn(turn, monkeypatch, caplog, failure):
+    from tui_gateway import rust_turn_plan
+
+    session, frame, db = turn
+    session["transport"] = WSTransport(None, None)
+    secret = "private synthetic selection failure"
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError(secret)
+
+    if failure == "plan":
+        monkeypatch.setattr(rust_turn_plan, "plan_rust_admission", fail)
+    elif failure == "lease":
+        monkeypatch.setattr(rust_turn_plan, "rust_turn_lease", fail)
+    monkeypatch.setattr(RustHostSupervisor, "start", fail if failure == "start" else (
+        lambda host: host._hello.update(capabilities=["tool_bridge.v1"])))
+    monkeypatch.setattr(RustHostSupervisor, "submit_turn",
+                        lambda *_a, **_k: pytest.fail("a failed selection submitted a Rust turn"))
+    monkeypatch.setattr(rust_host_supervisor, "_build_sha", lambda: "a" * 40)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor",
+                        lambda cfg: pytest.fail("a failed selection fell back to Python"))
+    monkeypatch.setattr(server, "_load_dashboard_process_isolation_config",
+                        lambda: {**CFG, "turn_isolation": True})
+
+    with caplog.at_level(logging.INFO):
+        result = server._submit_prompt_to_compute_host("rpc", frame["sid"], session, "Private synthetic prompt")
+
+    assert result["error"]["code"] == 5019
+    assert "_compute_host_turn_id" not in session and not session.get("_compute_host_active")
+    assert not db.get_messages_as_conversation(frame["session_key"])
+    records = [r for r in caplog.records if r.getMessage().startswith("rust_admission ")]
+    assert [(r.levelno, r.getMessage()) for r in records] == [(logging.WARNING, "rust_admission reason=selection_error")]
+    assert all(r.exc_info is None and r.stack_info is None for r in records)
+    assert not any(secret in r.getMessage() for r in caplog.records)
