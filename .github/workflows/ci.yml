@@ -6,14 +6,13 @@ name: CI
 # diff, so every lane runs (the classifier fails open).
 # No upstream organisation secrets, runners or apps.
 #
-# Runners (docs/ci.md, "Runners"). The heavy Linux jobs can run on the project's own runners
+# Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
 # (label lina-ci). Their `runs-on` picks those runners only for the project's own runs: a push, a
 # merge queue run, a dispatch on dev, or a pull request from a branch of this repository, by an
 # actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only for a job whose key is listed in
 # vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything when the variables are unset,
 # runs on ubuntu-24.04. The runners themselves refuse any other job before a step runs; the
-# expression only keeps such a job from failing there. The macOS jobs and the light jobs stay on
-# GitHub's runners.
+# expression only keeps such a job from failing there. The macOS jobs stay on GitHub's runners.
 
 on:
   pull_request:
@@ -38,7 +37,7 @@ concurrency:
 jobs:
   detect:
     name: Detect affected areas
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       python: ${{ steps.classify.outputs.python }}
@@ -238,7 +237,7 @@ jobs:
     name: Python tests (Linux)
     needs: [detect, linux, catalog]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'linux-result') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Every Linux slice and catalog test passed or was not needed
@@ -348,7 +347,7 @@ jobs:
     # job: both read only HEAD^1..HEAD and need no toolchain.
     name: Diff checks
     needs: detect
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'diff-checks') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -381,7 +380,7 @@ jobs:
     # LINA-only: no tracked file may match prune-list.txt, the upstream paths LINA does not carry
     # (docs/forking.md). Reads only the checkout; scripts/sync-upstream removes the matches on intake.
     name: Prune check
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'prune-check') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -394,7 +393,7 @@ jobs:
     # builds and tests it on the same Node, read from pm/lina-deps.json and checked against its pinned sha256. It runs
     # on every change (one npm ci and tsc, under a minute) and is not a required check.
     name: ocx-omo build and tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'ocx-omo') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1

@@ -1,6 +1,6 @@
 """Which runner a job of ci.yml and lcm-x.yml asks for (docs/ci.md, "Runners").
 
-The heavy Linux jobs may run on the project's own runners, and only for the project's own runs.
+The Linux jobs may run on the project's own runners, and only for the project's own runs.
 Each case renders the real ``runs-on`` of the real workflow files.
 """
 
@@ -20,8 +20,10 @@ HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
 SHARDS = [f"linux-{n}" for n in range(1, 9)]
 ROUTED = {
-    "ci.yml": {"lint": ["lint"], "rust": ["rust"], "linux": SHARDS, "catalog": ["catalog"], "uv-lockfile": ["uv-lockfile"]},
-    "lcm-x.yml": {"tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
+    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "linux": SHARDS, "linux-result": ["linux-result"],
+               "catalog": ["catalog"], "diff-checks": ["diff-checks"], "prune-check": ["prune-check"],
+               "ocx-omo": ["ocx-omo"], "uv-lockfile": ["uv-lockfile"]},
+    "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }
 ALL_KEYS = [key for jobs in ROUTED.values() for keys in jobs.values() for key in keys]
 
@@ -85,7 +87,7 @@ def test_every_other_job_names_a_github_runner_outright():
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                assert body["runs-on"] in (HOSTED, "macos-latest"), f"{workflow}:{job}"
+                assert body["runs-on"] == "macos-latest", f"{workflow}:{job}"
 
 
 def test_the_test_jobs_check_for_pgvector_on_the_projects_runners():
