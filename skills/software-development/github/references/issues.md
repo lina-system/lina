@@ -29,7 +29,7 @@ What is broken or what capability is needed, and who needs it.
 
 ## Context
 Reproduction, expected and actual behavior, relevant code or discussions,
-dependencies, scope, size and routing rationale.
+`Depends on:`, `Size:` and an optional `Tool: <label> — <reason>` line.
 ```
 
 Keep secrets and private account, device and personal details out of public
@@ -38,12 +38,14 @@ information to distinguish it from intentional design.
 
 4. Read `gh label list -R lina-system/lina` and the target repository's label
    list. Apply the organization set, not invented priority or subsystem labels.
-   See SKILL.md for kind, size, dependency and routing labels. Assign a runner
-   only from the actual routing decision; `cloud` is paused.
+   See SKILL.md for kind, size and tool labels (`claude`, `claude-fable`,
+   `agy`, `cursor`). Record waits as GitHub issue dependencies (Blocked by),
+   not labels. Choose the tool label from `docs/delivery.md`; `cloud` is
+   paused.
 
 ```bash
 gh issue create --title "fix: preserve login redirect" --body-file issue-body.md --label bug
-gh issue edit <number> --add-label "size/S,needs-routing"
+gh issue edit <number> --add-label "size/S,cursor"
 ```
 
 5. Read the created issue back and verify its title, body, labels, dependencies

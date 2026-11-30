@@ -1,7 +1,7 @@
 # feat(memory): store the owner's standing rules as dated versions, written only from the owner's words
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, omo-opus
+Labels: enhancement, size/M, claude-fable
 
 ## Summary
 
@@ -31,4 +31,3 @@ owner's own words can make a row, and the store checks that, not the prompt.
 - The word list (`0016_word_list.sql`) is the closest precedent for write grants; the shared owner `*` comes from
   `0009_shared_external_vectors.sql`.
 - Size: M
-- Runner: omo-opus — store schema, row-level security and a write function that enforces authorship

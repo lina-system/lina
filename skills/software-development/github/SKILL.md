@@ -61,7 +61,9 @@ Supporting assets: `scripts/gh-env.sh` + `scripts/git-credential-token.py`
 ## LINA issue and PR rules
 
 - Issues use `## Summary`, `## Done when`, `## Context`, in that order.
-  Make acceptance observable; put dependencies, size and routing context in Context.
+  Make acceptance observable; put `Depends on:`, `Size:`, and an optional
+  `Tool: <label> — <reason>` line in Context. Record waits between issues as
+  GitHub issue dependencies (Blocked by).
 - PRs use `## Summary`, `## Done when`, `## Verification`, then end with
   `Closes #N` for the issue they fully resolve. Record commands, results and any
   unverified behavior in Verification. Use the templates in `templates/`.
@@ -69,12 +71,11 @@ Supporting assets: `scripts/gh-env.sh` + `scripts/git-credential-token.py`
 - Read `gh label list -R lina-system/lina` and the target repository's labels
   before applying the organization label set. Do not invent labels.
   Kind: `bug`, `enhancement`, `documentation`, `maintenance`, or `research`.
-  Size: `size/S`, `size/M`, `size/L`. Use `blocked` for open dependencies and
-  `ready` only when all dependencies are closed. Use `needs-routing` until
-  routing is settled; runner labels are `omo`, `dsh`, `grok-cursor`, `agy`.
-  `cloud` is paused, not a routing choice. Apply `no-changelog` only when users
-  receive no change, and `dev-red-fix` only for a fix to a red dev check.
-  Other triage labels follow their live descriptions.
+  Size: `size/S`, `size/M`, `size/L`. Tool (one per non-parent issue):
+  `claude`, `claude-fable`, `agy`, `cursor`. Do not add retired runner or
+  dependency labels. `cloud` is paused, not a routing choice. Apply
+  `no-changelog` only when users receive no change, and `dev-red-fix` only for
+  a fix to a red dev check. Other triage labels follow their live descriptions.
 
 ## Verification
 

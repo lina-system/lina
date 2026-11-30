@@ -1,7 +1,7 @@
 # feat(agents): make, change and end a standing rule from one sentence of the owner
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, omo-opus
+Labels: enhancement, size/M, claude-fable
 
 ## Summary
 
@@ -30,4 +30,3 @@ when it cannot tell, and confirms in a few words inside its reply (`docs/design/
 - Part of lina#323. Depends on drafts 01 and 02. Absorbs the working-style list of the lina#198 comment and the
   record and one-sentence revert of lina#300.
 - Size: M
-- Runner: omo-opus — conversation judgment across agents, with a labelled sentence set

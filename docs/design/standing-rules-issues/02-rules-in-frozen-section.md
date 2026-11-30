@@ -1,7 +1,7 @@
 # feat(prompt): put the owner's standing rules in a frozen core section ahead of the self note, and changes in the turn note
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, omo-opus
+Labels: enhancement, size/M, claude
 
 ## Summary
 
@@ -35,4 +35,3 @@ system prompt is never rebuilt for a rule.
 - Part of lina#323. Depends on draft 01. Sits beside lina#359 (self note), lina#307 (tastes) and lina#380 (writing
   rule) in the same slot; decides whether the lina#380 writing rule moves into this section.
 - Size: M
-- Runner: omo-opus — context order and cache

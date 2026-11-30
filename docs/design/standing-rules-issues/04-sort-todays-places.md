@@ -1,7 +1,7 @@
 # feat(memory): move today's rules out of SOUL, user notes, Honcho conclusions, skills and job prompts with the owner's yes
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, omo-opus
+Labels: enhancement, size/M, claude
 
 ## Summary
 
@@ -29,4 +29,3 @@ where they were, and stops the writers that keep putting rules there.
 - Part of lina#323. Depends on draft 03.
 - Touches prompts and real profile files: run on a copied home first (`docs/test-copy.md`).
 - Size: M
-- Runner: omo-opus — real data, owner-confirmed moves, undo
