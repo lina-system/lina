@@ -94,8 +94,8 @@ def definition(kind: str, root: Path) -> str:
             "--no-open", "--isolated"]
     env = {"HERMES_HOME": str(root), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
            "PYTHONPATH": settings.child_pythonpath(), "HERMES_GATEWAY_LOCK_DIR": str(lock_dir(root))}
-    if os.environ.get("LINA_APP_DIST"):
-        env["LINA_APP_DIST"] = os.environ["LINA_APP_DIST"]
+    if app_dist_value := os.environ.get("LINA_APP_DIST"):
+        env["LINA_APP_DIST"] = str(Path(app_dist_value).expanduser().resolve())
     return service_definition(kind, label, argv, env, logs=service_logs(root, "web"))
 
 

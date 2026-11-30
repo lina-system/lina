@@ -195,6 +195,25 @@ def test_start_with_the_app_build_writes_the_unit_and_starts_it(tmp_path, monkey
     assert unit.is_file() and lines[-1].startswith("✓ web running")
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("configured", ["app", "~/app"], ids=["relative", "home"])
+def test_start_writes_an_absolute_app_build_path(tmp_path, monkeypatch, configured):
+    root = tmp_path / "lina"
+    root.mkdir()
+    app = _app_build(tmp_path / "app")
+    unit, calls = tmp_path / "units" / "lina-web.service", []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LINA_APP_DIST", configured)
+    monkeypatch.setattr(web, "definition_path", lambda kind: unit)
+    monkeypatch.setattr(web, "_run", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    monkeypatch.setattr(web, "_answers", lambda host, port: False)
+    monkeypatch.setattr(web, "running", lambda root_: ["systemctl", "--user", "restart", "lina-web"] in calls)
+
+    assert web.start(root, out=lambda line: None) == 0
+    assert _systemd_parts(unit.read_text(encoding="utf-8"))[1]["LINA_APP_DIST"] == str(app)
+
+
 def test_service_jobs_never_carry_a_card_sessions_env(tmp_path, monkeypatch):
     """The shell a Hermes card session runs in: its kanban vars, its delegated-child marker, Hermes Agent's home."""
     monkeypatch.setattr(hermes_constants, "_account_home", lambda: tmp_path / "acct")
