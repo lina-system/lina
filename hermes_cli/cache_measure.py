@@ -162,17 +162,24 @@ def retreat(rows: Sequence[UsageRow]) -> Retreat:
     return Retreat(sum(steps), sum(1 for s in steps if s >= BREAK_TOKENS), max(steps, default=0))
 
 
-def load_fingerprints(lines: Iterable[str]) -> list[dict]:
+def load_fingerprints(lines: Iterable[str], *, start: datetime | None = None, end: datetime | None = None,
+                      conversations: Sequence[str] = ()) -> list[dict]:
+    """Fingerprint rows with ``start <= ts < end`` and, when given, a ``session`` in ``conversations``."""
+    wanted = set(conversations)
     rows = []
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             raw = json.loads(line)
-            rows.append({"timestamp": _parse_time(raw["ts"]), "session": str(raw["session"]),
-                         "blocks": [(str(h), int(n)) for h, n in raw["blocks"]]})
+            row = {"timestamp": _parse_time(raw["ts"]), "session": str(raw["session"]),
+                   "blocks": [(str(h), int(n)) for h, n in raw["blocks"]]}
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"fingerprint line {number}: {exc}") from None
+        moment = row["timestamp"]
+        if (start and moment < start) or (end and moment >= end) or (wanted and row["session"] not in wanted):
+            continue
+        rows.append(row)
     return rows
 
 
@@ -257,7 +264,8 @@ def run(args) -> int:
         fingerprints = None
         if args.fingerprints:
             with open(Path(args.fingerprints), encoding="utf-8-sig") as handle:
-                fingerprints = load_fingerprints(handle)
+                fingerprints = load_fingerprints(handle, start=start, end=end,
+                                                 conversations=args.conversation or ())
     except (OSError, ValueError) as exc:
         print(f"cache-report: {exc}", file=sys.stderr)
         return 2
