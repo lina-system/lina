@@ -9,7 +9,7 @@ the Desktop Model Settings page, which awaits this endpoint inside one
 
 from __future__ import annotations
 
-import time
+import threading
 
 
 def _config(model: str, provider: str, base_url: str) -> dict:
@@ -27,22 +27,29 @@ def test_model_info_degrades_when_the_context_probe_exceeds_its_budget(monkeypat
 
     import agent.model_metadata as metadata
 
+    probe_started = threading.Event()
+    release_probe = threading.Event()
+    probe_finished = threading.Event()
+
     def _hanging_probe(model, base_url="", api_key="", config_context_length=None, provider="", custom_providers=None):
-        time.sleep(1.0)
-        raise AssertionError("the abandoned probe should never be awaited")
+        probe_started.set()
+        release_probe.wait()
+        probe_finished.set()
+        return 131072
 
     monkeypatch.setattr(metadata, "get_model_context_length", _hanging_probe)
 
-    started = time.monotonic()
-    info = router.get_model_info()
-    elapsed = time.monotonic() - started
+    try:
+        info = router.get_model_info()
 
-    # The response degrades to "auto context unknown" instead of hanging…
-    assert info["model"] == "some-model"
-    assert info["provider"] == "custom-proxy"
-    assert info["auto_context_length"] == 0
-    # …and it returns within the (shrunk) budget, not the probe's 1s sleep.
-    assert elapsed < 0.9
+        assert probe_started.wait(timeout=2)
+        assert not probe_finished.is_set()
+        assert info["model"] == "some-model"
+        assert info["provider"] == "custom-proxy"
+        assert info["auto_context_length"] == 0
+    finally:
+        release_probe.set()
+        assert probe_finished.wait(timeout=2)
 
 
 def test_model_info_surfaces_the_context_value_when_the_probe_is_fast(monkeypatch):
