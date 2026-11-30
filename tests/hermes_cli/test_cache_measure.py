@@ -98,6 +98,29 @@ def test_comparison_is_within_noise_inside_two_standard_errors_and_directional_o
     assert cache_measure.compare(rate, rate.weighted + 3 * rate.stderr)[1] == "below"
 
 
+def _prefix_requests(tmp_path, capsys, fingerprints, *argv: str) -> str:
+    usage = _write(tmp_path / "usage.jsonl", KNOWN)
+    rows = [{"ts": ts, "session": session, "blocks": [["system", 100]]} for ts, session in fingerprints]
+    prints = _write(tmp_path / "fingerprints.jsonl", rows)
+    assert cache_measure.run(_cli("--usage", usage, "--fingerprints", prints, "--format", "tsv", *argv)) == 0
+    return next(line.split("\t")[2] for line in capsys.readouterr().out.splitlines()
+                if line.startswith("all\tprefix_requests\t"))
+
+
+def test_time_window_limits_the_prefix_fingerprints(tmp_path, capsys):
+    stamps = ["2026-11-01T00:00:00+00:00", "2026-11-01T01:00:00+00:00", "2026-11-01T02:00:00+00:00",
+              "2026-11-01T03:00:00+00:00", "2026-11-01T04:00:00+00:00", "2026-11-01T05:00:00+00:00"]
+    assert _prefix_requests(tmp_path, capsys, [(ts, "a") for ts in stamps],
+                            "--from", "2026-11-01T01:00:00+00:00", "--to", "2026-11-01T04:00:00+00:00") == "2"
+
+
+def test_conversation_filter_limits_the_prefix_fingerprints(tmp_path, capsys):
+    fingerprints = [("2026-11-01T00:00:00+00:00", "a"), ("2026-11-01T00:01:00+00:00", "b"),
+                    ("2026-11-01T00:02:00+00:00", "a"), ("2026-11-01T00:03:00+00:00", "b"),
+                    ("2026-11-01T00:04:00+00:00", "a")]
+    assert _prefix_requests(tmp_path, capsys, fingerprints, "--conversation", "a") == "2"
+
+
 def test_a_time_without_offset_is_refused(tmp_path, capsys):
     usage = _write(tmp_path / "usage.jsonl", KNOWN)
     assert cache_measure.run(_cli("--usage", usage, "--from", "2026-11-01T00:00:00")) == 2
