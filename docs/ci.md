@@ -4,7 +4,7 @@ LINA runs a small CI of its own. The upstream Hermes workflows are kept, unchang
 
 ## What runs
 
-GitHub Actions reads only `.github/workflows/`. It holds `ci.yml` ("CI"), which runs on pull requests into `dev` or `main`, on pushes to `dev`, and by manual dispatch, on GitHub-hosted runners. None of its jobs uses an upstream organisation secret, runner or app. A pull request starts one workflow run. `honcho.yml` checks, tests and builds the vendored Honcho server in `services/honcho/` and runs only when those paths change ([honcho.md](honcho.md)). `lcm-x.yml` checks the vendored LCM-X context engine in `plugins/context_engine/lcm-x/` and runs its own test suite against the LINA tree, only when the subtree, its loader or its checks change ([lcm-x.md](lcm-x.md)). `codex-review-gate.yml` ("Merge gates") sets the `Codex review`, `Linked issue` and `dev green` commit statuses on a pull request's head ([Required checks](#required-checks)).
+GitHub Actions reads only `.github/workflows/`. It holds `ci.yml` ("CI"), which runs on pull requests into `dev` or `main`, on pushes to `dev`, and by manual dispatch. None of its jobs uses an upstream organisation secret, runner or app; where the jobs run is in [Runners](#runners). A pull request starts one workflow run. `honcho.yml` checks, tests and builds the vendored Honcho server in `services/honcho/` and runs only when those paths change ([honcho.md](honcho.md)). `lcm-x.yml` checks the vendored LCM-X context engine in `plugins/context_engine/lcm-x/` and runs its own test suite against the LINA tree, only when the subtree, its loader or its checks change ([lcm-x.md](lcm-x.md)). `codex-review-gate.yml` ("Merge gates") sets the `Codex review`, `Linked issue` and `dev green` commit statuses on a pull request's head ([Required checks](#required-checks)).
 
 Like upstream `ci.yaml`, the first job (`Detect affected areas`) classifies the diff once with `scripts/ci/classify_changes.py`, and a lane the change cannot affect starts no runner. A pull request that touches only prose (`*.md` outside `skills/`, `docs/`) runs no test slices. A push to `dev` or a manual run has no diff, so every lane runs. Any `.github/` change also runs every lane.
 
@@ -121,3 +121,19 @@ Only public repositories use GitHub CI. Private repositories (for example hermes
 - `windows-desktop-attach-e2e.yml`
 - `windows-install-update-e2e.yml`
 - `windows-venv-e2e.yml`
+
+## Runners
+
+Every job can run on GitHub's runners (`ubuntu-24.04`, `macos-latest`), and that is where a job runs unless everything below holds. The project also has runners of its own, with the label `lina-ci`, for the heavy Linux jobs: Lint, Rust turn host, the eight Python shards, Catalog tests and the uv.lock check in `ci.yml`, and the two test jobs of `lcm-x.yml`. The macOS jobs, the light jobs (detect, diff checks, prune check, the aggregate results) and every other workflow stay on GitHub's runners.
+
+A routed job picks the project's runners only when all of this is true:
+
+- the run is a push, a merge queue run, a manual dispatch on `dev`, or a pull request whose head branch is in this repository (never a fork);
+- the pull request's author, the actor and the triggering actor are all listed in the repository variable `LINA_CI_TRUSTED_ACTORS` (a JSON list of logins);
+- the job's key is listed in the repository variable `LINA_CI_SELF_HOSTED_JOBS` (a JSON list: `lint`, `rust`, `linux-1` to `linux-8`, `catalog`, `uv-lockfile`, `lcm-x-tests`, `lcm-x-tests-postgres`).
+
+Who may use the runners is decided on the runners, not here: each one refuses a job that is not from this repository, on one of those events, by one of those actors, before any step runs, and a pull request cannot change that. The `runs-on` expression repeats the test so that a job from anyone else runs on a GitHub runner instead of failing.
+
+To send every job back to GitHub's runners, set `LINA_CI_SELF_HOSTED_JOBS` to `[]`; no pull request is needed. To move one job, add or remove its key. With either variable unset, nothing is routed.
+
+A job on the project's runners gets a fresh environment with no Docker, so the test Postgres comes from the local `initdb` with the `vector` extension. The test jobs check for it first and fail with one line when it is missing.
