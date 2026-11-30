@@ -131,6 +131,28 @@ def _no_live_magpie_service_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_person_installed_cli(monkeypatch):
+    """Every hub ``hello`` reports the pinned runners' rows, and a row looks the runner up on PATH and runs its
+    ``--version`` (``lina_runners.person_installed``): with the built-in ``claude`` pinned, that runs the host's real
+    CLI wherever one is installed. Leaving the directories of the PATH the test process inherited out of the lookup
+    keeps every test off it; a directory a test puts on PATH (``test_lina_runners``' person-installed fake) and a
+    ``path`` passed in are searched by the real function."""
+    import os
+
+    from hermes_cli import lina_runners
+
+    inherited = set(os.environ.get("PATH", "").split(os.pathsep))
+    real = lina_runners.person_installed
+
+    def person_installed(root, runner, run, path=None):
+        if path is None:
+            path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if d not in inherited)
+        return real(root, runner, run, path)
+
+    monkeypatch.setattr(lina_runners, "person_installed", person_installed)
+
+
+@pytest.fixture(autouse=True)
 def _discharge_host_update_obligation():
     """Start and end every ``hermes_cli`` test with NO host update-restart obligation.
 
@@ -212,7 +234,7 @@ def _worker_model_path_answers(request, monkeypatch):
     """Default every work node's model path to answering ``200`` for a test (lina#416).
 
     ``worker.device.probe``/``hello`` ask the node's model path for a runner that reaches models
-    through the node's own MAGPIE (omo, claude, codex) and a node that does not answer is never bid
+    through the node's own MAGPIE (claude, codex) and a node that does not answer is never bid
     on, so without this every test that places work on such a device would depend on a live MAGPIE
     on the machine running the suite — and would give a different answer on a host that runs one.
     Only the socket is stubbed: the URL, the runner the field is asked for, the

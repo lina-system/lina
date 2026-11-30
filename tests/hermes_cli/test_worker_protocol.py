@@ -269,7 +269,7 @@ def test_ssh_failure_during_hello_remains_unreachable_in_devices(tmp_path, monke
     contact = NegotiatedTransport(raw, "far")
     monkeypatch.setattr(lina_devices, "for_device", lambda *a: contact)
 
-    result = lina_devices.probe(Device("far", "remote"), tmp_path, "omo")
+    result = lina_devices.probe(Device("far", "remote"), tmp_path, "claude")
 
     assert result["ssh"] is False
     assert result["protocol_error"] is True

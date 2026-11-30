@@ -8,7 +8,7 @@ devices:
     build-a: {host: build-a, role: work, cap: 2, named_cap: 2, last: 0, fast: true}
     laptop:  {host: laptop-ssh, role: person}     # the owner's own device: ssh status only, never a node
 worker:
-  default_runner: omo
+  default_runner: claude
   runners:
     codex: {type: command, argv: [codex, exec, "-"], on: true, model: "codex/impl-model:high",
             fallback_model: codex/small-model, access: workspace-write}
@@ -55,20 +55,24 @@ SIZES = ("S", "M", "L")
 FLAVORS = ("grok", "dsh", "agy", "claude", "codex")  # an ACP runner's agent; omitted = generic
 LIMITS = {"devices.workers": 128, "worker.runners": 64, "worker.routing": 64}
 _BOOL, _INT, _STR, _STRS = "bool", "int", "str", "strs"
-FILE_DEVICE = {"omo": _STR, "deny": "file_strs", "volumes": "file_strs", "root": _STR,
-               "model_check": "http_url", "scan_s": _INT}
+# Still accepted on a kind: file device so a config written for the earlier file node loads; nothing reads deny,
+# volumes, root or scan_s until a file node has a runner again (lina#621).
+FILE_DEVICE = {"deny": "file_strs", "volumes": "file_strs", "root": _STR, "model_check": "http_url", "scan_s": _INT}
 DEVICE = {"host": _STR, "role": _STR, "cap": _INT, "named_cap": _INT, "last": "last", "fast": _BOOL,
           "no_repo": _BOOL, "off": _BOOL, "auto": _BOOL, "lina": _STR, "kind": _STR, **FILE_DEVICE}
 RUNNER = {"type": _STR, "argv": _STRS, "follow_up_argv": _STRS, "model_args": _STRS, "on": _BOOL, "model": "model",
-          "fallback_model": "model", "access": _STR, "access_args": "access_args", "bin": _STR, "node": _STR, "engine": _STR,
-          "flavor": _STR, "usage_limit": "regex", "install": "block", "sign_in": "block", "models": "block",
-          "route": "block", "probe": "block"}
+          "fallback_model": "model", "access": _STR, "access_args": "access_args", "flavor": _STR, "usage_limit": "regex",
+          "install": "block", "sign_in": "block", "models": "block", "route": "block", "probe": "block"}
 INSTALLERS = ("npm", "binary", "tarball")
 SIGN_IN_KINDS = ("none", "magpie", "grok", "agy", "cursor", "unknown")
 GOAL_LIMITS = {"workers": _INT, "attempts": _INT, "runs": _INT, "wall_h": _INT, "usage_move": _BOOL}
 ALIAS = {"provider": _STR, "id": _STR, "thinking": _STR}
 RULE = {"name": _STR, "when": "when", "runner": _STR}
 WHEN = {"runner_label": _STR, "labels_any": _STRS, "size": _STRS}
+# What a key still naming the removed runner should become (lina#973): it is refused, never replaced silently.
+FIX_DEFAULT = "name another runner here or delete this key (the default is claude)"
+FIX_RUNNER = "delete this runner"
+FIX_RULE = "name another runner in this rule or delete the rule"
 
 
 class SettingsError(ValueError):
@@ -432,6 +436,9 @@ def _devices(doc: dict, errors: list[dict]) -> None:
     workers = _named(get_path(doc, "devices.workers"), "devices.workers", errors)
     for name, item in workers.items():
         path = f"devices.workers.{name}"
+        if isinstance(item, dict) and "omo" in item:
+            errors.append(removed_error(f"{path}.omo", "delete this key"))
+            item = {key: value for key, value in item.items() if key != "omo"}
         entry = _fields(item, DEVICE, path, errors)
         kind = entry.get("kind", "lina")
         if kind not in ("lina", "file"):
@@ -470,6 +477,9 @@ def _runners(doc: dict, aliases: dict, errors: list[dict]) -> dict:
     runners = _named(get_path(doc, "worker.runners"), "worker.runners", errors)
     for name, item in runners.items():
         path = f"worker.runners.{name}"
+        if removed_runner(doc, str(name)):
+            errors.append(removed_error(path, FIX_RUNNER))
+            continue
         entry = _fields(item, RUNNER, path, errors)
         if not isinstance(entry.get("type"), str) or entry["type"] not in TYPES:
             errors.append({"path": f"{path}.type", "message": f"one of {', '.join(TYPES)}"})
@@ -560,10 +570,10 @@ def _routing(doc: dict, known: set[str], errors: list[dict]) -> None:
         errors.append({"path": "worker.routing", "message": f"at most {LIMITS['worker.routing']} rules"})
     names: set[str] = set()
     for i, item in enumerate(rules):
-        _rule(i, item, len(rules), names, known, errors)
+        _rule(doc, i, item, len(rules), names, known, errors)
 
 
-def _rule(i: int, item: Any, count: int, names: set[str], known: set[str], errors: list[dict]) -> None:
+def _rule(doc: dict, i: int, item: Any, count: int, names: set[str], known: set[str], errors: list[dict]) -> None:
     """One routing rule. Each lookup (name used twice, runner known, size allowed) runs only on a value whose type
     passed: a wrong type is one error with its path, never an exception."""
     path = f"worker.routing[{i}]"
@@ -576,7 +586,9 @@ def _rule(i: int, item: Any, count: int, names: set[str], known: set[str], error
     for key in ("name", "runner"):
         if key not in rule:
             errors.append({"path": f"{path}.{key}", "message": "required"})
-    if isinstance(runner, str) and runner not in known:
+    if isinstance(runner, str) and removed_runner(doc, runner):
+        errors.append(removed_error(f"{path}.runner", FIX_RULE))
+    elif isinstance(runner, str) and runner not in known:
         errors.append({"path": f"{path}.runner", "message": f"no runner {runner!r}"})
     when = _section(rule.get("when"), WHEN, f"{path}.when", errors)
     sizes = when.get("size")
@@ -617,17 +629,27 @@ def _access(doc: dict, errors: list[dict]) -> None:
             errors.append({"path": f"worker.access.{name}", "message": f"one of {', '.join(ACCESS)}"})
 
 
+def removed_runner(doc: dict, name: str) -> bool:
+    """Whether *name* is the removed runner (lina#973), by its name or by the type of its entry in ``worker.runners``."""
+    from hermes_cli.worker.runners import REMOVED
+    return name == REMOVED or mapping(mapping(get_path(doc, "worker.runners")).get(name)).get("type") == REMOVED
+
+
+def removed_error(path: str, fix: str) -> dict:
+    from hermes_cli.worker.runners import removed
+    return {"path": path, "message": removed(fix)}
+
+
 def runner_table(doc: dict) -> dict[str, dict]:
-    """The runners as ``lina worker`` sees them: omo is there even when not listed."""
-    configured = get_path(doc, "worker.runners")
-    table = {"omo": {"type": "omo"}}
-    if isinstance(configured, dict):
-        table.update({str(k): v for k, v in configured.items() if isinstance(v, dict)})
-    return table
+    """The runners as ``lina worker`` sees them (the built-in claude even when not listed), never a removed one."""
+    from hermes_cli.worker import runners
+    table = runners.specs(mapping(get_path(doc, "worker")))
+    return {name: spec for name, spec in table.items() if not removed_runner(doc, name)}
 
 
 def default_runner(doc: dict) -> str:
-    return str(get_path(doc, "worker.default_runner") or "omo")
+    from hermes_cli.worker import runners
+    return runners.default_name(mapping(get_path(doc, "worker")))
 
 
 def validate(doc: Any) -> list[dict]:
@@ -656,6 +678,9 @@ def validate(doc: Any) -> list[dict]:
     chosen = get_path(doc, "worker.default_runner")
     if chosen is not None and (why := _type_error(_STR, chosen)):
         errors.append({"path": "worker.default_runner", "message": why})
+    elif removed_runner(doc, name):
+        if chosen is not None:  # unset: the built-in's own entry is the removed one, and its line already says so
+            errors.append(removed_error("worker.default_runner", FIX_DEFAULT))
     elif name not in table:
         errors.append({"path": "worker.default_runner", "message": f"no runner {name!r} (known: {', '.join(table)})"})
     elif table[name].get("on") is False:

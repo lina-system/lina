@@ -1,39 +1,60 @@
-"""Runner registry: ``worker.runners`` in config names each runner and its type; omo is there when nothing is.
+"""Runner registry: ``worker.runners`` in config names each runner and its type; claude is there when nothing is.
 
 ```yaml
 worker:
-  default_runner: omo
+  default_runner: claude
   runners:
     codex:  {type: command, argv: [codex, exec, --full-auto, "-"]}
-    claude: {type: command, argv: [claude, -p], follow_up_argv: [claude, -p, --continue]}
+    claude: {type: acp, flavor: claude, argv: [claude-agent-acp]}
 ```
 
-A new coding agent needs a config entry only: ``command`` runs any CLI that reads its prompt on stdin.
+A configured runner of the built-in's name replaces it. A new coding agent needs a config entry only: ``command`` runs
+any CLI that reads its prompt on stdin.
 """
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from hermes_cli.worker.runners.base import RunnerError
 from hermes_cli.worker.runners.acp import AcpRunner
 from hermes_cli.worker.runners.command import CommandRunner
-from hermes_cli.worker.runners.omo import OmoRunner
 
-TYPES = {"omo": OmoRunner, "command": CommandRunner, "acp": AcpRunner}
-DEFAULT = "omo"
+TYPES = {"command": CommandRunner, "acp": AcpRunner}
+DEFAULT = "claude"
+# The built-in honours read-only and workspace-write only: full access needs a configured runner, so no bypass flag
+# ships by default.
+BUILT_IN = {
+    "claude": {
+        "type": "command",
+        "argv": ["claude", "-p"],
+        "follow_up_argv": ["claude", "-p", "--continue"],
+        "model_args": ["--model", "{id}"],
+        "access_args": {
+            "read-only": ["--permission-mode", "plan"],
+            "workspace-write": ["--permission-mode", "acceptEdits"],
+        },
+    },
+}
+REMOVED = "omo"
+
+
+def removed(fix: str) -> str:
+    """The one line a config still naming the removed runner gets, with *fix* saying what to do with that key."""
+    return f"{REMOVED} was removed (lina#973): {fix}"
 
 
 def specs(worker: dict) -> dict[str, dict]:
     configured = worker.get("runners") if isinstance(worker.get("runners"), dict) else {}
-    table = {"omo": {"type": "omo"}}
+    table = copy.deepcopy(BUILT_IN)
     table.update({str(name): spec for name, spec in configured.items() if isinstance(spec, dict)})
     return table
 
 
 def spec_for(worker: dict, name: str, hub_spec: dict | None = None) -> dict | None:
     """The spec a node builds runner *name* from, for a run and for its probe alike: the node's own entry of that name
-    (its local paths), else the hub's *hub_spec*, else the built-in omo; None when neither side defines it. The model
+    (its local paths), else the hub's *hub_spec*, else the built-in; None when neither side defines it. The model
     is always the hub's (lina#257): a node entry without ``model_args`` takes the hub's, so the job's model reaches
     the CLI."""
     configured = worker.get("runners") if isinstance(worker.get("runners"), dict) else {}
@@ -50,6 +71,8 @@ def default_name(worker: dict) -> str:
 
 def build(name: str, spec: dict, limits: dict | None = None, root: Path | None = None):
     kind = spec.get("type")
+    if kind == REMOVED:
+        raise RunnerError(f"runner {name}: " + removed("delete it from worker.runners"))
     if kind not in TYPES:
         raise RunnerError(f"runner {name}: unknown type {kind!r} (known: {', '.join(TYPES)})")
     return TYPES[kind](name, spec, limits, root)

@@ -45,10 +45,10 @@ def test_last_wins_only_when_every_other_device_is_full():
 
 def test_nothing_ready_means_the_queue():
     devices = [Device("a", "a", cap=1), Device("b", "b", cap=1), Device("c", "c", cap=1)]
-    winner, rows = bidding.choose(devices, [probe(running=1), probe(ready=False, why="omo daemon not ready"),
+    winner, rows = bidding.choose(devices, [probe(running=1), probe(ready=False, why="runner not ready"),
                                             {"error": "ssh: timeout"}], repo=None)
     assert winner is None
-    assert [r["why"] for r in rows] == ["full", "omo daemon not ready", "unreachable: ssh: timeout"]
+    assert [r["why"] for r in rows] == ["full", "runner not ready", "unreachable: ssh: timeout"]
 
 
 def test_hosts_never_contacts_person_devices(tmp_path, monkeypatch):

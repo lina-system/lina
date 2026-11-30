@@ -1,8 +1,8 @@
 """The pins in ``pm/lina-deps.json`` (lina#32, lina#34, lina#222) match what the registries publish.
 
 Network: marked ``integration`` (deselected by default; run with ``-m integration``) and skipped when the registry
-cannot be reached. The omo integrity is the registry's ``dist.integrity``, the field ``npm view <pkg>@<ver>
-dist.integrity`` prints; the Node checksums are nodejs.org's ``SHASUMS256.txt`` for the pinned version.
+cannot be reached. An npm runner's integrity is the registry's ``dist.integrity``, the field ``npm view
+<pkg>@<ver> dist.integrity`` prints; the Node checksums are nodejs.org's ``SHASUMS256.txt`` for the pinned version.
 """
 import json
 import urllib.error
@@ -11,7 +11,7 @@ import urllib.request
 
 import pytest
 
-from hermes_cli import lina_deps, lina_omo, lina_runners
+from hermes_cli import lina_deps, lina_runners
 
 pytestmark = pytest.mark.integration
 
@@ -23,13 +23,6 @@ def _get(url: str) -> bytes:
     except (urllib.error.URLError, OSError) as exc:
         pytest.skip(f"no network: {url}: {exc}")
 
-
-
-def test_omo_integrity_is_the_registrys():
-    pin = lina_omo.omo_pin()
-    meta = json.loads(_get(f"https://registry.npmjs.org/{pin.package}/{pin.version}"))
-    assert meta["dist"]["integrity"] == pin.integrity
-    assert int(meta["engines"]["node"].lstrip(">=~^ ").split(".")[0]) <= int(lina_deps.pins().node_version.split(".")[0])
 
 
 def test_npm_runner_integrity_is_the_registrys():

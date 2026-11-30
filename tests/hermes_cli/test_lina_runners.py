@@ -251,8 +251,8 @@ def test_node_report_follows_the_runners_the_node_offers(world):
     rows = lina_runners.node_report(world["root"] / "worker")
 
     assert [(row["name"], row["type"]) for row in rows] == [
-        ("omo", "omo"), ("codex", "command"), ("sonnet", "command"), ("mine", "command")]
-    assert rows[0]["pin"] is None, "omo has its own pin and status"
+        ("claude", "command"), ("codex", "command"), ("sonnet", "command"), ("mine", "command")]
+    assert rows[0]["pin"] == "claude", "the built-in runner is offered first, matched to its block"
     assert rows[1]["pin"] == "codex" and rows[1]["why"] == "prepare"
     assert rows[2]["pin"] == "claude" and rows[2]["ready"] is True, "a runner is matched by its command"
     assert rows[3] == {"name": "mine", "type": "command", "pin": None, "pinned": None, "ready": None, "why": None}

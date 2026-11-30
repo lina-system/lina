@@ -28,7 +28,7 @@ TODAY = textwrap.dedent("""\
         here: {host: local, cap: 1, named_cap: 2, last: 2}
     worker:
       min_free_gb: 5
-      default_runner: omo
+      default_runner: claude
       runners:
         codex:
           type: command
@@ -289,17 +289,17 @@ def test_writes_touch_only_work_settings_keys_and_keep_the_rest_of_shared_sectio
         lines = (root / "config.yaml").read_text(encoding="utf-8").splitlines()
         assert all(line in lines for line in KEPT), lines
 
-    store.apply(_set("worker.default_runner", "omo"), CLI)
+    store.apply(_set("worker.default_runner", "claude"), CLI)
     store.apply(_set("devices.workers.here", {"host": "local"}), CLI)
     kept()
-    assert _config(root)["worker"]["default_runner"] == "omo"
+    assert _config(root)["worker"]["default_runner"] == "claude"
     store.apply(_set("devices.workers", None), CLI)
     store.apply(_set("worker.default_runner", None), CLI)  # the last work setting goes, the sections stay
     kept()
     assert "default_runner" not in _config(root)["worker"] and "workers" not in _config(root)["devices"]
     store.rollback({**CLI, "kind": "rollback"})
     kept()
-    assert _config(root)["worker"]["default_runner"] == "omo"
+    assert _config(root)["worker"]["default_runner"] == "claude"
     store.rollback({**CLI, "kind": "rollback"})
     kept()
     assert store.current().doc == {} and "default_runner" not in _config(root)["worker"]
@@ -325,14 +325,14 @@ def test_a_section_or_entry_that_is_not_a_mapping_is_refused_with_its_path(root,
 
 
 def _switch(root):
-    """A runner going from omo to command (type + argv) and a cap, in one change: three keys."""
+    """A runner going from acp to command (type + argv) and a cap, in one change: three keys."""
     path = root / "config.yaml"
-    path.write_text(TODAY.replace("  runners:\n", "  runners:\n    omo2: {type: omo}\n"), encoding="utf-8")
+    path.write_text(TODAY.replace("  runners:\n", "  runners:\n    r2: {type: acp, argv: [r2, acp]}\n"), encoding="utf-8")
     store = _store(root)
     store.current()
 
     def edit(doc):
-        doc["worker"]["runners"]["omo2"] = {"type": "command", "argv": ["omo2", "-"]}
+        doc["worker"]["runners"]["r2"] = {"type": "command", "argv": ["r2", "-"]}
         doc["devices"]["workers"]["build-a"]["cap"] = 3
         return doc
     return path, store, edit
@@ -340,8 +340,8 @@ def _switch(root):
 
 def _whole(state: dict) -> bool:
     """The old settings or the new ones, never a mix."""
-    runner, cap = state["worker"]["runners"]["omo2"], state["devices"]["workers"]["build-a"]["cap"]
-    return (runner, cap) in (({"type": "omo"}, 2), ({"type": "command", "argv": ["omo2", "-"]}, 3))
+    runner, cap = state["worker"]["runners"]["r2"], state["devices"]["workers"]["build-a"]["cap"]
+    return (runner, cap) in (({"type": "acp", "argv": ["r2", "acp"]}, 2), ({"type": "command", "argv": ["r2", "-"]}, 3))
 
 
 def test_one_change_is_one_replacement_of_config_yaml_and_no_reader_sees_half_of_it(root, monkeypatch):
@@ -442,7 +442,7 @@ SECTIONS = [  # (patch putting the wrong value at the path, path); [] is valid f
     (lambda v: {"worker": {"runners": {"codex": v}}}, "worker.runners.codex"),
     (lambda v: {"worker": {"routing": v}}, "worker.routing"),
     (lambda v: {"worker": {"routing": [v]}}, "worker.routing[0]"),
-    (lambda v: {"worker": {"routing": [{"name": "r", "runner": "omo", "when": v}]}}, "worker.routing[0].when"),
+    (lambda v: {"worker": {"routing": [{"name": "r", "runner": "codex", "when": v}]}}, "worker.routing[0].when"),
     (lambda v: {"devices": v}, "devices"),
     (lambda v: {"devices": {"workers": v}}, "devices.workers"),
     (lambda v: {"devices": {"workers": {"build-a": v}}}, "devices.workers.build-a"),
@@ -529,7 +529,7 @@ def test_a_rollback_that_would_leave_a_runner_without_its_type_is_refused(root):
 
 def _typed_doc() -> dict:
     return {"devices": {"workers": {"here": {"host": "local"}}},
-            "worker": {"default_runner": "omo",
+            "worker": {"default_runner": "codex",
                        "runners": {"codex": {"type": "command", "argv": ["codex", "-"]}},
                        "models": {"aliases": {"planner": {"provider": "p", "id": "i"}},
                                   "defaults": {"research": "planner"}, "fallback": "p/m"},
@@ -539,7 +539,7 @@ def _typed_doc() -> dict:
 FIELDS = [*(f"devices.workers.here.{k}" for k in ("host", "role", "cap", "named_cap", "last", "fast", "no_repo",
                                                    "off", "auto", "lina")),
           *(f"worker.runners.codex.{k}" for k in ("type", "argv", "follow_up_argv", "model_args", "on", "model",
-                                                   "fallback_model", "access", "bin", "node", "engine")),
+                                                   "fallback_model", "access")),
           *(f"worker.models.aliases.planner.{k}" for k in ("provider", "id", "thinking")),
           "worker.models.defaults.research", "worker.models.fallback", "worker.default_runner",
           "worker.routing[0].name", "worker.routing[0].runner", "worker.routing[0].when.runner_label",
@@ -585,7 +585,7 @@ ROUTING = [{"name": "docs", "when": {"labels_any": ["docs", "writing"]}, "runner
 
 
 def _routed_doc() -> dict:
-    return {"worker": {"default_runner": "omo", "routing": ROUTING,
+    return {"worker": {"default_runner": "claude", "routing": ROUTING,
                        "runners": {"agy": {"type": "command", "argv": ["agy", "-"]},
                                    "dsh": {"type": "command", "argv": ["dsh", "-"]},
                                    "codex": {"type": "command", "argv": ["codex", "-"], "on": False}}}}
@@ -597,15 +597,15 @@ def test_the_route_resolver_reads_a_wrong_typed_routing_as_no_rule_and_never_cra
     from hermes_cli.lina_work_settings_route import route
     doc = _routed_doc()
     doc["worker"]["routing"] = routing
-    assert route(doc, ["docs"], "S")["runner"] in ("omo", "agy")
+    assert route(doc, ["docs"], "S")["runner"] in ("claude", "agy")
 
 
 @pytest.mark.parametrize(("labels", "size", "runner", "rule"), [
     (["writing"], "L", "agy", "docs"),
     (["runner/dsh", "docs"], "S", "agy", "docs"),  # the first match wins
     (["runner/dsh"], "S", "dsh", "small-code"),
-    (["runner/dsh"], "M", "omo", None),  # medium's runner is off: skipped, then the default
-    ([], None, "omo", None),
+    (["runner/dsh"], "M", "claude", None),  # medium's runner is off: skipped, then the default
+    ([], None, "claude", None),
 ])
 def test_the_route_resolver_takes_the_first_matching_rule_else_the_default(labels, size, runner, rule):
     from hermes_cli.lina_work_settings import validate

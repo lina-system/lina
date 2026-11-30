@@ -812,9 +812,11 @@ def test_the_drive_is_off_with_worker_goal_drive_false(drive):
 
 def test_goal_limits_goal_drive_and_usage_limit_are_validated_work_settings():
     assert ws.validate({"worker": {"goal_drive": False, "goal_limits": {"workers": 2, "usage_move": True},
-                                   "runners": {"x": {"type": "omo", "usage_limit": "(?i)quota"}}}}) == []
+                                   "runners": {"x": {"type": "command", "argv": ["x"], "access": "workspace-write",
+                                                     "usage_limit": "(?i)quota"}}}}) == []
     paths = {e["path"] for e in ws.validate({"worker": {"goal_drive": "no", "goal_limits": {"runs": 0, "turns": 3},
-                                                        "runners": {"x": {"type": "omo", "usage_limit": "("}}}})}
+                                                        "runners": {"x": {"type": "command", "argv": ["x"],
+                                                                          "access": "workspace-write", "usage_limit": "("}}}})}
     assert paths == {"worker.goal_drive", "worker.goal_limits.runs", "worker.goal_limits.turns",
                      "worker.runners.x.usage_limit"}
 

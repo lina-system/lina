@@ -1,4 +1,4 @@
-"""Written model names and configured aliases agree across settings, runs and magpie sessions (lina#385)."""
+"""Written model names and configured aliases agree across settings and runs (lina#385)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ import pytest
 from hermes_cli import lina_work_settings_models as wm
 from hermes_cli.worker import models, record
 from hermes_cli.worker.hub import Hub
-from hermes_cli.worker.runners.base import ModelProfile, Task
-from hermes_cli.worker.runners.omo import OmoRunner
 from tests.hermes_cli import _worker_fakes as fakes
 
 pytestmark = pytest.mark.platforms("posix")
@@ -107,21 +105,3 @@ def test_the_run_record_shows_one_form_whichever_was_written(base, tmp_path):
               for v in ("anthropic/m-off:low", "zai/m-out:low", "magpie-a")]
     assert labels == ["anthropic/m-off:low", "zai/m-out:low", "magpie-a"]
     assert models.label({"provider": "anthropic", "id": "m-a", "alias": "magpie-a"}) == "magpie-a"
-
-
-@pytest.mark.parametrize(("model", "provider", "model_id"), [
-    (ModelProfile("anthropic", "m-a", "medium"), "magpie", "hub/anthropic/m-a"),
-    (ModelProfile("zai", "m-out", "medium"), "magpie", "hub/zai/m-out"),
-    (ModelProfile("anthropic", "m-a", "medium", "magpie-a", "mode:ulw"), "magpie", "hub/anthropic/m-a"),
-])
-def test_the_omo_session_opens_through_magpie_with_the_namespaced_id(tmp_path, monkeypatch, model, provider, model_id):
-    runner = OmoRunner("omo", {"bin": str(tmp_path / "omo"), "node": str(tmp_path / "node"),
-                               "engine": str(tmp_path / "engine")}, root=tmp_path)
-    calls: list[list[str]] = []
-    monkeypatch.setattr(runner, "_call", lambda argv, timeout, stderr=None: (calls.append(argv), ({}, 0))[1])
-    task = Task("T-1", tmp_path / "task")
-
-    runner._open_session(task, tmp_path / "prompt.1", model, 1, "workspace-write")
-
-    assert calls[0][1].endswith("omo_open.mjs")
-    assert calls[0][6:9] == [provider, model_id, "medium"]

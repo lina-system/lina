@@ -6,7 +6,6 @@ bids as before, and an older node whose probe/hello has no such field is judged 
 """
 
 import json
-import shutil
 import socket
 import textwrap
 import threading
@@ -81,15 +80,8 @@ def field(tmp_path, monkeypatch):
         hub_base, node_base = tmp_path / "hub", tmp_path / "node"
         hub_base.mkdir()
         node_base.mkdir()
-        if runner == "omo":
-            node_bin = shutil.which("node")
-            if node_bin is None:
-                pytest.skip("Node is required for the omo runner")
-            monkeypatch.setenv("FAKE_OMO_DIR", str(tmp_path / "fake"))
-            spec = json.dumps(fakes.install_fake_omo(tmp_path / "fake", node_bin))
-        else:
-            spec = json.dumps({"type": "command", "argv": fakes.install_fake_cli(tmp_path / "fake"),
-                               "access": "workspace-write"})
+        spec = json.dumps({"type": "command", "argv": fakes.install_fake_cli(tmp_path / "fake"),
+                           "access": "workspace-write"})
         (hub_base / "config.yaml").write_text(textwrap.dedent(f"""\
             devices:
               workers:
@@ -124,7 +116,6 @@ def field(tmp_path, monkeypatch):
         monkeypatch.setattr(transport, "for_device", for_device)
         monkeypatch.setattr(hub_mod, "for_device", for_device)
         monkeypatch.setattr(lina_devices, "for_device", for_device)
-        monkeypatch.setattr(lina_devices, "omo_status", lambda dev: {"pinned": "1", "current": "1"})
         monkeypatch.setattr(lina_devices, "runner_status", lambda dev, root: [])
         lines: list[str] = []
         return {"hub": Hub(hub_base / "worker", out=lines.append), "hub_base": hub_base, "node": node,
@@ -256,18 +247,6 @@ def test_a_command_runner_with_its_own_credentials_needs_no_model_path(field):
     brief = fakes.brief(lane["hub_base"], "write out/ok.txt")
     opts = {"briefs": [brief], "mode": "ulw", "topic": "own credentials", "bot": "sion", "host": "box", "wait": None}
     assert lane["hub"].submit(dict(opts)) == 0, "a named submit to it is not refused"
-
-
-def test_an_omo_node_whose_model_path_does_not_answer_is_still_passed(field, model_path):
-    """omo reaches every model through the node's own magpie (lina#385), so its model path is still asked and judged."""
-    model_path.status = 503
-    lane = field(model_path.url, runner="omo")
-    reason = f"model path does not answer (magpie {model_path.url}: HTTP 503)"
-
-    winner, rows = _bid(lane)
-
-    assert winner is None and rows[0]["why"] == reason
-    assert _hosts_line(lane).endswith(f" · {reason}")
 
 
 def test_a_node_with_no_model_check_asks_its_own_proxy_port(field, model_path):

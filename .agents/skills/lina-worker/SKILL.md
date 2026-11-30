@@ -14,7 +14,7 @@ metadata:
 
 # LINA Worker Skill
 
-Use omo as the default coding runner. Keep assignment, execution, result delivery, acceptance, and integration as separate observed states.
+Use the Claude Code runner (`claude`) as the default coding runner. Keep assignment, execution, result delivery, acceptance, and integration as separate observed states.
 
 ## When to Use
 
@@ -44,7 +44,7 @@ Use only modes the installed interface exposes. Select the mode once through its
 1. Read the work record and check for an existing run or already-integrated result. Reuse the same session for follow-ups when supported; create a replacement only when its context is genuinely unavailable.
 2. Write the brief with: target outcome, requirement/issue links, allowed edit paths, forbidden paths and effects, input locations, measurable stop condition, output locations, and exact verification requirements. Treat input copies as read-only.
 3. Confirm the repository named in the brief matches the assigned checkout. Check concurrent work; serialize shared-contract changes or pass explicit ownership boundaries rather than allowing conflicting edits.
-4. Route to omo by default. Use another configured runner only under an explicit repository routing rule, not an improvised failure chain. Record requested model/profile settings; inspect run evidence before claiming which model actually executed.
+4. Route to the Claude Code runner (`claude`) by default. Use another configured runner only under an explicit repository routing rule, not an improvised failure chain. Record requested model/profile settings; inspect run evidence before claiming which model actually executed.
 5. Start the run and attach its identifier to the task. Subscribe to completion through the available notification surface. Do not repeatedly poll; inspect status only when it changes a decision. A launched command is not a completed deliverable.
 6. Steer running work through its existing session. After completion, send a follow-up for missing work through the supported continuation interface. A follow-up may execute immediately: do not send future notes as executable instructions.
 7. Require a report naming created artifacts, sources and commands checked, assumptions, unverified areas, acceptance-condition results, remaining blockers, and what the next session must know. Long checks must finish and their results be collected before completion is claimed.

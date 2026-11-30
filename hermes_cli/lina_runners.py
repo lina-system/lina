@@ -2,7 +2,7 @@
 
 ``pm/lina-deps.json`` ``runners`` pins each runner with the installer that owns its binary:
 
-* ``npm``: the pinned Node's npm with ``--prefix`` (``lina_deps.npm_install``, the same path as omo); the lock
+* ``npm``: the pinned Node's npm with ``--prefix`` (``lina_deps.npm_install``); the lock
   must carry the pinned npm integrity before any package code runs.
 * ``binary`` / ``tarball``: the per-platform URL the runner's own installer script downloads, checked against the
   pinned ``sha256`` or ``sha512`` before anything is kept.
@@ -13,12 +13,13 @@ runner's ``env`` from the pin (``DISABLE_AUTOUPDATER=1`` for Claude Code), so au
 runner documents a switch. Nothing is installed globally, and a runner the person installed (``~/.local/bin``, a
 global npm) is only read: its path and ``--version`` are shown as ``person_installed``.
 
-One runner is one block (lina#531), the same for every tool, omo included: the repo describes the built-in tools in
+One runner is one block (lina#531), the same for every tool: the repo describes the built-in tools in
 ``pm/lina-deps.json`` ``runners.<name>``, and ``worker.runners.<name>`` in the LINA root's config adds or overrides a
 tool with ``install`` (the pin fields below), ``sign_in``, ``models`` (where its model list comes from and how it is
-refreshed), ``route`` (a route source such as ``ocx-omo``) and ``probe`` (the one real call, ``trial``). A block may
-keep its install outside ``vendor/runners`` (``home``, ``shim``) and run an npm package's script on the pinned Node
-(``entry``), which is how omo keeps ``vendor/omo`` and ``bin/omo``.
+refreshed), ``route`` (a route source, ``lina_runner_routes``) and ``probe`` (the one real call, ``trial``). A block
+may keep its install outside ``vendor/runners`` (``home``: the install folder under the LINA root; ``shim``: the
+command path LINA runs it through) and run an npm package's script on the pinned Node (``entry``: that script, relative
+to the package).
 
 Sign-in is checked read-only: Claude and Codex (and their ACP adapters) through the node's magpie;
 accounts are signed in on the hub's magpie. Grok and Antigravity through their own CLI's credential file (existence only, never its content), Cursor with
@@ -384,7 +385,7 @@ def upgrade(name: str, root: Path | None = None, version: str | None = None, int
 def upgrade_pin(root: Path, runner: RunnerPin, version: str | None = None, integrity: str | None = None, *,
                 fetch: Callable[[str, Path], None] = download,
                 run: Callable[..., subprocess.CompletedProcess] = subprocess.run, out=print) -> int:
-    """``upgrade`` of one block (the same code for every runner, omo included)."""
+    """``upgrade`` of one block (the same code for every runner)."""
     name = runner.name
     version = version or runner.version
     if version != runner.version and (runner.installer != "npm" or not integrity):
@@ -565,7 +566,7 @@ def offered(worker: dict) -> list[tuple[str, str | None, RunnerPin | None]]:
     """The runners this node offers (``worker.runners``) with their type and the pin that serves each. An ``acp``
     runner is pinned by the command in its ``argv`` first and only then by name, so its row describes the adapter it
     actually runs (``claude-agent-acp``) rather than the CLI that shares its name (lina#452). Every other runner is
-    pinned by name, else by its argv's command; omo is a block like any other (lina#531)."""
+    pinned by name, else by its argv's command (lina#531)."""
     from hermes_cli.worker import runners
     table = pins()
     by_bin = {runner.bin: runner for runner in table.values()}

@@ -13,7 +13,7 @@ from hermes_cli.worker import settings
 from tests.hermes_cli.test_lina_work_settings_cli import _lina
 
 CLI = {"kind": "cli", "principal": "tester", "device": "local"}
-FILE = {"host": "files", "kind": "file", "role": "files", "omo": "~/.bun/bin/omo",
+FILE = {"host": "files", "kind": "file", "role": "files",
         "deny": ["/volume1/backup", "#recycle", "#snapshot", "@*"], "volumes": ["/volume1"],
         "root": "lina-file-node", "model_check": "http://127.0.0.1:10100/healthz", "scan_s": 300}
 FILE_FIELDS = {key: value for key, value in FILE.items() if key not in ("host", "kind", "role")}
@@ -41,7 +41,6 @@ def test_valid_file_fields_survive_store_and_reader(root, key, value):
 
 @pytest.mark.parametrize(("key", "value"), [
     ("kind", "ssh"), ("kind", []), ("kind", None),
-    ("omo", ""), ("omo", "  "), ("omo", 5),
     ("root", ""), ("root", "  "), ("root", {}),
     ("deny", "backup"), ("deny", [""]), ("deny", ["  "]), ("deny", [1]),
     ("volumes", "/volume1"), ("volumes", [""]), ("volumes", ["  "]), ("volumes", [None]),
@@ -58,6 +57,15 @@ def test_invalid_file_fields_are_refused_without_writing(root, key, value):
         store.apply(lambda doc: set_path(doc, "devices.workers.files", {**FILE, key: value}), CLI)
     assert f"devices.workers.files.{key}" in [e["path"] for e in refused.value.errors]
     assert (root / "config.yaml").read_bytes() == before
+
+
+def test_a_file_node_still_naming_the_removed_runner_is_refused_without_writing(root):
+    entry = {**FILE, "omo": "~/.bun/bin/omo"}
+    assert validate({"devices": {"workers": {"files": entry}}}) == [
+        {"path": "devices.workers.files.omo", "message": "omo was removed (lina#973): delete this key"}]
+    with pytest.raises(SettingsError):
+        Store(root).apply(lambda doc: set_path(doc, "devices.workers.files", entry), CLI)
+    assert not (root / "config.yaml").exists()
 
 
 @pytest.mark.parametrize("kind", [None, "lina"])

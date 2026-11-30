@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -28,6 +29,7 @@ SYNC_DIR = "runner-sync"
 MOVED_KEYS = ("version", "integrity", "artifacts")
 _VERSION = re.compile(r"^(\d+)((?:\.\d+)*)(?:-([0-9A-Za-z.\-]+))?$")
 DATE_MAJOR = 1000  # a first number this large is a year (cursor-agent 2026.11.05-...), not a major version
+REMOVED = ("omo",)  # runners LINA no longer has (lina#973); what an earlier version left for them is dropped
 
 
 def overlay_path(root: Path) -> Path:
@@ -196,6 +198,43 @@ def update_lag(root: Path, node: str, runner: str, node_version: str | None, hub
             entry = {"since": now, "node_version": node_version}
         data[key] = {**entry, "hub_version": hub_version}
     write_json(_lag_path(root), data)
+
+
+def _holds_without_removed(data: dict) -> dict:
+    kept = dict(data)
+    if isinstance(data.get("holds"), list):
+        kept["holds"] = [h for h in data["holds"] if not (isinstance(h, dict) and h.get("runner") in REMOVED)]
+    if isinstance(data.get("accepted"), dict):
+        kept["accepted"] = {k: v for k, v in data["accepted"].items() if k not in REMOVED}
+    return kept
+
+
+def drop_removed(root: Path) -> list[str]:
+    """Drop what an earlier version kept under *root* for a removed runner: its moved pin (through the history), its
+    probe result, its holds and accepted major, its lag clocks (``<node>/<runner>``) and its place in the daily run's
+    retry list. Only a file this changes is rewritten, a missing one is never created; returns the changed files'
+    names, logged in one line."""
+    from hermes_cli.lina_runner_probe import results_path
+    moved = [name for name in REMOVED if name in overlay(root)]
+    for name in moved:
+        write_overlay(root, name, None, why="runner removed")
+    changed = [OVERLAY] if moved else []
+    edits = {
+        results_path(root): lambda data: {k: v for k, v in data.items() if k not in REMOVED},
+        _holds_path(root): _holds_without_removed,
+        _lag_path(root): lambda data: {k: v for k, v in data.items() if str(k).rpartition("/")[2] not in REMOVED},
+        daily_path(root): lambda data: {**data, "busy": [name for name in data["busy"] if name not in REMOVED]}
+        if isinstance(data.get("busy"), list) else data,
+    }
+    for path, without in edits.items():
+        data = read_json(path, {})
+        kept = without(data)
+        if kept != data:
+            write_json(path, kept)
+            changed.append(path.relative_to(root).as_posix())
+    if changed:
+        logging.getLogger(__name__).info("dropped the removed runner %s from %s", ", ".join(REMOVED), ", ".join(changed))
+    return changed
 
 
 def last_path(root: Path) -> Path:

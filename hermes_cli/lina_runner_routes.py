@@ -5,8 +5,8 @@ onto the runner's own model choices. A source answers three calls, the same for 
 * ``check(root, run)``: ``(0, output)`` in step, ``(10, output)`` changes to review, anything else an error;
 * ``apply(root, run)``: write the reviewed route; its exit code.
 
-``ocx-omo`` (``lina_omo_routing``) is one such source; a runner with no ``route`` has none, and every call is a
-no-op for it.
+No source ships today (``SOURCES`` is empty), so a block naming one is refused; a runner with no ``route`` has none,
+and every call is a no-op for it.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Callable
 
 from hermes_cli.lina_runners import RunnerPin, RunnersError
 
-SOURCES = {"ocx-omo": "hermes_cli.lina_omo_routing"}
+SOURCES: dict[str, str] = {}  # source name -> the module that answers the three calls
 IN_STEP, CHANGES = 0, 10
 Run = Callable[..., subprocess.CompletedProcess]
 

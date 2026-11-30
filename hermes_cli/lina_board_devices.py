@@ -6,13 +6,11 @@ its first call is ``hello``, then ``probe``, so a node costs the same two ssh ca
 machine row (``worker.board.machine``); the same contact's ``hello`` descriptor gives one runner cell per runner the
 node reports (lina#222, #218): the hub's pinned (fleet) version, the installed one, the sign-in state and one reason
 when the runner is not ready. A node that cannot be reached shows the runners the hub offers, each ``unreachable``;
-one whose ``hello`` predates the runner rows shows them ``update``. The omo cell comes from ``lina omo status`` on
-the node, which is slow: each node's last answer is served and a background read refreshes it at most every 10
-minutes, started by a read (a failed read keeps the last answer).
+one whose ``hello`` predates the runner rows shows them ``update``.
 
 Person devices (``Device.role == "person"``, lina#229; the entry's host is its ssh alias) are never nodes: no probe, no hello, no
 service. One ssh call in the person's login shell prints the first line of ``--version`` of each runner the hub
-pins and of omo, at most every 15 minutes in the background, started by a read; a failed read marks the device
+pins, at most every 15 minutes in the background, started by a read; a failed read marks the device
 unreachable and keeps the last versions. The read changes nothing on the device.
 
 Machines Beszel watches that no entry of ``devices.workers`` goes by (lina#662) are served under ``monitored``, with
@@ -54,7 +52,6 @@ from hermes_cli.worker.transport import for_device
 
 logger = logging.getLogger(__name__)
 
-OMO_EVERY_S = 600
 PERSON_EVERY_S = 900
 PERSON_TIMEOUT_S = 30
 SSH_UNREACHABLE = 255
@@ -63,7 +60,6 @@ STATES = ("down", "warn", "ok")
 SIGN_IN = ("signed_in", "signed_out", "api_key", "magpie", "unknown")
 WHY = {"update": "update", "prepare": "prepare", "sign in": "sign_in", "sign_in": "sign_in", "unknown": "unknown"}
 SERVICES = ("worker", "proxy")
-MAGPIE = "magpie"
 SIGN_IN_MODULE = "hermes_cli.lina_sign_in"
 ACTIONS_LOG = Path("board") / "device-actions.jsonl"
 _VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?")
@@ -120,7 +116,6 @@ class _Lazy:
             self.busy.clear()
 
 
-OMO = _Lazy(OMO_EVERY_S)
 PERSON = _Lazy(PERSON_EVERY_S)
 
 
@@ -151,11 +146,6 @@ def _fleet() -> dict:
     return {name: pin.version for name, pin in pins().items()}
 
 
-def _omo_fleet() -> str | None:
-    from hermes_cli.lina_omo import omo_pin
-    return omo_pin().version
-
-
 def _cell(name: str, kind, fleet, installed, sign_in, ready, why) -> dict:
     return {"name": name, "type": kind, "fleet": fleet, "installed": installed,
             "signIn": sign_in if sign_in in SIGN_IN else None, "signingIn": False, "ready": ready, "why": why}
@@ -176,57 +166,18 @@ def runner_cell(row: dict, fleet: dict) -> dict:
     return _cell(name, row.get("type"), target, installed, row.get("sign_in"), ready, why)
 
 
-def omo_cell(name: str, kind, status: dict | None, probe_ready: bool | None, fleet: str | None) -> dict:
-    """omo on a node: its own pin and ``lina omo status`` (served from the last background read)."""
-    if status is None:
-        return _cell(name, kind, fleet, None, MAGPIE, False, "unknown")
-    installed = status.get("current")
-    daemon = status.get("daemon") or {}
-    ready = probe_ready if probe_ready is not None else bool(daemon.get("running"))
-    why = ("prepare" if installed is None else "update" if fleet is not None and installed != fleet
-           else None if ready else "prepare")
-    return _cell(name, kind, fleet, installed, MAGPIE, why is None, why)
-
-
-def _file_node_omo(rows: list[dict]) -> dict:
-    """A file node has no lina to run ``lina omo status`` (lina#229): its hello's omo row says what it runs."""
-    omo = next((row for row in rows if row.get("type") == "omo"), {})
-    return {"current": omo.get("installed"), "daemon": {"running": bool(omo.get("ready"))}}
-
-
-def _omo_status(key, dev: settings.Device):
-    from hermes_cli.lina_devices import omo_status
-
-    def refresh(previous):
-        got = omo_status(dev)
-        return previous if not isinstance(got, dict) or "error" in got else got
-    return OMO.get(key, refresh)
-
-
-def _cells(dev: settings.Device, base: Path, probe: dict, descriptor: dict | None, reachable: bool,
-           default_runner: str) -> list[dict]:
+def _cells(base: Path, probe: dict, descriptor: dict | None, reachable: bool) -> list[dict]:
     from hermes_cli.lina_runners import offered
-    fleet, omo_fleet = _fleet(), _omo_fleet()
-    offers = offered(settings.section(base))
-    omo_names = {name for name, kind, _ in offers if kind == "omo"}
     descriptor = descriptor or {}
     rows = (descriptor.get("capabilities") or {}).get("runners") if isinstance(descriptor, dict) else None
     refused = bool(probe.get("protocol_error"))
     if reachable and not refused and isinstance(rows, list) and all(isinstance(r, dict) and "pinned" in r
                                                                     for r in rows):
-        status = _file_node_omo(rows) if dev.kind == settings.FILE_KIND else \
-            _omo_status((str(base), dev.name), dev) if omo_names else None
-        probe_ready = bool(probe.get("ready")) if default_runner in omo_names else None
-        return [omo_cell(str(r.get("name")), r.get("type"), status, probe_ready, omo_fleet)
-                if r.get("type") == "omo" else runner_cell(r, fleet) for r in rows]
+        fleet = _fleet()
+        return [runner_cell(r, fleet) for r in rows]
     why = _fallback_why(probe, descriptor, reachable, refused)
-    cells = []
-    for name, kind, pin in offers:
-        if kind == "omo":
-            cells.append(_cell(name, kind, omo_fleet, None, MAGPIE, False, why))
-        elif pin is not None:
-            cells.append(_cell(name, kind, pin.version, None, None, False, why))
-    return cells
+    return [_cell(name, kind, pin.version, None, None, False, why)
+            for name, kind, pin in offered(settings.section(base)) if pin is not None]
 
 
 def _fallback_why(probe: dict, descriptor: dict, reachable: bool, refused: bool) -> str:
@@ -248,7 +199,7 @@ def _mark_signing(base: Path, node: str, cells: list[dict], reachable: bool) -> 
     with _SIGNING_LOCK:
         running = set(_SIGNING)
     for cell in cells:
-        cell["signingIn"] = reachable and cell["type"] != "omo" and (str(base), node, cell["name"]) in running
+        cell["signingIn"] = reachable and (str(base), node, cell["name"]) in running
 
 
 def _contacts(base: Path, devs: list[settings.Device], worker_root: Path, runner: str):
@@ -279,7 +230,7 @@ def nodes(base: Path, metrics: dict | None, now: float) -> tuple[list[dict], flo
     rows = []
     for dev, (probe, descriptor, reachable) in zip(devs, contacts):
         row = machine(dev, probe, metric_of(metrics, dev), now, min_free, metrics is not None)
-        cells = _cells(dev, base, probe, descriptor, reachable, runner)
+        cells = _cells(base, probe, descriptor, reachable)
         _mark_signing(base, dev.name, cells, reachable)
         proxy = proxy_view(descriptor) if reachable and not probe.get("protocol_error") else None
         row.update(role=dev.role, reachable=reachable, runners=cells, proxy=proxy)
@@ -315,10 +266,9 @@ def _int(value) -> int | None:
 
 def _person_tools() -> list[tuple[str, str, str | None]]:
     """``(name, bin, fleet version)`` of each runner the hub pins (an adapter checked by its package, which has no
-    ``--version`` worth starting, is left out, as ``lina_runners.person_installed`` does) and omo."""
+    ``--version`` worth starting, is left out, as ``lina_runners.person_installed`` does)."""
     from hermes_cli.lina_runners import pins
-    tools = [(pin.name, pin.bin, pin.version) for pin in pins().values() if pin.check != "package"]
-    return tools + [("omo", "omo", _omo_fleet())]
+    return [(pin.name, pin.bin, pin.version) for pin in pins().values() if pin.check != "package"]
 
 
 def _versions_script(bins: list[str]) -> str:
@@ -574,9 +524,9 @@ def _offered_by(base: Path, runner: str, hello: Callable[[], dict]) -> bool:
 def _signs_in_on_hub(base: Path, runner: str, hello: Callable[[], dict]) -> bool:
     """Whether *runner*'s account on the node is the hub's magpie, not the node's (lina#589): the runner reaches
     models through the node's magpie and the node's hello reports one. Asks the node only for such a runner."""
-    from hermes_cli.worker import device, runners
+    from hermes_cli.worker import device
     worker = settings.section(base)
-    if not device.needs_model_path(worker, runner, runners.specs(worker).get(runner)):
+    if not device.needs_model_path(worker, runner):
         return False
     return proxy_view(hello()) is not None
 

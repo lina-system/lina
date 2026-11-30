@@ -115,7 +115,7 @@ def test_the_runner_is_the_flag_else_the_routing_rule_else_the_default_and_an_of
     flagged = _job(hub, tmp_path, runner="agy", labels=["runner/dsh"], size="S")
 
     assert (routed["runner"], routed["settings"]["runner_source"]) == ("dsh", "routing:small")
-    assert (other_size["runner"], other_size["settings"]["runner_source"]) == ("omo", "default")
+    assert (other_size["runner"], other_size["settings"]["runner_source"]) == ("claude", "default")
     assert (flagged["runner"], flagged["settings"]["runner_source"]) == ("agy", "--runner")
     assert routed["settings"]["rev"] == "r1"  # the config's settings, recorded as the first revision on read
     with pytest.raises(HubError, match=r"^worker\.runners\.idle\.on: runner 'idle' is off$"):

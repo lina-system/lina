@@ -15,7 +15,7 @@ ENTRY_POINTS = {
 
 
 def _doc(runner: dict) -> dict:
-    return {"worker": {"default_runner": "omo", "runners": {"acp": runner}}}
+    return {"worker": {"default_runner": "acp", "runners": {"acp": runner}}}
 
 
 def _paths(doc: dict) -> list[str]:

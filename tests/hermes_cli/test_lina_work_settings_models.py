@@ -121,7 +121,7 @@ def test_each_runner_mode_default_and_the_fallback_say_whether_their_model_is_us
     assert runners["dsh"]["state"] == "out_of_quota" and runners["dsh"]["warning"].startswith("dsh 모델")
     assert "쿼터" in runners["dsh"]["warning"] and runners["dsh"]["warning"].endswith("openai/m-open로 갑니다")
     assert runners["agy"]["usable"] is True and runners["agy"]["warning"] is None
-    assert runners["omo"]["model"] is None and runners["omo"]["warning"] is None
+    assert runners["claude"]["model"] is None and runners["claude"]["warning"] is None
     modes = {row["mode"]: row for row in data["modes"]}
     assert modes["research"]["state"] == "no_account" and modes["research"]["warning"]
     assert data["fallback"]["model"] == "openai/m-open" and data["fallback"]["usable"] is True
@@ -146,7 +146,7 @@ def test_a_wrong_typed_models_section_written_by_hand_reads_as_absent(magpie, tm
     path = tmp_path / "lina" / "config.yaml"
     path.write_text(CONFIG.split("\n  models:")[0] + f"\n  models: {_json.dumps(models)}\n", encoding="utf-8")
     data = _view()
-    assert data["modes"] == [] and {row["name"] for row in data["runners"]} >= {"omo", "codex"}
+    assert data["modes"] == [] and {row["name"] for row in data["runners"]} >= {"claude", "codex"}
 
 
 def test_magpie_unreadable_serves_the_last_good_list_for_ten_minutes_with_an_error_and_writes_nothing(magpie, tmp_path):

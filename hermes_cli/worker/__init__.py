@@ -12,8 +12,8 @@ Two sides share one package:
   on that card (``notice.py``, ``kanban_link.py``). Hub state lives in ``$LINA_HOME/worker/hub/``.
 
 The hub reaches a device through ``transport.py`` (ssh today; one small interface so a Node channel can replace it)
-and the device reports back the same way. Coding agents plug in through ``runners/``: omo is the default runner,
-and a ``command`` runner registered in config runs any CLI that reads a prompt on stdin.
+and the device reports back the same way. Coding agents plug in through ``runners/``: the Claude Code CLI
+(``claude``) is the built-in default runner, and a ``command`` runner registered in config runs any CLI that reads a prompt on stdin.
 
 The state root is LINA's own: the state, device folders and runner of the old tool it replaced are never read,
 written or started from here (only ``worker.legacy_omo_task`` is asked about runs that tool started before the

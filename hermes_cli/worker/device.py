@@ -250,8 +250,7 @@ def finish_run(worker_root: Path, task: Task, run: int, runner_state: str, runne
                       next_notes_required=bool(job.get("next_notes_rule", True)))
     task.path("state").write_text(final + "\n", encoding="utf-8")
     task.event(run, "ended", state=final, runner_state=runner_state)
-    if not task.path(f"answer_abort.{run}").exists():  # closed by `send`: the hub records that end itself, silently
-        report_end(worker_root, task, final, run)
+    report_end(worker_root, task, final, run)
     return final
 
 
@@ -293,16 +292,8 @@ def meta(worker_root: Path, task_id: str, live: bool = False) -> dict:
     if state in ("done", "done_empty", "review", "stalled", "failed") and run and not task.path(f"rc.{run}").exists():
         state = "running"  # a follow-up run whose process has not started yet
     is_alive = alive(task, run)
-    view = read_json(task.path(f"lifecycle.{run}.json"), {}) or {}
-    live_view = {"dash": view.get("dash"), "why": view.get("why"), "lifecycle": view.get("state"),
-                 "last_at": view.get("last_entry_at")} if view else {}
     contract = read_json(task.path(f"live.{run}.json"), {}) or {}
-    if contract.get("state") == "waiting_human" and not live_view.get("dash"):
-        live_view["dash"] = "human"
-    if live and is_alive and task.path("handle.json").exists():
-        runner = runner_for(worker_root, task, job_of(task))
-        if hasattr(runner, "live_view"):
-            live_view.update({k: v for k, v in runner.live_view(Handle.load(task)).items() if v is not None})
+    live_view = {"dash": "human"} if contract.get("state") == "waiting_human" else {}
     return {"state": state or "new", "run": run, "requested": slots.requested(task.dir), "rc": _read(task, f"rc.{run}"), "alive": is_alive,
             "report": (task.work / "report.md").is_file(), "final": _read(task, "final.md")[:600], "live": live_view,
             "access": (read_json(task.path("job.json"), {}) or {}).get("access")}
@@ -323,15 +314,13 @@ def hub_spec_of(data: bytes) -> dict | None:
     return spec
 
 
-def needs_model_path(worker: dict, name: str, spec: dict | None) -> bool:
-    """Whether runner *name* (built from *spec*) reaches its model through this node's magpie (``worker.proxy``), so
-    magpie has to answer before the node takes work: the omo runner, or a pinned runner that signs in through magpie
-    (pin sign-in ``magpie``: claude, codex and their ACP adapters). A command runner carrying its own credentials
+def needs_model_path(worker: dict, name: str) -> bool:
+    """Whether runner *name* reaches its model through this node's magpie (``worker.proxy``), so
+    magpie has to answer before the node takes work: a pinned runner that signs in through magpie (pin sign-in
+    ``magpie``: claude, codex and their ACP adapters). A command runner carrying its own credentials
     (grok, agy, cursor-agent) and a pin whose sign-in is unknown (dsh) needs no model path — the same exemption
     ``bidding.proxy_down()`` makes for a node that reports no proxy."""
     from hermes_cli import lina_runners
-    if (spec or {}).get("type") == "omo":
-        return True
     pairs = lina_runners.offered(worker)
     named = next((pin for offered, _kind, pin in pairs if offered == name and pin is not None), None)
     pin = named or lina_runners.pins().get(name)  # a runner the hub names that this node does not list itself
@@ -395,15 +384,14 @@ def proxy_down_why(check: dict) -> str:
     return f"model path does not answer (magpie {check['url']}: HTTP {check['health'] or 'none'})"
 
 
-def model_path(worker_root: Path, name: str = "", spec: dict | None = None) -> dict:
+def model_path(worker_root: Path, name: str = "") -> dict:
     """Whether this node's model path answers for the runner asked (its default runner when none was named):
     ``{"model_path": "ok"}``, else ``"down"`` with the reason a run there would end ``provider_error`` straight away.
     The path is the node's magpie (``proxy_check``). A runner that reaches models without it is asked for no model
     path, and the reply then carries no ``model_path`` key at all."""
     worker = settings.section(base_of(worker_root))
     name = name or runners.default_name(worker)
-    spec = spec if spec is not None else runners.specs(worker).get(name)
-    if not needs_model_path(worker, name, spec):
+    if not needs_model_path(worker, name):
         return {}
     check = proxy_check(worker_root)
     if proxy_up(check):
@@ -463,7 +451,7 @@ def probe(worker_root: Path, repo: str = "", runner_name: str = "", hub_spec: di
             "memory_max": memory_max,
             "bid_running": slots.held(worker_root, pool="bid"), "named_running": slots.held(worker_root, pool="named"),
             "cores": os.cpu_count() or 1, "load": round(load, 2), "free_gb": _free_gb(worker_root), "repo": repo_ok,
-            **model_path(worker_root, name, spec)}
+            **model_path(worker_root, name)}
 
 
 def steer(worker_root: Path, task_id: str, text: str) -> dict:

@@ -346,6 +346,8 @@ def _opts(a, todos: list[dict], who: str) -> dict:
 def cmd_submit(a) -> None:
     if not Path(a.brief).expanduser().is_file():
         die(t("브리프 파일이 없다: {path}", path=a.brief))
+    from hermes_cli.worker import runners, settings
+    runner = a.runner or runners.default_name(settings.section(ledger.current().base))
     with _dispatch_writer() as writer:
         recs, _ = ledger.read_all()
         todos = _covered(a, recs)
@@ -359,7 +361,7 @@ def cmd_submit(a) -> None:
             opts = _opts(a, todos, who)
             db.execute("UPDATE run SET runner = ?, title = ?, mode = ?, topic = ?, agent_id = ?, goal_id = "
                        "coalesce(goal_id, ?) WHERE id = ?",
-                       (a.runner or "omo", opts["topic"], a.mode, opts["topic"], store.actor(db, who),
+                       (runner, opts["topic"], a.mode, opts["topic"], store.actor(db, who),
                         todos[0].get("parent") if store.exists(db, "goal", todos[0].get("parent")) else None,
                         run_id))
             store.run_event(db, run_id, "run_started", who, {"op": "submit", "todos": [r["id"] for r in todos]},

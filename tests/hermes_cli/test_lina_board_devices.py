@@ -1,7 +1,6 @@
 """``GET /api/lina/devices`` by role and the owner's device actions (lina#234), served over a scratch LINA root.
 
-Nodes answer through fake negotiated contacts (``hello`` then ``probe``); ``lina omo status``, the person device's
-ssh call, the node service layer, the owner-device gate and lina#230's sign-in start are fakes. Every served body
+Nodes answer through fake negotiated contacts (``hello`` then ``probe``); the person device's ssh call, the node service layer, the owner-device gate and lina#230's sign-in start are fakes. Every served body
 is validated against ``docs/api/board-client.yaml``.
 """
 
@@ -21,7 +20,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli import lina_board_devices, lina_devices, lina_deps
-from hermes_cli.lina_omo import omo_pin
 from hermes_cli.lina_runners import pins
 from hermes_cli.lina_work_settings_gate import GATE
 from hermes_cli.worker.transport import Reply
@@ -32,8 +30,7 @@ pytestmark = pytest.mark.platforms("posix")
 
 NOW = 1800000000.0
 FLEET = {name: pin.version for name, pin in pins().items()}
-OMO = omo_pin().version
-READY = {"runner": "omo", "ready": True, "serve": True, "running": 0, "cores": 8, "load": 0.5, "free_gb": 100}
+READY = {"runner": "claude", "ready": True, "serve": True, "running": 0, "cores": 8, "load": 0.5, "free_gb": 100}
 OWNER = {"kind": "app", "principal": "owner@example.test", "device": "owner-phone"}
 SECRET_URL = "https://auth.example.test/device?user_code=WXYZ-1234"
 SECRET_CODE = "WXYZ-1234"
@@ -47,7 +44,6 @@ def _row(name, *, installed, sign_in, ready, why, pinned=True, kind="command"):
 
 HELLO = {
     "build-a": [
-        _row("omo", installed=None, sign_in=None, ready=None, why=None, pinned=False, kind="omo"),
         _row("codex", installed=FLEET["codex"], sign_in="magpie", ready=True, why=None),
         _row("grok", installed=FLEET["grok"], sign_in="signed_out", ready=False, why="sign in"),
         _row("claude", installed="0.0.1", sign_in="magpie", ready=True, why=None),
@@ -55,8 +51,7 @@ HELLO = {
         _row("cursor-agent", installed=FLEET["cursor-agent"], sign_in="api_key", ready=False, why="something new"),
         _row("mine", installed=None, sign_in=None, ready=None, why=None, pinned=False),
     ],
-    "store-b": [_row("omo", installed=None, sign_in=None, ready=None, why=None, pinned=False, kind="omo"),
-                _row("codex", installed=FLEET["codex"], sign_in="magpie", ready=True, why=None)],
+    "store-b": [_row("codex", installed=FLEET["codex"], sign_in="magpie", ready=True, why=None)],
 }
 
 
@@ -85,20 +80,11 @@ class Nodes:
     def __init__(self, monkeypatch):
         self.calls: list[tuple[str, str]] = []
         self.caps: dict[str, dict] = {}  # a node's hello capabilities beyond its runner rows (magpie, proxy)
-        self.omo = {"build-a": {"current": OMO, "daemon": {"running": True}},
-                    "store-b": {"current": "0.0.1", "daemon": {"running": True}}}
-        self.omo_reads: list[str] = []
         self.queued: list = []
         self.inline = True
         monkeypatch.setattr(lina_board_devices, "for_device", lambda dev, root: Contact(self, dev.name))
-        monkeypatch.setattr(lina_devices, "omo_status", self._omo_status)
         monkeypatch.setattr(lina_board_devices, "_spawn", self._spawn)
-        lina_board_devices.OMO.reset()
         lina_board_devices.PERSON.reset()
-
-    def _omo_status(self, dev):
-        self.omo_reads.append(dev.name)
-        return self.omo.get(dev.name, {"error": "ssh: no route"})
 
     def _spawn(self, work):
         if self.inline:
@@ -118,7 +104,7 @@ class Ssh:
     def __init__(self, monkeypatch):
         self.calls: list[tuple[list, dict]] = []
         self.code = 0
-        self.versions = {"codex": f"codex-cli {FLEET['codex']}", "omo": OMO, "grok": "grok version 0.0.9"}
+        self.versions = {"codex": f"codex-cli {FLEET['codex']}", "grok": "grok version 0.0.9"}
         monkeypatch.setattr(lina_board_devices.subprocess, "run", self._run)
 
     def _run(self, argv, **kwargs):
@@ -203,7 +189,6 @@ def test_runner_cells_carry_fleet_installed_sign_in_and_one_reason(root, nodes, 
     build = next(m for m in _devices(client)["machines"] if m["name"] == "build-a")
 
     assert _cells(build) == {
-        "omo": (OMO, OMO, "magpie", True, None),
         "codex": (FLEET["codex"], FLEET["codex"], "magpie", True, None),
         "grok": (FLEET["grok"], FLEET["grok"], "signed_out", False, "sign_in"),
         "claude": (FLEET["claude"], "0.0.1", "magpie", False, "update"),
@@ -211,14 +196,14 @@ def test_runner_cells_carry_fleet_installed_sign_in_and_one_reason(root, nodes, 
         "cursor-agent": (FLEET["cursor-agent"], FLEET["cursor-agent"], "api_key", False, "unknown"),
         "mine": (None, None, None, None, None),
     }
-    assert [cell["type"] for cell in build["runners"]] == ["omo", *["command"] * 6]
+    assert [cell["type"] for cell in build["runners"]] == ["command"] * 6
 
 
 def test_an_unreachable_node_lists_the_hub_s_runners_unreachable_and_an_old_one_update(root, nodes, ssh, client):
     machines = {m["name"]: m for m in _devices(client)["machines"]}
 
-    offered = {"omo": OMO, "codex": FLEET["codex"], "grok": FLEET["grok"]}
-    assert _cells(machines["gone-c"]) == {name: (fleet, None, "magpie" if name == "omo" else None, False, "unreachable")
+    offered = {"claude": FLEET["claude"], "codex": FLEET["codex"], "grok": FLEET["grok"]}
+    assert _cells(machines["gone-c"]) == {name: (fleet, None, None, False, "unreachable")
                                           for name, fleet in offered.items()}
     assert machines["gone-c"]["why"] == "unreachable"
     assert {name: cell[4] for name, cell in _cells(machines["old-d"]).items()} == dict.fromkeys(offered, "update")
@@ -249,55 +234,20 @@ def test_a_node_refusing_the_protocol_is_update_a_failed_hello_unknown_only_no_s
     build = next(m for m in _devices(client)["machines"] if m["name"] == "build-a")
 
     assert build["reachable"] is reachable
-    assert {cell["name"]: cell["why"] for cell in build["runners"]} == dict.fromkeys(("omo", "codex", "grok"), why)
+    assert {cell["name"]: cell["why"] for cell in build["runners"]} == dict.fromkeys(("claude", "codex", "grok"), why)
 
 
 def test_roles_come_from_the_device_config_as_lina_229_reads_it(root, nodes, ssh, client, monkeypatch):
     config = root.path / "config.yaml"
     config.write_text(config.read_text().replace("    laptop:", "    nas-e: {host: nas-e, kind: file}\n    laptop:"))
-    monkeypatch.setitem(HELLO, "nas-e", [{"name": "omo", "type": "omo", "pin": None, "pinned": None, "installed": OMO,
-                                          "sign_in": None, "ready": True, "why": None}])
+    monkeypatch.setitem(HELLO, "nas-e", [])  # a file node's hello lists no runner (file_node.NO_RUNNER)
     view = _devices(client)
 
     roles = {m["name"]: m["role"] for m in view["machines"]}
     assert (roles["store-b"], roles["nas-e"]) == ("files", "files"), "role: files, and a kind: file node's default"
     assert [p["name"] for p in view["person"]] == ["laptop"] and "laptop" not in roles
     nas = next(m for m in view["machines"] if m["name"] == "nas-e")
-    assert _cells(nas) == {"omo": (OMO, OMO, "magpie", True, None)}, "a file node's omo is its hello's, not lina omo status"
-    assert "nas-e" not in nodes.omo_reads
-
-def test_the_omo_cell_is_served_from_a_background_read_every_ten_minutes(root, nodes, ssh, client):
-    nodes.inline = False
-    first = next(m for m in _devices(client)["machines"] if m["name"] == "store-b")
-    assert _cells(first)["omo"] == (OMO, None, "magpie", False, "unknown"), "no answer yet: unknown, never a guess"
-
-    nodes.run_queued()
-    second = next(m for m in _devices(client)["machines"] if m["name"] == "store-b")
-    assert _cells(second)["omo"] == (OMO, "0.0.1", "magpie", False, "update")
-    assert nodes.queued == [], "a refresh started less than ten minutes ago is not started again"
-
-    nodes.omo["store-b"] = {"error": "ssh: timed out"}
-    root.clock[0] += lina_board_devices.OMO_EVERY_S
-    _devices(client)
-    nodes.run_queued()
-    kept = next(m for m in _devices(client)["machines"] if m["name"] == "store-b")
-    assert _cells(kept)["omo"] == (OMO, "0.0.1", "magpie", False, "update"), "a failed read keeps the last answer"
-
-    nodes.omo["store-b"] = {"current": None, "daemon": {"running": True}}
-    root.clock[0] += lina_board_devices.OMO_EVERY_S
-    _devices(client)
-    nodes.run_queued()
-    gone = next(m for m in _devices(client)["machines"] if m["name"] == "store-b")
-    assert _cells(gone)["omo"] == (OMO, None, "magpie", False, "prepare")
-
-
-def test_the_omo_cell_needs_the_daemon_ready_by_the_probe(root, nodes, ssh, client, monkeypatch):
-    ready = dict(READY, ready=False)
-    monkeypatch.setattr(Contact, "call", lambda self, verb, stdin=b"", timeout=120: (
-        setattr(self, "descriptor", {"capabilities": {"runners": HELLO["build-a"]}}) or
-        Reply(0, json.dumps(ready).encode())) if self.name == "build-a" else Reply(255, b"", "down"))
-    build = next(m for m in _devices(client)["machines"] if m["name"] == "build-a")
-    assert _cells(build)["omo"] == (OMO, OMO, "magpie", False, "prepare")
+    assert nas["runners"] == [], "a file node shows the runners its hello lists, and it lists none"
 
 
 def test_person_devices_show_status_and_tool_versions_from_one_read_only_ssh_call(root, nodes, ssh, client):
@@ -309,7 +259,7 @@ def test_person_devices_show_status_and_tool_versions_from_one_read_only_ssh_cal
     laptop = _devices(client)["person"][0]
     tools = {tool["name"]: (tool["fleet"], tool["installed"]) for tool in laptop["tools"]}
     assert (laptop["reachable"], laptop["checkedAt"]) == (True, NOW)
-    assert tools["codex"] == (FLEET["codex"], FLEET["codex"]) and tools["omo"] == (OMO, OMO)
+    assert tools["codex"] == (FLEET["codex"], FLEET["codex"])
     assert tools["grok"] == (FLEET["grok"], "0.0.9") and tools["claude"] == (FLEET["claude"], None)
     assert "claude-agent-acp" not in tools, "an adapter checked by its package is never started for --version"
     argv, kwargs = ssh.calls[0]
@@ -455,13 +405,13 @@ def test_the_core_s_sign_in_start_takes_the_call_the_route_makes():
 
 def test_sign_in_takes_a_runner_only_the_node_offers(actions, nodes, start, client, root):
     nodes.inline = True
-    body = _action(client.post("/api/lina/devices/build-a/sign-in", json={"runner": "claude"}), 202)
-    assert body["state"] == "started" and start.calls == [("build-a", "claude", root.path)]
+    body = _action(client.post("/api/lina/devices/build-a/sign-in", json={"runner": "dsh"}), 202)
+    assert body["state"] == "started" and start.calls == [("build-a", "dsh", root.path)]
     assert nodes.calls.count(("build-a", "hello")) == 1, "one contact, only because the hub has no such runner"
 
     refused = client.post("/api/lina/devices/build-a/sign-in", json={"runner": "nobody"})
     assert (refused.status_code, refused.json()["detail"]) == (400, 'the body is {"runner": "<a runner this node offers>"}')
-    assert client.post("/api/lina/devices/store-b/sign-in", json={"runner": "claude"}).status_code == 400
+    assert client.post("/api/lina/devices/store-b/sign-in", json={"runner": "dsh"}).status_code == 400
 
 
 def test_sign_in_is_501_until_lina_230_lands(actions, client, monkeypatch):
@@ -584,7 +534,7 @@ def test_a_magpie_node_shows_its_link_to_the_hub_model_count_and_service_and_no_
     assert build["proxy"] == {"health": 200, "models": 23, "link": "hub",
                               "service": {"name": "magpie", "state": "running"}, "signIn": "hub"}
     signs = {name: cell[2] for name, cell in _cells(build).items()}
-    assert signs == {"omo": "magpie", "codex": "magpie", "claude": "magpie", "grok": "signed_out", "dsh": "unknown",
+    assert signs == {"codex": "magpie", "claude": "magpie", "grok": "signed_out", "dsh": "unknown",
                      "cursor-agent": "api_key", "mine": None}
 
 

@@ -22,7 +22,7 @@ from tests.hermes_cli._work_env import NOW, WorkEnv
 pytestmark = pytest.mark.platforms("posix")
 
 DEVICES = "devices:\n  workers:\n    here: {host: local, cap: 1}\n"
-READY = {"runner": "omo", "ready": True, "serve": True, "running": 1, "cores": 8, "load": 0.5, "free_gb": 100,
+READY = {"runner": "claude", "ready": True, "serve": True, "running": 1, "cores": 8, "load": 0.5, "free_gb": 100,
          "repo": True}
 
 

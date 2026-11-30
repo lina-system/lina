@@ -219,7 +219,7 @@ def test_routed_runner_is_the_one_checked_for_access(tmp_path):
     base = tmp_path / "lina"
     base.mkdir()
     (base / "config.yaml").write_text("""worker:
-  default_runner: omo
+  default_runner: claude
   runners:
     inspect: {type: command, argv: ['true'], access: read-only}
   routing:

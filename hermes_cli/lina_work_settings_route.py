@@ -1,5 +1,5 @@
 """Which runner the work settings pick for an issue (lina#256): ``worker.routing`` in order, the first rule whose
-``when`` holds and whose runner is on wins, else ``worker.default_runner`` (omo when unset).
+``when`` holds and whose runner is on wins, else ``worker.default_runner`` (claude when unset).
 
 A rule's ``when`` holds when every condition it names does: ``runner_label`` is one of the issue's labels (the label
 the shared judge in ``lina-system/.github`` sets), ``labels_any`` shares a label with the issue, ``size`` lists the
@@ -32,19 +32,28 @@ def _holds(when: dict, labels: set[str], size: str | None) -> bool:
     return sizes in (None, []) or isinstance(sizes, list) and size in sizes
 
 
-def route(doc: dict, labels: list[str] | None = None, size: str | None = None) -> dict:
-    """``{runner, rule, matched}``: the runner for an issue with *labels* and *size*, the rule that chose it (None
-    for the default)."""
+def _first_rule(doc: dict, labels: list[str] | None, size: str | None) -> tuple[int, dict] | None:
+    """The first rule of ``worker.routing`` that holds for *labels* and *size*, with its place in the list."""
     table = ws.runner_table(doc)
     found = set(labels or [])
     rules = ws.get_path(doc, "worker.routing")
-    for rule in rules if isinstance(rules, list) else []:
+    for index, rule in enumerate(rules if isinstance(rules, list) else []):
         runner = rule.get("runner") if isinstance(rule, dict) else None
-        if not isinstance(runner, str) or runner not in table or table[runner].get("on") is False:
+        removed = isinstance(runner, str) and ws.removed_runner(doc, runner)  # chosen, so that decide refuses it
+        if not removed and (not isinstance(runner, str) or runner not in table or table[runner].get("on") is False):
             continue
         when = rule.get("when")
         if (when is None or isinstance(when, dict)) and _holds(ws.mapping(when), found, size):
-            return {"runner": rule["runner"], "rule": rule.get("name"), "matched": True}
+            return index, rule
+    return None
+
+
+def route(doc: dict, labels: list[str] | None = None, size: str | None = None) -> dict:
+    """``{runner, rule, matched}``: the runner for an issue with *labels* and *size*, the rule that chose it (None
+    for the default)."""
+    hit = _first_rule(doc, labels, size)
+    if hit:
+        return {"runner": hit[1]["runner"], "rule": hit[1].get("name"), "matched": True}
     return {"runner": ws.default_runner(doc), "rule": None, "matched": False}
 
 
@@ -68,15 +77,21 @@ def decide(base: Path | None, runner: str | None, mode: str, override: str | Non
     from hermes_cli import lina_work_settings_models as wm
     from hermes_cli.lina_work_settings_store import Store
     from hermes_cli.worker import models
+    from hermes_cli.worker.runners import REMOVED
     from hermes_cli.worker.runners.base import RunnerError
     rev = Store(base).current()
     doc = rev.doc
     worker = ws.mapping(doc.get("worker"))
     if runner:
-        runner_source = "--runner"
+        runner_source, named = "--runner", ("--runner", "name another runner")
+    elif hit := _first_rule(doc, labels, size):
+        runner, runner_source = hit[1]["runner"], f"routing:{hit[1].get('name')}"
+        named = (f"worker.routing[{hit[0]}].runner", ws.FIX_RULE)
     else:
-        hit = route(doc, labels, size)
-        runner, runner_source = hit["runner"], f"routing:{hit['rule']}" if hit["matched"] else "default"
+        runner, runner_source, named = ws.default_runner(doc), "default", ("worker.default_runner", ws.FIX_DEFAULT)
+    if ws.removed_runner(doc, runner):  # refused at the key that names it, never replaced by another runner
+        raise ws.SettingsError([ws.removed_error(*named) if runner == REMOVED else
+                                ws.removed_error(f"worker.runners.{runner}", ws.FIX_RUNNER)])
     spec = ws.mapping(ws.runner_table(doc).get(runner))
     if spec.get("on") is False:
         raise ws.SettingsError([{"path": f"worker.runners.{runner}.on", "message": f"runner {runner!r} is off"}])

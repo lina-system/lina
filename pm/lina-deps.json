@@ -1,5 +1,5 @@
 {
-  "_comment": "Runtimes LINA installs for itself, read by hermes_cli/lina_deps.py and hermes_cli/lina_runners.py. Node serves omo, ocx-omo and npm runners (>= 24); platform sha256 values come from nodejs.org/dist/v<version>/SHASUMS256.txt. Each runners.<name> describes its install, sign_in, models, route and trial. npm integrity is dist.integrity for that exact version; binary and tarball artifacts are checked against their pinned hashes.",
+  "_comment": "Runtimes LINA installs for itself, read by hermes_cli/lina_deps.py and hermes_cli/lina_runners.py. Node serves the npm runners (>= 24); platform sha256 values come from nodejs.org/dist/v<version>/SHASUMS256.txt. Each runners.<name> describes its install, sign_in, models, route and trial. npm integrity is dist.integrity for that exact version; binary and tarball artifacts are checked against their pinned hashes.",
   "node": {
     "version": "24.22.2",
     "dist": "https://nodejs.org/dist",
@@ -11,36 +11,6 @@
     }
   },
   "runners": {
-    "omo": {
-      "installer": "npm",
-      "package": "omo-ai",
-      "version": "5.1.77",
-      "integrity": "sha512-6iT2B/EhrB73JpiBGn8wW+IiUn9ZXFVEdTDCxKMR0Lgc+X4klEPlTMSsWwN9fiAwKlLQjH1P6DRHWlNykjNq0A==",
-      "bin": "omo",
-      "entry": "bin/omo.js",
-      "home": "vendor/omo",
-      "shim": "bin/omo",
-      "env": {
-        "OMO_RUNTIME": "node"
-      },
-      "sign_in": "none",
-      "follow": {
-        "npm": "latest"
-      },
-      "trial": {
-        "argv": [
-          "-p",
-          "{prompt}"
-        ]
-      },
-      "models": {
-        "file": "~/.omo/agent/models.json"
-      },
-      "route": {
-        "source": "ocx-omo"
-      },
-      "license": "Sustainable Use License 1.0, not open source: installed from npm onto the person's own machine at install time, never vendored, bundled or committed into this repo or a release artifact"
-    },
     "codex": {
       "installer": "npm",
       "package": "@openai/codex",

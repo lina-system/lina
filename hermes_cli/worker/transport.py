@@ -185,7 +185,8 @@ class NegotiatedTransport:
 
 
 def for_device(dev: Device, worker_root: Path) -> NegotiatedTransport:
-    """In this process for the hub's own machine, the hub-run verbs for a file node (``kind: file``), else ssh."""
+    """In this process for the hub's own machine, hello and probe answered on the hub for a file node
+    (``kind: file``), else ssh."""
     from hermes_cli.worker.settings import FILE_KIND
     if dev.local:
         raw: Transport = LocalTransport(worker_root)

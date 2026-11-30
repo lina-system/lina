@@ -1,6 +1,6 @@
 """One runner block per worker tool (lina#531): ``worker.runners.<name>`` in the LINA root's config can state how a tool
 is installed and pinned, how its sign-in is read, its model list, its route and its probe, and the same
-``lina_runners`` code installs and reports it; omo is such a block too, not a separate path.
+``lina_runners`` code installs and reports it.
 
 The fake tool is a Python script served by a fake fetch; nothing reaches the network.
 """
@@ -74,14 +74,8 @@ def test_a_file_sign_in_is_read_by_existence_only(root):
     assert lina_runners.read_sign_in(root, runner) == ("signed_in", None)
 
 
-def test_omo_is_a_block_of_the_same_table_with_its_route_source(root):
-    omo = lina_runners.pins()["omo"]
-    assert omo.installer == "npm" and lina_runners.read_sign_in(root, omo) == ("none", None)
-    assert route_source(omo).__name__ == "hermes_cli.lina_omo_routing"
+def test_a_block_with_no_route_has_no_route_source():
     assert route_source(lina_runners.pins()["grok"]) is None
-    assert lina_runners.vendor_dir(root, omo) == root / "vendor" / "omo"
-    offered = {name: pin for name, _, pin in lina_runners.offered({})}
-    assert offered["omo"] == omo, "omo is pinned by its block, not left out"
 
 
 @pytest.mark.parametrize(("entry", "path"), [

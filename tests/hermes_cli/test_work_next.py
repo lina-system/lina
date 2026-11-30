@@ -15,17 +15,20 @@ from hermes_cli.delivery import settings
 from tests.hermes_cli._work_fakes import FakeRecord, day_gh, recorded_day
 
 REPO = "lina-system/lina"
+# The recording predates the runner's removal (lina#973): its label and runner "omo" are today's default runner.
+RECORDED_RUNNERS = {"omo": "claude"}
 
 
-def _config(base: Path, extra: str = "") -> None:
+def _config(base: Path, sprint: str | None = None) -> None:
     base.mkdir(parents=True, exist_ok=True)
+    work = f"work:\n  runner_labels: {json.dumps(RECORDED_RUNNERS)}\n" + (f"  sprint: {sprint}\n" if sprint else "")
     (base / "config.yaml").write_text(textwrap.dedent("""\
         worker:
           runners:
             dsh: {type: command, argv: [dsh], access: workspace-write}
             grok-cursor: {type: command, argv: [grok], access: workspace-write}
             agy: {type: command, argv: [agy], access: workspace-write}
-        """) + extra, encoding="utf-8")
+        """) + work, encoding="utf-8")
 
 
 def _plan(base: Path, jobs=None) -> dict:
@@ -35,7 +38,8 @@ def _plan(base: Path, jobs=None) -> dict:
 def _compare(plan: dict, expected: dict) -> None:
     opened = [d["issue"] for d in plan["decisions"] if d["action"] == "open"]
     assert opened == expected["open"]
-    assert {str(d["issue"]): d["runner"] for d in plan["decisions"] if d["action"] == "open"} == expected["runner"]
+    assert {str(d["issue"]): d["runner"] for d in plan["decisions"] if d["action"] == "open"} == {
+        issue: RECORDED_RUNNERS.get(runner, runner) for issue, runner in expected["runner"].items()}
     assert {str(d["issue"]): d["kind"] for d in plan["decisions"] if d["action"] == "skip"} == expected["hold"]
 
 
@@ -48,7 +52,7 @@ def test_picks_match_the_prototype_on_the_recorded_day(tmp_path, sprint):
 
 def test_a_running_job_holds_its_issue_as_the_prototype_does(tmp_path):
     case = recorded_day()["prototype"]["with_running_job"]
-    _config(tmp_path, f"work:\n  sprint: {case['sprint']}\n")
+    _config(tmp_path, sprint=case["sprint"])
     jobs = [{"id": job["id"], "state": job["state"], "text": f"{REPO}#{job['issue']}"} for job in case["jobs"]]
     plan = _plan(tmp_path, jobs)
     _compare(plan, case)
@@ -244,7 +248,7 @@ def _submit_lock_free(base: Path) -> bool:
 
 def test_two_submitting_calls_on_one_snapshot_hand_each_issue_out_once(tmp_path):
     import threading
-    _config(tmp_path, "work:\n  sprint: S1\n")
+    _config(tmp_path, sprint="S1")
     submitted: list[tuple[str, str]] = []
     jobs: list[dict] = []
     probe: list[bool] = []
@@ -285,7 +289,7 @@ def test_two_submitting_calls_on_one_snapshot_hand_each_issue_out_once(tmp_path)
 def test_listing_without_submit_takes_no_lock(tmp_path):
     from hermes_cli.worker import settings as worker_settings
     from hermes_cli.worker.hub_store import Store
-    _config(tmp_path, "work:\n  sprint: S1\n")
+    _config(tmp_path, sprint="S1")
     import threading
     result = []
     lister = threading.Thread(target=lambda: result.append(

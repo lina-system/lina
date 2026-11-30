@@ -323,16 +323,6 @@ def test_a_question_of_a_command_runner_is_written_once_on_its_card(asking):
     assert len(comments()) == 2 and "And which size?" in comments()[1]
 
 
-def test_a_question_of_the_omo_runner_is_written_once_on_its_card(asking):
-    hub, _, runner, comments, _ = asking
-    runner.live_view = lambda handle: {"dash": "human", "questions": [
-        {"id": "q-1", "requestId": "req-1", "questions": [{"question": "Ship it on Friday?"}]}]}
-    hub.tick()
-    hub.tick()
-    hub.tick()
-    assert len(comments()) == 1 and "Ship it on Friday?" in comments()[0]
-
-
 def test_question_notice_text_reaches_wake_without_status_question(asking, kanban, monkeypatch):
     hub, task, _, comments, calls = asking
     _, show, _ = kanban
