@@ -40,7 +40,7 @@ def snapshot(**over) -> dict:
 
 DEV_RED = {"dev_ok": False, "dev_failed": ["tests", "macOS tests"]}
 OWNER = "repo-owner"
-DEV_RUN = {"id": 5, "created_at": "2026-11-02T08:00:00Z"}
+DEV_RUN = {"id": 5, "created_at": "2026-11-02T08:00:00Z", "updated_at": "2026-11-02T08:30:00Z"}
 
 
 def labeled(login, at="2026-11-02T09:00:00Z", event="labeled", name="dev-red-approved"):
@@ -162,6 +162,17 @@ def test_may_merge_table(over, expected, needle):
     verdict = rules.may_merge(snapshot(**over))
     assert verdict.code == expected, verdict.text()
     assert any(needle in line for line in verdict.text()), verdict.text()
+
+
+def test_approval_does_not_carry_to_a_dev_run_that_finishes_red_after_the_label():
+    events = [committed(HEAD), labeled(OWNER)]
+    assert rules.may_merge(snapshot(**{**APPROVED, "label_events": events})).code == rules.PASS
+
+    next_run = {"id": 6, "created_at": "2026-11-02T08:45:00Z", "updated_at": "2026-11-02T10:00:00Z"}
+    verdict = rules.may_merge(snapshot(**{**APPROVED, "dev_run": next_run, "label_events": events}))
+
+    assert verdict.code == rules.FAIL, verdict.text()
+    assert any("predates dev run 6's red verdict" in line for line in verdict.text()), verdict.text()
 
 
 def test_tick_done_when_ticks_only_that_section():
