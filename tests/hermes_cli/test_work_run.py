@@ -163,6 +163,24 @@ def test_one_run_covers_two_todos_and_closes_neither_when_it_ends(work):
     assert {i["id"]: i["state"] for i in work.json("--all")["items"]}["T2"] == "open"
 
 
+def test_follow_up_run_clears_the_previous_end_fields(work):
+    work.ok("run", "submit", "T1", "--brief", str(work.brief))
+    (run_id,) = list(_jobs(work))
+    job_file = work.root / "worker" / "hub" / "jobs" / f"{run_id}.json"
+    job = json.loads(job_file.read_text(encoding="utf-8"))
+    job["state"] = "cancelled"
+    job_file.write_text(json.dumps(job), encoding="utf-8")
+    work.ok("run-sync")
+    assert _rows(work, "SELECT ended_at IS NOT NULL, exit_code, cancelled_at IS NOT NULL "
+                       "FROM run WHERE id = ?", (run_id,)) == [(1, 1, 1)]
+
+    job["state"] = "running"
+    job_file.write_text(json.dumps(job), encoding="utf-8")
+    assert "in_progress" in work.ok("run", "status", run_id)
+    assert _rows(work, "SELECT ended_at, exit_code, cancelled_at FROM run WHERE id = ?", (run_id,)) == [
+        (None, None, None)]
+
+
 def test_hand_off_verbs_write_their_event_before_the_worker_call(work, monkeypatch):
     work.ok("run", "submit", "T1", "--brief", str(work.brief))
     (run_id,) = list(_jobs(work))
