@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from agent import prefix_fingerprint
 from hermes_cli import cache_measure
 from hermes_cli.subcommands.memory import build_memory_parser
 
@@ -100,7 +101,10 @@ def test_comparison_is_within_noise_inside_two_standard_errors_and_directional_o
 
 def _prefix_requests(tmp_path, capsys, fingerprints, *argv: str) -> str:
     usage = _write(tmp_path / "usage.jsonl", KNOWN)
-    rows = [{"ts": ts, "session": session, "blocks": [["system", 100]]} for ts, session in fingerprints]
+    salt = b"cache-report-test-salt".ljust(32, b"\0")
+    (tmp_path / prefix_fingerprint.SALT_NAME).write_bytes(salt)
+    rows = [prefix_fingerprint.fingerprint({"system": "stable prefix"}, session, salt) | {"ts": ts}
+            for ts, session in fingerprints]
     prints = _write(tmp_path / "fingerprints.jsonl", rows)
     assert cache_measure.run(_cli("--usage", usage, "--fingerprints", prints, "--format", "tsv", *argv)) == 0
     return next(line.split("\t")[2] for line in capsys.readouterr().out.splitlines()
