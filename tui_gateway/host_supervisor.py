@@ -56,6 +56,9 @@ _TURN_FRAME_FAILURE = "Could not process a compute host turn frame"
 # Give the child time to settle an interrupted turn, including a native read
 # that was authorized before interrupt and is still awaiting the parent.
 _FRAME_INTERRUPT_GRACE_SECS = 6.0
+# A shared Python host writes history for every session. Give a slow cooperative
+# interrupt longer before the whole child is retired.
+_SHARED_FRAME_SETTLE_SECS = 30.0
 
 
 def append_log_record(path: str | Path, record: str) -> None:
@@ -111,13 +114,32 @@ class NativeHostBuildError(RuntimeError):
     """The Python parent and Rust executable could not prove matching revisions."""
 
 
-def _log_frame_failure(failure: str, exc: Exception) -> None:
+class HostExitingError(BlockingIOError):
+    """The previous child has exited and the exit watcher has not cleared it yet."""
+
+    def __init__(self) -> None:
+        super().__init__(errno.EAGAIN, "compute host is restarting, try again")
+
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def _exception_summary(exc: BaseException) -> str:
     # Source lines, locals and exception messages can all contain frame values.
     locations = " -> ".join(
         f"{frame.f_code.co_filename}:{lineno} in {frame.f_code.co_name}"
         for frame, lineno in traceback.walk_tb(exc.__traceback__)
     )
-    logger.error("%s (%s) at %s", failure, type(exc).__name__, locations)
+    return f"{type(exc).__name__} at {locations}"
+
+
+def _log_frame_failure(failure: str, exc: Exception) -> None:
+    summaries = []
+    cause: BaseException | None = exc
+    while cause is not None and len(summaries) < 8:
+        summaries.append(_exception_summary(cause))
+        cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
+    logger.error("%s: %s", failure, "; caused by ".join(summaries))
 
 
 def _call_logged(cb: Callable[[dict], None], frame: dict, failure: str) -> None:
@@ -171,6 +193,8 @@ class HostSupervisor:
     """Own one persistent compute-host child and relay its frames."""
 
     requires_build_sha = False
+    # The exit watcher clears an exited child within milliseconds of its exit.
+    exit_retry_secs = 1.0
     # A per-session supervisor binds this before spawning its dedicated child.
     sid: str | None = None
 
@@ -223,14 +247,26 @@ class HostSupervisor:
                 and not self._retiring_for_frame_failure and not self._stopped_respawning)
 
     def start(self) -> None:
-        with self._lock:
-            if self.is_running():
-                return
-            if self._proc is not None and not self._closing:
-                raise BlockingIOError(errno.EAGAIN, "compute host is exiting")
-            self._closing = False
-            self.reconcile_startup_orphan()
-            self._spawn_locked(reason="startup")
+        deadline = time.monotonic() + self.exit_retry_secs
+        delay = 0.05
+        while True:
+            try:
+                with self._lock:
+                    return self._start_locked()
+            except HostExitingError:
+                if time.monotonic() + delay > deadline:
+                    raise
+            time.sleep(delay)
+            delay *= 2
+
+    def _start_locked(self) -> None:
+        if self.is_running():
+            return
+        if self._proc is not None and not self._closing:
+            raise HostExitingError()
+        self._closing = False
+        self.reconcile_startup_orphan()
+        self._spawn_locked(reason="startup")
 
     def shutdown(self) -> None:
         with self._lock:
@@ -566,18 +602,14 @@ class HostSupervisor:
         with self._lock:
             if self._proc is not proc or request_id not in self._pending_turns:
                 return
-            grace = _FRAME_INTERRUPT_GRACE_SECS
+            # Native requests awaiting a parent reply can require process retirement.
+            grace = _FRAME_INTERRUPT_GRACE_SECS if self.sid is not None else _SHARED_FRAME_SETTLE_SECS
             try:
                 self._send_frame({"type": "interrupt", "sid": sid, "turn_id": request_id,
                                   "request_id": f"interrupt-{request_id}"})
             except (OSError, RuntimeError, ValueError) as exc:
                 _log_frame_failure("compute host frame recovery could not send interrupt", exc)
                 grace = 0.0
-        # Python writes history before its terminal frame. A slow cooperative
-        # interrupt is no reason to kill the writer and every other session.
-        # Native requests awaiting a parent reply can require process retirement.
-        if self.sid is None:
-            return
         spawn_context_thread(
             self._retire_if_turn_unsettled, args=(proc, request_id, settled, grace),
             name="compute-host-frame-recovery",

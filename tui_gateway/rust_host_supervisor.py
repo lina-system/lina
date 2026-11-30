@@ -43,6 +43,8 @@ class _ProviderFailure(Exception):
 
 class RustHostSupervisor(HostSupervisor):
     requires_build_sha = True
+    # start() runs under the supervisor lock, which the exit watcher needs to clear a child.
+    exit_retry_secs = 0.0
 
     def __init__(self, sid, session, *, home, credentials, endpoint, cfg):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
