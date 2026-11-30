@@ -170,10 +170,9 @@ def test_a_magpie_node_asks_its_local_v1_models_by_default_and_not_the_model_sta
 @pytest.mark.parametrize("kind", [None, "{}"])
 def test_which_runners_need_the_model_path_on_either_kind(kind):
     worker = {"proxy": {"kind": "magpie"}} if kind else {}
-    assert device.needs_model_path(worker, "omo", {"type": "omo"}) is True
-    assert device.needs_model_path(worker, "claude", None) is True  # pinned, signs in through the proxy
-    assert device.needs_model_path(worker, "grok", {"type": "acp", "argv": ["grok"]}) is False  # own credentials
-    assert device.needs_model_path(worker, "dsh", {"type": "acp", "argv": ["dsh"]}) is False  # sign-in unknown
+    assert device.needs_model_path(worker, "claude") is True  # pinned, signs in through the proxy
+    assert device.needs_model_path(worker, "grok") is False  # own credentials
+    assert device.needs_model_path(worker, "dsh") is False  # sign-in unknown
 
 
 def test_a_runner_that_needs_no_model_path_is_not_asked_on_a_magpie_node(node):

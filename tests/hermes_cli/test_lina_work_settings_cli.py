@@ -215,7 +215,7 @@ def test_route_and_models(root, capsys):
     assert _lina("settings", "route", "--labels", "docs,x", "--size", "S") == 0
     assert capsys.readouterr().out.strip() == "codex (rule docs)"
     assert _lina("settings", "route") == 0
-    assert capsys.readouterr().out.strip() == "omo (default)"
+    assert capsys.readouterr().out.strip() == "claude (default)"
     assert _lina("settings", "models") == 0
     table = capsys.readouterr().out.splitlines()
     assert table[0].split()[:4] == ["PROVIDER", "MODEL", "STATE", "LEFT"]

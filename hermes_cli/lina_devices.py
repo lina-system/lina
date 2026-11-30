@@ -15,8 +15,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
-import subprocess
 from pathlib import Path
 
 from hermes_cli.worker import bidding, settings
@@ -52,14 +50,6 @@ def probe(dev: settings.Device, worker_root: Path, runner: str) -> dict:
     return {"ssh": dev.local or reply.code != SSH_UNREACHABLE, "error": (reply.err.strip() or f"exit {reply.code}")[-160:]}
 
 
-def omo_status(dev: settings.Device) -> dict:
-    """``lina omo status --json`` on *dev* (in this process for a local device), for the board's devices view."""
-    if dev.local:
-        from hermes_cli.lina_omo import status
-        return status()
-    return _remote_json(dev, ["omo", "status", "--json"])
-
-
 def runner_status(dev: settings.Device, worker_root: Path) -> list | dict:
     """The runner rows *dev*'s ``hello`` carries (lina#222), through the negotiated transport (in-process for a local
     device). A device without hello, or whose hello predates the runner rows, gives ``{"legacy": True}``."""
@@ -71,20 +61,6 @@ def runner_status(dev: settings.Device, worker_root: Path) -> list | dict:
                 "legacy": descriptor.get("reason") == "unknown verb hello"}
     rows = (descriptor.get("capabilities") or {}).get("runners") or []
     return rows if all("pinned" in item for item in rows) else {"error": "hello has no runner rows", "legacy": True}
-
-
-def _remote_json(dev: settings.Device, args: list[str]) -> list | dict:
-    remote = shlex.join([*shlex.split(dev.lina), *args])
-    try:
-        done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", dev.host, remote],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-                              check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"error": str(exc)}
-    try:
-        return json.loads(done.stdout) if done.returncode == 0 else {"error": done.stderr.strip()[-160:]}
-    except ValueError:
-        return {"error": f"lina {' '.join(args[:2])} gave no JSON"}
 
 
 def runner_rows(dev: settings.Device, worker_root: Path, found: dict) -> list[dict]:
@@ -119,7 +95,6 @@ def readiness(dev: settings.Device, worker_root: Path) -> dict:
            "proxy": bidding.proxy_fact(found)}
     reachable = found["ssh"] and not found.get("protocol_error")
     hello = _file_node_hello(dev, worker_root) if reachable and dev.kind == settings.FILE_KIND else {}
-    row["omo"] = hello.get("omo") if dev.kind == settings.FILE_KIND else None
     why = bidding.readiness(dev, found, repo=None, min_free_gb=int(settings.setting("min_free_gb", worker=worker)))
     if why == "only when named with --host":
         why = None
@@ -134,17 +109,15 @@ def readiness(dev: settings.Device, worker_root: Path) -> dict:
 
 
 def _file_node_hello(dev: settings.Device, worker_root: Path) -> dict:
-    """A file node's own hello (lina#229): it has no lina to answer ``lina omo status``, so its omo version and its
-    readiness (the model path through the hub) come from here."""
+    """A file node's own hello (lina#229): it has no LINA on it, so its readiness and the reason come from here."""
     contact = for_device(dev, worker_root)
     contact.refresh(timeout=60)
     return contact.descriptor or {}
 
 
 def render(row: dict) -> str:
-    omo = f" · omo {row['omo']}" if row.get("omo") is not None else ""  # a file node: its omo version
     return (f"{row['name']:<14} {row['host']:<14} cap {row['cap']} · running {row.get('running', '-')} · ssh "
-            f"{'ok' if row['ssh'] else 'unreachable'}{omo} · runner {row['runner']} · "
+            f"{'ok' if row['ssh'] else 'unreachable'} · runner {row['runner']} · "
             f"{bidding.proxy_text({'proxy': row.get('proxy')})} · free disk {row.get('free_gb', '-')}GB · "
             + ("ready" if row["ready"] else f"not ready: {row['why']}"))
 

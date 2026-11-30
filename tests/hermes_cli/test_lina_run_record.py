@@ -225,28 +225,3 @@ def test_the_record_is_behind_the_auth_gate_and_answers_304_until_it_changes(wor
     changed = client.get(path, headers={"If-None-Match": first.headers["etag"]})
     assert changed.status_code == 200 and changed.headers["etag"] != first.headers["etag"]
     assert {client.get(f"/api/lina/work/runs/{tid}/record").status_code for tid in ("OT-NONE1", "x..y")} == {404}
-
-
-def test_the_omo_live_view_tail_keeps_the_order_and_names_no_tool(work, tmp_path):
-    from hermes_cli.worker.runners.base import Handle, Task
-    from hermes_cli.worker.runners.omo import OmoRunner
-
-    runner = OmoRunner("omo", {"bin": str(tmp_path / "omo"), "node": str(tmp_path / "node"),
-                               "engine": str(tmp_path / "engine")}, root=work.root)
-    entries = [{"timestamp": "2027-01-15T10:00:00+00:00", "message": {"role": "assistant", "content": [
-                   {"type": "text", "text": "파일을 읽는 중"}, {"type": "toolCall", "name": "read"}]}},
-               {"timestamp": "2027-01-15T10:00:05+00:00", "message": {"role": "toolResult", "content": [
-                   {"type": "text", "text": "/secret/path contents"}]}},
-               {"timestamp": "2027-01-15T10:00:09+00:00", "message": {"role": "assistant", "content": [
-                   {"type": "toolCall", "name": "bash"}]}}]
-    answers = {"state": {"action": "state", "state": {"lifecycle": {"state": "running", "seq": 2, "waitingOn": {}},
-                                                      "isStreaming": True, "pendingMessageCount": 0,
-                                                      "pendingQuestions": []}},
-               "read": {"action": "read", "entries": entries}}
-    runner.session = lambda args, timeout: answers[args[0]]
-
-    view = runner.live_view(Handle(Task("OT-ALP0009", tmp_path / "task"), 1, {"ref": "ses-1"}))
-
-    base = datetime.datetime(2027, 1, 15, 10, tzinfo=datetime.UTC).timestamp()
-    assert view["tail"] == [{"at": base, "kind": "said", "text": "파일을 읽는 중"}, {"at": base, "kind": "tool"},
-                            {"at": base + 9, "kind": "tool"}]

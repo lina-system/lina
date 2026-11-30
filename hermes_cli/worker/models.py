@@ -16,33 +16,18 @@ worker:
 No model is named in code: without config a run keeps the runner's own default and says so.
 
 A model is named in magpie's catalog form ``<provider>/<id>`` (``claude/claude-opus-5-5``), the name the run record,
-the settings check and the run page show. ``through_proxy`` gives the ``(provider, id)`` the omo runner opens its
-session with through the node's magpie (``proxy.py``): ``magpie`` and ``<remote_id>/<provider>/<id>``, or
-``<provider>/<id>`` on a node whose own magpie holds the models (``remote_id: ""``, lina#623). The profile itself
-keeps the form that was written: a runner that does not go through the proxy (acp, command) gets it as before.
+the settings check and the run page show. The profile keeps the form that was written.
 """
 
 from __future__ import annotations
 
-from hermes_cli.worker import proxy as proxies
 from hermes_cli.worker.runners.base import ModelProfile, RunnerError
 
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-MAGPIE = "magpie"
 
 
 def _written(profile: ModelProfile) -> str:
     return f"{profile.provider}/{profile.id}" if profile.provider else str(profile.id)
-
-
-def through_proxy(profile: ModelProfile, proxy: proxies.Proxy) -> tuple[str, str]:
-    """``(provider, id)`` the omo runner opens its session with: ``magpie`` and ``<remote_id>/<provider>/<id>``
-    (``<provider>/<id>`` with an empty remote id). A model written without its provider is refused with
-    ``RunnerError``; nothing is substituted."""
-    if not profile.provider:
-        raise RunnerError(f"model {_written(profile)}: write it as <provider>/<id>, magpie's catalog form")
-    model = f"{profile.provider}/{profile.id}"
-    return MAGPIE, f"{proxy.remote_id}/{model}" if proxy.remote_id else model
 
 
 def name(profile: ModelProfile) -> str:

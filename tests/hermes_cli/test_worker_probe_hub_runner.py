@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from hermes_cli.worker import device, hub as hub_mod, serve, settings, transport
+from hermes_cli.worker import device, file_node, hub as hub_mod, serve, settings, transport
 from hermes_cli.worker.file_node import FileNodeTransport
 from hermes_cli.worker.hub import Hub
 from hermes_cli.worker.transport import NegotiatedTransport, Reply
@@ -113,22 +113,29 @@ def test_a_node_without_the_binary_says_the_binary_is_missing_not_no_runner(fiel
 def test_an_older_node_answers_as_before_and_the_bid_table_says_why(field):
     lane = field(f"acp: {_acp(PRESENT)}", old=True)
     assert _hosts_row(lane).endswith(
-        " · no runner 'acp' (configured: omo); box does not take the hub's runner spec (update the node)")
+        " · no runner 'acp' (configured: claude); box does not take the hub's runner spec (update the node)")
     assert lane["node"].probe_stdin == [b""]
 
 
-def test_a_file_node_takes_a_hub_omo_runner_and_still_refuses_any_other_type(tmp_path, monkeypatch):
+def test_a_file_node_refuses_every_runner_the_hub_offers_and_still_reports_its_facts(tmp_path, monkeypatch):
     base = tmp_path / "lina"
     base.mkdir()
     (base / "config.yaml").write_text("worker:\n  min_free_gb: 0\n", encoding="utf-8")
-    (dev,) = settings.devices(raw={"nas": {"host": "nas-host", "kind": "file", "omo": "~/.bun/bin/omo"}})
+    (dev,) = settings.devices(raw={"nas": {"host": "nas-host", "kind": "file"}})
     monkeypatch.setattr(FileNodeTransport, "facts", lambda self, timeout=60: (
-        Reply(0, b""), {"ready": True, "omo": "/node/omo", "model_path": "ok", "cores": "4", "load": "0", "free_kb": ""}))
+        Reply(0, b""), {"bash": "5.2", "cores": "4", "load": "0.5", "free_kb": ""}))
     node = FileNodeTransport(dev, base / "worker")
 
-    def probe(name: str, spec: dict) -> dict:
-        return node.call(["probe", "", name], json.dumps(spec).encode()).json()
+    def probe(name: str, spec: dict | None) -> dict:
+        return node.call(["probe", "", name], json.dumps(spec).encode() if spec else b"").json()
 
-    assert probe("omo-hub", {"type": "omo"})["ready"] is True
-    refused = probe("acp", json.loads(_acp(PRESENT)))
-    assert (refused["ready"], refused["why"]) == (False, "a file node runs omo only (runner acp is acp)")
+    command = {"type": "command", "argv": [PRESENT], "access": "workspace-write"}
+    for name, spec in (("acp", json.loads(_acp(PRESENT))), ("cli", command), ("", None)):
+        answer = probe(name, spec)
+        assert (answer["ready"], answer["why"]) == (False, file_node.NO_RUNNER), name
+        assert (answer["cores"], answer["load"], answer["kind"]) == (4, 0.5, "file"), name
+    assert probe("", None)["runner"] == "claude"
+    hello = node.call(["hello"]).json()
+    assert (hello["ready"], hello["why"], hello["capabilities"]["runners"]) == (False, file_node.NO_RUNNER, [])
+    started = node.call(["start", "OT-1"])
+    assert (started.code, started.json()) == (1, {"action": "error", "reason": file_node.NO_RUNNER})

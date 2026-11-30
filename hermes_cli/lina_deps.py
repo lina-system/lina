@@ -1,5 +1,5 @@
 """The runtimes LINA installs for itself (lina#32, lina#34): the pinned Node of ``pm/lina-deps.json``, npm packages
-installed with it (omo and the npm runners, ``lina_runners``), and the LINA root they live in.
+installed with it (the npm runners, ``lina_runners``), and the LINA root they live in.
 
 ``pm/lina-deps.json`` pins one Node (>= 24, per-platform sha256); everything lands under the LINA root and nothing
 is installed globally:
@@ -181,7 +181,7 @@ def npm_install(root: Path, node: Path, vendor: Path, package: str, version: str
     No package code runs before it is verified: the lock (committed under ``pm/npm-locks``, else resolved with
     scripts off) must record *integrity* for *package*; ``npm ci --ignore-scripts`` then installs exactly that tree
     and refuses any tarball whose bytes do not match its locked integrity; only then does ``npm rebuild`` run the
-    install scripts (omo prepares its engine). A mismatch keeps nothing."""
+    install scripts (a package may prepare its own engine there). A mismatch keeps nothing."""
     dest = vendor / version
     entry = _locked(dest, package)
     if entry.get("version") == version and entry.get("integrity") == integrity:

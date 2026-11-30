@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROUTES = {"/api/lina/board": "BoardSnapshot", "/api/lina/work/due": "DueView", "/api/lina/devices": "DevicesView",
           "/api/lina/quota": "QuotaView"}
 DEVICES = "devices:\n  workers:\n    build-a: {host: build-a, cap: 2}\n    here: {host: local, cap: 1}\n"
-READY = {"runner": "omo", "ready": True, "serve": True, "running": 1, "cores": 8, "load": 0.5, "free_gb": 100,
+READY = {"runner": "claude", "ready": True, "serve": True, "running": 1, "cores": 8, "load": 0.5, "free_gb": 100,
          "repo": True}
 
 
@@ -70,9 +70,7 @@ class Fakes:
         names = ["build-a", "here"]
         monkeypatch.setattr(lina_board_devices, "for_device",
                             lambda dev, root: _Contact(lambda: self.probes[names.index(dev.name)]))
-        monkeypatch.setattr(lina_devices, "omo_status", lambda dev: {"current": None})
         monkeypatch.setattr(lina_board_devices, "_spawn", lambda work: work())
-        lina_board_devices.OMO.reset()
         lina_board_devices.PERSON.reset()
         from hermes_cli import lina_magpie
         monkeypatch.setattr(lina_magpie, "quota_accounts", self._query)

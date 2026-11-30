@@ -136,7 +136,7 @@ def _submit_parser(sub) -> None:
     p.add_argument("--todo", help="the to-do this task works on (also its topic)")
     p.add_argument("--host", help="a device from devices.workers instead of bidding")
     p.add_argument("--runner", help="a runner from worker.runners (default: worker.routing on --labels/--size, "
-                                    "else worker.default_runner, else omo)")
+                                    "else worker.default_runner, else claude)")
     p.add_argument("--labels", help="the issue's labels, comma separated (its runner label), for worker.routing")
     p.add_argument("--size", type=lambda v: v.strip().removeprefix("size/"), choices=list(SIZES),
                    help="the issue's size (S, M, L or size/S...), for worker.routing")
@@ -171,7 +171,7 @@ def build_worker_parser(subparsers) -> None:
         "worker", help="Hand coding-agent work to a work device and get the result back as files",
         description="The hub picks a free work device from devices.workers by bidding (or queues the task), the "
                     "device's `lina worker serve` (service ai.lina.worker / lina-worker) runs it with a runner "
-                    "from worker.runners (omo by default), settles it, hashes the result and reports the end; one "
+                    "from worker.runners (claude by default), settles it, hashes the result and reports the end; one "
                     "notice goes to the agent's chat and, from a work card, onto the card. Never poll: wait for it.")
     sub = parser.add_subparsers(dest="worker_action")
     _submit_parser(sub)

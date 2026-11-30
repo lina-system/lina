@@ -173,7 +173,7 @@ def with_node_facts(found: dict, descriptor: dict | None, node: str, worker_root
 def model_path_refusal(dev: Device, worker_root: Path, runner: str = "") -> str | None:
     """Why a run named onto *dev* is refused at submit: the model path the node asks for *runner* does not answer now,
     so the run would end ``provider_error`` straight away. None when that runner reaches models without the node's
-    proxy — its probe carries no model path at all. A file node answers in ``file_node.submit_refusal``."""
+    proxy — its probe carries no model path at all. A file node is refused at the hub's gate: it has no runner."""
     if dev.kind == FILE_KIND:
         return None
     from hermes_cli.worker.transport import for_device

@@ -31,8 +31,8 @@ def build_devices_parser(subparsers) -> None:
     """Attach the ``devices`` subcommand to ``subparsers``."""
     parser = subparsers.add_parser(
         "devices", help="The work devices lina worker bids over, with their readiness",
-        description="devices.workers in the LINA root's config.yaml. Readiness: ssh reachable, the pinned omo present "
-                    "(`lina omo status`), free disk, cap and what runs now, and per runner the pinned and installed version, sign-in and one reason "
+        description="devices.workers in the LINA root's config.yaml. Readiness: ssh reachable, the default runner ready, "
+                    "free disk, cap and what runs now, and per runner the pinned and installed version, sign-in and one reason "
                     "when not ready (`lina runners`). `check <name> --run-smoke` runs one tiny "
                     "real task there through lina worker and reports done or failed with the run ID.")
     sub = parser.add_subparsers(dest="devices_action")

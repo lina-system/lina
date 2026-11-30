@@ -184,7 +184,6 @@ def fleet(tmp_path, monkeypatch):
 
     monkeypatch.setattr(transport, "for_device", for_device)
     monkeypatch.setattr(lina_devices, "for_device", for_device)
-    monkeypatch.setattr(lina_devices, "omo_status", lambda dev: {"pinned": "1", "current": "1"})
     monkeypatch.setattr(lina_devices, "runner_status", lambda dev, root: [])
     monkeypatch.setattr(Hub, "_end_advance", lambda self, job, delivery: "sent")
     return tmp_path
@@ -193,7 +192,7 @@ def fleet(tmp_path, monkeypatch):
 def _ended(hub, task_id, state, run_s, run="1", manifest_run=None, started=None):
     """*task_id*'s run *run* ends on node-a; its fetched manifest says the node ran it *run_s* seconds (for run
     *manifest_run*, default *run*; *run_s* None: nothing fetched)."""
-    job = {"id": task_id, "created": 1.0, "runner": "omo", "state": "running", "host": "node-a", "bot": "bot",
+    job = {"id": task_id, "created": 1.0, "runner": "claude", "state": "running", "host": "node-a", "bot": "bot",
            "runs": int(run), "started": time.time() if started is None else started}
     hub.store.save(job)
     if run_s is not None:
@@ -220,7 +219,7 @@ def test_run_ends_reported_to_the_hub_cool_the_node_off_and_every_surface_says_w
     rows = {row["name"]: row for row in json.loads(out[0])}
     assert rows["node-a"]["why"] == COOLING and rows["node-b"]["why"] == "memory 2GB < 4GB"
 
-    job = {"id": "OT-T0000000003", "created": 2.0, "runner": "omo", "state": "new", "bot": "bot"}
+    job = {"id": "OT-T0000000003", "created": 2.0, "runner": "claude", "state": "new", "bot": "bot"}
     hub.store.save(job)
     assert hub.place(job) is None
     queued = [r for r in hub.store.receipts_of(job["id"]) if r["kind"] == "queued"]

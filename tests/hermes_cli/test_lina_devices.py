@@ -46,25 +46,25 @@ def probes(monkeypatch):
         "build-c": {"ssh": True, "ready": True, "serve": True, "free_gb": 80, "running": 0},
         "build-d": {"ssh": True, "ready": True, "serve": True, "free_gb": 2, "running": 0},
     }
-    omo = {"build-a": PIN, "build-c": {"pinned": "1.2.3", "installed": "1.2.0", "ready": False, "why": "update"},
+    claude = {"build-a": PIN, "build-c": {"pinned": "1.2.3", "installed": "1.2.0", "ready": False, "why": "update"},
            "build-d": PIN}
     asked: list[str] = []
     monkeypatch.setattr(lina_devices, "probe", lambda dev, root, runner: found[dev.name])
     monkeypatch.setattr(lina_devices, "runner_status",
-                        lambda dev, root: asked.append(dev.name) or [{"name": "omo", "type": "omo", "pin": "omo",
-                                                                      **omo[dev.name]}])
+                        lambda dev, root: asked.append(dev.name) or [{"name": "claude", "type": "command",
+                                                                      "pin": "claude", **claude[dev.name]}])
     return asked
 
 
-def test_list_shows_each_device_with_ssh_omo_disk_and_cap(base, probes):
+def test_list_shows_each_device_with_ssh_runner_disk_and_cap(base, probes):
     lines: list[str] = []
     assert lina_devices.list_devices(base, as_json=True, out=lines.append) == 0
     rows = {row["name"]: row for row in json.loads(lines[0])}
 
     assert rows["build-a"]["ready"] is True and rows["build-a"]["cap"] == 2
     assert rows["build-b"]["ssh"] is False and "unreachable" in rows["build-b"]["why"]
-    assert rows["build-c"]["ready"] is False and rows["build-c"]["why"] == "runner omo not ready: update", \
-        "the default runner is judged by its block's row, omo like any other (lina#531)"
+    assert rows["build-c"]["ready"] is False and rows["build-c"]["why"] == "runner claude not ready: update", \
+        "the default runner is judged by its block's row (lina#531)"
     assert rows["build-d"]["ready"] is False and "disk 2GB < 5GB" in rows["build-d"]["why"]
     assert "build-b" not in probes, "the runner rows are not asked over an ssh that does not connect"
 
@@ -72,7 +72,7 @@ def test_list_shows_each_device_with_ssh_omo_disk_and_cap(base, probes):
     lina_devices.list_devices(base, out=text.append)
     assert text[0].split()[:2] == ["build-a", "build-a"] and text[0].endswith("ready")
     devices = [line for line in text if not line.startswith(" ")]  # runner rows are indented under their device
-    assert "ssh unreachable" in devices[1] and devices[2].endswith("not ready: runner omo not ready: update")
+    assert "ssh unreachable" in devices[1] and devices[2].endswith("not ready: runner claude not ready: update")
 
 
 def test_check_exits_1_for_a_device_that_is_not_ready(base, probes):
@@ -210,7 +210,7 @@ def test_run_smoke_runs_one_real_task_on_the_device_and_ends_done(local_device):
     assert lina_devices.check("here", base=local_device, run_smoke=True, timeout=60, as_json=True,
                               out=lines.append) == 0
     row = json.loads(lines[0])
-    assert row["ready"] is True and row["omo"] is None
+    assert row["ready"] is True
     assert row["smoke"]["state"] == "done" and row["smoke"]["id"].startswith("OT-")
 
     job = json.loads((local_device / "worker" / "hub" / "jobs" / f"{row['smoke']['id']}.json").read_text())

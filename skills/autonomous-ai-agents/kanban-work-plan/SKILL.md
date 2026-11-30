@@ -77,7 +77,7 @@ cards:
     constraints: "Decisions shared with other cards, repeated here."   # optional
     boundaries: "What the card must not touch."                        # optional
     stop_when: "The observable end state."
-    worker: "omo — multi-file change"
+    worker: "claude — multi-file change"
     gates:
       - "hermes kanban gate prs"
       - "hermes kanban gate dev lina-system/lina"
@@ -106,7 +106,7 @@ cards:
     outcome: "The board screen shows each card's gate results."
     verification: "QA on a disposable instance against the screen feature map finds no defects."
     stop_when: "The PR is merged and the QA result for its head has zero defects."
-    worker: "omo — screen change"
+    worker: "claude — screen change"
     gates:
       - "hermes kanban gate prs"
       - "hermes kanban gate ui-qa"           # a card that changes a screen always lists ui-qa

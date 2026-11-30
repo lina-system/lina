@@ -22,7 +22,6 @@ from pathlib import Path
 from hermes_cli.lina_work_settings import ACCESS, SettingsError
 from hermes_cli.lina_work_settings_route import decide
 from hermes_cli.worker import bidding, goal_drive, kanban_link, models, notice, request_keys, runners, settings
-from hermes_cli.worker.file_node_deny import review_reason
 from hermes_cli.worker.hub_store import Store
 from hermes_cli.worker.report import NEXT_NOTES, first_prompt, follow_up_prompt, with_hub_rules
 from hermes_cli.worker.runners.base import RunnerError
@@ -90,7 +89,7 @@ def owner(bot: str | None = None) -> tuple[str, str]:
 
 
 def _question_text(item) -> str:
-    """The words of a pending question as the runner's live view carries it."""
+    """The words of a pending question as the device's reply carries it."""
     if isinstance(item, str):
         return item.strip()
     if isinstance(item, list):
@@ -400,7 +399,7 @@ class Hub:
         opts["inputs"] = self._inputs(opts.get("inputs") or [], opts["private_inputs"])
         if opts["private_inputs"]:
             opts["host"] = self._hub_node(opts.get("host"))
-        self._named_device_gate(opts, briefs)
+        self._named_device_gate(opts)
         group = group or (self.store.new_id(opts["bot"], "OG") if len(briefs) > 1 else None)
         jobs = [self._submit_one(brief, opts, group, tid) for brief, tid in zip(briefs, ids or [None] * len(briefs))]
         for job in jobs if opts.get("todo") else []:
@@ -422,9 +421,9 @@ class Hub:
             return self._wait(jobs[0]["id"], float(opts["wait"]))
         return 0
 
-    def _named_device_gate(self, opts: dict, briefs: list[Path]) -> None:
+    def _named_device_gate(self, opts: dict) -> None:
         """Refuse an unknown ``--host`` and what it would never take: its role (``person``; a repo on ``files``),
-        its model path when it does not answer, and for a file node a denied folder in a brief or input."""
+        its model path when it does not answer, and any run on a file node (it has no runner)."""
         if not opts.get("host"):
             return
         devices = self.devices()
@@ -438,10 +437,8 @@ class Hub:
         if why := bidding.model_path_refusal(dev, self.worker_root, runner):
             raise HubError(f"--host {dev.name}: {why}")
         if dev.kind == settings.FILE_KIND:
-            from hermes_cli.worker.file_node import submit_refusal
-            texts = [brief.read_text(encoding="utf-8-sig", errors="replace") for brief in briefs]
-            if why := submit_refusal(dev, self.worker_root, texts, opts["inputs"]):
-                raise HubError(why)
+            from hermes_cli.worker.file_node import NO_RUNNER
+            raise HubError(f"--host {dev.name}: {NO_RUNNER}")
 
     def _submit_identity(self, opts: dict) -> None:
         link = self._link()
@@ -652,14 +649,10 @@ class Hub:
         live = remote.get("live") or {}
         if state == "running" and live:
             self.out(f"  now: {live.get('dash') or 'running'}" + (f" · {live['why']}" if live.get("why") else "")
-                     + (f" (omo {live['lifecycle']})" if live.get("lifecycle") else "")
                      + (f" · recent tools {', '.join(t for t in live.get('tools') or [] if t)}" if live.get("tools")
                         else ""))
             if live.get("last"):
                 self.out(f"  last said: {live['last'][:240]}")
-        elif state == "review" and (why := review_reason(
-                (read_json(self.store.out_dir(job) / "manifest.json", {}) or {}).get("deny_check"))):
-            self.out(f"  needs review — {why} (the end notice names them; `lina worker result {job['id']}`).")
         elif state == "review":
             self.out(f"  needs review: the '{NEXT_NOTES}' section of report.md is missing or empty. "
                      f"`lina worker send {job['id']} \"fill that section\"`, or copy it yourself and accept.")
@@ -1027,9 +1020,6 @@ class Hub:
         text = notice.body(job, kind, run, out_dir, check, notes=manifest.get("next_notes"),
                            quiet_s=float((manifest.get("wait") or {}).get("quiet_s") or 0), err_tail=err_tail,
                            note=job.get("extra"))
-        if kind != "unknown" and str(manifest.get("run")) == str(run):
-            from hermes_cli.worker.file_node_deny import with_check
-            text = with_check(text, manifest.get("deny_check"))
         if job.get("placement_error"):
             text += f"- {job['placement_error']}\n"
         if line := _card_failing(job):
@@ -1339,11 +1329,25 @@ class Hub:
                     self._watch(job)
             goal_drive.tick(self)
 
+    def _never_placed(self, job: dict) -> str | None:
+        """Why a queued job can never start: its named device left, or it was queued for the runner or the file node
+        run that were removed (lina#973). Such a job ends once instead of holding the queue."""
+        fixed = job.get("fixed_host")
+        dev = next((d for d in self.devices() if d.name == fixed), None) if fixed else None
+        if fixed and dev is None:
+            return (f"device {fixed!r} left devices.workers while this task was queued; submit again with an "
+                    "available device")
+        if runners.REMOVED in (job.get("runner"), (job.get("runner_spec") or {}).get("type")):
+            return runners.removed("submit again with another runner")
+        if dev is not None and dev.kind == settings.FILE_KIND:
+            from hermes_cli.worker.file_node import NO_RUNNER
+            return NO_RUNNER
+        return None
+
     def _try_place(self, job: dict) -> bool:
         try:
-            if job.get("fixed_host") and not any(d.name == job["fixed_host"] for d in self.devices()):
-                self.store.update(job["id"], placement_error=f"device {job['fixed_host']!r} left devices.workers "
-                                  "while this task was queued; submit again with an available device")
+            if why := self._never_placed(job):
+                self.store.update(job["id"], placement_error=why)
                 self.notify(job["id"], "failed", "0")
                 return True
             return self.place(job) is not None
@@ -1402,7 +1406,7 @@ class Hub:
         job.setdefault("human_since", now)
         if now - job["human_since"] < HUMAN_NOTICE_AFTER_S:
             return
-        text, key = self._question(job, human)
+        text, key = self._question(human)
         end = events.marker(job["id"], "human", run, key)
         if events.delivered(job, "human", run, key):
             return
@@ -1424,19 +1428,11 @@ class Hub:
         self.store.receipt(job["id"], "notified", how=sent.how[:200], state="human", run=run,
                            delivery=end["delivery"], **events.fields("human"))
 
-    def _question(self, job: dict, human: dict) -> tuple[str, str]:
-        """The words of the question the run waits on and its key: the omo runner's question ids, else a hash of
-        the words, else ``-``."""
-        text, key = _question_text(human), ""
-        if not text:  # the omo runner's questions come with its live view
-            try:
-                live = self.meta(job, live=True).get("live") or {}
-            except (TransportError, HubError, OSError):
-                live = {}
-            questions = [q for q in live.get("questions") or [] if isinstance(q, dict)]
-            text = _question_text(questions)
-            key = ",".join(str(q["id"]) for q in questions if q.get("id"))
-        return text, key or (hashlib.sha256(text.encode("utf-8")).hexdigest()[:12] if text else "-")
+    @staticmethod
+    def _question(human: dict) -> tuple[str, str]:
+        """The words of the question the run waits on and its key: a hash of the words, else ``-``."""
+        text = _question_text(human)
+        return text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:12] if text else "-"
 
     def _card_question(self, job: dict, run: str, text: str, end: dict) -> None:
         """Comment and wake the waiting Hermes card once per question, retaining failed steps for the next tick.

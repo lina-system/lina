@@ -55,7 +55,6 @@ def fleet(tmp_path, monkeypatch):
 
     monkeypatch.setattr(transport, "for_device", for_device)
     monkeypatch.setattr(lina_devices, "for_device", for_device)
-    monkeypatch.setattr(lina_devices, "omo_status", lambda dev: {"pinned": "1", "current": "1"})
     monkeypatch.setattr(lina_devices, "runner_status", lambda dev, root: [])
     return tmp_path, nodes
 
@@ -80,7 +79,7 @@ def test_the_bid_reads_magpie_from_the_hello_and_hosts_says_why(fleet):
     base, nodes = fleet
     devices = [Device("node-a", "node-a", cap=2), Device("node-b", "node-b", cap=2)]
 
-    winner, rows = bidding.bid(devices, base / "worker", repo=None, runner="omo")
+    winner, rows = bidding.bid(devices, base / "worker", repo=None, runner="claude")
 
     assert winner.name == "node-b"
     assert rows[0]["why"] == "magpie not answering" and "why" not in rows[1]
@@ -95,7 +94,7 @@ def test_the_bid_reads_magpie_from_the_hello_and_hosts_says_why(fleet):
 def test_a_named_run_to_a_node_whose_magpie_does_not_answer_is_not_started(fleet):
     base, nodes = fleet
     hub = Hub(base / "worker", out=lambda line: None)
-    job = {"id": "OT-T0000000001", "created": 1.0, "runner": "omo", "state": "new", "fixed_host": "node-a",
+    job = {"id": "OT-T0000000001", "created": 1.0, "runner": "claude", "state": "new", "fixed_host": "node-a",
            "bot": "bot"}
     hub.store.save(job)
 

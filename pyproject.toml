@@ -665,7 +665,6 @@ hermes_cli = [
   "local_runtime/*.json",
   "process_supervisor.sh",
   "worker/*.json",
-  "worker/runners/*.mjs",
   "work/*.sql",
 ]
 # gateway/assets/ ships status_phrases.yaml and the Telegram BotFather

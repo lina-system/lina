@@ -46,7 +46,6 @@ def base(tmp_path, monkeypatch):
              "build-c": {"ssh": True, "serve": True, "free_gb": 80, "running": 0}}
     reports = {"build-a": [CODEX, GROK_OUT], "build-c": [CODEX, GROK_OUT]}
     monkeypatch.setattr(lina_devices, "probe", lambda dev, root, runner: found[dev.name])
-    monkeypatch.setattr(lina_devices, "omo_status", lambda dev: {})
     monkeypatch.setattr(lina_devices, "runner_status", lambda dev, root: reports[dev.name])
     return {"root": root, "reports": reports}
 
@@ -59,8 +58,8 @@ def test_list_shows_each_runner_of_each_device_with_one_reason(base):
     assert [(item["name"], item["ready"], item["why"]) for item in rows["build-a"]["runners"]] == [
         ("codex", True, None), ("grok", False, "sign in")]
     assert [(item["name"], item["why"]) for item in rows["build-b"]["runners"]] == [
-        ("omo", "unreachable"), ("codex", "unreachable"), ("grok", "unreachable")], \
-        "a node ssh cannot reach still lists its runners, omo's block included (lina#531)"
+        ("claude", "unreachable"), ("codex", "unreachable"), ("grok", "unreachable")], \
+        "a node ssh cannot reach still lists its runners, the built-in one included (lina#531)"
 
     text: list[str] = []
     lina_devices.list_devices(base["root"], out=text.append)
@@ -170,7 +169,7 @@ def test_runner_rows_come_from_the_devices_hello(here, monkeypatch):
     rows = lina_devices.runner_status(dev, worker_root)
 
     assert rows == protocol.hello(worker_root)["capabilities"]["runners"]
-    assert {row["name"]: row["pin"] for row in rows} == {"omo": None, "mine": "mine"}
+    assert {row["name"]: row["pin"] for row in rows} == {"claude": None, "mine": "mine"}
     assert rows[1]["why"] == "prepare", "the node's own report, not the hub's guess"
 
 
@@ -184,7 +183,7 @@ def test_a_device_whose_hello_predates_runner_rows_shows_update(here, monkeypatc
         raw = type("Raw", (), {"call": lambda self, verb, stdin=b"", timeout=120: answer})()
         monkeypatch.setattr(lina_devices, "for_device", lambda dev, root: NegotiatedTransport(raw, dev.name))
         rows = lina_devices.runner_rows(dev, worker_root, {"ssh": True})
-        assert [(row["name"], row["why"]) for row in rows] == [("mine", "update")], "omo has its own column"
+        assert [(row["name"], row["why"]) for row in rows] == [("mine", "update")], "only a runner the hub pins needs an update"
 
 
 

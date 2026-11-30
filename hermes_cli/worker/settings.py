@@ -6,8 +6,7 @@ devices:
     build-a: {host: build-a, cap: 2, fast: true}      # ssh alias the hub reaches it by
     build-b: {host: build-b, cap: 1, no_repo: true}   # docs and light work only
     here:    {host: local, cap: 1, named_cap: 2, last: 2}  # tier 2 fallback; separate --host capacity
-    files:   {host: files, kind: file, role: files, omo: "~/.bun/bin/omo",   # a file node (docs/file-node.md)
-              deny: [/volume1/backup, "#recycle", "#snapshot", "@*"], volumes: [/volume1]}
+    files:   {host: files, kind: file, role: files}    # a file node: listed, takes no run (file_node.py)
     phone:   {host: phone, role: person}                # a person's device: never takes work
 worker:
   hub: {host: hub, lina: lina}     # how a device reaches the hub to report an end (ssh alias, lina command there)
@@ -26,8 +25,8 @@ worker:
 Every value has a working default except the device list: without ``devices.workers`` nothing is bid on.
 
 ``role`` is ``work`` (bid on; the default), ``files`` (only by ``--host``, never with a repository) or ``person``
-(never takes work). ``kind: file`` drives the device over ssh without LINA on it (``file_node.py``); its role
-defaults to ``files``.
+(never takes work). ``kind: file`` is a device without LINA on it, reached over ssh (``file_node.py``); it has no
+runner, and its role defaults to ``files``.
 """
 
 from __future__ import annotations
@@ -154,13 +153,8 @@ class Device:
     lina: str = "lina"  # the lina command on that device
     named_cap: int | None = None  # independent --host capacity; defaults to cap
     role: str = "work"  # work | files | person (ROLES); anything else takes no work
-    kind: str = "lina"  # "file": a file node driven over ssh (file_node.py)
-    omo: str = "omo"  # a file node's omo command
-    deny: tuple[str, ...] = ()  # a file node's denied folders: absolute paths and folder-name patterns
-    volumes: tuple[str, ...] = ()  # where a file node's folder-name patterns are looked for (3 levels deep)
-    root: str = "lina-file-node"  # a file node's task folders, under its HOME
+    kind: str = "lina"  # "file": a file node reached over ssh (file_node.py)
     model_check: str | None = None  # the node's model path, asked on the node; None: MODEL_CHECK
-    scan_s: int = 300  # how long the denied-folder check may look after a run
 
     @property
     def manual_cap(self) -> int:
@@ -176,21 +170,12 @@ def _device(name: str, item: dict) -> Device | None:
     if not isinstance(host, str) or not host or item.get("off") is True:
         return None
     kind = str(item.get("kind") or "lina")
-    file_node = {}
-    if kind == FILE_KIND:
-        file_node = {"omo": str(item.get("omo") or "omo"), "deny": _strings(item.get("deny")),
-                     "volumes": _strings(item.get("volumes")), "root": str(item.get("root") or "lina-file-node"),
-                     "scan_s": max(1, int(item.get("scan_s") or Device.scan_s))}
     return Device(name, host, max(1, int(item.get("cap") or DEFAULTS["cap"])), item.get("fast") is True,
                   item.get("no_repo") is True, max(0, int(item.get("last") or 0)), item.get("auto") is not False,
                   str(item.get("lina") or "lina"),
                   max(1, int(item["named_cap"])) if item.get("named_cap") is not None else None,
                   str(item.get("role") or ("files" if kind == FILE_KIND else "work")), kind,
-                  model_check=str(item["model_check"]) if item.get("model_check") else None, **file_node)
-
-
-def _strings(value) -> tuple[str, ...]:
-    return tuple(str(each) for each in value if str(each).strip()) if isinstance(value, list) else ()
+                  model_check=str(item["model_check"]) if item.get("model_check") else None)
 
 
 def devices(base: Path | None = None, raw: dict | None = None) -> list[Device]:

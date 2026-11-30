@@ -1,6 +1,6 @@
 """``lina runners sync``: once a day the runner pins follow their sources, after a trial on the hub (lina#238).
 
-For each runner block whose pin has ``follow`` (omo, codex, claude, dsh, grok, cursor-agent, agy, and any block the
+For each runner block whose pin has ``follow`` (codex, claude, dsh, grok, cursor-agent, agy, and any block the
 settings add; the ACP adapters keep LINA's pins):
 
 1. the source names its newest version (``lina_runner_sync_sources``);
