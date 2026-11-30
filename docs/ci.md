@@ -11,7 +11,7 @@ Like upstream `ci.yaml`, the first job (`Detect affected areas`) classifies the 
 | Job (check name) | Runs when | What it does | Comes from upstream |
 | --- | --- | --- | --- |
 | Detect affected areas | always | Picks the lanes below | `ci.yaml`, job `detect` |
-| **Lint** (required) | always | `ruff check .` with the ruff version pinned by `scripts/code_health` | `lint.yml`, job "ruff enforcement (blocking)" |
+| **Lint** (required) | always | `ruff check .` with the ruff version pinned by `scripts/code_health`, then the `aux-task-defaults` rule (`python -m scripts.code_health.aux_task_defaults`: every `call_llm` task has an `auxiliary.<task>` default block) | `lint.yml`, job "ruff enforcement (blocking)" |
 | Python tests (Linux n/8) | `python` lane | `scripts/run_tests.sh` on Ubuntu, in 8 slices, with the per-file duration cache (`test_durations.json`; pull requests read it, `dev` pushes write it) | `tests.yml`, job "Run tests" |
 | Catalog tests | `catalog` lane | The tests that read `plugin-catalog/` entries and contributor email maps, discovered by `scripts/ci/catalog_test_files.py` and run through `scripts/run_tests.sh`. A catalog-only pull request runs this instead of the Linux slices | `catalog-tests.yml` |
 | **Python tests (Linux)** (required) | always | Green when every slice passed (or detect skipped the slices because the change cannot reach Python) and the `catalog` tests passed (or the lane was not needed) | `ci.yaml`, job `all-checks-pass` |
@@ -35,7 +35,7 @@ The `macos` lane (`classify_changes.macos_lane`) is on for a pull request that c
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| Lint | `ci.yml` job | `ruff check .` passes |
+| Lint | `ci.yml` job | `ruff check .` and the `aux-task-defaults` rule pass |
 | Python tests (Linux) | `ci.yml` job | every slice passed (or `detect` found no change the suite can see) and the Catalog tests passed (or the `catalog` lane was off); fails when `detect` fails |
 | Python tests (macOS) | `ci.yml` job | the macOS tests passed, or skipped: a pull request off the `macos` lane (no macOS-marked test file or module one imports changed, no `dev-red-fix` label) |
 | LINA Helper (macOS) | `ci.yml` job | Swift tests, native checks and the ad-hoc build passed, or skipped: `helper/` did not change. The Linux half of its `make test` runs inside Python tests (Linux) (`tests/helper/`) |
