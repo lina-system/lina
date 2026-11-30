@@ -9,6 +9,7 @@ import importlib.util
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -626,7 +627,8 @@ def test_a_card_parked_on_a_finished_worker_a_time_or_a_card_stays_planned(clien
 
 
 
-def test_finished_cards_come_as_a_newest_first_page_and_a_total_beside_every_unfinished_card(client, conn):
+def test_finished_cards_come_as_a_newest_first_page_and_a_total_beside_every_unfinished_card(
+        client, conn, monkeypatch):
     """lina#729: ``finished_limit``/``finished_offset`` page the done cards newest-completed first, every unfinished
     card is always served, ``finishedTotal`` counts every done card whatever the page, and no parameter is the old
     reply. A page keeps the list's order: it is the whole list without the done cards outside the page."""
@@ -640,6 +642,11 @@ def test_finished_cards_come_as_a_newest_first_page_and_a_total_beside_every_unf
         with kb.write_txn(conn):  # done 4 is the newest completion, created last only by chance
             conn.execute("UPDATE tasks SET completed_at = ? WHERE id = ?", (base + [3, 0, 4, 1, 2][n] * 60, tid))
     newest = [done[2], done[0], done[4], done[3], done[1]]
+    clock = [int(time.time())]
+    from plugins.kanban.dashboard import work_api
+    monkeypatch.setattr(
+        work_api, "time",
+        SimpleNamespace(time=lambda: clock[0]))
 
     def page(**params):
         r = client.get(f"{WORK}/cards", params=params)
@@ -658,6 +665,7 @@ def test_finished_cards_come_as_a_newest_first_page_and_a_total_beside_every_unf
     assert page(finished_limit=2, finished_offset=4) == set(newest[4:])
     assert page(finished_limit=2, finished_offset=9) == set()
     assert page(finished_offset=3) == set(newest[3:])
+    clock[0] += 1
     assert client.get(f"{WORK}/cards", params={"finished_limit": 1000}).json() == {**whole, "finishedTotal": 5}
     for bad in ({"finished_limit": -1}, {"finished_limit": "x"}, {"finished_offset": -1},
                 {"finished_offset": "1.5"}, {"finished_limit": ""}):
