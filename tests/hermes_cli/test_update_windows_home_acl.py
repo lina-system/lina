@@ -1,4 +1,4 @@
-"""Windows update ACL repair contracts (the Windows ACL effect: ``tests/test_hermes_dir_acl_windows.py``)."""
+"""Windows update ACL repair contracts."""
 
 import os
 import subprocess

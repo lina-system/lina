@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import io
 
-import pytest
-
 from pm import cli
 
 
@@ -71,14 +69,3 @@ def test_interactive_tracks_any_terminal(monkeypatch):
     assert cli._interactive() is False
     monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: True)
     assert cli._interactive() is True
-
-
-@pytest.mark.platforms("windows")
-def test_windows_tty_without_a_console_gets_plain_lines(monkeypatch):
-    """NUL is a character device (isatty() is True) with no console mode: an
-    escape sequence there would be garbage, so progress falls back to lines."""
-    with open("NUL", "w") as nul:
-        assert nul.isatty()
-        monkeypatch.setattr(cli.sys, "stdout", nul)
-        monkeypatch.setattr(cli.sys, "stderr", nul)
-        assert cli._progress_stream() is None

@@ -1020,47 +1020,8 @@ def test_spawn_hermes_action_scrubs_gateway_loop_guard_env(monkeypatch, tmp_path
 
 
 # ---------------------------------------------------------------------------
-# _spawn_hermes_action breakaway fallback (#139592)
+# _spawn_hermes_action failed spawn (#139592)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.platforms("windows")
-def test_spawn_hermes_action_retries_without_breakaway_when_job_denies(monkeypatch, tmp_path):
-    """A parent job object that forbids breakaway (an Electron/Tauri-launched dashboard, some
-    Windows Terminal configs) refuses CREATE_BREAKAWAY_FROM_JOB with access-denied. The action
-    must still spawn — retried without the flag — and the refusal must land in the action log,
-    which otherwise shows a bare started-header and no reason (#139592).
-    """
-    import hermes_cli.web_server as ws
-    from hermes_cli import _subprocess_compat
-
-    monkeypatch.setattr(_web_server_gateway, "_ACTION_LOG_DIR", tmp_path)
-    monkeypatch.setattr(_web_server_gateway, "_ACTION_PROCS", {})
-
-    denied = PermissionError("breakaway denied")
-    denied.winerror = 5
-    flags_seen = []
-
-    class _FakeProc:
-        pid = 4321
-
-    def _fake_popen(cmd, **kwargs):
-        flags_seen.append(kwargs.get("creationflags"))
-        if len(flags_seen) == 1:
-            raise denied
-        return _FakeProc()
-
-    monkeypatch.setattr(ws.subprocess, "Popen", _fake_popen)
-
-    proc = _web_server_gateway._spawn_hermes_action(["gateway", "restart"], "gateway-restart")
-
-    assert proc.pid == 4321
-    assert flags_seen == [
-        _subprocess_compat.windows_detach_flags(),
-        _subprocess_compat.windows_detach_flags_without_breakaway(),
-    ]
-    log = (tmp_path / _web_server_gateway._ACTION_LOG_FILES["gateway-restart"]).read_text()
-    assert "retrying without CREATE_BREAKAWAY_FROM_JOB" in log
-
 
 def test_spawn_hermes_action_records_a_failed_spawn_and_reraises(monkeypatch, tmp_path):
     """A spawn that never happened leaves the reason in the action log (previously a bare

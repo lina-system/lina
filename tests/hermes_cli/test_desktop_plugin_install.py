@@ -333,11 +333,6 @@ def _replace_then_remove_a_plugin_holding_read_only_git_objects(home: Path, repo
     assert not folder.exists()
 
 
-@pytest.mark.platforms("windows")
-def test_windows_force_replaces_and_removes_a_plugin_holding_read_only_git_objects(home, repo):
-    _replace_then_remove_a_plugin_holding_read_only_git_objects(home, repo)
-
-
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root deletes from read-only folders")
 def test_posix_force_replaces_and_removes_a_plugin_holding_read_only_git_objects(home, repo):

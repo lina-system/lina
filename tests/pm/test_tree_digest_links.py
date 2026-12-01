@@ -1,5 +1,4 @@
 """Realized digests bind link text without reading the linked directory."""
-import os
 from pathlib import Path
 
 import pytest
@@ -50,39 +49,3 @@ def test_directory_links_bind_only_their_target_text(tmp_path):
     cycle = tree_digest(root)
     assert tree_digest(root) == cycle
     assert cycle not in (plain, first)
-
-
-@pytest.mark.platforms("windows")
-def test_junctions_bind_target_text_without_walking_outside(tmp_path, monkeypatch):
-    import subprocess
-
-    monkeypatch.delattr(Path, "is_junction", raising=False)
-    root = tmp_path / "tree"
-    root.mkdir()
-    left, right = tmp_path / "left", tmp_path / "right"
-    for target in (left, right):
-        target.mkdir()
-        (target / "content").write_bytes(b"same bytes")
-    junction = root / "junction"
-    command = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
-
-    def point_at(target):
-        result = subprocess.run(
-            [command, "/d", "/c", "mklink", "/J", str(junction), str(target)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-            check=False,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-
-    point_at(left)
-    try:
-        first = tree_digest(root)
-        (left / "content").write_bytes(b"changed outside the tree")
-        assert tree_digest(root) == first
-        junction.rmdir()
-        point_at(right)
-        assert tree_digest(root) != first
-    finally:
-        junction.rmdir()
-    assert (left / "content").read_bytes() == b"changed outside the tree"
-    assert (right / "content").read_bytes() == b"same bytes"

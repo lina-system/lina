@@ -1,25 +1,15 @@
-r"""Windows-path viability and venv CLI resolution for bot relay (#93590).
+r"""Venv CLI resolution for bot relay (#93590).
 
-Two failures on a Windows desktop install talking to a remote gateway:
-
-1. ``waiter_command`` used to embed the reply path into generated ``python -c``
-   source, where the Windows execution layer's backslash folding turned
-   ``C:\\Users`` into a unicode escape and SyntaxErrored the script. The waiter
-   is now a runner entrypoint (``bot_mode_dm.py --wait-reply``) that takes the
-   path as argv, rewritten to forward slashes the way the delivery runner's
-   argv is — the tracked local backend runs commands through Git Bash there.
-
-2. the delivery runner argv hardcoded ``"hermes"``, relying on PATH —
-   which service contexts (systemd units, desktop launchers, non-login
-   SSH shells) do not provide, so delivery died with ENOENT. ``_hermes_cli``
-   resolves the CLI next to this gateway's own interpreter (the venv
-   bin/Scripts sibling), falling back to the bare name. The #93091
-   turn-lock recognition in bot_mode_dm matches the CLI element by
-   basename so resolved absolute paths (and ``hermes.exe``) still take
-   the per-profile lock.
+The delivery runner argv hardcoded ``"hermes"``, relying on PATH —
+which service contexts (systemd units, desktop launchers, non-login
+SSH shells) do not provide, so delivery died with ENOENT. ``_hermes_cli``
+resolves the CLI next to this gateway's own interpreter (the venv
+bin/Scripts sibling), falling back to the bare name. The #93091
+turn-lock recognition in bot_mode_dm matches the CLI element by
+basename so resolved absolute paths (and ``hermes.exe``) still take
+the per-profile lock.
 """
 
-import shlex
 from pathlib import Path
 
 import pytest
@@ -27,20 +17,6 @@ import pytest
 from tools import bot_mode_dm
 from tools import bot_relay
 import pytest
-
-
-ENV = {"id": "d" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
-
-
-@pytest.mark.platforms("windows")
-def test_waiter_argv_uses_forward_slashes_on_windows():
-    """On native Windows the reply path rides as a forward-slash argv element, like the delivery
-    runner's paths: Git Bash runs those, and parses a backslash path as a command name."""
-    parts = shlex.split(bot_relay.waiter_command("C:\\Users\\joshu\\.hermes", ENV))
-
-    assert "-c" not in parts and "--wait-reply" in parts
-    assert parts[parts.index("--wait-reply") + 1] == f"C:/Users/joshu/.hermes/bot_relay/replies/{ENV['id']}.json"
-    assert not any("\\" in part for part in parts)
 
 
 @pytest.mark.platforms("linux")

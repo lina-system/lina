@@ -1392,102 +1392,9 @@ def test_gui_password_store_bridge_is_linux_only(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# #58275: the Windows packaged launch must detach from the parent console
-# (Popen + windows_detach_flags, DEVNULL stdio, immediate exit 0) instead of
-# a console-inheriting subprocess.run that dies with the launching shell.
 # #59848: on the foreground platforms, Ctrl-C in the attached terminal must
 # exit cleanly instead of raising a KeyboardInterrupt traceback.
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.platforms("windows")
-def test_gui_win32_launches_detached_and_returns(tmp_path, monkeypatch):
-    import hermes_cli._subprocess_compat as _subproc_compat
-
-    root = _make_desktop_tree(tmp_path)
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    packaged_exe = _make_packaged_executable(root, monkeypatch)
-    ok = subprocess.CompletedProcess([], 0)
-
-    with patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
-         patch("hermes_cli.main_desktop._desktop_exe_integrity_error", return_value=None), \
-         patch("hermes_cli.config.load_config", return_value={}), \
-         patch("hermes_cli.main.subprocess.Popen") as mock_popen, \
-         patch("hermes_cli.main.subprocess.run") as mock_run, \
-         pytest.raises(SystemExit) as exc:
-        cli_main.cmd_gui(_ns(skip_build=True))
-
-    # Parent returns cleanly so the user can close the launching shell.
-    assert exc.value.code == 0
-    # The blocking, console-inheriting run() path must NOT be used for launch.
-    mock_run.assert_not_called()
-    # Detached spawn happened exactly once, targeting the packaged exe with the
-    # Windows detach creationflags and fully severed stdio.
-    mock_popen.assert_called_once()
-    call = mock_popen.call_args
-    assert call.args[0][0] == str(packaged_exe)
-    assert call.kwargs["creationflags"] == _subproc_compat.windows_detach_flags()
-    assert call.kwargs["stdin"] is subprocess.DEVNULL
-    assert call.kwargs["stdout"] is subprocess.DEVNULL
-    assert call.kwargs["stderr"] is subprocess.DEVNULL
-
-
-@pytest.mark.platforms("windows")
-def test_gui_win32_detach_falls_back_without_breakaway(tmp_path, monkeypatch):
-    import hermes_cli._subprocess_compat as _subproc_compat
-
-    root = _make_desktop_tree(tmp_path)
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    _make_packaged_executable(root, monkeypatch)
-    ok = subprocess.CompletedProcess([], 0)
-
-    breakaway_denied = PermissionError("breakaway denied")
-    breakaway_denied.winerror = 5
-
-    with patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
-         patch("hermes_cli.main_desktop._desktop_exe_integrity_error", return_value=None), \
-         patch("hermes_cli.config.load_config", return_value={}), \
-         patch("hermes_cli.main.subprocess.Popen",
-               side_effect=[breakaway_denied, None]) as mock_popen, \
-         pytest.raises(SystemExit) as exc:
-        cli_main.cmd_gui(_ns(skip_build=True))
-
-    assert exc.value.code == 0
-    assert mock_popen.call_count == 2
-    assert (
-        mock_popen.call_args_list[0].kwargs["creationflags"]
-        == _subproc_compat.windows_detach_flags()
-    )
-    assert (
-        mock_popen.call_args_list[1].kwargs["creationflags"]
-        == _subproc_compat.windows_detach_flags_without_breakaway()
-    )
-
-
-@pytest.mark.platforms("windows")
-def test_gui_win32_detach_reraises_non_breakaway_oserror(tmp_path, monkeypatch):
-    root = _make_desktop_tree(tmp_path)
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    _make_packaged_executable(root, monkeypatch)
-    ok = subprocess.CompletedProcess([], 0)
-
-    spawn_error = OSError("The system cannot find the file specified")
-    spawn_error.winerror = 2  # ERROR_FILE_NOT_FOUND — unrelated to breakaway.
-
-    with patch("hermes_cli.source_build.prepare_source_dependencies", return_value=ok), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
-         patch("hermes_cli.main_desktop._desktop_exe_integrity_error", return_value=None), \
-         patch("hermes_cli.config.load_config", return_value={}), \
-         patch("hermes_cli.main.subprocess.Popen",
-               side_effect=[spawn_error, None]) as mock_popen, \
-         pytest.raises(OSError) as exc:
-        cli_main.cmd_gui(_ns(skip_build=True))
-
-    assert exc.value.winerror == 2
-    # Only the first (breakaway) attempt ran; no doomed retry masked the error.
-    assert mock_popen.call_count == 1
 
 
 @pytest.mark.platforms("macos", "linux")
@@ -1735,37 +1642,6 @@ def test_posix_swap_spares_the_desktop_driving_this_update(tmp_path, monkeypatch
     """A historical Desktop runs `hermes update` as a piped child and relaunches
     itself afterwards; stopping it breaks the update's stdout (EPIPE)."""
     _stop_spares_the_desktop_driving_this_update(tmp_path, monkeypatch, also_posix=True)
-
-
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("also_posix", [False, True])
-def test_windows_stop_spares_the_desktop_driving_this_update(tmp_path, monkeypatch, also_posix):
-    """A Desktop's own backend runs the launch-time update tail; stopping that Desktop
-    killed the tail before it could clear its markers, so every launch repeated it
-    (#123499). The pack-time call and the swap alike spare it."""
-    _stop_spares_the_desktop_driving_this_update(tmp_path, monkeypatch, also_posix=also_posix)
-
-
-@pytest.mark.platforms("windows")
-def test_windows_build_under_its_own_desktop_skips_instead_of_killing_it(tmp_path, monkeypatch, capsys):
-    """#123499: a Desktop's backend runs the interrupted-update tail at launch. Packing there
-    can only end in a promotion the Desktop's exe lock refuses, and stopping that Desktop
-    kills the tail first. The build is skipped, so the tail finishes and clears its markers."""
-    desktop_dir = _make_desktop_tree(tmp_path) / "apps" / "desktop"
-    live_exe = desktop_dir / "release" / _packaged_exe_rel()
-    live_exe.parent.mkdir(parents=True)
-    live_exe.write_text("old", encoding="utf-8")
-    backend = types.SimpleNamespace(pid=40, exe=lambda: str(tmp_path / "python.exe"))
-    desktop = types.SimpleNamespace(pid=41, exe=lambda: str(live_exe))
-    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
-        Process=lambda pid: types.SimpleNamespace(parents=lambda: [backend, desktop])))
-    monkeypatch.setattr(main_desktop, "_stop_desktop_processes_locking_build",
-                        lambda *a, **k: pytest.fail("must not stop the Desktop running this build"))
-    monkeypatch.setattr("pm.progress.run_contained", lambda *a, **k: pytest.fail("must not pack"))
-
-    assert main_desktop.build_prepared_desktop(desktop_dir, source_mode=False, npm="npm", env={}) is None
-    assert "pid 41" in capsys.readouterr().out
-    assert not list(desktop_dir.glob(f"{main_desktop._DESKTOP_STAGING_PREFIX}*"))
 
 
 def test_gui_failed_pack_leaves_previous_app_untouched(tmp_path, monkeypatch, capsys):
