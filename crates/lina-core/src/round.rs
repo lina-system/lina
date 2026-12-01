@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::frames::{Frame, ToolCall};
-use crate::store::Store;
+use crate::model::Call;
+use crate::store::{Store, StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
 use crate::turn::{Reply, Turn, insert_reply, send, stored, uid};
@@ -30,11 +31,12 @@ const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
 const DONE: &str =
     "UPDATE memory.tool_calls SET state = 'done' WHERE conversation_id = $1 AND call_id = $2";
 
-/// A turn that fails between running its calls and storing their results leaves no result for them.
+/// A turn that fails or is stopped between running its calls and storing their results leaves no result for them.
 pub const UNKNOWN: &str =
-    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'
+    RETURNING call_id";
 
-const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result was recorded for this call before the core stopped, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}"#;
+const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result was recorded for this call before its turn ended, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}"#;
 
 const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
 
@@ -70,13 +72,15 @@ impl Round {
     }
 
     /// Takes a reply that ends with calls. The calls of a reply that is stored are the ones that were kept, with the
-    /// arguments the model reads from then on.
+    /// arguments the model reads from then on. While its calls run and until their results are stored, `open` holds
+    /// those that may have had an effect, for a stop that drops the round there.
     pub async fn take(
         &mut self,
         store: &Store,
         turn: &Turn,
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
+        open: &mut Vec<Call>,
     ) -> Result<Outcome, String> {
         let parsed: Vec<Result<Value, serde_json::Error>> = reply
             .calls
@@ -159,6 +163,12 @@ impl Round {
             .iter()
             .map(|index| (calls[*index].0.name.as_str(), &calls[*index].1))
             .collect();
+        *open = runs
+            .iter()
+            .map(|index| &calls[*index])
+            .filter(|(call, arguments, _)| self.tools.writes(&call.name, arguments))
+            .map(|(call, ..)| call.clone())
+            .collect();
         let results = self
             .tools
             .run(&named, |index, progress| {
@@ -202,7 +212,10 @@ impl Round {
         let texts = self.tools.fit(texts);
         store
             .scoped(&turn.agent, async |transaction| {
-                for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
+                // Every row before any call is done: a stopped turn drops this transaction where it waits, and the
+                // stop's own transaction updates the same tool_calls rows, so the round holds no lock on them while it
+                // can still wait on an insert.
+                for (call, text) in reply.calls.iter().zip(&texts) {
                     transaction
                         .execute(
                             TOOL_MESSAGE,
@@ -217,6 +230,8 @@ impl Round {
                             ],
                         )
                         .await?;
+                }
+                for (call, staged) in reply.calls.iter().zip(&staged) {
                     if *staged {
                         transaction
                             .execute(DONE, &[&turn.conversation, &call.id])
@@ -227,8 +242,42 @@ impl Round {
             })
             .await
             .map_err(stored)?;
+        open.clear();
         Ok(halt.map_or(Outcome::Stored, |halt| Outcome::Halted(halt.reply())))
     }
+}
+
+/// The staged calls of a stopped turn become unknown, and each of `open` among them gets the outcome_unknown row, so
+/// every later request tells the model it may have run. A staged call that only reads gets no row.
+pub async fn interrupted(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    open: &[Call],
+) -> Result<(), StoreError> {
+    let unknown: Vec<String> = transaction
+        .query(UNKNOWN, &[&turn.id])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let conversation = turn.conversation.to_string();
+    for call in open.iter().filter(|call| unknown.contains(&call.id)) {
+        transaction
+            .execute(
+                TOOL_MESSAGE,
+                &[
+                    &uid(&turn.agent),
+                    &turn.agent.as_str(),
+                    &conversation,
+                    &turn.id,
+                    &OUTCOME_UNKNOWN,
+                    &call.id,
+                    &call.name,
+                ],
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Empty arguments are the empty object, which a tool with no required parameter takes.
