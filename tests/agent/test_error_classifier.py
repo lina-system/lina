@@ -918,7 +918,7 @@ class TestClassifyApiError:
                           "type": "invalid_request_error", "param": "reasoning.effort", "code": "unsupported_value"}}
         msg = f"Error code: 400 - {body}"
         assert is_reasoning_field_rejection(msg)
-        result = classify_api_error(MockAPIError(msg, status_code=400, body=body), provider="openai-api", model="o4-mini")
+        result = classify_api_error(MockAPIError(msg, status_code=400, body=body), provider="xai", model="o4-mini")
         assert result.reason == FailoverReason.reasoning_mandatory
         assert result.retryable is True and result.should_fallback is False
 

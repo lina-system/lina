@@ -8,7 +8,7 @@ policy). These pin the two behaviors that would silently regress:
    flagship rather than an alphabetical-first cheap tier.
 2. Pricing reachability: the ("openai", <model>) official-docs pricing keys
    must be reachable from BOTH the bare "openai" provider and the
-   "openai-api" picker slug (resolve_billing_route normalizes the latter).
+   "openai" picker slug (resolve_billing_route normalizes the latter).
 """
 
 from decimal import Decimal

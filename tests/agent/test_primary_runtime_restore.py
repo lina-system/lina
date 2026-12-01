@@ -246,7 +246,7 @@ class TestRestorePrimaryRuntime:
         """Issue #56885: plain-provider primary must not inherit a fallback
         provider's base_url via the restore-path pool reselect.
 
-        Repro: primary is openai-api/gpt-5.5, a transient failure falls back to
+        Repro: primary is zai/gpt-5.5, a transient failure falls back to
         deepseek and attaches deepseek's credential pool. On the next turn the
         restore reselect must NOT swap in the deepseek entry — otherwise the
         request goes out as model=gpt-5.5 to base_url=api.deepseek.com → 404.
@@ -271,8 +271,8 @@ class TestRestorePrimaryRuntime:
                 return _DeepseekEntry()
 
         agent = _make_agent(
-            provider="openai-api",
-            base_url="https://api.openai.com/v1",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
             fallback_model={"provider": "deepseek", "model": "deepseek-v4-flash"},
         )
         primary_base_url = agent.base_url
@@ -307,8 +307,8 @@ class TestRestorePrimaryRuntime:
     def test_restore_clears_fallback_pool_when_primary_pool_reload_fails(self):
         """A fallback pool must never remain attached to the restored primary."""
         agent = _make_agent(
-            provider="openai-api",
-            base_url="https://api.openai.com/v1",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
         )
         agent._fallback_activated = True
         fallback_pool = MagicMock()
@@ -325,7 +325,7 @@ class TestRestorePrimaryRuntime:
             result = agent._restore_primary_runtime()
 
         assert result is True
-        assert agent.provider == "openai-api"
+        assert agent.provider == "zai"
         assert agent._credential_pool is None
 
     def test_restore_swaps_matching_custom_pool_entry(self):

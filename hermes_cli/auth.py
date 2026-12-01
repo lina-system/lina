@@ -156,7 +156,6 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
         "nous", "Nous Portal", "oauth_device_code", portal_base_url=DEFAULT_NOUS_PORTAL_URL,
         inference_base_url=DEFAULT_NOUS_INFERENCE_URL, client_id=DEFAULT_NOUS_CLIENT_ID,
         scope=DEFAULT_NOUS_SCOPE),
-    ("openai-api", "OpenAI API", "https://api.openai.com/v1", ("OPENAI_API_KEY",), "OPENAI_BASE_URL"),
     ProviderConfig(
         "xai-oauth", "xAI Grok OAuth (SuperGrok / Premium+)", "oauth_external",
         inference_base_url=DEFAULT_XAI_OAUTH_BASE_URL),
@@ -1409,7 +1408,7 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
     if has_usable_secret(scoped_key_env("OPENROUTER_API_KEY")):
         return True
     # OPENAI_API_KEY counts only when it holds an OpenRouter-shaped key (legacy home); a real OpenAI
-    # key falls through to the ``openai-api`` registry row instead of being shipped to OpenRouter.
+    # key is never shipped to OpenRouter.
     legacy_key = scoped_key_env("OPENAI_API_KEY")
     if has_usable_secret(legacy_key) and looks_like_openrouter_key(legacy_key):
         return True

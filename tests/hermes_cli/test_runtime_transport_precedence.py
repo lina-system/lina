@@ -1,11 +1,5 @@
 """Runtime transport precedence: declared provider transport is the fallback.
 
-The Coatue data-residency report (2026-07): pointing ``openai-api`` at
-``us.api.openai.com`` silently fell back to ``chat_completions`` — every
-tool-calling turn 400'd — because the runtime resolvers defaulted to
-``chat_completions`` and consulted URL detection only, never the transport
-the provider overlay itself declares.
-
 Contract pinned here: when URL detection has no opinion, the runtime falls
 back to ``providers.determine_api_mode(provider, base_url, model)`` (the
 provider's declared transport), and lands on ``chat_completions`` for

@@ -50,10 +50,10 @@ def test_openai_default_only_families_omit_temperature_up_front(model):
     """#51083: OpenAI reasoning families 400 on temperature != 1, so the first request already omits
     it instead of paying a rejected round-trip; gpt-5-chat and gpt-4.1 still get the caller's value."""
     assert _fixed_temperature_for_model(model) is OMIT_TEMPERATURE
-    kwargs = _build_call_kwargs("openai-api", model, [{"role": "user", "content": "hi"}], temperature=0.1)
+    kwargs = _build_call_kwargs("deepseek", model, [{"role": "user", "content": "hi"}], temperature=0.1)
     assert "temperature" not in kwargs
     for accepts in ("gpt-5-chat-latest", "gpt-4.1"):
-        assert _build_call_kwargs("openai-api", accepts, [], temperature=0.1)["temperature"] == 0.1
+        assert _build_call_kwargs("deepseek", accepts, [], temperature=0.1)["temperature"] == 0.1
 
 
 @pytest.mark.parametrize("model", ["gemini-3.6-flash", "google/gemini-3.7-flash", "gemini-3.8-flash", "gemini-4.0-flash", "gemini-4-argon", "google/gemini-4-argon"])

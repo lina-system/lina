@@ -1142,7 +1142,7 @@ class TestRunJobConfigEnvVarExpansion:
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: gpt-5.6-sol\n"
-            "  provider: openai-api\n"
+            "  provider: deepseek\n"
             "fallback_providers:\n"
             "  - provider: anthropic\n"
             "  - provider: openrouter\n"
@@ -1159,7 +1159,7 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "openai-api"):
+            if kwargs.get("requested") in (None, "deepseek"):
                 raise AuthError("No OpenAI credentials stored")
             assert kwargs["requested"] == "openrouter"
             assert kwargs["target_model"] == "z-ai/glm-5.2"

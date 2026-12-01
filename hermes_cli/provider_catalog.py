@@ -6,8 +6,8 @@ silently went missing from the GUI. ``auth_type`` / ``api_key_env_vars`` / ``bas
 come from :data:`hermes_cli.auth.PROVIDER_REGISTRY` (credential truth); ``display_name`` /
 ``description`` / ``signup_url`` from the provider's :class:`providers.base.ProviderProfile`, falling
 back to the ``CANONICAL_PROVIDERS`` entry's ``label`` / ``tui_desc`` and the ``OPTIONAL_ENV_VARS``
-signup URL (many profiles leave these blank, and openai-api and xai-oauth have no
-profile at all — the fallbacks are load-bearing).
+signup URL (many profiles leave these blank, and xai-oauth has no profile at all — the
+fallbacks are load-bearing).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _ACCOUNTS_AUTH_TYPES: frozenset[str] = frozenset({"oauth_device_code", "oauth_ex
 class ProviderDescriptor:
     """One provider, as seen by every surface (CLI picker + both GUI tabs)."""
 
-    slug: str                      # canonical id, e.g. "openai-api"
+    slug: str                      # canonical id, e.g. "deepseek"
     label: str                     # human display name
     description: str               # one-line description
     auth_type: str                 # api_key | oauth_*

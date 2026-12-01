@@ -212,8 +212,8 @@ def test_bare_pick_is_guarded_against_the_live_provider(running_session, monkeyp
     from hermes_cli import model_cost_guard
 
     monkeypatch.setattr(model_cost_guard, "expensive_model_warning", lambda model, provider=None, **_kw: (
-        types.SimpleNamespace(message="pricey") if provider == "openai-api" else None))
-    running_session["agent"] = types.SimpleNamespace(model="gpt-4.1-nano", provider="openai-api")
+        types.SimpleNamespace(message="pricey") if provider == "zai" else None))
+    running_session["agent"] = types.SimpleNamespace(model="gpt-4.1-nano", provider="zai")
 
     result = _config_set_model("o1-pro")["result"]
 

@@ -10,7 +10,7 @@ import pytest
 from agent import auxiliary_client as aux
 from hermes_cli.runtime_provider_custom import expand_direct_api_alias
 
-SESSION = {"provider": "openai-api", "model": "gpt-5.4",
+SESSION = {"provider": "deepseek", "model": "gpt-5.4",
            "base_url": "https://proxy.example:8443/v1", "api_key": "sk-session"}
 
 
@@ -30,15 +30,15 @@ def test_openai_alias_prefers_configured_endpoint_over_public_default(monkeypatc
 ])
 def test_session_key_rejected_at_foreign_origin_is_not_rotated(rejecting_base):
     client = SimpleNamespace(base_url=rejecting_base, api_key="sk-session")
-    assert aux._recoverable_pool_provider("openai-api", client, main_runtime=SESSION) is None
+    assert aux._recoverable_pool_provider("deepseek", client, main_runtime=SESSION) is None
 
 
 def test_rotation_survives_at_session_origin_and_for_independent_aux_pool():
     same_origin = SimpleNamespace(base_url="https://proxy.example:8443/v1/", api_key="sk-session")
-    assert aux._recoverable_pool_provider("openai-api", same_origin, main_runtime=SESSION) == "openai-api"
+    assert aux._recoverable_pool_provider("deepseek", same_origin, main_runtime=SESSION) == "deepseek"
     # A separately owned aux credential at its own configured endpoint must keep rotating.
     independent = SimpleNamespace(base_url="https://api.openai.com/v1/", api_key="sk-aux-pool-1")
-    assert aux._recoverable_pool_provider("openai-api", independent, main_runtime=SESSION) == "openai-api"
+    assert aux._recoverable_pool_provider("deepseek", independent, main_runtime=SESSION) == "deepseek"
 
 
 def test_named_provider_defaults_compose_under_task_overrides(monkeypatch, tmp_path):

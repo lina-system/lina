@@ -17,7 +17,7 @@ def _session(**overrides):
         "title": "Export Test",
         "source": "telegram",
         "model": "gpt-5.5",
-        "billing_provider": "openai-api",
+        "billing_provider": "deepseek",
         "cwd": "/tmp/project",
         "started_at": 1783331696.0,
         "last_active": 1783331705.0,

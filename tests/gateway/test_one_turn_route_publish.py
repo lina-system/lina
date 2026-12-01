@@ -177,10 +177,10 @@ def test_settled_info_pairs_model_and_provider_from_one_profile_read(monkeypatch
 
 def test_same_provider_override_keeps_the_sessions_wire_when_the_model_does_not_pick_one(monkeypatch):
     """Review of #140969: ``result.api_mode`` is derived from the provider's DEFAULT host. A session on
-    openai-api behind a chat-completions proxy kept the proxy but took the default host's wire, which the
+    zai behind a chat-completions proxy kept the proxy but took the default host's wire, which the
     proxy does not speak. Only a provider that picks its wire per model overrides the session's."""
     runtime = _same_provider_override(
-        monkeypatch, "openai-api", "gpt-5.4", "plugin_dialect", "https://api.openai.com/v1",
+        monkeypatch, "zai", "gpt-5.4", "plugin_dialect", "https://api.openai.com/v1",
         {"base_url": "https://proxy.example/v1", "api_mode": "chat_completions"})
     assert (runtime["base_url"], runtime["api_mode"]) == ("https://proxy.example/v1", "chat_completions")
 

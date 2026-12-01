@@ -65,9 +65,9 @@ class TestResolvePersistBehavior:
         with _config({"model": ""}):
             assert resolve_persist_behavior(False, False) is True
         with _config({"model": {"default": "gpt-5.6", "provider": "openrouter"}}):
-            assert resolve_persist_behavior(False, False, explicit_provider="openai-api") is False
+            assert resolve_persist_behavior(False, False, explicit_provider="deepseek") is False
             assert resolve_persist_behavior(False, False) is False
-            assert resolve_persist_behavior(True, False, explicit_provider="openai-api") is True
+            assert resolve_persist_behavior(True, False, explicit_provider="deepseek") is True
         with _config({"model": "gpt-5.6"}):
             assert resolve_persist_behavior(False, False) is False
 

@@ -13,7 +13,7 @@ _JOB = {"id": "fb-test", "name": "fb test", "prompt": "hello", "model": None, "p
 
 def _run(tmp_path, *, response: str, primary_fails: bool):
     (tmp_path / "config.yaml").write_text(
-        "model:\n  default: gpt-5.6-sol\n  provider: openai-api\n"
+        "model:\n  default: gpt-5.6-sol\n  provider: deepseek\n"
         "fallback_providers:\n  - provider: anthropic\n    model: claude-sonnet-5\n    api_key: fb-key\n")
 
     fake_db = MagicMock()
@@ -24,7 +24,7 @@ def _run(tmp_path, *, response: str, primary_fails: bool):
         if primary_fails and kwargs.get("requested") != "anthropic":
             raise AuthError("expired")
         return {"api_key": "k", "base_url": "https://example.invalid/v1",
-                "provider": kwargs.get("requested") or "openai-api", "api_mode": "chat_completions"}
+                "provider": kwargs.get("requested") or "deepseek", "api_mode": "chat_completions"}
 
     with patch("cron.scheduler._hermes_home", tmp_path), \
          patch("cron.scheduler._get_hermes_home", return_value=tmp_path), \
@@ -46,7 +46,7 @@ def test_fallback_run_prepends_the_switch_notice_to_the_delivered_report(tmp_pat
     assert agent_kwargs["provider"] == "anthropic" and agent_kwargs["model"] == "claude-sonnet-5"
     assert "_fallback_notice" not in agent_kwargs
     first, _, rest = final.partition("\n\n")
-    assert "openai-api/gpt-5.6-sol" in first and "anthropic/claude-sonnet-5" in first
+    assert "deepseek/gpt-5.6-sol" in first and "anthropic/claude-sonnet-5" in first
     assert rest == "Morning brief: all green."
 
 

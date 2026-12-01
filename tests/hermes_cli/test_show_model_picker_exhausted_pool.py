@@ -33,7 +33,7 @@ def _run_picker(payload_providers):
 
 def test_show_model_picker_requests_for_picker():
     """The main CLI picker must pass for_picker=True so exhausted-pool providers stay visible."""
-    providers = [{"slug": "openai-api", "models": ["gpt-5.6-sol"]}]
+    providers = [{"slug": "deepseek", "models": ["gpt-5.6-sol"]}]
     captured, cli = _run_picker(providers)
 
     assert captured.get("for_picker") is True, (

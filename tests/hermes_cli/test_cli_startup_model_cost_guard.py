@@ -71,7 +71,7 @@ def openai_api_config(monkeypatch):
         "hermes_cli.config.load_config",
         lambda: {
             "model": {
-                "provider": "openai-api",
+                "provider": "deepseek",
                 "default": "gpt-5.5",
                 "base_url": "https://api.openai.com/v1",
             }
@@ -161,7 +161,7 @@ def test_data_training_acknowledgement_does_not_bypass_cost_guard(
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     _set_startup_config(
         monkeypatch,
-        provider="openai-api",
+        provider="deepseek",
         default="gpt-5.5",
         base_url="https://api.openai.com/v1",
         ack=True,
@@ -256,7 +256,7 @@ def test_cmd_chat_rejects_noninteractive_provider_only_override_when_default_is_
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-api", "default": "openai/gpt-5.5-pro"}},
+        lambda: {"model": {"provider": "deepseek", "default": "openai/gpt-5.5-pro"}},
     )
 
     with pytest.raises(SystemExit) as excinfo:
@@ -273,13 +273,13 @@ def test_cmd_chat_allows_noninteractive_safe_startup_override(
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-api", "default": "gpt-5.5"}},
+        lambda: {"model": {"provider": "deepseek", "default": "gpt-5.5"}},
     )
 
-    main_mod.cmd_chat(_chat_args(model="gpt-5.5", provider="openai-api"))
+    main_mod.cmd_chat(_chat_args(model="gpt-5.5", provider="deepseek"))
 
     assert fake_cli["model"] == "gpt-5.5"
-    assert fake_cli["provider"] == "openai-api"
+    assert fake_cli["provider"] == "deepseek"
 
 
 def test_top_level_oneshot_rejects_noninteractive_gpt55_pro_startup_override(

@@ -79,7 +79,7 @@ def test_credential_resolution_fallback_reaches_agent_notice_not_agent_kwargs():
 
     with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=primary_auth_fails), \
          patch("hermes_cli.runtime_provider._get_model_config",
-               return_value={"provider": "openai-api", "default": "gpt-5.6-sol"}), \
+               return_value={"provider": "deepseek", "default": "gpt-5.6-sol"}), \
          patch("gateway.run._load_gateway_config",
                return_value={"fallback_providers": [{"provider": "anthropic", "model": "claude-sonnet-5"}]}), \
          patch("gateway.run._resolve_gateway_model", return_value="gpt-5.6-sol"), \
@@ -89,7 +89,7 @@ def test_credential_resolution_fallback_reaches_agent_notice_not_agent_kwargs():
     assert result["final_response"] == "ok"
     agent = ctx.agent_holder[0]
     notice = agent._pending_fallback_notice
-    assert "openai-api/gpt-5.6-sol" in notice and "anthropic/claude-sonnet-5" in notice
+    assert "deepseek/gpt-5.6-sol" in notice and "anthropic/claude-sonnet-5" in notice
     assert "_fallback_notice" not in _RecordingAgent.built_kwargs
     # Consumed by the turn: a later resolution without fallback must not re-attach a stale notice.
     assert runner._pre_agent_fallback_notice is None

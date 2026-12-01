@@ -120,7 +120,7 @@ def test_providers_without_a_reasoning_catalog_are_untouched(monkeypatch):
     _patch_catalog(monkeypatch, {
         "gpt-5.6": {"supports_reasoning": True, "supported_efforts": ["high"], "mandatory": True},
     })
-    rows = [{"slug": "openai-api", "models": ["gpt-5.6"]}]
+    rows = [{"slug": "zai", "models": ["gpt-5.6"]}]
     inv._apply_capabilities(rows)
 
     caps = rows[0]["capabilities"]["gpt-5.6"]

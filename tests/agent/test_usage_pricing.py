@@ -55,7 +55,6 @@ def models_dev_registry(monkeypatch):
 
 
 @pytest.mark.parametrize(("provider", "base_url", "model", "expected"), [
-    ("openai-api", "https://api.openai.com/v1", "gpt-5-nano", ("estimated", Decimal("0.455"))),
     ("openai", "", "gpt-5-nano", ("estimated", Decimal("0.455"))),
     ("xai", "https://api.x.ai/v1", "grok-4.3", ("estimated", Decimal("3.95"))),
     # The vendor's list price needs the vendor's own API: same provider name on

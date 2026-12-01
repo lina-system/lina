@@ -10,7 +10,7 @@ def _make_cli():
             "default_preset": "default",
             "presets": {
                 "default": {
-                    "reference_models": [{"provider": "openai-api", "model": "gpt-5.5"}],
+                    "reference_models": [{"provider": "zai", "model": "gpt-5.5"}],
                     "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
                 },
                 "review": {

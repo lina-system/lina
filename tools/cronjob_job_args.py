@@ -352,7 +352,6 @@ def _custom_stored_key_error(bu: str) -> Optional[str]:
     configured = [
         model_cfg.get("base_url") if isinstance(model_cfg, dict) else None,
         get_secret_str("OPENAI_BASE_URL", ""), OPENROUTER_BASE_URL,
-        # PROVIDER_REGISTRY already carries the direct OpenAI origin (openai-api).
         *(getattr(p, "inference_base_url", "") for p in PROVIDER_REGISTRY.values()),
         *(entry.get("base_url") for entry in rp.get_compatible_custom_providers(cfg)),
     ]

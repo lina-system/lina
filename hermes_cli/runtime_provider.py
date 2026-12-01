@@ -131,9 +131,8 @@ def _parse_api_mode(raw: Any) -> Optional[str]:
 
 def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
     """api_mode when no explicit/persisted mode applies: URL detection (host-mandated wire shapes)
-    first, then the transport the provider overlay declares via ``providers.determine_api_mode``
-    (``openai-api`` pointed at us.api.openai.com 400'd on every tool call without it), then
-    ``chat_completions``."""
+    first, then the transport the provider overlay declares via ``providers.determine_api_mode``,
+    then ``chat_completions``."""
     if is_actual_route(provider, base_url):
         return "chat_completions"
     detected = _detect_api_mode_for_url(base_url)

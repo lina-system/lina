@@ -24,11 +24,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from run_agent import AIAgent
 
-DEFAULT_BASE = "https://api.openai.com/v1"
+DEFAULT_BASE = "https://api.deepseek.com/v1"
 LOCAL_BASE = "http://127.0.0.1:39080"
 
 
-def _make_agent(*, provider="openai-api", base_url=DEFAULT_BASE, api_key="sk-old"):
+def _make_agent(*, provider="deepseek", base_url=DEFAULT_BASE, api_key="sk-old"):
     agent = object.__new__(AIAgent)
     agent.provider = provider
     agent.requested_provider = provider
@@ -59,8 +59,8 @@ class TestAdoptsEnvEdits:
         """The reported scenario: worker spawned before the user saved the
         override — first turn after the save must switch to the local URL."""
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.base_url == LOCAL_BASE
@@ -73,21 +73,21 @@ class TestAdoptsEnvEdits:
         """No-op first turn, then the user saves an override → next turn
         rebuilds the client onto the new endpoint."""
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.base_url == LOCAL_BASE
 
     def test_key_rotation_in_env_is_adopted(self, env):
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["OPENAI_API_KEY"] = "sk-new"
+        env["DEEPSEEK_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.api_key == "sk-new"
         assert agent._client_kwargs["api_key"] == "sk-new"
@@ -96,7 +96,7 @@ class TestAdoptsEnvEdits:
 class TestLeavesNonEnvStateAlone:
     def test_unchanged_env_is_a_noop(self, env):
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
         agent._replace_primary_openai_client.assert_not_called()
@@ -105,7 +105,7 @@ class TestLeavesNonEnvStateAlone:
         """After the pool rotates the session onto a different key, an
         unchanged env must not flap the session back every turn."""
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
 
         agent.api_key = "sk-rotated-pool-entry"
@@ -118,7 +118,7 @@ class TestLeavesNonEnvStateAlone:
         agent = _make_agent(api_key="sk-backup")
         agent._credential_pool = object()  # any non-None pool binding
         agent._credential_pool_entry_id = "entry-backup"
-        env["OPENAI_API_KEY"] = "sk-primary"
+        env["DEEPSEEK_API_KEY"] = "sk-primary"
 
         assert agent._try_refresh_env_client_credentials() is False
         assert agent.api_key == "sk-backup"
@@ -128,7 +128,7 @@ class TestLeavesNonEnvStateAlone:
         """#79156: adopting a new env key must rebind _credential_pool_entry_id
         so the next 429 is attributed to the key that actually ran."""
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
         agent._credential_pool_entry_id = "stale-rotated-id"
 
@@ -143,7 +143,7 @@ class TestLeavesNonEnvStateAlone:
             fake_sync,
         )
 
-        env["OPENAI_API_KEY"] = "sk-new"
+        env["DEEPSEEK_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.api_key == "sk-new"
         assert called.get("agent") is agent
@@ -153,8 +153,8 @@ class TestLeavesNonEnvStateAlone:
         """A session running on a config/pool custom endpoint (not the
         registry default, not a previously-seen env value) keeps it."""
         agent = _make_agent(base_url="https://my-proxy.corp.example/v1")
-        env["OPENAI_API_KEY"] = "sk-old"
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
         assert agent.base_url == "https://my-proxy.corp.example/v1"
@@ -162,8 +162,8 @@ class TestLeavesNonEnvStateAlone:
     def test_skipped_while_failed_over(self, env):
         agent = _make_agent()
         agent._fallback_activated = True
-        env["OPENAI_API_KEY"] = "sk-old"
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
 
@@ -178,7 +178,7 @@ class TestLeavesNonEnvStateAlone:
 
     def test_skipped_when_no_key_resolves(self, env):
         agent = _make_agent()
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
 
@@ -189,10 +189,10 @@ class TestFailedRebuildRetries:
         agent rolls back to the still-live old client's state and the same
         unchanged edit is retried on the next turn."""
         agent = _make_agent()
-        env["OPENAI_API_KEY"] = "sk-old"
+        env["DEEPSEEK_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["OPENAI_BASE_URL"] = LOCAL_BASE
+        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
         agent._replace_primary_openai_client.return_value = False
         assert agent._try_refresh_env_client_credentials() is False
         # Rolled back: agent state still matches the old client.

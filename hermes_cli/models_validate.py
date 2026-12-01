@@ -594,7 +594,7 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     # is one this key CANNOT serve; a soft-accept would 400 at first use. Custom OpenAI-compatible
     # proxies keep the fallback.
     listing_authoritative = False
-    if req.normalized in ("openai", "openai-api"):
+    if req.normalized == "openai":
         from hermes_cli.providers import is_official_openai_host
 
         listing_authoritative = is_official_openai_host(req.base_url)

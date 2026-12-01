@@ -1210,7 +1210,6 @@ def _fast_mode_route_supported(
     else:
         allowed = {
             "openai": "api.openai.com",
-            "openai-api": "api.openai.com",
         }
     if provider and normalize_provider(provider) not in allowed:
         return False
@@ -1278,7 +1277,7 @@ def _openai_discovery_base_url(provider: str) -> str:
         model_cfg = _get_model_config_dict()
         cfg_provider = str(model_cfg.get("provider") or "").strip().lower()
         same_provider = normalize_provider(provider) == normalize_provider(cfg_provider)
-        if cfg_provider in ("openai", "openai-api") and same_provider:
+        if cfg_provider == "openai" and same_provider:
             cfg_url = str(model_cfg.get("base_url") or "").strip().rstrip("/")
             if cfg_url:
                 return cfg_url
@@ -1405,7 +1404,6 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "deepinfra": lambda normalized, force_refresh: _fetch_deepinfra_models(force_refresh=force_refresh) or [],
     "ollama-cloud": lambda normalized, force_refresh: fetch_ollama_cloud_models(force_refresh=force_refresh) or None,
     "openai": _openai_catalog,
-    "openai-api": _openai_catalog,
     "custom": _custom_catalog}
 
 
@@ -1574,7 +1572,7 @@ def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
 # "no vendor egress when a relay is configured" invariant, so intercepting them would only
 # override correct, better-merged behaviour. Everything else is vendor-pinned (#121387).
 _RELAY_AWARE_CATALOG_FETCHERS = frozenset(
-    {"custom", "openai", "openai-api", "stepfun", "gmi"}
+    {"custom", "openai", "stepfun", "gmi"}
 )
 
 
@@ -1750,7 +1748,7 @@ def _credential_fingerprint(provider: str) -> str:
 
     # config.yaml's model.base_url changes the endpoint discovery probes (data-residency hosts)
     # without touching any env var, so it must change the fingerprint too.
-    if provider in ("openai", "openai-api"):
+    if provider == "openai":
         try:
             parts.append(f"effective_base={_openai_discovery_base_url(provider)}")
         except Exception:
@@ -1839,7 +1837,7 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
 
 def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
     """Astra names cannot confer API/OAuth entitlement through picker state."""
-    return _normalized_cache_slug(provider) in {"openai", "openai-api"} and is_astra_model(model)
+    return _normalized_cache_slug(provider) == "openai" and is_astra_model(model)
 
 
 def cached_provider_model_ids(

@@ -592,8 +592,8 @@ def test_openai_key_used_when_no_openrouter_key(monkeypatch):
 
 def test_real_openai_key_is_never_routed_or_sent_to_openrouter(monkeypatch):
     """A non-OpenRouter OPENAI_API_KEY with OPENAI_BASE_URL unset neither auto-selects OpenRouter
-    nor becomes the bearer for openrouter.ai; auto-detection lands on openai-api as documented."""
-    from hermes_cli.auth import resolve_provider
+    nor becomes the bearer for openrouter.ai."""
+    from hermes_cli.auth import AuthError, resolve_provider
     from hermes_cli.runtime_provider_backends import _resolve_openrouter_runtime
     monkeypatch.setattr(rp, "_get_model_config", dict)
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"model": {}})
@@ -601,7 +601,8 @@ def test_real_openai_key_is_never_routed_or_sent_to_openrouter(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-real-openai-key")
 
-    assert resolve_provider("auto") == "openai-api"
+    with pytest.raises(AuthError):
+        resolve_provider("auto")
     resolved = _resolve_openrouter_runtime(requested_provider="openrouter")
     assert resolved["base_url"] == "https://openrouter.ai/api/v1"
     assert resolved["api_key"] == ""

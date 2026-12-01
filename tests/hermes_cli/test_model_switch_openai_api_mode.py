@@ -29,7 +29,7 @@ def _run_openai_switch(
     raw_input: str,
     current_provider: str = "openrouter",
     current_model: str = "anthropic/claude-opus-4.8",
-    explicit_provider: str = "openai-api",
+    explicit_provider: str = "openrouter",
     runtime_api_mode: str = "chat_completions",
     runtime_base_url: str = "https://api.openai.com/v1",
     models_dev_registry: dict | None = None,

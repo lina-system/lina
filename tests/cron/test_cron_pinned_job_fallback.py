@@ -66,7 +66,7 @@ def _run_owned_job(job, tmp_path):
 _CONFIG = (
     "model:\n"
     "  default: gpt-5.6-sol\n"
-    "  provider: openai-api\n"
+    "  provider: deepseek\n"
     "fallback_providers:\n"
     "  - provider: openrouter\n"
     "    model: z-ai/glm-5.2\n"
@@ -91,7 +91,7 @@ def _run(tmp_path, job, *, primary_error=None):
             return _runtime("openrouter")
         if primary_error is not None:
             raise primary_error
-        return _runtime(kwargs.get("requested") or "openai-api")
+        return _runtime(kwargs.get("requested") or "deepseek")
 
     with patch("cron.scheduler._hermes_home", tmp_path), \
          patch("cron.scheduler._get_hermes_home", return_value=tmp_path), \
@@ -192,7 +192,7 @@ def test_unpinned_job_agent_inherits_the_global_chain_mid_run(tmp_path):
 def test_legacy_snapshot_keys_are_not_a_pin(tmp_path):
     """Records written before jobs followed the main model carry *_snapshot keys; they follow the
     main model now, so they keep the chain too."""
-    job = _job(provider_snapshot="openai-api", model_snapshot="gpt-5.6-sol")
+    job = _job(provider_snapshot="deepseek", model_snapshot="gpt-5.6-sol")
     success, error, _requested, agent_kwargs = _run(tmp_path, job)
     assert (success, error) == (True, None)
     assert agent_kwargs["fallback_model"] == _CHAIN

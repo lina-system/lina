@@ -1774,7 +1774,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
     )
     fallback = {
         **base,
-        "provider": "openai-api",
+        "provider": "zai",
         "model": "gpt-5",
     }
     lifecycle.invoke_hook("pre_api_request", **fallback, retry_count=0)
@@ -1794,7 +1794,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "error_class": "model_not_found",
         "model": "gpt-5",
         "outcome": "success",
-        "provider": "openai-api",
+        "provider": "zai",
         "ttft_bucket": "unknown",
     }
 

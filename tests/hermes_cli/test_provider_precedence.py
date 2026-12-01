@@ -42,8 +42,8 @@ class TestProviderPrecedence:
         _clear_provider_env(monkeypatch)
         _login(monkeypatch, "anthropic")
         _config(monkeypatch, {"default": "some-model"})  # dict, NO provider key
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
-        assert resolve_provider("auto") == "openai-api"
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+        assert resolve_provider("auto") == "deepseek"
 
 
     def test_oauth_used_as_last_resort(self, monkeypatch):
@@ -96,7 +96,7 @@ class TestFreeTierBeatsImplicitHostCredentials:
 
 
     @pytest.mark.parametrize("env_key, config_provider, expected", [
-        ("OPENAI_API_KEY", None, "openai-api"),  # an exported key wins
+        ("DEEPSEEK_API_KEY", None, "deepseek"),  # an exported key wins
         (None, "zai", "zai"),                     # a config pin wins
     ], ids=["env-key", "config-provider"])
     def test_explicit_providers_beat_a_claimed_trial(self, portal, monkeypatch, env_key, config_provider,

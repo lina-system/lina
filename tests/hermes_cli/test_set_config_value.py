@@ -661,7 +661,7 @@ class TestMappingGuard:
         self._write_config(_isolated_hermes_home, {
             "model": {
                 "default": "gpt-4o",
-                "provider": "openai-api",
+                "provider": "xai",
                 "context_length": 128_000,
                 "base_url": "https://api.example.com/v1",
             }
@@ -671,7 +671,7 @@ class TestMappingGuard:
         import hermes_yaml as _yaml
         parsed = _yaml.safe_load(config_text)
         assert parsed["model"]["default"] == "claude-sonnet-4-20250514"
-        assert parsed["model"]["provider"] == "openai-api"
+        assert parsed["model"]["provider"] == "xai"
         assert parsed["model"]["context_length"] == 128_000
         assert parsed["model"]["base_url"] == "https://api.example.com/v1"
 
@@ -706,7 +706,7 @@ class TestMappingGuard:
         self._write_config(_isolated_hermes_home, {
             "model": {
                 "default": "gpt-4o",
-                "provider": "openai-api",
+                "provider": "xai",
                 "context_length": 128_000,
             }
         })
@@ -749,21 +749,21 @@ class TestMappingGuard:
         self._write_config(_isolated_hermes_home, {
             "model": {
                 "default": "gpt-4o",
-                "provider": "openai-api",
+                "provider": "xai",
             }
         })
         set_config_value("model.default", "claude-opus-4")
         import hermes_yaml as _yaml
         parsed = _yaml.safe_load(_read_config(_isolated_hermes_home))
         assert parsed["model"]["default"] == "claude-opus-4"
-        assert parsed["model"]["provider"] == "openai-api"
+        assert parsed["model"]["provider"] == "xai"
 
     def test_model_force_overwrites_entire_section(self, _isolated_hermes_home):
         """hermes config set --force model <id> → overwrite entire section."""
         self._write_config(_isolated_hermes_home, {
             "model": {
                 "default": "gpt-4o",
-                "provider": "openai-api",
+                "provider": "xai",
                 "context_length": 128_000,
             }
         })
