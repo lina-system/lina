@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{KeepAlive, Sse};
@@ -14,7 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use futures_util::stream;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -25,7 +27,15 @@ use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Admission, History};
 
 const MAX_CHARS: usize = 4000;
+/// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
+const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+
+/// The contract's `TalkRequest`. As the relay does, a body without a string `message` is an empty message.
+#[derive(Default, Deserialize)]
+struct TalkRequest {
+    message: Option<String>,
+}
 
 struct App {
     store: Store,
@@ -101,6 +111,7 @@ pub async fn serve(
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
             require_token,
@@ -124,11 +135,12 @@ async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next
 async fn talk(
     State(app): State<Arc<App>>,
     Path(agent): Path<String>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    // As the relay does: a body without a string `message` is an empty message.
-    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let message = body["message"].as_str().unwrap_or_default();
+    // The limit admits every message the contract allows, so a body over it is refused as too long.
+    let body = body.map_err(|_| Refusal::TooLong)?;
+    let Json(request) = Json::<TalkRequest>::from_bytes(&body).unwrap_or_default();
+    let message = request.message.unwrap_or_default();
     let words = message.trim();
     if words.is_empty() {
         return Err(Refusal::Empty);
