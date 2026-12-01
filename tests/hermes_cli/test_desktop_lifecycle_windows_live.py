@@ -1,7 +1,6 @@
 """LIVE Windows E2E for the Desktop-lifecycle cold-start skip (#76129/#76745).
 
-Runs ONLY on a real Windows host (the on-demand ``windows-venv-e2e.yml``
-lane). Exercises the REAL ownership predicate against REAL processes:
+Runs ONLY on a real Windows host. Exercises the REAL ownership predicate against REAL processes:
 
  1. A real child process self-registers in the REAL spawn ledger as a
     ``serve`` purpose with THIS process as its live spawner — ownership

@@ -3,8 +3,7 @@
 ``scripts/ci/classify_changes.py`` emits ``python=false, catalog=true`` for a
 diff made only of ``plugin-catalog/*.yaml``. Before this wiring nothing in
 ``ci.yml`` consumed the ``catalog`` output, so such a PR ran no test at all:
-the Linux slices skip and the catalog tests existed only in the upstream
-``catalog-tests.yml``, which ``.github/workflows-upstream/`` keeps inactive.
+the Linux slices skip when the change cannot reach Python.
 
 These tests replay the real files: the classifier, the composite action's
 outputs, ``ci.yml``'s job conditions and the catalog job's own ``run:`` step

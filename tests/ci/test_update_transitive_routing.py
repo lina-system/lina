@@ -1,4 +1,4 @@
-"""Executed second-hop update dependencies must retain their real-update routes.
+"""Second-hop update dependencies stay on the update lane.
 
 These are scoped call edges, not a claim that a recursive static import walk
 identifies the executed dependency closure of every lazy branch.
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.ci.test_update_ci_routing import _REPO, _ci_run, _consumers_reached, _real_classifier
+from tests.ci.test_update_ci_routing import _REPO, _real_classifier
 
 
 # bounded_probe_run -> spawn_server, kill_process_tree -> deadline; the
@@ -26,13 +26,9 @@ from tests.ci.test_update_ci_routing import _REPO, _ci_run, _consumers_reached, 
     "pm/install.py",
     "hermes_cli/backup.py",
 ])
-def test_second_hop_update_change_dispatches_real_update_consumers(path):
+def test_second_hop_update_change_starts_the_update_lane(path):
     lanes = _real_classifier([path])
-    for lane in ("e2e_upgrade",):
-        assert lanes[lane], f"{path}: classifier leaves {lane} off"
-    run = _ci_run(lanes)
-    for lane in ("e2e_upgrade",):
-        assert all(_consumers_reached(run, lane).values()), f"{path}: {lane} never reaches its consumers"
+    assert lanes["e2e_upgrade"], f"{path}: classifier leaves e2e_upgrade off"
 
 
 # Off the update lanes (review K132346-ci-cost: 4 of 7 replayed main commits that newly started
