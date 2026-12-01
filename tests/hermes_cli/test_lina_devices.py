@@ -205,6 +205,29 @@ def local_device(tmp_path, monkeypatch):
     launcher.join()
 
 
+def test_a_manual_only_device_reports_serve_down_and_is_ready_on_a_clean_probe(tmp_path, monkeypatch):
+    """A manual-only device is judged by the later checks (lina#990).
+
+    A probe with ``serve: false`` reports that ``lina worker serve`` is not running.
+    The same device with a clean probe is ready.
+    """
+    (tmp_path / "config.yaml").write_text(
+        "devices:\n  workers:\n    bench: {host: bench, cap: 2, auto: false}\n"
+        "worker:\n  min_free_gb: 5\n", encoding="utf-8")
+    dev = next(item for item in settings.devices(tmp_path) if item.name == "bench")
+    monkeypatch.setattr(lina_devices, "runner_status", lambda *args: [])
+
+    def show(found):
+        monkeypatch.setattr(lina_devices, "probe", lambda *args: found)
+        return lina_devices.readiness(dev, settings.root(tmp_path))
+
+    down = show({"ssh": True, "ready": True, "serve": False, "free_gb": 80, "running": 0})
+    assert down["ready"] is False and down["why"] == "lina worker serve is not running"
+
+    clean = show({"ssh": True, "ready": True, "serve": True, "free_gb": 80, "running": 0})
+    assert clean["ready"] is True and clean["why"] is None
+
+
 def test_run_smoke_runs_one_real_task_on_the_device_and_ends_done(local_device):
     lines: list[str] = []
     assert lina_devices.check("here", base=local_device, run_smoke=True, timeout=60, as_json=True,

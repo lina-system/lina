@@ -95,7 +95,11 @@ def readiness(dev: settings.Device, worker_root: Path) -> dict:
            "proxy": bidding.proxy_fact(found)}
     reachable = found["ssh"] and not found.get("protocol_error")
     hello = _file_node_hello(dev, worker_root) if reachable and dev.kind == settings.FILE_KIND else {}
-    why = bidding.readiness(dev, found, repo=None, min_free_gb=int(settings.setting("min_free_gb", worker=worker)))
+    # auto: false takes work only when named, so the manual gate is not a failure
+    # and serve, disk, magpie and the slot are still judged (lina#990).
+    why = bidding.readiness(dev, found, repo=None,
+                            min_free_gb=int(settings.setting("min_free_gb", worker=worker)),
+                            manual=not dev.auto)
     if why == "only when named with --host":
         why = None
     if hello and not hello.get("ready"):
