@@ -14,6 +14,7 @@ use tokio_postgres::{Client, Config, NoTls};
 const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
+                               [--workdir <absolute path>]
        lina-core serve --listen <addr>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
