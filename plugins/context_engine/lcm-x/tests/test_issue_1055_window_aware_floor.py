@@ -1,9 +1,6 @@
 """#1055: effective session windows scale only the non-tool ingest floor."""
 
-import importlib.util
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -310,29 +307,6 @@ def test_storage_rebind_publishes_window_without_profile_leakage(tmp_path, engin
     assert engine._store.get_context_window_tokens("new-profile") == LARGE
     engine.ingest([{"role": "user", "content": _text()}])
     assert _rows(engine, "new-profile")[0]["content"] == _text()
-
-
-def test_offline_import_defaults_to_original_floor(tmp_path):
-    path = Path(__file__).resolve().parents[1] / "scripts" / "import_lossless_claw.py"
-    spec = importlib.util.spec_from_file_location("issue1055_importer", path)
-    importer = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = importer
-    spec.loader.exec_module(importer)
-    # Run the actual import storage boundary against an isolated store/fixture.
-    store = MessageStore(tmp_path / "lcm.db", ingest_protection_config=_config(tmp_path))
-    try:
-        importer._ensure_import_table(store.connection)
-        candidate = importer.ImportCandidate(
-            source_message_id=1, source_conversation_id=1, target_session_id=SESSION,
-            source_message_key="fixture:1", source_session=SESSION, source="fixture",
-            role="user", content=_text(), tool_call_id=None, tool_calls=None,
-            tool_name=None, timestamp=1.0, token_estimate=0,
-        )
-        importer._insert_import_candidate(store.connection, import_id="fixture", candidate=candidate,
-                                          protection_config=_config(tmp_path), target_path=store.db_path)
-        assert is_externalized_placeholder(store.get_session_messages(SESSION)[0]["content"])
-    finally:
-        store.close()
 
 
 @pytest.mark.parametrize("window", [SMALL, LARGE])

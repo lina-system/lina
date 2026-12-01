@@ -6,7 +6,7 @@ source lives at `plugins/context_engine/lcm-x/`, with a tracked upstream.
 
 | Path or branch | What it is |
 | --- | --- |
-| `plugins/context_engine/lcm-x/` | A squashed `git subtree` of LCM-X. Upstream's files, plus the LINA changes listed in the ledger. |
+| `plugins/context_engine/lcm-x/` | A squashed `git subtree` of LCM-X: the engine LINA loads and the tests that run on it, plus the LINA changes listed in the ledger. |
 | `plugins/context_engine/lcm-x-intake.md` | The intake ledger: one row per subtree add or pull, and every change LINA carries in the subtree. |
 | `lcm-x-upstream` branch | LCM-X `main` exactly as upstream has it, with its full history. We never commit to it. |
 
@@ -17,6 +17,24 @@ and the CI check rely on them. The squash holds only upstream's tree: LINA's cha
 top of it, so the next `git subtree pull` merges them instead of reverting them. Never rebase a branch that
 holds a subtree merge (it flattens the merge and re-applies upstream files at the repository root); bring in
 a newer `dev` with `git merge origin/dev`.
+
+### What the subtree leaves out
+
+LINA keeps only the engine it loads: the modules `__init__.py` reaches, `skills/hermes-lcm/`,
+`benchmarks/policies/` (named by `presets.py`), the tests `lcm-x.yml` runs and the files they read. The
+upstream files below are deleted on top of each squash, as a LINA change (ledger), and an intake deletes
+them again:
+
+- `bench/`, except `bench/fmp/licenses/` and `bench/fmp/prompts.py`, which the subtree check reads;
+- `benchmarking/`, and `benchmarks/` except `benchmarks/policies/`;
+- `scripts/` (release, governance and maintenance tools, recorded data, the maintainability inventory),
+  `docs/`, `release/`, `companions/`, `.github/` and `.agents/`;
+- upstream's top-level Markdown (`README.md`, `CHANGELOG.md`, `ROADMAP.md`, `VISION.md`, `CONTRIBUTING.md`,
+  `CODE_OF_CONDUCT.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`);
+- the modules no engine module imports: `teams/`, `access_context/`, `access_policy/`, `scope_storage.py`,
+  `entity_ops.py`;
+- the tests of everything above, `tests/differential/`, the tests `lcm-x-known-failures.txt` deselected as a
+  whole file, the opt-in scale and long-session tests, and the fixtures only they read.
 
 ## How agents use it
 
@@ -127,7 +145,8 @@ git push origin lcm-x/main:refs/heads/lcm-x-upstream   # rejected unless it is a
    ```
 
    Resolve conflicts with the LINA changes listed in the ledger; never resolve one by editing the LICENSE
-   file or a copyright or license header.
+   file or a copyright or license header. Delete again what the subtree leaves out (above), including new
+   upstream files in those paths and new tests of them; a conflict on a deleted file resolves to the deletion.
 3. In the same branch:
    - add a row to `## Intakes` in `plugins/context_engine/lcm-x-intake.md` with the full upstream commit sha,
      and drop the `## LINA changes` rows upstream now covers;
@@ -187,8 +206,7 @@ It is not a required check.
   ones that fail only against LINA, one cause each; they are deselected, and any other failure fails the
   job.
 
-The workflows under `plugins/context_engine/lcm-x/.github/` are upstream's and do not run. LINA's own checks
-skip the subtree: ruff (`ruff.toml`), the code-health ratchet, the Windows-footgun, shebang, detached-spawn,
+LINA's own checks skip the subtree: ruff (`ruff.toml`), the code-health ratchet, the Windows-footgun, shebang, detached-spawn,
 config-reader, temp-path literal (`scripts/check_no_tmp_literals.py`) and lazy-deps scans, and the AGENTS.md size check. LCM-X is held to its
 upstream's lint config instead. The LINA-side tests of the bundled engine are
 `tests/plugins/context_engine/test_lcm_x_bundled.py`, in the required suite.

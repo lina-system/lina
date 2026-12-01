@@ -2,7 +2,6 @@
 # ruff: noqa: F811 -- shared pytest fixture
 import json
 import sqlite3
-import shlex
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -18,27 +17,6 @@ from tests.harness import engine_context
 
 
 MODEL = "BAAI/bge-small-en-v1.5"
-
-
-@pytest.mark.parametrize("profile,profile_home", [(None, False), ("work", False), (None, True)])
-def test_missing_companion_matches_installer_command(tmp_path, monkeypatch, profile, profile_home):
-    from tests.test_issue_1186_dependency_companion import run_resolving_installer
-    from hermes_lcm.embedding_provider import probe_provider_availability
-    result, home, target, _ = run_resolving_installer(
-        tmp_path, profile=profile, profile_home=profile_home, custom=False,
-    )
-    assert result.returncode == 0
-    monkeypatch.setenv("HERMES_HOME", str(target if profile_home else home))
-    if profile:
-        monkeypatch.setenv("HERMES_PROFILE", profile)
-    else:
-        monkeypatch.delenv("HERMES_PROFILE", raising=False)
-    monkeypatch.setattr("importlib.util.find_spec", lambda *a: None)
-    probe = probe_provider_availability(LCMConfig(embedding_provider="fastembed", embedding_model=MODEL))
-    expected = next(line.split("run: ", 1)[1] for line in result.stdout.splitlines()
-                    if line.startswith("If the companion is disabled, run:"))
-    assert expected in probe["detail"]
-    assert shlex.split(expected)[-2:] == ["enable", "hermes-lcm-x-local-embeddings"]
 
 
 def test_shipped_default_and_provider_scoped_model():

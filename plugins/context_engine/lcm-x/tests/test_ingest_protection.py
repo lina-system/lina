@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import os
 import re
 import sqlite3
 import stat
-import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -1808,141 +1806,6 @@ def test_ingest_externalizes_nested_json_string_tool_arguments(tmp_path):
     _store_id, _content, tool_calls = _single_message_row(engine, role="assistant")
     assert "data:image" not in tool_calls
     ref = _extract_ref(tool_calls)
-    expanded = _expand_ref(engine, ref)
-    assert expanded["content"] == DATA_URI
-
-
-def _load_importer_module():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "import_lossless_claw.py"
-    spec = importlib.util.spec_from_file_location("import_lossless_claw_payload_test", path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _create_lossless_source(db_path: Path):
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE conversations (
-                conversation_id INTEGER PRIMARY KEY,
-                session_id TEXT,
-                session_key TEXT,
-                created_at TEXT
-            );
-            CREATE TABLE messages (
-                message_id INTEGER PRIMARY KEY,
-                conversation_id INTEGER NOT NULL,
-                seq INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                token_count INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT
-            );
-            """
-        )
-        conn.execute("INSERT INTO conversations VALUES (1, 'legacy-session', 'legacy-key', '2026-01-01 00:00')")
-        conn.execute(
-            "INSERT INTO messages VALUES (1, 1, 1, 'user', ?, 123, '2026-01-01 00:01')",
-            ("legacy " + DATA_URI,),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def test_import_lossless_claw_externalizes_legacy_data_uri_content(tmp_path, monkeypatch):
-    # #1013 part B: protection tests cover the off path (owner scope ban)
-    monkeypatch.setenv("LCM_LARGE_OUTPUT_EXTERNALIZATION_ENABLED", "false")
-    monkeypatch.setenv("LCM_LARGE_OUTPUT_ACTIVE_REPLAY_STUBBING_ENABLED", "false")
-    monkeypatch.setenv("LCM_TEMPORAL_ROLLUPS_ENABLED", "false")
-    importer = _load_importer_module()
-    source_db = tmp_path / "source.db"
-    target_db = tmp_path / "target.db"
-    _create_lossless_source(source_db)
-
-    first = importer.import_lossless_claw(
-        source_db=source_db,
-        target_db=target_db,
-        namespace="openclaw-lcm",
-        agent="repro",
-        import_id="payload-import",
-        apply=True,
-    )
-    second = importer.import_lossless_claw(
-        source_db=source_db,
-        target_db=target_db,
-        namespace="openclaw-lcm",
-        agent="repro",
-        import_id="payload-import",
-        apply=True,
-    )
-
-    assert first.imported == 1
-    assert second.imported == 0
-    conn = sqlite3.connect(target_db)
-    try:
-        content = conn.execute("SELECT content FROM messages").fetchone()[0]
-    finally:
-        conn.close()
-    assert "data:image" not in content
-    ref = _extract_ref(content)
-    engine = LCMEngine(
-        config=LCMConfig(database_path=str(target_db),
-            # #1013 part B: protection tests cover the off path (owner scope ban)
-            large_output_externalization_enabled=False,
-            large_output_active_replay_stubbing_enabled=False,
-            temporal_rollups_enabled=False,
-        ),
-        hermes_home=str(tmp_path),
-    )
-    engine.on_session_start("openclaw-lcm:agent:repro:legacy-session", platform="import", context_length=200_000)
-    expanded = _expand_ref(engine, ref)
-    assert expanded["content"] == DATA_URI
-
-
-def test_import_lossless_claw_respects_externalization_path_env(tmp_path, monkeypatch):
-    # #1013 part B: protection tests cover the off path (owner scope ban)
-    monkeypatch.setenv("LCM_LARGE_OUTPUT_EXTERNALIZATION_ENABLED", "false")
-    monkeypatch.setenv("LCM_LARGE_OUTPUT_ACTIVE_REPLAY_STUBBING_ENABLED", "false")
-    monkeypatch.setenv("LCM_TEMPORAL_ROLLUPS_ENABLED", "false")
-    importer = _load_importer_module()
-    source_db = tmp_path / "source.db"
-    target_db = tmp_path / "target.db"
-    custom_externalized = tmp_path / "custom-externalized"
-    _create_lossless_source(source_db)
-    monkeypatch.setenv("LCM_LARGE_OUTPUT_EXTERNALIZATION_PATH", str(custom_externalized))
-
-    result = importer.import_lossless_claw(
-        source_db=source_db,
-        target_db=target_db,
-        namespace="openclaw-lcm",
-        agent="repro",
-        import_id="payload-import-custom-path",
-        apply=True,
-    )
-
-    assert result.imported == 1
-    conn = sqlite3.connect(target_db)
-    try:
-        content = conn.execute("SELECT content FROM messages").fetchone()[0]
-    finally:
-        conn.close()
-    ref = _extract_ref(content)
-    assert (custom_externalized / ref).exists()
-    engine = LCMEngine(
-        config=LCMConfig(database_path=str(target_db), large_output_externalization_path=str(custom_externalized),
-            # #1013 part B: protection tests cover the off path (owner scope ban)
-            large_output_externalization_enabled=False,
-            large_output_active_replay_stubbing_enabled=False,
-            temporal_rollups_enabled=False,
-        ),
-        hermes_home=str(tmp_path),
-    )
-    engine.on_session_start("openclaw-lcm:agent:repro:legacy-session", platform="import", context_length=200_000)
     expanded = _expand_ref(engine, ref)
     assert expanded["content"] == DATA_URI
 
@@ -4900,20 +4763,6 @@ def test_legitimate_long_assistant_report_is_not_quarantined(tmp_path):
     assert "assistant output quarantined" not in content
     assert "Section 0001" in content
     assert "Section 1799" in content
-
-
-def test_readme_documents_storage_boundary_payload_guard():
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
-
-    assert "Storage-boundary payload guard" in readme
-    assert "messages.content" in readme
-    assert "messages.tool_calls" in readme
-    assert "data:*;base64" in readme
-    assert "Doctor output is metadata-only" in readme
-    assert "state.db" in readme
-    assert "upstream/outside LCM scope" in readme
-    assert "historical rows already present in `lcm.db`" in readme
-    assert "backup-first cleanup or migration" in readme
 
 
 def test_sensitive_private_key_redaction_is_redos_safe_on_pathological_input(tmp_path):
