@@ -62,7 +62,8 @@ _API_VERSION_SEGMENT = re.compile(r"^v\d+(?:alpha|beta)?\d*$", re.IGNORECASE)
 def _is_vertex_express_base_url(base_url: str) -> bool:
     """An aiplatform host speaking the native API with an API key (not the OAuth ``…/endpoints/openapi`` base)."""
     normalized = str(base_url or "").strip().lower()
-    return "aiplatform.googleapis.com" in normalized and "/endpoints/" not in normalized
+    host = urlparse(normalized).hostname or ""
+    return host.endswith("aiplatform.googleapis.com") and "/endpoints/" not in normalized
 
 
 def normalize_gemini_base_url(base_url: Optional[str]) -> str:
