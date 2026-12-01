@@ -28,7 +28,7 @@ const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_
 
 const CREATE_CONVERSATION: &str =
     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-    VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id, kind) DO NOTHING";
+    VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
 
 const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app'";

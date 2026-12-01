@@ -1,0 +1,117 @@
+//! A goal is open, stopped or done; its own changes set `changed_at` in the same statement.
+
+use uuid::Uuid;
+
+use super::{GoalId, Kind, RunId, event, lock, run};
+use crate::store::{AgentId, StoreError, Transaction};
+
+const OPEN: &str =
+    "INSERT INTO work.goals (goal_id, owner, conversation_id, title, direction, area)
+    VALUES ($1, $2, $3, $4, $5, $6)";
+
+const STOP: &str =
+    "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(),
+        wake_tries = 0
+    WHERE goal_id = $1 AND state = 'open'";
+
+const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
+
+const RESUME: &str =
+    "UPDATE work.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(),
+        wake_tries = 0
+    WHERE goal_id = $1 AND state = 'stopped'";
+
+const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), changed_at = now(), wake_tries = 0
+    WHERE g.goal_id = $1 AND g.state = 'open'
+      AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
+      AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
+                      WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
+
+const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+
+const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
+    WHERE goal_id = $1 AND state = 'open'";
+
+/// A new open goal of `owner` in `conversation`, a conversation of kind `goal` the caller made.
+pub async fn goal_open(
+    transaction: &Transaction<'_>,
+    owner: &AgentId,
+    conversation: Uuid,
+    title: &str,
+    direction: &str,
+    area: Option<&str>,
+) -> Result<GoalId, StoreError> {
+    lock(transaction).await?;
+    let goal = GoalId(Uuid::new_v4());
+    transaction
+        .execute(
+            OPEN,
+            &[
+                &goal.0,
+                &owner.as_str(),
+                &conversation,
+                &title,
+                &direction,
+                &area,
+            ],
+        )
+        .await?;
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(goal)
+}
+
+/// Stops an open goal with the reason and cancels its queued and running runs.
+pub async fn goal_stop(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    why: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(STOP, &[&goal.0, &why]).await? == 0 {
+        return Ok(false);
+    }
+    event(transaction, Kind::Goal, goal.0).await?;
+    for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
+        run::cancel(transaction, RunId(row.get(0))).await?;
+    }
+    Ok(true)
+}
+
+pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(RESUME, &[&goal.0]).await? == 0 {
+        return Ok(false);
+    }
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(true)
+}
+
+/// Ends an open goal with its retro; refused while a task is planned or a run has no verdict.
+pub async fn goal_done(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    worked: &[String],
+    failed: &[String],
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(DONE, &[&goal.0]).await? == 0 {
+        return Ok(false);
+    }
+    transaction
+        .execute(RETRO, &[&goal.0, &worked, &failed])
+        .await?;
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(true)
+}
+
+/// Counts one wake of an open goal's owner. It leaves `changed_at` alone, so three wakes in a row that changed nothing
+/// read as stuck.
+pub async fn goal_wake(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(WAKE, &[&goal.0]).await? == 0 {
+        return Ok(false);
+    }
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(true)
+}
