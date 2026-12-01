@@ -413,11 +413,8 @@ FOOTGUNS: list[Footgun] = [
         name="bare Path.read_text()/write_text() without encoding=",
         # Match ``.read_text(`` / ``.write_text(`` when the same line does
         # not pass ``encoding=``. Multi-line calls where encoding= sits on
-        # a later line are handled by the post_filter's lookahead-free
-        # heuristic accepting a small false-negative rate — the AST guard
-        # test in tests/gateway/test_gateway_utf8_encoding.py catches the
-        # gateway/adapters exactly, and this rule catches the common
-        # single-line form everywhere else.
+        # a later line are a false negative of this lookahead-free
+        # heuristic. This rule catches the common single-line form.
         pattern=re.compile(r"\.(read_text|write_text)\s*\("),
         message=(
             "Path.read_text()/write_text() without encoding= uses "
