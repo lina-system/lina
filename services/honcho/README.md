@@ -3,7 +3,8 @@
 > modified from [plastic-labs/honcho](https://github.com/plastic-labs/honcho) commit
 > `0cd37ddbd88f51cdac7c660d7372f4b2fd40a4b3` (v3.5.0). Modified 2026-11-02 and 2026-11-03 (vectors kept in
 > LINA's shared `vec.embeddings`, message text in `memory.messages`, metadata in `ltm.message_meta`).
-> Every change LINA makes to this directory is listed in [services/honcho-intake.md](../honcho-intake.md). Honcho is licensed
+> LINA keeps only the server: the SDKs, CLI, integrations, documentation site and examples the rest of this
+> README links to are not in this copy (2026-12-01). Every change LINA makes to this directory is listed in [services/honcho-intake.md](../honcho-intake.md). Honcho is licensed
 > under the GNU Affero General Public License v3.0; see [LICENSE](LICENSE).
 <!-- lina-modification-notice:end -->
 

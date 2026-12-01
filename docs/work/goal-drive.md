@@ -62,7 +62,7 @@ Each rule acts at most once per action id.
 Run-end notifications leave the primary scheduled goal card asleep until the drive has chosen its next action.
 Additional cards attached with `lina worker card` retain their normal run-end wake; the drive does not visit them.
 A follow-up
-or moved run retargets that wait to `WAIT_EVENT=omo-task:<task>/<run>`. The drive waits for that run's end and applies
+or moved run retargets that wait to the new run's task wait event (`<task>/<run>`). The drive waits for that run's end and applies
 its rules before releasing the card, so another follow-up does not briefly expose a ready card.
 
 Hermes cannot schedule an already scheduled card. Instead of unblocking it first, the drive uses one
@@ -263,7 +263,7 @@ cards laid out as `hermes kanban plan` lays them out (`hermes kanban create`, be
 | Run | What happened | What the drive did |
 |---|---|---|
 | 1, card A | The first pull request failed the required check. | One `red-check` follow-up into the same run; the run fixed it and the head went green. |
-| 1, card B | The node was stopped for 150 s (its omo process killed, the hub's traffic to it dropped). | `host.unavailable`, `node-park`, then `resubmit` to another node from the pushed branch (attempt 2). |
+| 1, card B | The node was stopped for 150 s (its worker process killed, the hub's traffic to it dropped). | `host.unavailable`, `node-park`, then `resubmit` to another node from the pushed branch (attempt 2). |
 | 2, one card | The check stayed pending after the run ended. | `check-park`, then `check-wake` when the check settled; the card's session made no call in between. |
 
 Where a session still started around a park:

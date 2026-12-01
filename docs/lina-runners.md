@@ -6,11 +6,10 @@ Node pin.
 
 ## One block per runner (lina#531)
 
-Each runner, omo included, is one block: how it is installed and pinned, how its
+Each runner is one block: how it is installed and pinned, how its
 sign-in is read (`sign_in`: a named check, `{file: <path>}` or `{env: <NAME>}`),
 where its model list comes from
-(`models: {file}`), its route source (`route: {source}`) and its one-call probe
-(`trial`, `probe` in settings). The
+(`models: {file}`), its route source (`route: {source}`) and its one-call probe (`trial`, `probe` in settings). The
 repo describes the built-in runners in `pm/lina-deps.json` `runners.<name>`;
 `worker.runners.<name>` in the LINA root's config adds or overrides one with
 `install` (the pin fields), `sign_in`, `models`, `route` and `probe`:
@@ -29,9 +28,10 @@ worker:
       probe: {argv: [-p, "{prompt}"]}
 ```
 
-omo keeps `vendor/omo` and `bin/omo` (`home`, `shim`) and runs its package
-script on the pinned Node (`entry: bin/omo.js`); `lina omo install|upgrade|rollback`
-are `lina runners`' install, upgrade and rollback of that block.
+A block may keep its install outside `vendor/runners` (`home`: the install
+folder under the LINA root; `shim`: the command path LINA runs it through) and
+run an npm package's script on the pinned Node (`entry`: that script, relative
+to the package).
 
 The last real-call probe of the version a device runs (`runner-probes.json`,
 written by the `runner-probe` verb) is part of readiness: a runner whose static
@@ -129,8 +129,7 @@ or configuration.
 
 Each runner pin with `follow` moves once a day to its source's newest version,
 after a trial on the hub, and the nodes follow the same day. The
-ACP adapters keep LINA's pins (omo follows npm `latest` like the others,
-lina#531); `gh`, `opencode` and `pi` are not runners.
+ACP adapters keep LINA's pins; `gh`, `opencode` and `pi` are not runners.
 
 | Runner | Source (`follow`) | Hash |
 |---|---|---|

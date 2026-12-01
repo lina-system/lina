@@ -596,7 +596,8 @@ components:
           type: string
         kind:
           type: string
-          enum: [omo, quick-issue, lina-worker]
+          description: Run classifier kind from kanban outcomes (e.g. lina-worker, quick-issue, or a legacy OT- task kind; see lina#1186).
+          example: lina-worker
         firstSeenAt:
           type: integer
         lastSeenAt:

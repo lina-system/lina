@@ -13,6 +13,7 @@ use crate::protocol::TurnPlan;
 
 pub(crate) const CONTENT_FILTER: &str = "content_filter";
 const MAX_ERROR_BYTES: usize = 16 * 1024;
+const DEFAULT_STREAM_READ: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
@@ -155,7 +156,7 @@ impl ModelClient {
         } else {
             None
         };
-        let default_read = Duration::from_secs(120);
+        let default_read = DEFAULT_STREAM_READ;
         let http = Self::http_client(proxy.as_ref(), default_read)?;
         Ok(Self {
             stream_http: Mutex::new((default_read, http.clone())),
@@ -189,7 +190,12 @@ impl ModelClient {
 
     fn stream_client(&self, timeout: &Value) -> Result<Client, ModelError> {
         let seconds = timeout.as_f64().ok_or(ModelError::InvalidTimeout)?;
-        let read = Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)?;
+        // A zero read timeout fails every read at once; treat non-positive as unset.
+        let read = if seconds > 0.0 {
+            Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)?
+        } else {
+            DEFAULT_STREAM_READ
+        };
         // reqwest sets read patience on the pool. Keep one configured pool across
         // rounds; outstanding requests retain their own client when policy changes.
         let mut cached = self.stream_http.lock().map_err(|_| ModelError::Transport)?;
