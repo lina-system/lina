@@ -719,8 +719,7 @@ class CLIModelSwitchMixin:
                 restored = agent.switch_model(
                     new_model=snapshot.get("model", ""), new_provider=snapshot.get("provider", ""),
                     api_key=snapshot.get("api_key", ""), base_url=snapshot.get("base_url", ""),
-                    api_mode=snapshot.get("api_mode", ""),
-                    capabilities=snapshot.get("capabilities"), once=True, restore=True)
+                    api_mode=snapshot.get("api_mode", ""), once=True, restore=True)
             except Exception as exc:  # health: allow BLE001 -- runs in the turn's finally; reported below
                 logger.warning("CLI one-turn model restore failed: %s", exc)
                 restored = exc
@@ -802,8 +801,7 @@ class CLIModelSwitchMixin:
             try:
                 fields = dict(
                     new_model=result.new_model, new_provider=result.target_provider,
-                    api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
-                    capabilities=getattr(result, "runtime_capabilities", None))
+                    api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode)
                 if getattr(self, "_model_switch_one_turn", False):
                     # The CLI and agent show the resolved model; the admission sends the alias.
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")

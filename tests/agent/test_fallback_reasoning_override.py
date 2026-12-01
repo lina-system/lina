@@ -74,7 +74,6 @@ class TestFallbackReasoningOverride:
             "api_key": "key",
             "client_kwargs": {},
             "use_prompt_caching": False,
-            "runtime_capabilities": {},
             "reasoning_config": {"enabled": True, "effort": "medium"},
             "compressor_model": "gemini-flash",
             "compressor_base_url": "",
@@ -105,7 +104,6 @@ class TestFallbackReasoningOverride:
         assert result is True
         # reasoning_config should be restored to primary's value (medium)
         assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
-        assert agent.runtime_capabilities == {}
 
     def test_fallback_global_fallback_with_yaml_false(self):
         """Fallback global fallback must not coerce YAML boolean False.
