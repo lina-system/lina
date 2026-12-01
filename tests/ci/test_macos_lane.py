@@ -33,11 +33,16 @@ def _tree(tmp_path: Path) -> Path:
     (tests / "test_linux_only.py").write_text(
         "import pytest\n\n@pytest.mark.platforms(\"linux\")\ndef test_z():\n    pass\n",
         encoding="utf-8")
+    (tests / "test_split.py").write_text(
+        "import pytest\n\n@pytest.mark.platforms(\"macos\")\ndef test_m():\n    pass\n\n"
+        "@pytest.mark.platforms(\"not macos\")\ndef test_n():\n    pass\n",
+        encoding="utf-8")
     return tmp_path
 
 
 @pytest.mark.parametrize("changed", [
     "tests/pkg/test_marked.py",
+    "tests/pkg/test_split.py",
     "helper/unlock/Makefile",
     "crates/lina-turn-host/src/lib.rs",
     ".github/workflows/ci.yml",

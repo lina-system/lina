@@ -19,7 +19,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | --- | --- |
    | Lint | `ruff check .` passes |
    | Python tests (Linux) | every test slice passed, or the change cannot reach Python |
-   | Python tests (macOS) | macOS tests passed. Runs on `dev` pushes and manual runs. On a pull request and in the merge queue it runs for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file marked to run on macOS and not on Linux, or the `dev-red-fix` label. Skipped (green) otherwise |
+   | Python tests (macOS) | macOS tests passed. Runs on `dev` pushes and manual runs. On a pull request and in the merge queue it runs for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label. Skipped (green) otherwise |
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
    | Codex review | Codex reviewed this head and left no P0/P1 finding on it |
    | Linked issue | the body closes an open issue of this repository (the branch number among them), or `no-issue` |
