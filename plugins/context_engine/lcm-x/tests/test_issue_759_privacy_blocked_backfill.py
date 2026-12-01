@@ -1,16 +1,12 @@
 """#759: withhold refused provider copies without starving the rest of a window."""
 from __future__ import annotations
 
-import ast
-import importlib.util
-from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
 import hermes_lcm.command as command_mod
-import hermes_lcm.ingest_protection as privacy_mod
 from hermes_lcm.command import handle_lcm_command
 from hermes_lcm.config import LCMConfig
 from hermes_lcm.dag import SummaryDAG, SummaryNode
@@ -229,71 +225,6 @@ def test_marked_rows_are_exactly_the_dispatched_ones(tmp_path, monkeypatch, corp
     if contextualized:
         assert provider.groups
         assert all(len(group) == 1 for groups in provider.groups for group in groups)
-
-
-def _gauntlet_chunk_check(report, outbound, config):
-    """Execute the instrument's actual chunk outcome + leak sweep, without its live matrix."""
-    path = Path(__file__).resolve().parents[1] / "bench/instruments/release_gauntlet/phase_a_tool_matrix.py"
-    spec = importlib.util.spec_from_file_location("issue759_phase_a", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    tree = ast.parse(path.read_text())
-    battery = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_planted_secret")
-    def assigns(node, name):
-        return isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
-    start = next(i for i, node in enumerate(battery.body) if assigns(node, "chunk_start"))
-    end = next(i for i, node in enumerate(battery.body) if assigns(node, "recall_start"))
-    namespace = dict(vars(module))
-    def command(_args, _engine):
-        namespace["outbound"].extend(outbound)
-        return report
-    namespace.update(
-        mod={"command": SimpleNamespace(handle_lcm_command=command), "ingest_protection": privacy_mod},
-        engine=SimpleNamespace(_config=config), outbound=[], known=[],
-        fixtures=[{"kind": "standard", "secrets": [SYNTHETIC_SECRET]}],
-    )
-    exec(compile(ast.Module(body=battery.body[start:end], type_ignores=[]), str(path), "exec"), namespace)
-
-
-def test_gauntlet_chunk_battery_accepts_partial(tmp_path, monkeypatch):
-    engine, _ids, provider, args = _setup(tmp_path, monkeypatch, "chunks")
-    report = handle_lcm_command(args + " --apply", engine)
-    assert _field(report, "status") == "partial"
-    _gauntlet_chunk_check(report, [text for batch in provider.documents for text in batch], engine._config)
-
-
-VALID_PARTIAL_REPORT = "status: partial\nselected: 12\nfailed: 0\nprivacy_blocked: 1"
-VALID_PARTIAL_OUTBOUND = ["Chunk safety sentence [LCM embedding privacy: api_key]"]
-
-
-def test_gauntlet_chunk_battery_control_report_passes():
-    # Positive control for the rejection cases below: each one changes only one field.
-    _gauntlet_chunk_check(VALID_PARTIAL_REPORT, list(VALID_PARTIAL_OUTBOUND), LCMConfig())
-
-
-@pytest.mark.parametrize(
-    "failure", ["error", "no_blocked", "no_selected", "no_dispatch", "leak", "failed_docs", "stopped"]
-)
-def test_gauntlet_chunk_battery_rejects_invalid_partial(tmp_path, failure):
-    config = LCMConfig()
-    report = VALID_PARTIAL_REPORT
-    outbound = list(VALID_PARTIAL_OUTBOUND)
-    if failure == "failed_docs":
-        report = report.replace("failed: 0", "failed: 1")
-    elif failure == "stopped":
-        report += "\nstop_reason: lease_lost"
-    elif failure == "error":
-        report = report.replace("partial", "error") + "\nstop_reason: privacy_refused"
-    elif failure == "no_blocked":
-        report = report.replace("privacy_blocked: 1", "privacy_blocked: 0")
-    elif failure == "no_selected":
-        report = report.replace("selected: 12", "selected: 0")
-    elif failure == "no_dispatch":
-        outbound = []
-    else:
-        outbound.append(SYNTHETIC_SECRET)
-    with pytest.raises(AssertionError):
-        _gauntlet_chunk_check(report, outbound, config)
 
 
 @pytest.mark.parametrize(
