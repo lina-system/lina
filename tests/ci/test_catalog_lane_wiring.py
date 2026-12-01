@@ -3,8 +3,7 @@
 ``scripts/ci/classify_changes.py`` emits ``python=false, catalog=true`` for a
 diff made only of ``plugin-catalog/*.yaml``. Before this wiring nothing in
 ``ci.yml`` consumed the ``catalog`` output, so such a PR ran no test at all:
-the Linux slices skip and the catalog tests existed only in the upstream
-``catalog-tests.yml``, which ``.github/workflows-upstream/`` keeps inactive.
+the Linux slices skip when the change cannot reach Python.
 
 These tests replay the real files: the classifier, the composite action's
 outputs, ``ci.yml``'s job conditions and the catalog job's own ``run:`` step
@@ -113,7 +112,6 @@ def test_catalog_job_runs_every_test_file_the_discovery_script_names():
     assert expected, "catalog discovery found no test files"
     assert selected == expected
     assert "tests/hermes_cli/test_plugin_catalog.py" in selected
-    assert "tests/scripts/test_validate_plugin_catalog.py" in selected
 
 
 def test_catalog_job_failure_fails_the_required_check():

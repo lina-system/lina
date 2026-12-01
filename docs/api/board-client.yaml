@@ -773,6 +773,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         plain:
           $ref: "#/components/schemas/PlainLines"
     RunModel:
@@ -804,6 +806,12 @@ components:
       type: string
       nullable: true
       description: The work-settings revision (r<n>) the run was submitted under; null for a run from before lina#257.
+    RunSeat:
+      type: string
+      nullable: true
+      description: >
+        The runner seat the run ran on (lina#1017; Claude Code: opus or fable); null for a runner without seats or a
+        run from before.
     RecordRow:
       type: object
       additionalProperties: false
@@ -885,6 +893,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         rounds:
           type: array
           description: Newest round first.
@@ -1187,12 +1197,12 @@ components:
           type: string
           nullable: true
           description: >
-            The hub's pinned version (pm/lina-deps.json; omo's own pin for omo); null for a runner LINA does not pin.
+            The hub's pinned version (pm/lina-deps.json); null for a runner LINA does not pin.
             lina#238 moves the fleet version to its own record later.
         installed:
           type: string
           nullable: true
-          description: The version the node reports installed (omo, from the node's last `lina omo status`).
+          description: The version the node reports installed (from the node's `lina runners status`).
         signIn:
           type: string
           nullable: true
@@ -1215,7 +1225,7 @@ components:
           enum: [update, prepare, sign_in, unreachable, unknown, null]
           description: >
             One reason when not ready. update also when the installed version is not the fleet version, whatever the
-            node says; unknown when the node gave no reason or omo's status was not read yet.
+            node says; unknown when the node gave no reason or the runner's status was not read yet.
     PersonDevice:
       type: object
       additionalProperties: false

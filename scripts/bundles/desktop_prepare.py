@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.releases.versioning import parse_attempt_ref
+from hermes_cli.release_channels import parse_attempt_ref
 
 
 def git(source: Path, *args: str) -> str:
@@ -71,7 +71,7 @@ def selected_tool_inputs(request: BuildRequest) -> list[Path]:
 def validate_channel_request(value: dict) -> dict:
     """Add native packaging constraints to the shared release protocol."""
     from hermes_cli.release_channels import validate_request
-    from scripts.releases.bundle_env import validate
+    from scripts.bundles.bundle_env import validate
 
     validate_request(value)
     validate(value["bundleEnv"])
@@ -106,8 +106,8 @@ class BuildRequest:
                channel_request: dict | None = None, release_commit: str | None = None) -> BuildRequest:
         from pm.store import current_target
         from scripts.bundles.desktop import release_version
-        from scripts.releases.bundle_env import validate
-        from scripts.releases.commit_build import require_commit, version_at
+        from scripts.bundles.bundle_env import validate
+        from scripts.bundles.commit_build import require_commit, version_at
         from scripts.termux.deb_version import channel_for_tag
 
         if channel_request is not None:

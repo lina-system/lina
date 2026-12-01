@@ -12,7 +12,7 @@ changes in the same pull request that builds it. Runner and model settings live 
 - **conversation**: the agent's main session, where the owner talks and throws work;
 - **goal session**: one session per goal; it splits the work, hands it out, judges what comes back and talks to the
   owner, and never runs the work itself ([worker-card-session.md](../worker-card-session.md));
-- **worker**: one run on a node, started by `lina worker` and judged by the goal session;
+- **worker**: one run on a node, started by `lina worker` (default: the Claude Code runner, `claude`) and judged by the goal session;
 - **reviewer**: an agent that only reviews (section 10).
 
 Every goal has one of five kinds, split by how "done" is judged. The kind picks a preset: who works, which gates run,
@@ -30,7 +30,7 @@ Routine and idea are not goal kinds (section 3). Money, contacting people, perma
 credentials are not kinds either: they are an approval mark on a goal or task, and that step stops for the owner.
 
 **Why.** Rules had drifted per agent; one small set of concepts, split by how done is judged, makes "done" checkable
-the same way for every agent.
+the same way for every agent. The default worker is the Claude Code runner by the owner's 12-01 decision.
 
 **Builds it:** lina#317.
 
@@ -39,12 +39,13 @@ the same way for every agent.
 **Decision.** Everything that comes in (the owner's words, another agent's message, an outside notice) goes through
 one receiving place. It decides, in one step, whether the item is a new goal, an attachment to a goal that exists, an
 owner's to-do, an idea, or plain talk handled aside with one result line; for work it also picks the kind, the size
-and the worker (default `omo`). The owner never fills in a form: when the request is thin or hard to undo, the same
+and the worker (default: the Claude Code runner, `claude`). The owner never fills in a form: when the request is thin or hard to undo, the same
 step reads the intent back to the owner in one or two lines, and the confirmation makes it a goal. Each decision is
 one line on the place's timeline, so the main session sees the outcome without the message entering its turn.
 
 **Why.** Each source went its own way and nothing decided, in one place, what an item becomes; asking the owner once,
-at the door, replaces both the start-up form and a second question later.
+at the door, replaces both the start-up form and a second question later. The default worker is the Claude Code runner
+by the owner's 12-01 decision.
 
 **Builds it:** lina#520 (measured first by lina#519).
 
