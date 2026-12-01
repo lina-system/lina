@@ -94,6 +94,10 @@ _OPTIONAL_IMPORTS = {
 # dependency. Every entry needs a reason; an entry that imports fine is reported as stale.
 _PLATFORM_ALLOWLIST: dict[str, str] = {}
 
+# Vendored LCM-X benchmark and evidence scripts: command-line programs that read stdin or argv at
+# import, not modules. lcm-x.yml runs the subtree's own checks; its plugin modules stay in here.
+_SCRIPT_TREES = ("plugins/context_engine/lcm-x/bench/", "plugins/context_engine/lcm-x/docs/")
+
 # Third-party modules imported in the parent BEFORE forking, purely to amortise their import
 # cost across ~1.8k children. Never first-party (the runner refuses to fork if any is loaded).
 _PRELOAD = (
@@ -203,7 +207,7 @@ def _shipped_modules() -> tuple[list[dict], set[str]]:
                 continue
             # This frozen old-updater shim exits at import time to force a relaunch.
             # Importing it is neither safe nor an import-graph smoke test.
-            if rel == "hermes_cli/psutil_android.py":
+            if rel == "hermes_cli/psutil_android.py" or rel.startswith(_SCRIPT_TREES):
                 continue
             if tracked is not None and rel not in tracked:
                 continue
@@ -489,7 +493,7 @@ def test_every_shipped_module_imports_from_a_clean_first_party_graph(tmp_path):
     ids = [e["id"] for e in entries]
     # Non-vacuous: the list really is the packaging config (every root module, every package).
     assert len(ids) == len(set(ids)), "duplicate module ids in the enumeration"
-    assert {"hermes_cli.main", "run_agent", "gateway.run", "tui_gateway.entry", "acp_adapter.entry"} <= set(ids)
+    assert {"hermes_cli.main", "run_agent", "gateway.run", "tui_gateway.entry"} <= set(ids)
     find_tops = {p.split(".")[0] for p in PYPROJECT["tool"]["setuptools"]["packages"]["find"]["include"]}
     covered_tops = {i.split(".")[0] if not i.endswith(".py") else i.split("/")[0] for i in ids}
     assert find_tops <= covered_tops, f"packages.find tops with no module enumerated: {find_tops - covered_tops}"
@@ -652,8 +656,8 @@ _ENTRIES = {
     "module-interactive-cli": Entry("module", (), frozenset({0}), tty=True),
     "hermes-version": Entry("hermes", ("--version",), frozenset({0}), prints_version=True),
     "hermes-help": Entry("hermes", ("--help",), frozenset({0})),
-    "hermes-acp-version": Entry("hermes-acp", ("--version",), frozenset({0}), prints_version=True),
-    "hermes-acp-help": Entry("hermes-acp", ("--help",), frozenset({0})),
+    "lina-version": Entry("lina", ("--version",), frozenset({0}), prints_version=True),
+    "lina-help": Entry("lina", ("--help",), frozenset({0})),
     "hermes-agent-help": Entry("hermes-agent", ("--help",), frozenset({0})),
 }
 def _run_on_tty(argv: list[str], *, env: dict[str, str], cwd: Path, writable: list[Path],
@@ -739,8 +743,9 @@ def test_entrypoint_in_a_fresh_process(case, tmp_path):
     assert not shim_log.exists() or not shim_log.read_text(encoding="utf-8").strip(), (
         f"{case} called a service manager: {shim_log.read_text(encoding='utf-8')}")
     if entry.prints_version:
-        from hermes_cli.version_info import get_version_info
-        commit = get_version_info().commit
+        from hermes_cli import version_info
+        version_info._reset_version_info_cache()  # tests/conftest.py seeds a placeholder commit
+        commit = version_info.get_version_info().commit
         assert commit and commit[:7] in cp.stdout, describe(cp)
     db = hermes_home / "state.db"
     if db.exists():

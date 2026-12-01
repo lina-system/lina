@@ -3,7 +3,7 @@
 Class C6 (bricked installs, stale code, lost state after `hermes update`). Each leg:
 
 1. stages a local bare ``origin`` (``--shared`` onto this repository, so no network and no
-   object copy) with ``main`` parked at release N-1 (``git describe --tags --abbrev=0 HEAD~1``);
+   object copy) with ``main`` parked at release N-1 (the nearest LINA release tag before HEAD);
 2. clones it as a git-mode install with its own venv (``uv sync --locked --extra all`` from N-1's
    own uv.lock and the warm uv cache: the installer's tier 0 and its editable layout; the installer
    script itself is covered by ``.github/workflows/install-e2e*.yml``);
@@ -51,7 +51,9 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
+import sys
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -105,27 +107,25 @@ class _Refs(NamedTuple):
 def _refs() -> _Refs:
     """HEAD and release N-1, resolved on first use: collection (every CI shard) runs no git.
 
-    N-1 is the nearest CalVer release tag before HEAD; HERMES_E2E_UPGRADE_BASE=<ref> starts from any
-    older ref instead (e.g. the pre-handoff v2026.9.14, or a patched base when proving a leg red
-    against the N-1 side).
+    N-1 is the nearest LINA release tag before HEAD (``H.previous_release``);
+    HERMES_E2E_UPGRADE_BASE=<ref> starts from any older ref instead (e.g. a patched base when
+    proving a leg red against the N-1 side).
     """
     head = _git("rev-parse", "HEAD", cwd=H.WORKTREE)
-    try:
-        tag = os.environ.get("HERMES_E2E_UPGRADE_BASE") or _git(
-            "describe", "--tags", "--match", "v20[0-9][0-9].*", "--abbrev=0", "HEAD~1",
-            cwd=H.WORKTREE,
-        )
-        return _Refs(head, tag, _git("rev-parse", f"{tag}^{{commit}}", cwd=H.WORKTREE))
-    except AssertionError:  # shallow CI checkout without tags
+    tag = os.environ.get("HERMES_E2E_UPGRADE_BASE") or H.previous_release(H.WORKTREE)
+    if not tag:  # no LINA release before HEAD, or a shallow checkout without tags
         return _Refs(head, "", "")
+    return _Refs(head, tag, _git("rev-parse", f"{tag}^{{commit}}", cwd=H.WORKTREE))
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _upgrade_prerequisites() -> None:
-    if not _refs().base_tag:
-        pytest.skip("no release tag reachable before HEAD (fetch tags)")
+def _upgrade_prerequisites(request) -> None:
+    refs = _refs()
+    if not refs.base_tag:
+        pytest.skip(f"no LINA release tag ({H.RELEASE_TAG_GLOB}) reachable before HEAD; fetch tags")
     if _real_uv() is None:
         pytest.skip("uv required to build the N-1 venv")
+    request.config.get_terminal_writer().line(f"upgrade base: {refs.base_tag}, command: {H.COMMAND}")
 
 
 IMPORT_PROBE = r"""
@@ -270,8 +270,8 @@ class Leg:
 
     @property
     def hermes(self) -> str:
-        published = self.install / ".hermes" / "bin" / "hermes"
-        return str(published if published.exists() else self.install / "venv" / "bin" / "hermes")
+        published = self.install / ".hermes" / "bin" / H.COMMAND
+        return str(published if published.exists() else self.install / "venv" / "bin" / H.COMMAND)
 
     @property
     def python(self) -> str:
@@ -305,6 +305,10 @@ class Leg:
 # pid 2 with pid 3 a process that already exited.
 _KILLED_RUN_PREFIX = ["/bin/sh", "-c", '"$0" "$@"; exit $?']
 _RETRY_PREFIX = ["/bin/sh", "-c", 'true; exec "$0" "$@"']
+
+
+def _sockets(directory: str, names: list[str]) -> set[str]:
+    return {n for n in names if stat.S_ISSOCK(os.lstat(os.path.join(directory, n)).st_mode)}
 
 
 def _make_origin(root: Path) -> Path:
@@ -465,7 +469,7 @@ def migrate_oracle(leg: Leg, name: str, before: bytes) -> bytes:
     if src_env.exists():
         shutil.copy2(src_env, home / ".env")
     code = "from hermes_cli.config import migrate_config; migrate_config(interactive=False, quiet=True)"
-    cp = H.run([str(H.WORKTREE / ".venv" / "bin" / "python"), "-c", code],
+    cp = H.run([sys.executable, "-c", code],  # HEAD's own interpreter, whatever environment runs the suite
                env=env, cwd=H.WORKTREE, writable=[oroot], timeout=CLI_TIMEOUT)
     assert cp.returncode == 0 and TRACEBACK not in cp.stderr, H.describe(cp)
     return (home / "config.yaml").read_bytes()
@@ -580,7 +584,8 @@ def template_home(tmp_path_factory, provider) -> Path:
     (seed.hermes_home / "config.yaml").write_text(cfg, encoding="utf-8")
     (work / "config.yaml").write_text(cfg, encoding="utf-8")
     template = seed.root / "template-home"
-    shutil.copytree(seed.hermes_home, template, symlinks=True)
+    # The N-1 CLI leaves its gateway control socket in the home; a socket cannot be copied.
+    shutil.copytree(seed.hermes_home, template, symlinks=True, ignore=_sockets)
     return template
 
 

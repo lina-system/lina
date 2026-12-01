@@ -106,7 +106,7 @@ class Sandbox:
     @property
     def hermes(self) -> str:
         """The command the installer put on PATH, as a user's shell resolves it."""
-        return str(self.home / ".local" / "bin" / "hermes")
+        return str(self.home / ".local" / "bin" / H.COMMAND)
 
     @property
     def python(self) -> str:
@@ -130,12 +130,12 @@ class Sandbox:
 
 
 def new_sandbox(root: Path, origin: Path | None = None, *, pythonpath: Path | None = None) -> Sandbox:
-    """Empty fake HOME: no ``~/.hermes`` at all, only what a fresh machine with uv/git/node has."""
+    """Empty fake HOME: no LINA root at all, only what a fresh machine with uv/git/node has."""
     root.mkdir(parents=True, exist_ok=True)
     wrap = root / "wrap"
     env = H.isolated_env(root, extra_path=[wrap], pythonpath=pythonpath)
     home = Path(env["HOME"])
-    shutil.rmtree(home / ".hermes")
+    shutil.rmtree(Path(env["HERMES_HOME"]))
     (root / "tmp").mkdir(exist_ok=True)
     env["TMPDIR"] = str(root / "tmp")
     env["SHELL"] = "/bin/bash"

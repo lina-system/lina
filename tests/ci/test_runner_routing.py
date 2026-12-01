@@ -26,6 +26,9 @@ ROUTED = {
     "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }
 ALL_KEYS = [key for jobs in ROUTED.values() for keys in jobs.values() for key in keys]
+# Linux jobs that never use the project's runners: the upgrade suites install with the real
+# installer and may need Docker, which those runners do not have.
+GITHUB_ONLY_LINUX = {("ci.yml", "upgrade")}
 
 
 def _jobs(name: str) -> dict:
@@ -87,7 +90,8 @@ def test_every_other_job_names_a_github_runner_outright():
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                assert body["runs-on"] == "macos-latest", f"{workflow}:{job}"
+                want = HOSTED if (workflow, job) in GITHUB_ONLY_LINUX else "macos-latest"
+                assert body["runs-on"] == want, f"{workflow}:{job}"
 
 
 def test_the_test_jobs_check_for_pgvector_on_the_projects_runners():

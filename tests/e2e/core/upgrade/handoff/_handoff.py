@@ -59,12 +59,10 @@ class Refs:
 def refs() -> Refs:
     """HEAD and release N-1, resolved on first use (collection runs no git)."""
     head = I.head_sha()
-    try:
-        tag = os.environ.get("HERMES_E2E_UPGRADE_BASE") or I.git(
-            "describe", "--tags", "--match", "v20[0-9][0-9].*", "--abbrev=0", "HEAD~1", cwd=H.WORKTREE)
-        return Refs(head, tag, I.git("rev-parse", f"{tag}^{{commit}}", cwd=H.WORKTREE))
-    except AssertionError:  # shallow checkout without tags
+    tag = os.environ.get("HERMES_E2E_UPGRADE_BASE") or H.previous_release(H.WORKTREE)
+    if not tag:  # no LINA release before HEAD, or a shallow checkout without tags
         return Refs(head, "", "")
+    return Refs(head, tag, I.git("rev-parse", f"{tag}^{{commit}}", cwd=H.WORKTREE))
 
 
 def free_port() -> int:
@@ -101,8 +99,8 @@ class Install:
 
     @property
     def hermes(self) -> str:
-        """The command on the user's PATH (``~/.local/bin/hermes``)."""
-        return str(self.home / ".local" / "bin" / "hermes")
+        """The command on the user's PATH (``~/.local/bin/<command>``)."""
+        return str(self.home / ".local" / "bin" / H.COMMAND)
 
     def sha(self) -> str:
         return I.git("rev-parse", "HEAD", cwd=self.checkout)
@@ -187,7 +185,7 @@ def stage_n1(root: Path) -> Install:
     assert cp.returncode == 0, f"N-1 venv install from its uv.lock failed:\n{cp.stderr[-4000:]}"
     local_bin = sb.home / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
-    (local_bin / "hermes").symlink_to(checkout / "venv" / "bin" / "hermes")
+    (local_bin / H.COMMAND).symlink_to(checkout / "venv" / "bin" / "hermes")  # N-1 ships no `lina` script
     _user_uv(env, hermes_home)
     env["PATH"] = os.pathsep.join([str(local_bin), env["PATH"]])
     return Install("n1", root, origin, env)

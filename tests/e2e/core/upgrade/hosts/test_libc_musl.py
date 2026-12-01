@@ -61,7 +61,7 @@ bash /work/install.sh --non-interactive </dev/null
 echo "=== install rc=$?"
 echo "=== probes"
 for exe in "$HOME"/.hermes/tools/*/uv "$HOME"/.hermes/tools/*/bin/python3 "$HOME"/.hermes/tools/*/bin/node \
-           "$HOME"/.local/bin/hermes; do
+           "$HOME"/.local/bin/"$COMMAND"; do
     [ -e "$exe" ] || continue
     timeout 60 "$exe" --version >/dev/null 2>&1
     echo "probe rc=$? $exe"
@@ -80,7 +80,7 @@ def alpine_install(tmp_path_factory):
     objects = Path(I.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=H.WORKTREE)) / "objects"
     pull = subprocess.run(["docker", "pull", "-q", IMAGE], capture_output=True, text=True, timeout=600, check=False)
     assert pull.returncode == 0, f"docker pull {IMAGE} failed (network?):\n{pull.stderr[-2000:]}"
-    argv = ["docker", "run", "--rm", "-e", f"ORIGIN={origin}", "-e", "HERMES_INSTALL_CHANNEL=main",
+    argv = ["docker", "run", "--rm", "-e", f"ORIGIN={origin}", "-e", f"COMMAND={H.COMMAND}", "-e", "HERMES_INSTALL_CHANNEL=main",
             "-v", f"{origin}:{origin}:ro", "-v", f"{objects}:{objects}:ro", "-v", f"{work}:/work:ro",
             IMAGE, "sh", "-c", SCRIPT]
     cp = subprocess.run(argv, capture_output=True, text=True, timeout=1800, check=False)
@@ -119,6 +119,6 @@ def test_musl_host_gets_runnable_tools_or_a_refusal_naming_musl(alpine_install):
     assert not dead, ("musl host: published tool binaries that cannot execute: " + ", ".join(dead)
                       + "\n" + I.describe(cp))
     if rc == 0:
-        hermes = [p for code, p in probes if p.endswith("/.local/bin/hermes")]
-        assert hermes, "musl host: install exited 0 but published no hermes command:\n" + I.describe(cp)
+        hermes = [p for code, p in probes if p.endswith(f"/.local/bin/{H.COMMAND}")]
+        assert hermes, f"musl host: install exited 0 but published no {H.COMMAND} command:\n" + I.describe(cp)
 

@@ -79,6 +79,6 @@ def test_gateway_install_force_leaves_the_install_bootable(updated):
 
 def test_pm_commands_run_from_the_managed_environment(updated):
     sb = updated
-    exe = str(P.selected_generation(sb) / "venv" / "bin" / "hermes")
+    exe = str(P.selected_generation(sb) / "venv" / "bin" / H.COMMAND)
     bad = _pm_failures(sb, exe)
     assert not bad, "hermes pm commands die from the managed environment's hermes:\n" + "\n".join(bad)

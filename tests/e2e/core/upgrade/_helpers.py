@@ -50,6 +50,28 @@ def _home_resetting_profile_scripts() -> tuple[Path, ...]:
 # (host_path, sandbox_path) masks for login-shell probes: /dev/null over each HOME-resetting script.
 LOGIN_SHELL_RO_BINDS = tuple((Path("/dev/null"), s) for s in _home_resetting_profile_scripts())
 
+# The installed command every suite drives. ``hermes`` and ``lina`` are two names for one entry
+# point today; the Rust command-line entry (#1155) is judged by running the same journeys as ``lina``.
+COMMAND_SETTING = "LINA_E2E_COMMAND"
+COMMAND = os.environ.get(COMMAND_SETTING) or "hermes"
+if COMMAND not in ("lina", "hermes"):
+    raise ValueError(f"{COMMAND_SETTING}={COMMAND!r}: expected 'lina' or 'hermes'")
+
+# LINA release tags: v<major>.<minor>.<patch>-<channel>.<YYYYMMDD>.<n> (v0.0.1-alpha.20261102.1).
+# Upstream Hermes' CalVer tags (v2026.9.14) have no '-' and never match.
+RELEASE_TAG_GLOB = "v[0-9]*.[0-9]*.[0-9]*-*.[0-9]*.[0-9]*"
+
+
+def previous_release(repo: Path, rev: str = "HEAD~1") -> str | None:
+    """The nearest LINA release tag reachable from ``rev`` (release N-1 for ``HEAD~1``), or None."""
+    cp = subprocess.run(
+        ["git", "describe", "--tags", "--match", RELEASE_TAG_GLOB, "--abbrev=0", rev],
+        cwd=str(repo), capture_output=True, text=True, check=False,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return cp.stdout.strip() if cp.returncode == 0 else None
+
+
 _ENV_ALLOW = ("LANG", "LC_ALL", "TZ", "TERM", "SHELL", "USER", "LOGNAME", "TMPDIR", "SSL_CERT_FILE")
 _SHIMMED = ("systemctl", "launchctl", "sudo", "loginctl", "journalctl")
 
@@ -110,9 +132,14 @@ def isolated_env(
     pythonpath: Path | None = None,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Allowlisted environment with HOME/HERMES_HOME under ``root``."""
+    """Allowlisted environment with HOME/HERMES_HOME under ``root``.
+
+    HERMES_HOME is LINA's default root, ``~/.lina``: the installer and the runtime drop a
+    ``~/.hermes`` HERMES_HOME (``hermes_constants.drop_foreign_hermes_home``), so the install
+    would land somewhere the suite never looks.
+    """
     home = root / "home"
-    hermes_home = home / ".hermes"
+    hermes_home = home / ".lina"
     hermes_home.mkdir(parents=True, exist_ok=True)
     shim_dir = root / "shims"
     write_shims(shim_dir)
@@ -250,3 +277,15 @@ def describe(cp: subprocess.CompletedProcess, limit: int = 6000) -> str:
         f"argv={cp.args}\nrc={cp.returncode}\n--- stdout (tail) ---\n{(cp.stdout or '')[-limit:]}"
         f"\n--- stderr (tail) ---\n{(cp.stderr or '')[-limit:]}"
     )
+
+
+def describe_base(repo: Path = WORKTREE) -> str:
+    """The one line a run reports about the release its upgrade journey starts from."""
+    tag = previous_release(repo)
+    if tag is None:
+        return f"upgrade base: none (no LINA release tag {RELEASE_TAG_GLOB} before HEAD; the upgrade journey skips)"
+    return f"upgrade base: {tag}, command: {COMMAND}"
+
+
+if __name__ == "__main__":
+    print(describe_base())

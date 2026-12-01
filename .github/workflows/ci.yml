@@ -51,6 +51,7 @@ jobs:
       # output here the catalog job below never starts (the `rust` lane shipped
       # dead exactly this way).
       catalog: ${{ steps.classify.outputs.catalog }}
+      e2e_upgrade: ${{ steps.classify.outputs.e2e_upgrade }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -252,6 +253,79 @@ jobs:
           test "$DETECT" = success
           if [ "$PYTHON" = true ]; then test "$RESULT" = success; else test "$RESULT" = skipped; fi
           if [ "$CATALOG" = true ]; then test "$CATALOG_RESULT" = success; else test "$CATALOG_RESULT" = skipped; fi
+
+  upgrade:
+    # The install, update and way-back suites (tests/e2e/core/upgrade/, docs/ci.md "Upgrade suites") on
+    # the `e2e_upgrade` lane: a pull request that changes the installer, the updater, the package
+    # manager, the launchers or these suites, and every push to dev. Not a required check until it
+    # has been green on dev for a week. Tests that fail today for a known reason are listed with that
+    # reason in .github/upgrade-known-failures.txt and deselected; any other failure fails the job.
+    name: Upgrade suites (Linux, ${{ matrix.shard }})
+    needs: detect
+    if: needs.detect.outputs.e2e_upgrade == 'true'
+    # GitHub's runners only: the real installer may need Docker, which the project's runners lack.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # One shard per suite directory; `core` is the files directly under tests/e2e/core/upgrade/.
+        # tests/ci/test_upgrade_lane_wiring.py fails while a suite directory has no shard.
+        shard: [core, git, handoff, hosts, network, pm]
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          # The upgrade journeys start from the previous LINA release tag, so they need history and tags.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install bubblewrap
+        # Every LINA process the suites start runs in a bwrap PID namespace
+        # (tests/e2e/core/upgrade/_helpers.py). Ubuntu 24.04 restricts the unprivileged user
+        # namespaces bwrap needs; without them the suites would run the updater unsandboxed.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '["all"]'
+          test-environment: 'true'
+          prune-python-cache: true
+
+      - name: Previous LINA release
+        run: python3 -m tests.e2e.core.upgrade._helpers
+
+      - name: Run the upgrade suites
+        env:
+          SHARD: ${{ matrix.shard }}
+          # Each file drives real installs and updaters; more at once starves their deadlines.
+          HERMES_TEST_WORKERS: "2"
+          HERMES_TEST_FILE_TIMEOUT: "2400"
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: |
+          set -euo pipefail
+          deselect=()
+          echo "Known failures (.github/upgrade-known-failures.txt):"
+          while IFS= read -r line; do
+            id="${line%%#*}"; id="${id%"${id##*[![:space:]]}"}"
+            [ -n "$id" ] || continue
+            deselect+=(--deselect "$id")
+            echo "  $line"
+          done < .github/upgrade-known-failures.txt
+          if [ "$SHARD" = core ]; then
+            mapfile -t files < <(find tests/e2e/core/upgrade -maxdepth 1 -name 'test_*.py' | sort)
+          else
+            files=("tests/e2e/core/upgrade/$SHARD")
+          fi
+          scripts/run_tests.sh "${files[@]}" -rA "${deselect[@]}"
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
 
   macos:
     # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs, and

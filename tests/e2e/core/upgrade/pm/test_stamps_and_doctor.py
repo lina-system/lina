@@ -76,7 +76,7 @@ def updated(tmp_path_factory, provider):
 
 
 def _venv_hermes(sb: I.Sandbox) -> str:
-    return str(P.selected_generation(sb) / "venv" / "bin" / "hermes")
+    return str(P.selected_generation(sb) / "venv" / "bin" / H.COMMAND)
 
 
 def test_managed_env_hermes_can_check_for_updates(updated):

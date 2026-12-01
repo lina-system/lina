@@ -1,0 +1,4 @@
+# Upgrade-suite tests deselected by the `upgrade` job of .github/workflows/ci.yml (docs/ci.md,
+# "Upgrade suites"). One pytest node id per line, then "#" and the reason, which names the cause.
+# The job prints every line before it runs; any other failure fails the job. Delete a line when its
+# cause is fixed.
