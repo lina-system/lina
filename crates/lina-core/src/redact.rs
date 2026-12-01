@@ -3,9 +3,80 @@
 
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::{Captures, Regex, bytes};
 
 const SECRET: &str = "«redacted-secret»";
+
+/// What every line a private key block touches shows after its `N|` gutter.
+pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
+
+/// A marker never holds a newline, so it is found within one line.
+static KEY_MARKER: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----").unwrap());
+
+/// How a line stands to the private key blocks of its file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyLine {
+    /// No block touches it.
+    #[default]
+    Clear,
+    /// It is in a block whose END has not been read yet.
+    Inside,
+    /// A block ends on it, so it and every Inside line before it are masked.
+    Closes,
+}
+
+/// The private key blocks of a file, followed line by line through the whole file, so a page
+/// that holds only part of a block still masks it. A block runs from a BEGIN marker to the next
+/// END marker; a BEGIN that no END follows is no block, as source code that names a marker is not.
+#[derive(Default)]
+pub struct KeyBlocks {
+    open: bool,
+    line: KeyLine,
+    /// The last bytes of the current line, for a marker that straddles two reads.
+    tail: Vec<u8>,
+}
+
+impl KeyBlocks {
+    /// The next bytes of the current line, which may come in several reads.
+    pub fn read(&mut self, bytes: &[u8]) {
+        let seen = self.tail.len();
+        let joined;
+        let text = if seen == 0 {
+            bytes
+        } else {
+            joined = [self.tail.as_slice(), bytes].concat();
+            &joined
+        };
+        for marker in KEY_MARKER.captures_iter(text) {
+            // A marker that ends in the tail was counted by the read before.
+            if marker.get(0).unwrap().end() <= seen {
+                continue;
+            }
+            if &marker[1] == b"BEGIN" {
+                self.open = true;
+                if self.line == KeyLine::Clear {
+                    self.line = KeyLine::Inside;
+                }
+            } else if self.open {
+                self.open = false;
+                self.line = KeyLine::Closes;
+            }
+        }
+        self.tail = text[text.len().saturating_sub(64)..].to_vec();
+    }
+
+    /// How the line just read stands; the next line starts inside a block that is still open.
+    pub fn end_line(&mut self) -> KeyLine {
+        self.tail.clear();
+        let next = if self.open {
+            KeyLine::Inside
+        } else {
+            KeyLine::Clear
+        };
+        std::mem::replace(&mut self.line, next)
+    }
+}
 
 /// Known credential prefixes and the body each one takes. The prefix is the label a mask keeps.
 const PREFIXES: &[(&str, &str)] = &[
@@ -89,10 +160,6 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         "x-api-key|x-goog-api-key|api-key|apikey|x-api-token|x-auth-token|x-access-token";
     let secret_header = format!(r"(?i)((?:{secret_headers})\s*:\s*)\S+");
     [
-        (
-            r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----",
-            "[REDACTED PRIVATE KEY]".to_owned(),
-        ),
         // The groups forbid whitespace, so a match never runs on to an "@" on a later line.
         (
             r"(?i)((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:\s]+:)[^@\s]+(@)",
@@ -149,7 +216,8 @@ const SECRET_PARTS: &[&str] = &[
 const PASSWORD_PARTS: &[&str] = &["PASSWORD", "PASSWD", "PASS", "PW"];
 
 /// The redaction of `text` read from a file. `secret_file` marks a source whose assignments
-/// carry secrets, such as a shell rc, so their values are masked too.
+/// carry secrets, such as a shell rc, so their values are masked too. Private key blocks are not
+/// masked here: a page may hold part of one, so [`KeyBlocks`] masks them while the file is read.
 pub fn file_content(text: &str, secret_file: bool) -> String {
     let mut text = prefixed(text);
     for (pattern, mask) in PATTERNS.iter() {
