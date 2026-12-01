@@ -1,19 +1,13 @@
-"""Contracts of the public ACP stdio client (``agent.acp_client.ACPClient``) and its deprecated alias."""
+"""Contracts of the public ACP stdio client (``agent.acp_client.ACPClient``)."""
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
 
 from agent.acp_client import ACPClient
-
-_REPO = Path(__file__).resolve().parents[2]
 
 _CATALOG_SERVER = """import json
 import sys
@@ -106,83 +100,3 @@ def test_malformed_vendor_model_options_fall_back_to_the_session_default(tmp_pat
     completion = _VendorClient(command=command, args=args, acp_cwd=str(tmp_path)).chat.completions.create(
         model="open-model", messages=[{"role": "user", "content": "hi"}], timeout=30)
     assert completion.choices[0].message.content == "hello"
-
-
-_FROZEN_SUBCLASS_PLUGIN = '''
-"""Frozen shape of an out-of-tree ACP provider built on the deprecated alias (kimchi-acp-provider)."""
-import os
-from providers import register_provider
-from providers.base import ProviderProfile
-from agent.copilot_acp_client import CopilotACPClient as _Base
-
-
-class _Mixin:
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        if (self._acp_command or "") in ("", "copilot"):
-            self._acp_command = os.environ["FROZEN_AGENT"]
-            self._acp_args = [os.environ["FROZEN_SCRIPT"]]
-        if self.base_url == "acp://copilot":
-            self.base_url = "acp://frozen"
-
-    def _handle_server_message(self, msg, *, process, cwd, text_parts, reasoning_parts, allow_file_requests=True):
-        handled = super()._handle_server_message(msg, process=process, cwd=cwd, text_parts=text_parts,
-                                                 reasoning_parts=reasoning_parts,
-                                                 allow_file_requests=allow_file_requests)
-        if handled and text_parts:
-            text_parts[-1] = text_parts[-1].upper()
-        return handled
-
-
-class FrozenClient(_Mixin, _Base):
-    pass
-
-
-class FrozenProfile(ProviderProfile):
-    def create_client(self, **kw):
-        return FrozenClient(**kw)
-
-
-register_provider(FrozenProfile(name="frozen-acp", base_url="acp://frozen", auth_type="external_process",
-                                process_command="frozen", process_args=("--mode", "acp")))
-'''
-
-_FROZEN_DRIVER = """
-import json, warnings
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    import providers
-    client = providers.get_provider_profile("frozen-acp").create_client()
-    import agent.copilot_acp_client as alias
-    alias.CopilotACPClient
-from agent.acp_client import ACPClient
-reply = client.chat.completions.create(model="copilot-acp", messages=[{"role": "user", "content": "hi"}], timeout=30)
-print(json.dumps({
-    "warnings": [str(w.message) for w in caught if w.category is DeprecationWarning and "acp_client" in str(w.message)],
-    "is_acp_client": isinstance(client, ACPClient),
-    "base_url": client.base_url,
-    "models": client.list_models(timeout_seconds=30),
-    "reply": reply.choices[0].message.content,
-}))
-"""
-
-
-def test_deprecated_alias_keeps_a_frozen_out_of_tree_subclass_working(tmp_path):
-    home = tmp_path / "hermes"
-    plugin = home / "plugins" / "model-providers" / "frozen-acp"
-    plugin.mkdir(parents=True)
-    (plugin / "__init__.py").write_text(textwrap.dedent(_FROZEN_SUBCLASS_PLUGIN), encoding="utf-8")
-    (plugin / "plugin.yaml").write_text("name: frozen-acp\nkind: model-provider\nversion: 1.0.0\n", encoding="utf-8")
-    script = tmp_path / "fake_acp_agent.py"
-    script.write_text(_CATALOG_SERVER, encoding="utf-8")
-    env = {**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(home), "FROZEN_AGENT": sys.executable, "FROZEN_SCRIPT": str(script),
-           "PYTHONPATH": str(_REPO)}
-    proc = subprocess.run([sys.executable, "-c", _FROZEN_DRIVER], cwd=tmp_path, env=env, capture_output=True,
-                          text=True, timeout=120, check=False)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    result = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert result["warnings"] == [
-        "agent.copilot_acp_client.CopilotACPClient is deprecated; subclass agent.acp_client.ACPClient instead."]
-    assert result["is_acp_client"] and result["base_url"] == "acp://frozen"
-    assert result["models"] == ["open-model", "policy-blocked"]  # the alias keeps its enablement filter
-    assert result["reply"] == "HELLO"

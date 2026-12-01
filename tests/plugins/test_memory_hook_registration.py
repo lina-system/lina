@@ -4,20 +4,23 @@ import textwrap
 
 import pytest
 
+import plugins.memory as memory_plugins
 from hermes_cli.plugins import get_plugin_manager
 from plugins.memory import load_memory_provider
 
 
 def _install(home, monkeypatch, *, label="first", enabled=True):
     home.mkdir(parents=True, exist_ok=True)
+    bundled = home / "bundled"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(home / "empty"))
-    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    # The same directory serves both loaders, as a dual-kind plugin does.
+    monkeypatch.setattr(memory_plugins, "_MEMORY_PLUGINS_DIR", bundled)
     monkeypatch.chdir(home)
     (home / "config.yaml").write_text(
         f"plugins:\n  enabled: {'[dual]' if enabled else '[]'}\nmemory:\n  provider: dual\n"
     )
-    plugin = home / "plugins" / "dual"
+    plugin = bundled / "dual"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: dual\nversion: 1.0.0\nkind: standalone\n")
     (plugin / "values.py").write_text(f"LABEL = {label!r}\n")
@@ -74,32 +77,10 @@ def test_dual_kind_plugin_hooks_run_once(tmp_path, monkeypatch, order):
         manager.unload()
 
 
-def test_same_name_different_sources_are_not_suppressed(tmp_path, monkeypatch):
-    import shutil
-
-    home = tmp_path / "home"
-    manager = _install(home, monkeypatch)
-    project = tmp_path / "project"
-    source = project / ".hermes" / "plugins" / "dual"
-    shutil.copytree(home / "plugins" / "dual", source)
-    (source / "values.py").write_text('LABEL = "project"\n')
-    monkeypatch.chdir(project)
-    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
-    try:
-        assert load_memory_provider("dual") is not None
-        manager.discover_and_load()
-        assert _contexts(manager) == [
-            {"context": "first"}, {"context": "second"},
-            {"context": "project"}, {"context": "second"},
-        ]
-    finally:
-        manager.unload()
-
-
 @pytest.mark.parametrize("order", ["plugin-first", "memory-first"])
 def test_reexported_register_uses_plugin_source(tmp_path, monkeypatch, order):
     manager = _install(tmp_path, monkeypatch)
-    plugin = tmp_path / "plugins" / "dual"
+    plugin = tmp_path / "bundled" / "dual"
     original = plugin / "__init__.py"
     (plugin / "implementation.py").write_text(original.read_text())
     original.write_text("from .implementation import register, Provider  # MemoryProvider\n")

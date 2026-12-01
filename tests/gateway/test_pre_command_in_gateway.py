@@ -1,7 +1,7 @@
 """``pre_command`` fires once, in the gateway, for every local surface, and the classic CLI's ``/plugins``
 reads the gateway's loaded plugins (#134889 PLG-7).
 
-A real daemon (``gateway.run``) loads a user plugin whose ``pre_command`` hook appends one JSON line per
+A real daemon (``gateway.run``) loads a bundled plugin whose ``pre_command`` hook appends one JSON line per
 call to a log. Commands reach the gateway the way each client sends them: ``slash.exec`` (classic CLI,
 Ink TUI, Desktop) and ``command.dispatch`` (Ink TUI). The classic CLI runs in this test process, where
 any plugin-manager read fails the test.
@@ -62,27 +62,28 @@ def _hooks_through(log, command):
     return wait_until(landed, timeout=20, what=f'the pre_command line for /{command} in {log.name}')
 
 
-def _probe_plugin(home, log):
-    plugin = home / 'plugins' / 'probe-hook'
+def _probe_plugin(plugin, log):
     plugin.mkdir(parents=True)
-    (plugin / 'plugin.yaml').write_text("name: probe-hook\nversion: '1.0'\n")
+    (plugin / 'plugin.yaml').write_text(f"name: {plugin.name}\nversion: '1.0'\n")
     (plugin / '__init__.py').write_text(_PLUGIN % str(log))
     (plugin / 'SKILL.md').write_text(_SKILL)
 
 
 @contextmanager
-def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
-    """A real daemon whose profile loads the probe plugin: ``(proc, desc, home, work, env, log)``.
-    ``isolation`` sets ``plugins.isolation``; ``beta`` also serves profile ``beta`` (multiplexed), whose
-    own copy of the plugin logs to ``beta.jsonl``; ``project`` makes ``work`` a trusted repo with its own
-    ``repo-skill`` (the daemon runs from the checkout, not from ``work``) and auto-loads the plugin skill."""
+def _gateway(tmp_path, *, beta=False, project=False):
+    """A real daemon whose profile loads the probe plugin from a bundled root:
+    ``(proc, desc, home, work, env, log)``. ``beta`` also serves profile ``beta`` (multiplexed), which
+    enables only its own bundled copy, ``probe-hook-beta``, logging to ``beta.jsonl``; ``project`` makes
+    ``work`` a trusted repo with its own ``repo-skill`` (the daemon runs from the checkout, not from
+    ``work``) and auto-loads the plugin skill."""
     root = Path(__file__).resolve().parents[2]
     home, user, work = tmp_path / 'state', tmp_path / 'user', tmp_path / 'work'
     home.mkdir(mode=0o700)
     user.mkdir()
     work.mkdir()
     log = tmp_path / 'pre_command.jsonl'
-    _probe_plugin(home, log)
+    bundled = tmp_path / 'bundled'
+    _probe_plugin(bundled / 'probe-hook', log)
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
@@ -91,7 +92,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
     url = f'http://127.0.0.1:{peer.server_port}/v1'
     profile = {'model': {'provider': 'custom', 'default': 'plugin-model', 'base_url': url},
                'auxiliary': {'title_generation': {'enabled': False}},
-               'plugins': {'enabled': ['probe-hook'], **({'isolation': isolation} if isolation else {})}}
+               'plugins': {'enabled': ['probe-hook']}}
     if project:
         (work / '.git').mkdir()
         (work / '.hermes' / 'skills' / 'repo-skill').mkdir(parents=True)
@@ -101,11 +102,13 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
     (home / 'config.yaml').write_text(json.dumps({'gateway': {'multiplex_profiles': beta}, **profile}))
     if beta:
         (home / 'profiles' / 'beta').mkdir(parents=True)
-        (home / 'profiles' / 'beta' / 'config.yaml').write_text(json.dumps(profile))
-        _probe_plugin(home / 'profiles' / 'beta', tmp_path / 'beta.jsonl')
+        (home / 'profiles' / 'beta' / 'config.yaml').write_text(
+            json.dumps({**profile, 'plugins': {'enabled': ['probe-hook-beta']}}))
+        _probe_plugin(bundled / 'probe-hook-beta', tmp_path / 'beta.jsonl')
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
+               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
+               HERMES_BUNDLED_PLUGINS=str(bundled))
     try:
         with daemon(root, home, env, barrier=False) as (proc, desc):
             yield proc, desc, home, work, env, log, peer
@@ -183,7 +186,7 @@ def test_pre_command_fires_once_in_the_gateway_and_cli_plugins_reads_its_list(tm
     user.mkdir()
     work.mkdir()
     log = tmp_path / 'pre_command.jsonl'
-    _probe_plugin(home, log)
+    _probe_plugin(tmp_path / 'bundled' / 'probe-hook', log)
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
@@ -198,7 +201,8 @@ def test_pre_command_fires_once_in_the_gateway_and_cli_plugins_reads_its_list(tm
     }))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
+               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
+               HERMES_BUNDLED_PLUGINS=str(tmp_path / 'bundled'))
 
     def no_local_plugin(*_a, **_k):
         pytest.fail('the CLI process loaded, read or fired plugin code')
@@ -333,28 +337,9 @@ class _ProfileWire(_Wire):
 
 
 @pytest.mark.platforms("linux")
-def test_pre_command_runs_in_the_plugin_host_under_host_isolation(tmp_path):
-    """``plugins.isolation: host``: the hook fires where the dispatcher runs the plugin, the profile's
-    plugin host, never inside the gateway process; same values and order as in-process."""
-    with _gateway(tmp_path, isolation='host') as (proc, desc, home, work, _env, log, _peer):
-        wire = _Wire(home, desc)
-        try:
-            sid = wire.call('session.create', request_id='host', source='cli', toolsets=[], cwd=str(work))['session_id']
-            wire.call('slash.exec', session_id=sid, command='/help')
-            assert wire.call('command.observe', session_id=sid, name='history', arg='') == {'queued': True}
-            fired = _hooks_through(log, 'history')
-        finally:
-            wire.close()
-    assert [(r['surface'], r['platform'], r['command'], r['session_key']) for r in fired] == [
-        ('cli', 'cli', 'help', sid), ('cli', 'cli', 'history', sid)], fired
-    hosts = {r['pid'] for r in fired}
-    assert len(hosts) == 1 and proc.pid not in hosts, (proc.pid, hosts)
-
-
-@pytest.mark.platforms("linux")
 def test_pre_command_fires_in_the_sessions_own_profile(tmp_path):
-    """A multiplexing gateway: a ``beta`` session's commands reach ``beta``'s plugin, under ``beta``'s
-    home, and never the launch profile's copy; the launch profile's session the reverse."""
+    """A multiplexing gateway: a ``beta`` session's commands reach the plugin ``beta`` enabled, under
+    ``beta``'s home, and never the one the launch profile enabled; the launch profile's session the reverse."""
     with _gateway(tmp_path, beta=True) as (_proc, desc, home, work, _env, log, _peer):
         beta_home = (home / 'profiles' / 'beta').resolve()
         root, beta = _Wire(home, desc), _ProfileWire(home, desc, beta_home)

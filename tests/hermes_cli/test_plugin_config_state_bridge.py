@@ -16,13 +16,8 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
 
-def _context(
-    *, name: str = "fixture-plugin", key: str = "", namespace: str = ""
-) -> PluginContext:
-    return PluginContext(
-        PluginManifest(name=name, key=key, data_namespace=namespace),
-        PluginManager(),
-    )
+def _context(*, name: str = "fixture-plugin", key: str = "") -> PluginContext:
+    return PluginContext(PluginManifest(name=name, key=key), PluginManager())
 
 
 def _in_home(home: Path, fn, *args):
@@ -187,15 +182,13 @@ for i in range(int(sys.argv[1]), int(sys.argv[2])):
 def test_state_round_trip_is_atomic_and_aligned_with_plugin_data(
     isolated_home: Path,
 ) -> None:
-    ctx = _context(namespace="agent-plugin-fixture-a1b2c3d4")
+    ctx = _context()
 
     assert ctx.state.get("cursor", default="start") == "start"
     ctx.state.set("cursor", {"page": 2, "path": r"C:\Users\Owner"})
 
-    state_path = (
-        isolated_home / "plugin-data" / "agent-plugin-fixture-a1b2c3d4" / "state.json"
-    )
-    assert ctx.state.data_dir == state_path.parent
+    state_path = ctx.state.data_dir / "state.json"
+    assert ctx.state.data_dir.parent == isolated_home / "plugin-data"
     assert json.loads(state_path.read_text(encoding="utf-8")) == {
         "cursor": {"page": 2, "path": r"C:\Users\Owner"}
     }
@@ -278,7 +271,7 @@ def test_corrupt_state_is_not_silently_overwritten(isolated_home: Path) -> None:
 
 def test_config_and_state_follow_context_local_profile_scope(tmp_path: Path) -> None:
     homes = [tmp_path / "profiles" / "alpha", tmp_path / "profiles" / "beta"]
-    ctx = _context(namespace="fixture-plugin-data")
+    ctx = _context()
 
     for index, home in enumerate(homes):
         home.mkdir(parents=True)
@@ -301,9 +294,12 @@ def test_config_and_state_follow_context_local_profile_scope(tmp_path: Path) -> 
 
 
 def test_fixture_plugin_round_trips_bridge_during_real_discovery(
-    isolated_home: Path,
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plugin_dir = isolated_home / "plugins" / "bridge-fixture"
+    isolated_home.mkdir()
+    bundled = tmp_path / "bundled"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    plugin_dir = bundled / "bridge-fixture"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(
         "name: bridge-fixture\nversion: 1.0.0\n", encoding="utf-8"

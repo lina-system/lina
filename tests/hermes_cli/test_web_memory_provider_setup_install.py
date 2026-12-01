@@ -32,7 +32,7 @@ def test_setup_admits_real_provider_union_and_keeps_selection_on_failure(tmp_pat
         '[project]\nname="core"\nversion="1"\nrequires-python=">=3.14"\n'
         '[tool.uv]\npackage=false\nno-index=true\n'
         f'find-links=[{json.dumps(wheels.as_posix())}]\n')
-    incumbent, candidate = (home / "plugins" / name for name in ("incumbent", "candidate"))
+    incumbent, candidate = (core / "plugins" / name for name in ("incumbent", "candidate"))
     for directory in (incumbent, candidate):
         directory.mkdir(parents=True)
     (incumbent / "plugin.yaml").write_text('name: incumbent\npython_dependencies: ["existing_dep==1.0"]\n')

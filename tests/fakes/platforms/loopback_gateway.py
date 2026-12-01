@@ -1,6 +1,7 @@
-"""A real ``python -m gateway.run`` process with an in-memory messaging platform loaded as a user plugin.
+"""A real ``python -m gateway.run`` process with an in-memory messaging platform loaded as a bundled plugin.
 
-``GatewayProc`` writes ``$HERMES_HOME/plugins/chaos-fake/`` (``kind: platform``) whose ``register`` is this
+``GatewayProc`` writes ``<root>/bundled-plugins/chaos-fake/`` (``kind: platform``, the child's
+``HERMES_BUNDLED_PLUGINS``) whose ``register`` is this
 module's, runs the production entry point in a hermetic home, and owns the loopback socket the adapter dials.
 Nothing in the gateway is patched; waits are condition-variable polls against a deadline.
 
@@ -169,7 +170,8 @@ class GatewayProc:
         self.root = root
         self.home = root / "home"
         self.hermes_home = self.home / ".hermes"
-        plugin_dir = self.hermes_home / "plugins" / PLUGIN_DIR_NAME
+        self.bundled_plugins = root / "bundled-plugins"
+        plugin_dir = self.bundled_plugins / PLUGIN_DIR_NAME
         plugin_dir.mkdir(parents=True, exist_ok=True)
         (plugin_dir / "plugin.yaml").write_text(PLUGIN_MANIFEST, encoding="utf-8")
         (plugin_dir / "__init__.py").write_text(PLUGIN_INIT, encoding="utf-8")
@@ -191,6 +193,7 @@ class GatewayProc:
         env.update({
             PORT_ENV: str(listener.getsockname()[1]),
             ALLOW_ALL_ENV: "true",
+            "HERMES_BUNDLED_PLUGINS": str(self.bundled_plugins),
             # Host rendezvous (one-gateway-per-user lock + record) must never see the live gateway.
             "HERMES_GATEWAY_LOCK_DIR": str(self.root / "locks"),
             "HERMES_GATEWAY_MAX_STARTS": "0",

@@ -530,7 +530,8 @@ def test_real_fixture_plugins_thread_prompt_in_registration_order(
     import hermes_yaml as yaml
 
     hermes_home = Path(os.environ["HERMES_HOME"])
-    plugin_dir = hermes_home / "plugins" / "stt_vocab"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
+    plugin_dir = tmp_path / "bundled" / "stt_vocab"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text("name: stt_vocab\n", encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(

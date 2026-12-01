@@ -417,18 +417,6 @@ class TestDoctorMemoryProviderSection:
         assert "Mem0" not in out
 
 
-    def test_catalog_provider_not_installed_names_install_command(self, monkeypatch, tmp_path):
-        from hermes_cli.plugin_catalog import PluginCatalogEntry
-
-        entry = PluginCatalogEntry("mem0", "https://example.invalid/mem0", "a" * 40,
-                                   "Test memory provider", "test", category="memory")
-        monkeypatch.setattr("hermes_cli.plugin_catalog.get_catalog_entry",
-                            lambda name: entry if name == "mem0" else None)
-        out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="mem0")
-        section = out.split("Memory Provider", 1)[1][:600]
-        assert "Built-in memory active" not in out
-        assert "mem0 plugin not found" in section and "plugins install mem0" in section
-
     @pytest.mark.parametrize("memory_enabled", [False, True])
     def test_stale_builtin_files_reported_only_when_store_enabled(
         self, monkeypatch, tmp_path, memory_enabled

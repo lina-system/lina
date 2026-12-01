@@ -425,9 +425,7 @@ def test_update_rebuilds_the_webapp_bundle_a_home_serves(tmp_path, monkeypatch, 
     """``hermes update`` rebuilds ``apps/desktop/dist-webapp``, with the function ``hermes webapp``
     uses, when any home sharing this install has ``webapp.enabled``: that home's gateway serves the
     bundle as built, so an old one would talk to the updated backend. Otherwise it is left alone."""
-    import hermes_cli.left_core_migration as left_core
     import hermes_cli.main_install_repair as install_repair
-    import hermes_cli.memory_provider_migration as memory_migration
     from hermes_cli import update_stage, webapp
     from hermes_cli.source_build import build_update_products
     from pm import plugins_state
@@ -441,8 +439,6 @@ def test_update_rebuilds_the_webapp_bundle_a_home_serves(tmp_path, monkeypatch, 
     (homes[1] / "config.yaml").write_text(f"webapp:\n  enabled: {str(enabled).lower()}\n", encoding="utf-8")
     builds = []
     monkeypatch.setattr(install_repair, "_install_configured_features_missing_deps", lambda _root: None)
-    monkeypatch.setattr(memory_migration, "migrate_all_homes", list)
-    monkeypatch.setattr(left_core, "migrate_all_homes", list)
     monkeypatch.setattr(update_stage, "publish_stage", lambda _stage: None)
     monkeypatch.setattr(plugins_state, "dependency_homes", lambda: homes)
     monkeypatch.setattr(webapp, "prepare_webapp_renderer",
@@ -459,9 +455,7 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
     stays on disk but is marked out of date: its gateway reports the Webapp unavailable and says to
     run ``hermes webapp`` (which rebuilds it) instead of serving it against the updated backend. The
     update still reports the failure. With no bundle built there is nothing to mark."""
-    import hermes_cli.left_core_migration as left_core
     import hermes_cli.main_install_repair as install_repair
-    import hermes_cli.memory_provider_migration as memory_migration
     from gateway.webapp_listener import NOT_BUILT, bundle_missing_reason
     from hermes_cli import update_stage, webapp
     from hermes_cli.source_build import ProductBuildError, build_update_products
@@ -478,8 +472,6 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
     home.mkdir()
     (home / "config.yaml").write_text("webapp:\n  enabled: true\n", encoding="utf-8")
     monkeypatch.setattr(install_repair, "_install_configured_features_missing_deps", lambda _root: None)
-    monkeypatch.setattr(memory_migration, "migrate_all_homes", list)
-    monkeypatch.setattr(left_core, "migrate_all_homes", list)
     monkeypatch.setattr(update_stage, "publish_stage", lambda _stage: None)
     monkeypatch.setattr(plugins_state, "dependency_homes", lambda: [home])
 

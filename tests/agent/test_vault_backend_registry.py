@@ -1,5 +1,4 @@
 """Plugin vault registration uses existing scoped leases; no browser/secrets."""
-import json
 from unittest.mock import patch
 from textwrap import dedent
 import pytest
@@ -15,17 +14,6 @@ class Example(LoginBackend):
         return None
     def resolve_password(self, handle):
         raise AssertionError("registry tests must never resolve passwords")
-
-
-def _record_verified_install(home, dirname):
-    """The installer-owned record a catalog install at tier ``verified`` leaves (login backends need one)."""
-    path = home / "plugins" / ".install-metadata.json"
-    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sha = "a" * 40
-    records[dirname] = {"source": f"https://github.com/example/{dirname}", "revision": sha, "pinned": True,
-                        "catalog": {"name": dirname, "repo": f"https://github.com/example/{dirname}",
-                                    "tier": "verified", "pin": sha, "sha": sha}}
-    path.write_text(json.dumps(records), encoding="utf-8")
 
 
 def test_registration_requires_explicit_profile_enablement():
@@ -87,11 +75,15 @@ def test_lease_reload_and_unload_do_not_cross_profiles(tmp_path):
 
 
 def test_real_plugin_discovery_reload_and_disable(tmp_path, monkeypatch):
+    from hermes_cli import plugins as plugins_mod
     from hermes_cli.plugins import PluginManager
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
     home = tmp_path / "home"
-    plugin = home / "plugins" / "login_example"
+    home.mkdir()
+    bundled = tmp_path / "bundled"
+    plugin = bundled / "login_example"
     plugin.mkdir(parents=True)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     (plugin / "plugin.yaml").write_text("name: login_example\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(dedent('''
         from agent.vault_backends.base import LoginBackend
@@ -106,7 +98,6 @@ def test_real_plugin_discovery_reload_and_disable(tmp_path, monkeypatch):
         def register(ctx):
             ctx.register_login_backend(Backend())
     '''), encoding="utf-8")
-    _record_verified_install(home, "login_example")
     config = home / "config.yaml"
     config.write_text("plugins:\n  enabled: [login_example]\nvault:\n  example:\n    enabled: true\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -125,10 +116,3 @@ def test_real_plugin_discovery_reload_and_disable(tmp_path, monkeypatch):
         manager.unload()
         reset_hermes_home_override(token)
 
-
-def test_host_plugin_refuses_server_local_fill_context():
-    from hermes_cli.plugin_host_child import RemotePluginContext
-    from hermes_cli.plugin_host_wire import PluginHostUnsupported
-    remote = RemotePluginContext(None, "example", {"ctx_methods": ["register_login_backend"]})
-    with pytest.raises(PluginHostUnsupported, match="server-local"):
-        remote.register_login_backend(Example())

@@ -1,8 +1,8 @@
 """Provider-profile setup/sign-in seams (``providers.base`` L6 block) through the real routes.
 
-A model-provider plugin installed in ONE profile's home declares an in-app device-code login, an
-Accounts card and a ``hermes model`` step; core drives them with no provider-specific code:
-  * ``/api/providers/oauth`` lists the card as ``device_code`` for that profile only;
+A bundled model-provider plugin declares an in-app device-code login, an Accounts card and a
+``hermes model`` step; core drives them with no provider-specific code:
+  * ``/api/providers/oauth`` lists the card as ``device_code``;
   * ``/start`` + ``/poll`` run the profile's start/poll hooks and save inside that profile's scope;
   * a cancel before approval never saves;
   * ``hermes model`` dispatch and the effort picker consult the profile.
@@ -68,17 +68,20 @@ register_provider(ProviderProfile(
 def _rediscover() -> None:
     import providers as _pkg
     _pkg._discovered = False
-    for mod in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
-        del sys.modules[mod]
+    sys.modules.pop(f"plugins.model_providers.{NAME.replace('-', '_')}", None)
 
 
 @pytest.fixture
 def acme(tmp_path, monkeypatch):
-    """Install the fixture plugin into profile ``coder`` only; return (coder home, log reader)."""
+    """Bundle the fixture plugin and create profile ``coder``; return (coder home, log reader)."""
+    import providers as _pkg
+
     root = tmp_path / "hermes"
     coder = root / "profiles" / "coder"
-    plugin_dir = coder / "plugins" / "model-providers" / NAME
+    coder.mkdir(parents=True)
+    plugin_dir = tmp_path / "bundled" / NAME
     plugin_dir.mkdir(parents=True)
+    monkeypatch.setattr(_pkg, "_BUNDLED_PLUGINS_DIR", plugin_dir.parent)
     (coder / "config.yaml").write_text("{}\n")  # identity marker: a bare dir is not a profile
     (plugin_dir / "plugin.yaml").write_text(
         f"name: {NAME}\nkind: model-provider\nversion: 0.0.1\ndescription: device login seam fixture\n")
@@ -92,7 +95,11 @@ def acme(tmp_path, monkeypatch):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     yield coder, events
-    import providers as _pkg
+    # The provider registry is process-global: never leak the fixture profile.
+    _pkg._REGISTRY.pop(NAME, None)
+    for alias, canonical in list(_pkg._ALIASES.items()):
+        if canonical == NAME:
+            _pkg._ALIASES.pop(alias, None)
     _pkg._PROVIDER_LIST_CACHE = None
     _rediscover()
 
@@ -119,7 +126,6 @@ def test_profile_device_login_lists_starts_and_saves_in_the_owning_profile(acme)
     card = _cards("coder")[NAME]
     assert {k: card[k] for k in ("name", "flow", "docs_url")} == {
         "name": "Acme Account", "flow": "device_code", "docs_url": "https://acme.example/docs"}
-    assert NAME not in _cards()  # the plugin lives in coder's home only
 
     start = client.post(f"/api/providers/oauth/{NAME}/start?profile=coder", headers=HEADERS)
     assert start.status_code == 200, start.text

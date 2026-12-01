@@ -93,7 +93,9 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
     thread.start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
     # Sentinels: general plugin (import + pre_llm_call hook), shell hook, SOUL, project rules, skill.
-    plugin = home / 'plugins' / 'sentinel'
+    # The plugin root is bundled (only bundled plugins load) and keeps '/plugins/' in its path for the audit.
+    bundled = tmp_path / 'bundled' / 'plugins'
+    plugin = bundled / 'sentinel'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text('name: sentinel\nversion: 1.0.0\nkind: standalone\n', encoding='utf-8')
     (plugin / '__init__.py').write_text(
@@ -151,7 +153,7 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
         "        _busy.on = False\n"
         "sys.addaudithook(witness)\n", encoding='utf-8')
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
-    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), TERM='xterm',
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), HERMES_BUNDLED_PLUGINS=str(bundled), TERM='xterm',
                PYTHONPATH=os.pathsep.join([str(site), str(root)]), OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 
     def query(sql, args=()):

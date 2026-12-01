@@ -67,17 +67,19 @@ def test_external_process_can_opt_into_streaming(monkeypatch, auth, capability, 
 def test_discovered_process_provider_delivers_progress_before_completion(tmp_path, monkeypatch):
     """A buffered call deadlocks this handshake; the real streaming consumer releases it.
 
-    Load a process profile through the user-plugin registry in an isolated home,
+    Load a process profile through the provider-plugin registry from a fixture bundled dir,
     then cross the normal dispatch and streaming accumulator with a fixture client.
     Only native I/O is replaced, not routing, callbacks, accumulation or cleanup.
     """
-    from hermes_constants import get_hermes_home
+    import providers
     from providers import get_provider_profile
     from run_agent import AIAgent
     from agent.turn_api_call import perform_api_call
 
-    plugin = get_hermes_home() / "plugins" / "streaming-fixture"
+    plugin = tmp_path / "model-providers" / "streaming-fixture"
     plugin.mkdir(parents=True)
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", plugin.parent)
+    monkeypatch.setattr(providers, "_discovered", False)
     (plugin / "plugin.yaml").write_text(
         "name: streaming-fixture\nkind: model-provider\nversion: 0.1.0\ndescription: test fixture\n")
     (plugin / "__init__.py").write_text(

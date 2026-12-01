@@ -11,7 +11,7 @@ A watcher therefore starts in an empty context and binds the OWNING profile's sc
 run: the output it prepares goes through that profile's ``transform_terminal_output`` hooks, not the
 launch profile's.
 
-Real daemon (``python -m gateway.run``) serving two profiles, each with its own output-hook plugin; a
+Real daemon (``python -m gateway.run``) serving two profiles, each enabling its own bundled output-hook plugin; a
 local session on the SECONDARY profile over the websocket, scripted loopback model: the parent
 delegates; the child starts a notify watcher and hands it off; its completion starts a parent turn
 that starts a second notify process, whose completion must re-enter the session.
@@ -132,15 +132,17 @@ def _user_texts(home, sid):
             "SELECT msg_text(text_uid, 'content') AS content FROM transcript_rows WHERE session_id=? AND role='user' ORDER BY id", (sid,))]
 
 
-def _profile_home(target, marker, config):
-    """A profile home whose output-hook plugin stamps ``HOOK_<MARKER>`` on every terminal output."""
-    plugin = target / 'plugins' / 'output_mark'
+def _profile_home(target, bundled, marker, config):
+    """A profile home enabling its own bundled output-hook plugin, which stamps ``HOOK_<MARKER>`` on every
+    terminal output."""
+    name = f'output_mark_{marker.lower()}'
+    plugin = bundled / name
     plugin.mkdir(parents=True)
-    (plugin / 'plugin.yaml').write_text('name: output_mark\n')
+    (plugin / 'plugin.yaml').write_text(f'name: {name}\n')
     (plugin / '__init__.py').write_text(
         'def register(ctx):\n'
         f'    ctx.register_hook("transform_terminal_output", lambda **kw: "HOOK_{marker}\\n" + kw["output"])\n')
-    (target / 'config.yaml').write_text(json.dumps(config))
+    (target / 'config.yaml').write_text(json.dumps({**config, 'plugins': {'enabled': [name]}}))
     (target / '.env').write_text('OPENROUTER_API_KEY=loopback-only\n')
 
 
@@ -166,14 +168,18 @@ def test_handed_off_completion_turn_runs_as_the_parent(tmp_path):
                   'api_key': 'loopback-only', 'api_mode': 'chat_completions'},
         'auxiliary': {'title_generation': {'enabled': False}},
         'display': {'background_process_notifications': 'off'},
-        'plugins': {'enabled': ['output_mark']},
     }
-    _profile_home(home, 'LAUNCH', config)
-    _profile_home(secondary, 'SECOND', config)
+    bundled = tmp_path / 'bundled'
+    bundled.mkdir()
+    # delegate_task's default strategy is the bundled plugins/delegation/default, read from this same root.
+    (bundled / 'delegation').symlink_to(root / 'plugins' / 'delegation', target_is_directory=True)
+    _profile_home(home, bundled, 'LAUNCH', config)
+    _profile_home(secondary, bundled, 'SECOND', config)
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                XDG_CONFIG_HOME=str(user / '.config'), HERMES_GATEWAY_LOCK_DIR=str(tmp_path / 'locks'),
-               OPENROUTER_API_KEY='loopback-only', OPENAI_API_KEY='loopback-only', PYTHONUNBUFFERED='1')
+               OPENROUTER_API_KEY='loopback-only', OPENAI_API_KEY='loopback-only', PYTHONUNBUFFERED='1',
+               HERMES_BUNDLED_PLUGINS=str(bundled))
     out = {}
 
     def second_result():

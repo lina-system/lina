@@ -59,11 +59,6 @@ def test_a_project_file_written_mid_session_does_not_switch_toolsets(tmp_path):
     assert policy.current_toolsets(FOCUS) == ('terminal',)
 
 
-def test_plugin_mcp_servers_stay_in_the_posture(project, monkeypatch):
-    monkeypatch.setattr('hermes_cli.plugins.get_portable_mcp_server_names_nowait', lambda: {'plug'})
-    assert {'coding', 'plug'} <= set(create({'source': 'gui', 'cwd': str(project)}, FOCUS).toolsets)
-
-
 @pytest.mark.parametrize('source', ['tool', 'gui'])
 def test_the_daemons_own_directory_is_not_a_workspace(project, monkeypatch, source):
     monkeypatch.chdir(project)

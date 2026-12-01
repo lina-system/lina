@@ -61,15 +61,12 @@ def _run_logging_git(tmp_path: Path, code: str) -> tuple[dict, list[str]]:
 
 
 @pytest.mark.platforms("linux", "macos")
-@pytest.mark.parametrize("isolation", ["in_process", "host"])
-def test_provider_headers_run_no_git_until_read_and_stay_a_dict_for_overrides(tmp_path, isolation):
-    # User overrides of a bundled profile, found by real discovery once installed: one inherits its
-    # lazy headers as-is, one builds its own with the dict operations the documented
-    # ``default_headers: dict[str, str]`` invites. Under ``plugins.isolation: host`` both run in the
-    # plugin host and reach the parent only through the profile extraction.
+def test_provider_headers_run_no_git_until_read_and_stay_a_dict_for_overrides(tmp_path):
+    # Overrides of a bundled profile, imported by the discovery step after the header was read: one
+    # inherits its lazy headers as-is, one builds its own with the dict operations the documented
+    # ``default_headers: dict[str, str]`` invites.
     home = tmp_path / "home"
     home.mkdir()
-    (home / "config.yaml").write_text(f"plugins:\n  isolation: {isolation}\n", encoding="utf-8")
     bundled = tmp_path / "bundled"
     base_plugin = bundled / "header-base"
     base_plugin.mkdir(parents=True)
@@ -105,14 +102,14 @@ def test_provider_headers_run_no_git_until_read_and_stay_a_dict_for_overrides(tm
         "before = open(log, encoding='utf-8-sig').read().splitlines() if os.path.exists(log) else []\n"
         "ua = dict(providers.get_provider_profile('header-base').default_headers)['User-Agent']\n"
         f"for name, body in {overrides!r}.items():\n"
-        "    plugin = pathlib.Path(os.environ['HERMES_HOME'], 'plugins', 'model-providers', name)\n"
+        f"    plugin = pathlib.Path({str(bundled)!r}, name)\n"
         "    plugin.mkdir(parents=True)\n"
         "    (plugin / '__init__.py').write_text('import dataclasses\\n'\n"
         "        'from providers import get_provider_profile, register_provider\\n'\n"
         "        'from providers.base import ProviderProfile, LazyHeaders\\n'\n"
         "        'from hermes_cli.version_info import hermes_user_agent\\n'\n"
         "        \"base = ProviderProfile(name='header-base', default_headers=LazyHeaders({'User-Agent': lambda: hermes_user_agent('HermesAgent')}))\\n\" + body)\n"
-        "providers._home_layer(force_stamp_check=True)\n"
+        "    providers._import_plugin_dir(plugin)\n"
         "from hermes_cli.version_info import get_version_info\n"
         "found = {n: providers.get_provider_profile(n) for n in ('gmi-eu', 'gmi-acct', 'gmi-tag')}\n"
         "print(json.dumps({'before': before, 'ua': ua, 'base': get_version_info().base_version,\n"

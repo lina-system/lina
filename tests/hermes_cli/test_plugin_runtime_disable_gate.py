@@ -65,24 +65,24 @@ def _make_bundled_plugin(tmp_path, name="bundledx"):
     return dashboard_dir
 
 # ---------------------------------------------------------------------------
-# Test 1: Runtime-disabled user plugin API routes return 404
+# Test 1: Runtime-disabled plugin API routes return 404
 # ---------------------------------------------------------------------------
 
 class TestPluginApiRuntimeGate:
-    """After a user plugin is disabled at runtime, its mounted API routes
+    """After a plugin is disabled at runtime, its mounted API routes
     must return 404 — not 200 — even though the router was already
     included at startup.  The _plugin_api_runtime_gate middleware enforces
     this at request time."""
 
     @pytest.mark.asyncio
-    async def test_middleware_blocks_disabled_user_plugin(self):
-        """Middleware returns 404 for a user plugin added to disabled set."""
+    async def test_middleware_blocks_disabled_plugin(self):
+        """Middleware returns 404 for a plugin added to disabled set."""
         from starlette.requests import Request
         from starlette.responses import JSONResponse
 
         fake_plugin = {
             "name": "hot",
-            "source": "user",
+            "source": "bundled",
         }
 
         # Simulate a request to /api/plugins/hot/probe
@@ -99,7 +99,7 @@ class TestPluginApiRuntimeGate:
         call_next = AsyncMock(return_value=JSONResponse({"ok": True}))
 
         with patch.object(web_server, "_get_dashboard_plugins", return_value=[fake_plugin]), \
-             patch("hermes_cli.web_server_dashboard._plugin_enable_sets_here", return_value=({"hot"}, {"hot"})):
+             patch("hermes_cli.web_server_dashboard._plugin_disabled_set_here", return_value={"hot"}):
             response = await web_server._plugin_api_runtime_gate(request, call_next)
 
         assert response.status_code == 404
@@ -130,9 +130,8 @@ class TestPluginApiRuntimeGate:
         call_next.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_middleware_unknown_plugin_defaults_to_user_blocks(self):
-        """Unknown plugin name (not in discovery cache) is treated as user
-        plugin and blocked when not enabled."""
+    async def test_middleware_blocks_unknown_plugin(self):
+        """Unknown plugin name (not in discovery cache) is blocked."""
         from starlette.requests import Request
         from starlette.responses import JSONResponse
 
@@ -149,7 +148,7 @@ class TestPluginApiRuntimeGate:
         call_next = AsyncMock(return_value=JSONResponse({"ok": True}))
 
         with patch.object(web_server, "_get_dashboard_plugins", return_value=[]), \
-             patch("hermes_cli.web_server_dashboard._plugin_enable_sets_here", return_value=(set(), set())):
+             patch("hermes_cli.web_server_dashboard._plugin_disabled_set_here", return_value=set()):
             response = await web_server._plugin_api_runtime_gate(request, call_next)
 
         assert response.status_code == 404
@@ -176,8 +175,8 @@ class TestPluginApiRuntimeGate:
 
         call_next = AsyncMock(return_value=JSONResponse({"ok": True}))
 
-        with patch.object(web_server, "_get_dashboard_plugins", return_value=[{"name": "hot", "source": "user"}]), \
-             patch("hermes_cli.web_server_dashboard._plugin_enable_sets_here", return_value=({"hot"}, {"hot"})):
+        with patch.object(web_server, "_get_dashboard_plugins", return_value=[{"name": "hot", "source": "bundled"}]), \
+             patch("hermes_cli.web_server_dashboard._plugin_disabled_set_here", return_value={"hot"}):
             response = await web_server._plugin_api_runtime_gate(request, call_next)
 
         assert response.status_code == 404
@@ -205,14 +204,14 @@ class TestBundledPluginAssetGate:
 
         with patch.object(web_server, "_get_dashboard_plugins", return_value=[fake_plugin]):
             # Sanity: asset is served when not disabled.
-            with patch("hermes_cli.web_server_dashboard._plugin_enable_sets_here", return_value=(set(), set())):
+            with patch("hermes_cli.web_server_dashboard._plugin_disabled_set_here", return_value=set()):
                 resp = test_client.get("/dashboard-plugins/bundledx/dist/index.js")
                 assert resp.status_code == 200, (
                     "Sanity: bundled plugin asset should be served when not disabled"
                 )
 
             # Disable it.
-            with patch("hermes_cli.web_server_dashboard._plugin_enable_sets_here", return_value=(set(), {"bundledx"})):
+            with patch("hermes_cli.web_server_dashboard._plugin_disabled_set_here", return_value={"bundledx"}):
                 resp = test_client.get("/dashboard-plugins/bundledx/dist/index.js")
                 assert resp.status_code == 404, (
                     "Disabled bundled plugin asset must return 404"

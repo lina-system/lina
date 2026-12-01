@@ -1,6 +1,6 @@
 """Settings › Subagents routes: ``delegation.backend`` and ``delegation.backends.*`` are read, validated and
-written in the TARGET profile (``?profile=``). Real plugin directory registering real delegation providers, the
-real loader and real config files under a temp home.
+written in the TARGET profile (``?profile=``). A real bundled plugin, enabled only in the target profile, registering
+real delegation providers, the real loader and real config files under a temp home.
 """
 
 from __future__ import annotations
@@ -41,8 +41,10 @@ def homes(tmp_path, monkeypatch):
 
     root = tmp_path / "hermes_home"
     work = root / "profiles" / "work"
-    plugin_dir = work / "plugins" / "routes"
+    bundled = tmp_path / "bundled"
+    plugin_dir = bundled / "routes"
     plugin_dir.mkdir(parents=True)
+    work.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "routes", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(ROUTES_PLUGIN, encoding="utf-8")
     (work / "config.yaml").write_text(yaml.safe_dump({
@@ -55,10 +57,8 @@ def homes(tmp_path, monkeypatch):
     }), encoding="utf-8")
     # The launch profile saved a plugin backend it does not have: configured, but nothing can run it.
     (root / "config.yaml").write_text(yaml.safe_dump({"delegation": {"backend": "model_map"}}), encoding="utf-8")
-    empty_bundled = tmp_path / "bundled"
-    empty_bundled.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     from agent import secret_scope
     from tui_gateway import launch_profile_policy as lpp
     monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)

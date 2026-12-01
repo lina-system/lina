@@ -213,15 +213,11 @@ def steer_lifecycle(monkeypatch):
         record.future.result(timeout=5)
 
 
-@pytest.mark.parametrize("wire", [False, True])
-def test_steer_queues_to_running_child_and_rejects_invalid_calls(steer_lifecycle, wire):
-    from hermes_cli.plugin_host_wire import decode, encode
-
+def test_steer_queues_to_running_child_and_rejects_invalid_calls(steer_lifecycle):
     service, child, started, finish = steer_lifecycle
     request = SubagentLaunchRequest(goal="review", allowed_toolsets=("file",))
-    handle = service.launch(decode(encode(request)) if wire else request)
+    handle = service.launch(request)
     assert started.wait(2)
-    handle = decode(encode(handle)) if wire else handle
     assert service.status(handle).state is SubagentState.RUNNING
     assert service.reconnect(handle).connected
     assert service.steer(handle, "focus on correctness") is True
@@ -230,7 +226,7 @@ def test_steer_queues_to_running_child_and_rejects_invalid_calls(steer_lifecycle
     assert service.steer(handle, "   ") is False
     other = SubagentLifecycleService(lambda: SimpleNamespace(session_id="foreign"))
     assert other.steer(handle, "foreign") is False
-    forged = {**(dict(handle) if wire else handle.to_dict()), "capability": "forged"}
+    forged = {**handle.to_dict(), "capability": "forged"}
     assert service.steer(forged, "forged") is False
     finish.set()
     assert service.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
@@ -285,10 +281,7 @@ def test_routing_delegation_provider_bundle(routing_lifecycle):
     assert build.call_args.kwargs["model"] == "request-model"
 
 
-@pytest.mark.parametrize("wire", [False, True])
-def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle, wire):
-    from hermes_cli.plugin_host_wire import decode, encode
-
+def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle):
     service, build, config, resolve = routing_lifecycle
     config.return_value = {
         "provider": "nous", "model": "delegated-model",
@@ -297,9 +290,6 @@ def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle,
         "request_overrides": {"temperature": 0.9},
     }
     request = SubagentLaunchRequest(goal="route", provider="openrouter", model="m")
-    request = decode(encode(request)) if wire else request
-    if wire:
-        assert request["provider"] == "openrouter"
     handle = service.launch(request)
     assert service.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
     kwargs = build.call_args.kwargs

@@ -14,7 +14,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_tui_import_exposes_auth_registry_to_provider_plugins(tmp_path):
     """Provider discovery must not see a partially initialized auth module."""
     hermes_home = tmp_path / ".hermes"
-    plugin_dir = hermes_home / "plugins" / "model-providers" / "import-order-probe"
+    hermes_home.mkdir()
+    providers_root = tmp_path / "model-providers"
+    plugin_dir = providers_root / "import-order-probe"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(
         "from providers import register_provider\n"
@@ -51,6 +53,8 @@ def test_tui_import_exposes_auth_registry_to_provider_plugins(tmp_path):
         [
             sys.executable,
             "-c",
+            # Point the bundled model-provider root at the probe; importing ``providers`` loads no plugin yet.
+            f"import providers; from pathlib import Path; providers._BUNDLED_PLUGINS_DIR = Path({str(providers_root)!r}); "
             "from tools.environments.local import _HERMES_PROVIDER_ENV_BLOCKLIST; "
             "from hermes_cli.auth import PROVIDER_REGISTRY; "
             "cfg = PROVIDER_REGISTRY['import-order-probe']; "

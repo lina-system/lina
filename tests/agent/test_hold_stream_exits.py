@@ -45,7 +45,8 @@ def held(tmp_path):
         opened.append(lambda: server.__exit__(None, None, None))
         redactor_home(home, server.base_url, hold=True)
         if plugin_body:
-            (home / "plugins" / "redactor" / "__init__.py").write_text(plugin_body, encoding="utf-8")
+            (Path(os.environ["HERMES_BUNDLED_PLUGINS"]) / "redactor" / "__init__.py").write_text(
+                plugin_body, encoding="utf-8")
         plugins._reset_plugin_managers_for_tests()
         db = SessionDB(db_path=tmp_path / "held.db")
         opened.append(db.close)

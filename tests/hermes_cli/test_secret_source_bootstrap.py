@@ -198,7 +198,8 @@ def test_real_plugin_source_discovery_applies_dotenv(monkeypatch, tmp_path):
     reg._reset_registry_for_tests()
     env_loader.reset_secret_source_cache()
     home = tmp_path / ".hermes"
-    plugin_dir = home / "plugins" / "fixture-secret-source"
+    home.mkdir()
+    plugin_dir = tmp_path / "bundled" / "fixture-secret-source"
     plugin_dir.mkdir(parents=True)
     (home / "config.yaml").write_text(
         "plugins:\n"
@@ -232,6 +233,7 @@ def test_real_plugin_source_discovery_applies_dotenv(monkeypatch, tmp_path):
     )
 
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     monkeypatch.delenv("HERMES_TEST_PLUGIN_BOOTSTRAP", raising=False)
 
     try:
@@ -264,8 +266,9 @@ _FIXTURE_PLUGIN = (
 )
 
 
-def _write_plugin_home(home: Path, *, plugin_enabled: bool) -> None:
-    plugin_dir = home / "plugins" / "fixture-secret-source"
+def _write_plugin_home(home: Path, bundled: Path, *, plugin_enabled: bool) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    plugin_dir = bundled / "fixture-secret-source"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.yaml").write_text("name: fixture-secret-source\nversion: 0.1.0\n", encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(_FIXTURE_PLUGIN, encoding="utf-8")
@@ -291,10 +294,11 @@ def test_removing_the_last_plugin_source_revokes_its_process_env_value(
     env_loader.reset_secret_source_cache()
     home_a = tmp_path / "a" / ".hermes"
     home_b = tmp_path / "b" / ".hermes"
-    _write_plugin_home(home_a, plugin_enabled=True)
+    _write_plugin_home(home_a, tmp_path / "bundled", plugin_enabled=True)
     home_b.mkdir(parents=True)
     (home_b / ".env").write_text("SIBLING_ONLY=sibling\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home_a))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     monkeypatch.delenv("REVIEW_PLUGIN_SECRET", raising=False)
 
     try:
@@ -315,7 +319,7 @@ def test_removing_the_last_plugin_source_revokes_its_process_env_value(
             os.environ["REVIEW_PLUGIN_SECRET"] = "from-operator"
 
         # A: the plugin is disabled; the next discovery unloads its registration and reconciles.
-        _write_plugin_home(home_a, plugin_enabled=False)
+        _write_plugin_home(home_a, tmp_path / "bundled", plugin_enabled=False)
         manager.discover_and_load(force=True)
         assert reg.list_plugin_sources() == []
 

@@ -10,7 +10,7 @@ from gateway.session import SessionSource
 
 
 def _make_plugin_skill(home: Path, plugin_name: str, skill: str, body: str) -> None:
-    plugin = home / "plugins" / plugin_name
+    plugin = home.parent / "bundled" / plugin_name
     md = plugin / "skills" / skill / "SKILL.md"
     md.parent.mkdir(parents=True, exist_ok=True)
     (plugin / "plugin.yaml").write_text(f"name: {plugin_name}\nversion: 0.1.0\n", encoding="utf-8")
@@ -35,6 +35,7 @@ def _rewrite(event_text: str, tmp_path, monkeypatch, plugin_home):
     from hermes_cli import plugins as plugins_mod
 
     monkeypatch.setenv("HERMES_HOME", str(plugin_home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugin_home.parent / "bundled"))
     plugins_mod._reset_plugin_managers_for_tests()
     import agent.skill_commands as sc
     try:

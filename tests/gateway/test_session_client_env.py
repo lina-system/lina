@@ -357,7 +357,7 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
     from tools.environments.local import _make_run_env
     home = _home(tmp_path, 'platform_toolsets: {cli: []}\nmodel: {default: m}\n')  # no configured provider
     repo = tmp_path / 'repo'
-    (repo / '.hermes' / 'plugins' / 'mine').mkdir(parents=True)
+    repo.mkdir()
     for name in ('gateway', 'client'):
         (home / f'{name}.json').write_text(json.dumps([{'role': 'user', 'content': name}]))
     monkeypatch.setenv('HERMES_PREFILL_MESSAGES_FILE', str(home / 'gateway.json'))
@@ -367,7 +367,7 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
     local = AuthorityConnection(owner, object(), {'user_id': 'owner', 'native_bootstrap': True})
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: restore_policy(
         local_receipt(owner.db, source.chat_id)['policy']))
-    sent = {'PATH': '/client/bin:/usr/bin', 'NVM_DIR': '/client/nvm', 'HERMES_ENABLE_PROJECT_PLUGINS': '1',
+    sent = {'PATH': '/client/bin:/usr/bin', 'NVM_DIR': '/client/nvm',
             'HERMES_PREFILL_MESSAGES_FILE': str(home / 'client.json'),
             'HERMES_EPHEMERAL_SYSTEM_PROMPT': 'P', 'HERMES_INFERENCE_PROVIDER': 'openrouter'}
 
@@ -386,13 +386,11 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
         assert policy.client_env() == sent
         assert seen == ('/client/bin', '/client/nvm', 'P', 'openrouter')
         assert prefill == [{'role': 'user', 'content': 'client'}]
-        assert 'project plugins' in info['config_warning']
         policy, seen, prefill, info = await create(remote, 'there')
         assert policy.client_env() == {'HERMES_EPHEMERAL_SYSTEM_PROMPT': 'P', 'HERMES_INFERENCE_PROVIDER': 'openrouter'}
         assert seen == ('/daemon/bin', None, 'P', 'openrouter')
         assert prefill == [{'role': 'user', 'content': 'gateway'}]
         assert 'not attached to this gateway locally' in info['config_warning']
-        assert 'project plugins' not in info['config_warning']
         with pytest.raises(RuntimeStoreError):  # a client cannot claim locality for itself
             await remote.create(None, {'request_id': 'claim', 'source': 'cli', 'cwd': str(repo), 'toolsets': [],
                                        'client_env': dict(sent), 'client_local': True})
@@ -425,7 +423,7 @@ def test_auto_started_gateway_does_not_inherit_client_behaviour_env(tmp_path, mo
         return SimpleNamespace(pid=1)
     monkeypatch.setattr(gateway_runtime_start.subprocess, 'Popen', popen)
     for name in ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE', 'HERMES_INFERENCE_PROVIDER',
-                 'HERMES_ENABLE_PROJECT_PLUGINS', 'HERMES_TUI_CLIENT_ENV'):
+                 'HERMES_TUI_CLIENT_ENV'):
         monkeypatch.setenv(name, 'from-the-first-client')
     monkeypatch.setenv('PATH', '/client/bin:/usr/bin')
     gateway_runtime_start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 30)

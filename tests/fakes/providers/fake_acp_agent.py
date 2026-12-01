@@ -17,9 +17,8 @@ speak the Agent Client Protocol to it: JSON-RPC 2.0, one JSON object per line ov
 * appends every inbound and outbound message, with wall-clock time and pid, to
   ``<state>/transcript.jsonl`` (shared by every process of one scenario).
 
-Test-side API: :class:`AcpFake` (write the script, build the launcher, read the transcript),
-:func:`install_provider_plugin` (the ``fake-acp`` provider a real user plugin would register in a
-``HERMES_HOME``) and the action builders (:func:`thought`, :func:`message`, ...). Run as a script it
+Test-side API: :class:`AcpFake` (write the script, build the launcher, read the transcript)
+and the action builders (:func:`thought`, :func:`message`, ...). Run as a script it
 is the agent itself: ``fake_acp_agent.py --acp --stdio --state <dir>``.
 """
 
@@ -40,41 +39,8 @@ PROTOCOL_VERSION = 1
 TOOLS_MARKER = "Available tools"
 AUX_ANSWER = "fake-acp auxiliary answer"
 LAUNCHER_NAME = "fake-acp-agent"
-PROVIDER = "fake-acp"
-PLACEHOLDER_MODEL = "fake-acp"
 COMMAND_ENV_VAR = "FAKE_ACP_COMMAND"
 ARGS_ENV_VAR = "FAKE_ACP_ARGS"
-# A user model-provider plugin, as a third party ships one: an ``external_process`` profile whose
-# ``create_client`` returns a subclass of the public ``ACPClient`` base.
-_PLUGIN_INIT = f'''"""Fake external_process provider: drives an ACP agent CLI through agent.acp_client.ACPClient."""
-
-from agent.acp_client import ACPClient
-from providers import register_provider
-from providers.base import ProviderProfile
-
-
-class FakeACPClient(ACPClient):
-    default_command = "{LAUNCHER_NAME}"
-    default_args = ("--acp", "--stdio")
-    command_env_vars = ("{COMMAND_ENV_VAR}",)
-    args_env_var = "{ARGS_ENV_VAR}"
-    marker_base_url = "acp://{PROVIDER}"
-    placeholder_model = "{PLACEHOLDER_MODEL}"
-    label = "Fake ACP"
-
-
-class FakeACPProfile(ProviderProfile):
-    def create_client(self, **client_kwargs):
-        return FakeACPClient(**client_kwargs)
-
-
-register_provider(FakeACPProfile(
-    name="{PROVIDER}", api_mode="chat_completions", env_vars=(), base_url="acp://{PROVIDER}",
-    auth_type="external_process", process_command="{LAUNCHER_NAME}", process_args=("--acp", "--stdio"),
-    process_command_env_vars=("{COMMAND_ENV_VAR}",), process_args_env_var="{ARGS_ENV_VAR}",
-    static_models=("{PLACEHOLDER_MODEL}",)))
-'''
-_PLUGIN_MANIFEST = f"name: {PROVIDER}\nkind: model-provider\nversion: 0.0.1\ndescription: fake ACP agent provider (tests)\n"
 USAGE = """usage: fake-acp-agent [options]
 
 Options:
@@ -128,16 +94,6 @@ def hermes_tool_call(call_id: str, name: str, args: dict[str, Any]) -> str:
     """Text a model behind ACP emits to call a Hermes tool (ACP has no OpenAI tools channel)."""
     body = {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
     return f"<tool_call>{json.dumps(body)}</tool_call>"
-
-
-def install_provider_plugin(hermes_home: Path) -> Path:
-    """Write the ``fake-acp`` model-provider plugin into ``hermes_home`` the way a user installs one
-    (``$HERMES_HOME/plugins/model-providers/<name>/``); returns the plugin dir."""
-    plugin_dir = Path(hermes_home) / "plugins" / "model-providers" / PROVIDER
-    plugin_dir.mkdir(parents=True, exist_ok=True)
-    (plugin_dir / "__init__.py").write_text(_PLUGIN_INIT, encoding="utf-8")
-    (plugin_dir / "plugin.yaml").write_text(_PLUGIN_MANIFEST, encoding="utf-8")
-    return plugin_dir
 
 
 class AcpFake:

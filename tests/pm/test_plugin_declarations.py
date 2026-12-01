@@ -34,12 +34,14 @@ def test_declaration_policy_survives_cross_profile_resolution(tmp_path, monkeypa
         '[tool.uv]\npackage=false\nno-index=true\n'
         f'find-links=[{json.dumps(wheels.as_posix())}]\n', encoding="utf-8",
     )
-    plugin = home / "plugins" / "member"
-    external = sibling / "plugins" / "sidecar"
+    monkeypatch.setattr("pm.paths.repo_root", lambda: core)
+    plugin = core / "plugins" / "member"
+    external = core / "plugins" / "sidecar"
     plugin.mkdir(parents=True)
     external.mkdir(parents=True)
+    sibling.mkdir(parents=True)
     (home / "config.yaml").write_text("plugins:\n  enabled: [member]\n", encoding="utf-8")
-    (sibling / "config.yaml").write_text("memory:\n  provider: sidecar\n", encoding="utf-8")
+    (sibling / "config.yaml").write_text("plugins:\n  enabled: [sidecar]\n", encoding="utf-8")
     (external / "plugin.yaml").write_text(
         'name: sidecar\npython_runtime: external\npython_dependencies: ["impossible==99"]\n',
         encoding="utf-8",

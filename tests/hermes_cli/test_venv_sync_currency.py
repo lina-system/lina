@@ -50,7 +50,7 @@ def test_check_uses_real_pm_selection_and_keeps_invalid_evidence(admission_env, 
 
     config = home / 'config.yaml'
     old_config = config.read_bytes()
-    member = home / 'plugins' / 'extra-member'
+    member = core / 'plugins' / 'extra-member'
     member.mkdir(parents=True)
     (member / 'plugin.yaml').write_text('name: extra-member\npython_dependencies: ["example-dep==1"]\n', encoding='utf-8')
     config.write_text(yaml.safe_dump({'plugins': {'enabled': ['extra-member']}}), encoding='utf-8')

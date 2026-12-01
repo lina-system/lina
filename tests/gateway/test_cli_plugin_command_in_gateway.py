@@ -1,7 +1,7 @@
 """A classic CLI plugin command runs in the gateway and its ``ctx.call_mcp`` reaches the gateway's MCP
 registry (#134889 CLI-13, PLG-7).
 
-A real daemon (``gateway.run``) loads a user plugin whose ``/probe-mcp-status`` calls ``probe-mcp``, a
+A real daemon (``gateway.run``) loads a bundled plugin whose ``/probe-mcp-status`` calls ``probe-mcp``, a
 fake server in the daemon's own MCP registry (tests/gateway/fixtures/plugin_mcp_daemon.py). The CLI's
 dispatch reads the daemon's ``commands.catalog`` and sends ``slash.exec`` over its websocket, so the
 command goes through ``gateway/session_commands.py`` -> ``_hm_run_plugin_handler``.
@@ -70,12 +70,13 @@ def register(ctx):
 
 @contextmanager
 def _plugin_home(tmp_path, source):
-    """``(root, home, env)``: a profile home with plugin ``probe-cmd`` and a loopback model."""
+    """``(root, home, env)``: a profile home enabling plugin ``probe-cmd`` (from a bundled root at
+    ``tmp_path/'bundled'``) and a loopback model."""
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
-    plugin = home / 'plugins' / 'probe-cmd'
+    plugin = tmp_path / 'bundled' / 'probe-cmd'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text("name: probe-cmd\nversion: '1.0'\n")
     (plugin / '__init__.py').write_text(source)
@@ -94,7 +95,7 @@ def _plugin_home(tmp_path, source):
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
-               PYTHONDONTWRITEBYTECODE='1')
+               PYTHONDONTWRITEBYTECODE='1', HERMES_BUNDLED_PLUGINS=str(plugin.parent))
     try:
         yield root, home, env
     finally:
@@ -269,7 +270,7 @@ def test_a_redial_to_a_restarted_gateway_and_slash_new_reread_the_plugin_command
                 a.wait(timeout=20)
             wait_until(lambda: conn.closed, timeout=20, what='the CLI connection to see gateway A hang up')
             gone = typed('/alpha')
-            (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_LIFE.replace('NAME', 'beta'))
+            (tmp_path / 'bundled' / 'probe-cmd' / '__init__.py').write_text(_LIFE.replace('NAME', 'beta'))
             skills.clear()
             with daemon(root, home, env, barrier=False) as (b, _desc):
                 on_b = typed('/beta')
@@ -296,83 +297,6 @@ def test_a_redial_to_a_restarted_gateway_and_slash_new_reread_the_plugin_command
     # /new reads the new session's own catalog (its skills come from that session's folder)
     assert new_calls == [('commands.catalog', c.session_id), ('slash.exec', c.session_id)], new_calls
     assert f'RAN_beta PID={b.pid}' in after_new, after_new
-
-
-# /pidprobe stays; /pptwin shares its name with a skill. ``TWIN`` is dropped to stop registering it.
-_RELOADED = '''import os
-
-
-def register(ctx):
-    ctx.register_command("pidprobe", lambda arg: "PIDPROBE PID=%d" % os.getpid(), description="Probe")
-    TWIN
-'''
-_TWIN = 'ctx.register_command("pptwin", lambda arg: "PLUGIN_TWIN", description="Shadows a skill")'
-
-
-@pytest.mark.platforms("linux")
-@pytest.mark.parametrize("unload", ["disable", "stop_registering"])
-def test_a_command_a_plugin_reload_removed_is_dispatched_again(tmp_path, monkeypatch, capsys, unload):
-    """The open CLI cached the session's catalog; then the running gateway reloads its plugins (what
-    ``hermes plugins disable`` asks for) without the command, in the same session and gateway life.
-    The cached name gets ``unsupported_command`` from ``slash.exec`` once: the CLI re-reads the catalog
-    and dispatches the name again, so a same-named skill runs, and a name nothing else matches gets
-    the "no longer has this plugin command" line, never the raw code, on that try or a later one."""
-    import cli as cli_mod
-    from cli import HermesCLI
-    from gateway.control_socket import reload_gateway_plugins
-    _no_local_plugins(monkeypatch)
-    ran_skill = []
-    monkeypatch.setattr(cli_mod, '_ensure_skill_commands', dict)  # the skill is the gateway's, below
-    monkeypatch.setattr(cli_mod, 'get_skill_bundles', dict)
-    monkeypatch.setattr(HermesCLI, '_run_skill_slash_command', lambda self, *a: ran_skill.append(a[0]))
-    work = tmp_path / 'work'
-    work.mkdir()
-    with _plugin_home(tmp_path, _RELOADED.replace('TWIN', _TWIN)) as (root, home, env):
-        (home / 'skills' / 'pptwin').mkdir(parents=True)
-        (home / 'skills' / 'pptwin' / 'SKILL.md').write_text('---\nname: pptwin\ndescription: Twin skill\n---\nSay SKILL_TWIN.\n')
-        with daemon(root, home, env, barrier=True, fixture='plugin_mcp_daemon.py') as (proc, desc):
-            wire = _Wire(home, desc)
-            try:
-                sid = wire.call('session.create', request_id='plugin-reload', source='cli', toolsets=[],
-                                cwd=str(work))['session_id']
-                monkeypatch.setattr('hermes_cli.gateway_side.connection_for', lambda _cli: wire)
-                c = HermesCLI.__new__(HermesCLI)
-                c.config, c.session_id = {}, sid
-
-                def typed(text):
-                    del wire.calls[:]
-                    assert c._process_unregistered_slash(text, text) is True
-                    return capsys.readouterr().out, list(wire.calls)
-                capsys.readouterr()
-                before = typed('/pidprobe'), typed('/pptwin')
-                if unload == 'disable':
-                    config = json.loads((home / 'config.yaml').read_text())
-                    config['plugins'].update(enabled=[], disabled=['probe-cmd'])
-                    (home / 'config.yaml').write_text(json.dumps(config))
-                else:
-                    (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_RELOADED.replace('TWIN', 'pass'))
-                answer = reload_gateway_plugins(home)
-                order = ('/pidprobe', '/pptwin', '/pidprobe') if unload == 'disable' else ('/pptwin', '/pidprobe', '/pptwin')
-                after = [typed(text) for text in order]
-            finally:
-                wire.close()
-            proc.send_signal(signal.SIGINT)
-            proc.wait(timeout=20)
-    assert f'PIDPROBE PID={proc.pid}' in before[0][0] and 'PLUGIN_TWIN' in before[1][0], before
-    assert (answer or {}).get('reloaded') is True, answer
-    assert not any('unsupported_command' in out for out, _ in after), after
-    if unload == 'disable':
-        # the cached /pidprobe: refused once, one re-read, the existing line; nothing else ran
-        assert after[0][1] == ['slash.exec', 'commands.catalog'], after[0]
-        assert 'no longer has this plugin command' in after[0][0] and 'PIDPROBE' not in after[0][0], after[0]
-        # the re-read is the session's catalog now: the skill runs without asking the gateway to exec
-        assert 'slash.exec' not in after[1][1] and 'slash.exec' not in after[2][1], after
-        assert ran_skill == ['/pptwin'] and 'PIDPROBE' not in after[2][0], (ran_skill, after)
-    else:
-        # the cached /pptwin: refused once, one re-read, then the same-named skill runs
-        assert after[0][1] == ['slash.exec', 'commands.catalog'] and ran_skill == ['/pptwin', '/pptwin'], after
-        assert f'PIDPROBE PID={proc.pid}' in after[1][0], after  # still the plugin's, in the gateway
-        assert 'slash.exec' not in after[2][1] and 'PLUGIN_TWIN' not in after[2][0], after
 
 
 _BROKEN = '''def register(ctx):

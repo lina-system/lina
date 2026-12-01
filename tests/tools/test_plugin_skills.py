@@ -344,8 +344,8 @@ class TestSkillViewQualifiedName:
 
         self._make_memory_provider_with_skill(tmp_path, "memtest")
         monkeypatch.setattr(
-            "plugins.memory._get_user_plugins_dir",
-            lambda: tmp_path / ".hermes" / "plugins",
+            "plugins.memory._MEMORY_PLUGINS_DIR",
+            tmp_path / ".hermes" / "plugins",
         )
         monkeypatch.setattr(
             "plugins.memory._get_active_memory_provider",
@@ -367,8 +367,8 @@ class TestSkillViewQualifiedName:
         self._make_memory_provider_with_skill(tmp_path, "memactive", "Active body.")
         self._make_memory_provider_with_skill(tmp_path, "meminactive", "Inactive body.")
         monkeypatch.setattr(
-            "plugins.memory._get_user_plugins_dir",
-            lambda: tmp_path / ".hermes" / "plugins",
+            "plugins.memory._MEMORY_PLUGINS_DIR",
+            tmp_path / ".hermes" / "plugins",
         )
         monkeypatch.setattr(
             "plugins.memory._get_active_memory_provider",
