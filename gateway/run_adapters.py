@@ -244,7 +244,6 @@ class GatewayAdapterLifecycleMixin:
             "config": platform_config, "attempts": attempts, "next_retry": now + delay,
             **({"queued_at": now} if queued else {}),
             "credential_claim": self._adapter_credential_claim(platform, adapter),
-            "listener_claim": self._adapter_listener_claim(platform, adapter),
             # The replaced instance: its dedup caches seed each candidate, its held inbound moves on publish.
             "predecessor": adapter,
         }
@@ -889,13 +888,12 @@ class GatewayAdapterLifecycleMixin:
         del self._failed_platforms[platform]
 
     def _publish_primary_adapter(self, platform, adapter) -> None:
-        """Register a connected primary adapter and wire voice mode/input (transcription without /voice join)."""
+        """Register a connected primary adapter and wire its voice mode."""
         self.adapters[platform] = adapter
         if platform == Platform.API_SERVER:
             from gateway.session_api_turn import recover_api_turns
             recover_api_turns(adapter)
         self._sync_voice_mode_state_to_adapter(adapter)
-        self._bind_voice_input_callback(adapter)
 
     def _schedule_planned_restart_replay(self) -> None:
         """Replay the owed planned-restart notice after a reconnect, in the background: notification delivery
@@ -1030,19 +1028,17 @@ class GatewayAdapterLifecycleMixin:
         return connected
 
     def _primary_resource_claims(self, active: str) -> dict[tuple, str]:
-        """Resource claim -> owning profile for every live or queued primary adapter (credential:
-        one account polled once; listener: one bind+port). A queued retryable primary owns both."""
+        """Credential claim -> owning profile for every live or queued primary adapter (one account
+        polled once). A queued retryable primary owns its claim."""
         claimed: dict[tuple, str] = {}
         for _plat, _ad in self.adapters.items():
             fp = self._adapter_credential_fingerprint(_ad)
-            for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
-                if claim is not None:
-                    claimed[claim] = active
+            if fp is not None:
+                claimed[(_plat, fp)] = active
         for retry_info in getattr(self, "_failed_platforms", {}).values():
-            for claim_name in ("credential_claim", "listener_claim"):
-                retry_claim = retry_info.get(claim_name)
-                if isinstance(retry_claim, tuple):
-                    claimed[retry_claim] = active
+            retry_claim = retry_info.get("credential_claim")
+            if isinstance(retry_claim, tuple):
+                claimed[retry_claim] = active
         return claimed
 
     def _record_served_profiles(self, active: str, profile_homes) -> None:
@@ -1165,9 +1161,8 @@ class GatewayAdapterLifecycleMixin:
         self, claim, claimed: dict[tuple, str], profile_name: str, platform: Platform, kind: str,
         *, owner_origin: Optional[str] = None, incoming_origin: Optional[str] = None,
     ) -> bool:
-        """Log + park a secondary adapter whose credential/listener another profile owns (True when
-        refused). NOT disconnected: it never connected, and for a same-credential Photon adapter
-        disconnect() would shut down the primary profile's live sidecar."""
+        """Log + park a secondary adapter whose credential another profile owns (True when
+        refused). NOT disconnected: it never connected."""
         owner = claimed.get(claim) if claim is not None else None
         if owner is None:
             return False
@@ -1179,21 +1174,12 @@ class GatewayAdapterLifecycleMixin:
         def _who(name: str, origin: Optional[str]) -> str:
             return f"{name} ({origin})" if env_derived and origin else name
         head = f"Profile '{_who(owner, owner_origin)}' and '{_who(profile_name, incoming_origin)}' both configure {pv} "
-        if kind == "credential":
-            message = head + f"with the same credential. Give each profile its own {pv} credential."
-            logger.error(
-                "Profile '%s' and '%s' both configure %s with the same credential — refusing to start the "
-                "duplicate (one credential cannot be consumed twice). Give each profile its own %s credential.",
-                _who(owner, owner_origin), _who(profile_name, incoming_origin), pv, pv,
-            )
-        else:
-            bind, port = claim[-2:]
-            message = head + f"sidecars on the same listener. Configure a distinct listener for profile '{profile_name}'."
-            logger.error(
-                "Profile '%s' and '%s' both configure %s sidecars on %s:%s — refusing to start the duplicate "
-                "listener. Set platforms.%s.extra.sidecar_port to a distinct port for profile '%s'.",
-                owner, profile_name, pv, bind, port, pv, profile_name,
-            )
+        message = head + f"with the same credential. Give each profile its own {pv} credential."
+        logger.error(
+            "Profile '%s' and '%s' both configure %s with the same credential — refusing to start the "
+            "duplicate (one credential cannot be consumed twice). Give each profile its own %s credential.",
+            _who(owner, owner_origin), _who(profile_name, incoming_origin), pv, pv,
+        )
         self._update_platform_runtime_status(
             f"{profile_name}:{platform.value}", platform_state="fatal",
             error_code=f"duplicate_{kind}", error_message=message,
@@ -1201,7 +1187,7 @@ class GatewayAdapterLifecycleMixin:
         return True
 
     def _note_unserved_secondary_platform(self, profile_name: str, platform: Platform) -> None:
-        """Report unpaired WhatsApp or secondary-only Relay. Log the reason and remedy and stamp a
+        """Report a secondary-only Relay. Log the reason and remedy and stamp a
         ``<profile>:<platform>`` status entry so ``hermes gateway status --profile X`` and the
         dashboard show *why* the channel is dead instead of nothing at all."""
         noted = getattr(self, "_unserved_secondary_platforms", None)
@@ -1211,14 +1197,6 @@ class GatewayAdapterLifecycleMixin:
             return
         noted.add((profile_name, platform))
         pv = platform.value
-        if platform is Platform.WHATSAPP:
-            message = f"WhatsApp is not paired; pair it: hermes -p {profile_name} whatsapp"
-            logger.info("[MULTIPLEX] Profile '%s': %s", profile_name, message)
-            self._update_platform_runtime_status(
-                f"{profile_name}:{pv}", platform_state="disabled",
-                error_code="whatsapp_unpaired", error_message=message,
-            )
-            return
         logger.info(
             "[MULTIPLEX] Profile '%s': %s is enabled but not served — %s is process-level shared ingress "
             "owned by the default profile under multiplex. Enable and configure %s on the default profile "
@@ -1236,8 +1214,6 @@ class GatewayAdapterLifecycleMixin:
         noted = getattr(self, "_unserved_secondary_platforms", None) or ()
         lines = []
         for platform in sorted({p for _n, p in noted}, key=lambda p: p.value):
-            if platform is Platform.WHATSAPP:
-                continue  # unpaired sessions have their own per-profile remedy
             if platform in self.adapters or platform in (getattr(self, "_failed_platforms", None) or {}):
                 continue  # the default owns it: secondaries ARE served through the shared adapter
             profiles = sorted(n for n, p in noted if p is platform)
@@ -1275,14 +1251,12 @@ class GatewayAdapterLifecycleMixin:
             with _profile_runtime_scope(profile_home, hydrate_secrets=False):
                 has_credential = _platform_has_bot_credential(platform, platform_config)
             if multiplex and not has_credential:
-                if platform is Platform.WHATSAPP:
-                    self._note_unserved_secondary_platform(profile_name, platform)
                 logger.info(
                     "[MULTIPLEX] Profile '%s': skipping %s - no bot credential "
                     "in this profile's secrets", profile_name, platform.value,
                 )
                 continue
-            # Relay still uses process-level shared ingress; WhatsApp owns a session per profile.
+            # Relay still uses process-level shared ingress.
             if multiplex and platform is Platform.RELAY:
                 self._note_unserved_secondary_platform(profile_name, platform)
                 continue
@@ -1308,9 +1282,8 @@ class GatewayAdapterLifecycleMixin:
                     )
             if not adapter:
                 continue
-            # Same-token / same-listener conflict detection — refuse a duplicate poll or bind.
+            # Same-token conflict detection — refuse a duplicate poll.
             credential_claim = self._adapter_credential_claim(platform, adapter)
-            listener_claim = self._adapter_listener_claim(platform, adapter)
             owner_name = claimed.get(credential_claim) if credential_claim is not None else None
             owner_origin, incoming_origin = (None, None)
             if owner_name:
@@ -1320,7 +1293,7 @@ class GatewayAdapterLifecycleMixin:
             if self._refuse_duplicate_claim(
                 credential_claim, claimed, profile_name, platform, "credential",
                 owner_origin=owner_origin, incoming_origin=incoming_origin,
-            ) or self._refuse_duplicate_claim(listener_claim, claimed, profile_name, platform, "listener"):
+            ):
                 continue
             # The profile owns this bot from here on, connected or not: cron and the delivery drain read
             # ownership here from another thread, never from the live map a fatal error rewrites.
@@ -1345,9 +1318,8 @@ class GatewayAdapterLifecycleMixin:
             # Restore persisted /voice state for this bot (primary startup and reconnects do too).
             # See #84872.
             self._sync_voice_mode_state_to_adapter(adapter)
-            for claim in (credential_claim, listener_claim):
-                if claim is not None:
-                    claimed[claim] = profile_name
+            if credential_claim is not None:
+                claimed[credential_claim] = profile_name
             connected += 1
             logger.info("✓ %s connected (profile: %s)", platform.value, profile_name)
         return connected
@@ -1413,8 +1385,6 @@ class GatewayAdapterLifecycleMixin:
             busy_text_timing=(timings.get(profile_name) if isinstance(timings, dict) else None),
             human_delay=(delays.get(profile_name, _UNSET) if isinstance(delays, dict) else _UNSET),
         )
-        # Voice transcripts from this bot's channels dispatch through THIS adapter.
-        self._bind_voice_input_callback(adapter)
         # Secondary adapters carry their profile so prune paths namespace topic bindings correctly.
         # See #76423.
         adapter._hermes_profile_name = profile_name
@@ -1870,19 +1840,6 @@ class GatewayAdapterLifecycleMixin:
         return None if fingerprint is None else (platform, fingerprint)
 
     @staticmethod
-    def _adapter_listener_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
-        """Exclusive listener claim (Photon sidecar bind+port): distinct credentials still cannot
-        share a port, so the later adapter is rejected before connect() disturbs the first."""
-        bind = getattr(adapter, "_sidecar_bind", None)
-        if getattr(platform, "value", None) != "photon" or not isinstance(bind, str) or not bind.strip():
-            return None
-        try:
-            port = int(getattr(adapter, "_sidecar_port", None))
-        except (TypeError, ValueError):
-            return None
-        return ("listener", "photon", bind.strip().lower(), port)
-
-    @staticmethod
     def _adapter_credential_fingerprint(adapter: Any) -> Optional[str]:
         """Salted, log-safe hash of an adapter's credential; None when none is discoverable
         (conflict detection is then skipped)."""
@@ -1890,9 +1847,6 @@ class GatewayAdapterLifecycleMixin:
         candidates = [
             (adapter, attr) for attr in (
                 "token", "bot_token", "_token", "api_token", "_bot_token",
-                "_project_secret",  # Photon/Spectrum: project credentials, not a bot token
-                "_app_id",  # Feishu/Lark app_id — stable, log-safe, already the _app_lock_identity
-                "_client_id", "_bot_id",  # Teams / WeCom app-style id pairs
             )
         ] + [(getattr(adapter, "config", None), attr) for attr in ("token", "bot_token")]
         for obj, attr in candidates:

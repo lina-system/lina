@@ -17,8 +17,7 @@ import hermes_cli.setup_platforms as setup_platforms_mod
 
 # (plugin module, primary env var the shared gate keys on)
 _WIZARDS = [
-    ("plugins.platforms.discord.onboarding", "DISCORD_BOT_TOKEN"),
-    ("plugins.platforms.slack.adapter", "SLACK_BOT_TOKEN"),
+    ("plugins.platforms.telegram.adapter", "TELEGRAM_BOT_TOKEN"),
 ]
 
 

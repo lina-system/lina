@@ -134,7 +134,7 @@ def collect_directory_manifests() -> list[PluginManifest]:
     # Excluded bundled top-level categories have their own discovery. ``platforms/`` is an ordinary category
     # dir: the recursion keys its adapters ``platforms/<dir>`` like every other category (``web/firecrawl``),
     # which is the key ``plugins.enabled`` / ``plugins.disabled`` and the dashboard write (#27548); the manifest name
-    # (``photon-platform``) stays an accepted alias through ``gate_manifest``.
+    # (``telegram-platform``) stays an accepted alias through ``gate_manifest``.
     repo_plugins = _origin.get_bundled_plugins_dir()
     logger.debug("Scanning bundled plugins: %s", repo_plugins)
     _scan("bundled (top-level)", repo_plugins, "bundled",

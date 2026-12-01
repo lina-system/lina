@@ -28,7 +28,7 @@ def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, mon
         tmp_path / "stale",
         "platform_toolsets:\n"
         "  cli: [hermes-cli, messaging, linear, mcp-linear, mcp-ghost, ghost]\n"
-        "  bluebubbles: [hermes-bluebubbles]\n"
+        "  telegram: [hermes-telegram]\n"
         "mcp_servers:\n"
         "  linear:\n"
         "    command: linear-mcp\n"
@@ -42,7 +42,7 @@ def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, mon
 
     for home, expected in ((stale, {"messaging", "ghost", "mcp-ghost"}), (clean, set()), (stale, {"messaging", "ghost", "mcp-ghost"})):
         output = _check(home, monkeypatch, capsys)
-        for name in ("messaging", "ghost", "mcp-ghost", "linear", "mcp-linear", "hermes-bluebubbles"):
+        for name in ("messaging", "ghost", "mcp-ghost", "linear", "mcp-linear", "hermes-telegram"):
             assert (f"unknown toolset '{name}'" in output) is (name in expected), (home.name, name)
 
         results = {"warnings": []}

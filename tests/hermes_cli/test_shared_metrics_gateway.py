@@ -25,7 +25,6 @@ def marks(monkeypatch):
 
 def test_platform_names_are_core_or_bundled_else_plugin():
     assert contract.adapter_platform("telegram") == "telegram"
-    assert contract.adapter_platform("bluebubbles") == "bluebubbles"  # bundled plugins/platforms/bluebubbles
     assert contract.adapter_platform("my-private-bridge") == "plugin"
 
 
@@ -62,7 +61,7 @@ def test_every_gateway_adapter_platform_is_named_and_accepted_by_contract_and_sc
         "platform_delivery_counter": ("hermes.platform.delivery", {"failure_class": "none", "outcome": "sent"}),
         "reply_latency_counter": ("hermes.gateway.reply_latency", {"first_response_bucket": "lt_2s"}),
     }
-    for member in Platform:  # relay and msgraph_webhook are gateway adapters with no setup-wizard entry
+    for member in Platform:  # relay is a gateway adapter with no setup-wizard entry
         name = contract.adapter_platform(member)
         assert name == member.value
         for definition, (metric, dims) in rows.items():

@@ -10,6 +10,8 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import honcho_runtime
 
 __all__ = ["honcho_runtime", "migration"]
 
+pytestmark = pytest.mark.needs("docker")
+
 
 @pytest.mark.parametrize("progress", ["consumed", "updated", "new", "vectors", "metadata", "message", "reinforced"])
 def test_rerun_accepts_live_progress_without_rewriting(migration, progress):

@@ -172,6 +172,9 @@ jobs:
             test-durations-
 
       - name: Run tests
+        # What this lane promises (tests/_fixtures/machine_needs.py): a missing one fails it
+        # before any test runs. Docker, systemd and tmux are not promised here: the
+        # machine-needs job below runs the tests that declare them.
         # A pull request head runs only the test files its diff selects (docs/ci.md); the merge
         # queue, pushes and manual runs leave head_diff empty and run the full suite.
         run: |
@@ -179,7 +182,7 @@ jobs:
             printf '%s\n' "$HEAD_DIFF" | python3 scripts/ci/classify_changes.py --tests > "$RUNNER_TEMP/selected-tests.txt"
             set -- --files-from "$RUNNER_TEMP/selected-tests.txt"
           fi
-          scripts/run_tests.sh "$@"
+          scripts/run_tests.sh --provides node,gh "$@"
         env:
           HEAD_DIFF: ${{ needs.detect.outputs.head_diff }}
           HERMES_TEST_SLICE: ${{ matrix.slice }}/8
@@ -199,11 +202,56 @@ jobs:
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
+  machine-needs:
+    # Docker, systemd and tmux exist on GitHub's ubuntu-24.04 image and not on the project's
+    # runners, where the slices skip the tests that declare them with needs(). This job runs
+    # exactly those tests and promises every need, so losing one fails it instead of leaving
+    # the tests skipped on every lane. Never routed: the project's runners lack these needs.
+    name: Python tests (Linux, machine needs)
+    needs: detect
+    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: ripgrep
+          extras: '["all", "anthropic", "bedrock", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+
+      - name: Install tmux
+        # The image ships tmux today; install it if it ever stops, or --provides tmux fails the job.
+        run: |
+          command -v tmux >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
+          tmux -V
+
+      - name: Run the tests that need Docker, systemd or tmux
+        env:
+          # The Honcho tests build their own image with a 1200 s cap; the file must outlive it.
+          HERMES_TEST_FILE_TIMEOUT: 1500
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: |
+          set -euo pipefail
+          LIST="$RUNNER_TEMP/needs-tests.txt"
+          python3 scripts/ci/list_needs_tests.py docker,systemd,tmux > "$LIST" || { echo "::error::no test files declare needs docker, systemd or tmux"; exit 1; }
+          FILES="$(paste -sd ":" - < "$LIST")"
+          scripts/run_tests.sh --files "$FILES" --provides docker,systemd,tmux,node,gh -- -m "needs and not integration and not live"
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
   linux-result:
     # Required check: one stable name for the ruleset. Green when every slice passed, or when
-    # detect found no change the Python suite can see (docs and prose only).
+    # detect found no change the Python suite can see (docs and prose only). The machine-needs
+    # job is held here too, on the slices' condition.
     name: Python tests (Linux)
-    needs: [detect, linux]
+    needs: [detect, linux, machine-needs]
     if: always()
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'linux-result') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -213,10 +261,12 @@ jobs:
           DETECT: ${{ needs.detect.result }}
           PYTHON: ${{ needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true' }}
           RESULT: ${{ needs.linux.result }}
+          NEEDS_RESULT: ${{ needs.machine-needs.result }}
         run: |
-          echo "detect: $DETECT, python lane: $PYTHON, linux slices: $RESULT"
+          echo "detect: $DETECT, python lane: $PYTHON, linux slices: $RESULT, machine needs: $NEEDS_RESULT"
           test "$DETECT" = success
           if [ "$PYTHON" = true ]; then test "$RESULT" = success; else test "$RESULT" = skipped; fi
+          if [ "$PYTHON" = true ]; then test "$NEEDS_RESULT" = success; else test "$NEEDS_RESULT" = skipped; fi
 
   macos:
     # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs.

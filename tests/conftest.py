@@ -267,6 +267,7 @@ from tests._fixtures.live_system_guard import (
 from tests._fixtures.external_messages import _offline_external_messages, offline_messenger_clients
 from tests._fixtures.memory_store import PROCESS_STORE, _memory_store, memory_store_sql, skip_if_store_unavailable
 from tests._fixtures.model_peer import model_peer  # fixture registers here
+from tests._fixtures.machine_needs import needs_gate_reason
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
 
 
@@ -1341,11 +1342,14 @@ def pytest_runtest_setup(item):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Apply host-OS gating, then skip ``requires_wal`` where WAL is unusable.
+    """Apply host-OS and machine-needs gating, then skip ``requires_wal`` where WAL is unusable.
 
     OS gating: a test marked ``platforms(...)`` runs only on hosts its
     specs match. See the block comment in ``tests/_fixtures/platform_gating.py``
     for why these tests are skipped rather than run against a patched ``sys.platform``.
+
+    Machine needs: a test marked ``needs(...)`` is skipped where the machine lacks
+    what it names (``tests/_fixtures/machine_needs.py``).
 
     WAL gating is cheaper and more honest than each test hand-rolling a
     version check: the reason string names the actual linked version so the
@@ -1358,7 +1362,7 @@ def pytest_collection_modifyitems(config, items):
     # every lane, so a lane selects with plain ``-m platforms`` and lets the
     # specs decide per-test.
     for item in items:
-        reason = _platforms_gate_reason(item)
+        reason = _platforms_gate_reason(item) or needs_gate_reason(item)
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
 

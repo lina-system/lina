@@ -431,6 +431,7 @@ def _npm_graph(source):
     return node
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_selected_child_builds_and_finalizes_under_parent_lock(completion):
     from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -476,6 +477,7 @@ def test_selected_child_builds_and_finalizes_under_parent_lock(completion):
     assert json.loads((source / "install-stamp.json").read_text())["commit"] == head
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_real_compiler_failure_is_owed_build_and_completion_continues(completion):
     """Contract C3 for the historical takeover child: the code is committed, so a failed product

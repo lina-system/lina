@@ -199,7 +199,7 @@ def get_session_env(name: str, default: str = "") -> str:
 # identity counts as messaging.  Mirrors LOCAL_SESSION_SOURCE_IDS in apps/desktop session-source.ts.
 NON_MESSAGING_SESSION_SURFACES = frozenset({
     "", "api_server", "cli", "codex", "desktop", "gateway", "kanban", "local",
-    "msgraph_webhook", "tool", "tui", "webhook",
+    "tool", "tui", "webhook",
 })
 
 

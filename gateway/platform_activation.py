@@ -1,19 +1,18 @@
 """Which deferred platform adapters a gateway config/env pass must import.
 
-Bundled platform plugins register lazily (``PlatformRegistry.register_deferred``); importing all
-~20 of them costs every cold gateway start about half a second (discord, telegram, google_chat
-SDKs, telegram's i18n catalog) although a fresh profile configures none. The config passes in
+Bundled platform plugins register lazily (``PlatformRegistry.register_deferred``); importing them
+costs every cold gateway start time (platform SDKs, telegram's i18n catalog) although a fresh
+profile configures none. The config passes in
 ``gateway.config_loader`` / ``gateway.config_env`` only need a platform's hooks
 (``apply_yaml_config_fn``, ``env_enablement_fn``, ``is_connected``) when the profile could be
 configuring that platform, so they materialize only names with *activation evidence*:
 
 * a config block for it (top-level ``<name>:``, ``platforms.<name>``, ``gateway.platforms.<name>``,
-  ``gateway.<name>``, or a legacy ``gateway.json`` row) — including a sibling block such as
-  ``wecom_callback`` (registered by the ``wecom`` plugin);
+  ``gateway.<name>``, or a legacy ``gateway.json`` row) — including a sibling block a plugin
+  registers under another name;
 * an env var (process env, the profile ``.env``, or the active secret scope) under the platform's
-  prefix (``TELEGRAM_*``, ``GOOGLE_CHAT_*``) or named in its manifest ``requires_env``
-  (``TWILIO_*`` for sms);
-* a credential-pool record for it in the profile ``auth.json`` (Photon stores project creds there).
+  prefix (``TELEGRAM_*``) or named in its manifest ``requires_env``;
+* a credential-pool record for it in the profile ``auth.json``.
 
 The rule over-approximates on purpose: a false positive costs one import, a false negative would
 leave a configured platform down. Any lookup by name (``platform_registry.get``) still imports a

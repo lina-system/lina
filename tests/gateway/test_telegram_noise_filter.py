@@ -21,7 +21,6 @@ from gateway.run import (
 CHAT_PLATFORMS = [
     "telegram",
     "slack",
-    "feishu",
 ]
 
 NOISY_STATUS_MESSAGES = [
@@ -128,7 +127,7 @@ def test_programmatic_surfaces_keep_raw_status():
     """
     message = "⏳ Retrying in 4.2s (attempt 1/3)..."
 
-    for platform in ("local", "api_server", "webhook", "msgraph_webhook"):
+    for platform in ("local", "api_server", "webhook"):
         assert (
             _prepare_gateway_status_message(platform, "lifecycle", message) == message
         )
@@ -253,7 +252,7 @@ def test_chat_gateways_drop_interrupt_sentinel(platform):
     assert _sanitize_gateway_final_response("local", sentinel) == sentinel
 
 
-@pytest.mark.parametrize("platform", [*CHAT_PLATFORMS, Platform.BLUEBUBBLES])
+@pytest.mark.parametrize("platform", CHAT_PLATFORMS)
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

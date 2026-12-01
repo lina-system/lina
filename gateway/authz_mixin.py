@@ -17,10 +17,6 @@ from typing import Optional
 from gateway.bot_loop_guard import BotLoopGuard
 from gateway.config import Platform
 from gateway.session import SessionSource
-from gateway.whatsapp_identity import (
-    expand_whatsapp_aliases as _expand_whatsapp_auth_aliases,
-    normalize_whatsapp_identifier as _normalize_whatsapp_identifier,
-)
 
 _GROUP_CHAT_TYPES = frozenset({"group", "forum", "channel"})
 _GROUP_FORUM_TYPES = frozenset({"group", "forum"})
@@ -164,14 +160,6 @@ def _normalize_nostr_allow_entries(entries: set) -> set:
 def _principal_matches_allowlist(source, user_id: str, allowed_ids: set) -> bool:
     """Whether *user_id* (under any platform-specific alias) is in *allowed_ids*."""
     check_ids = {user_id}
-
-    # WhatsApp (Baileys + Cloud): phone<->LID / JID aliases match the same principal.
-    if source.platform in {Platform.WHATSAPP, Platform.WHATSAPP_CLOUD}:
-        allowed_ids = set().union(*(_expand_whatsapp_auth_aliases(a) for a in allowed_ids)) or allowed_ids
-        check_ids.update(_expand_whatsapp_auth_aliases(user_id))
-        normalized_user_id = _normalize_whatsapp_identifier(user_id)
-        if normalized_user_id:
-            check_ids.add(normalized_user_id)
 
     platform_value = source.platform.value if source.platform is not None else None
     # SimpleX: SIMPLEX_ALLOWED_USERS matches only the stable numeric contactId (user_id).
@@ -412,8 +400,8 @@ class GatewayAuthorizationMixin:
 
     def _adapter_flag(self, platform, name: str, profile) -> bool:
         """Adapter-declared boolean, False when unknown. ``authorization_is_upstream`` (relay: a trusted
-        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (WeCom, Weixin,
-        Yuanbao, QQBot, WhatsApp gate at intake) is NOT "already authorized" — those adapters default to
+        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (adapters that gate
+        at intake) is NOT "already authorized" — those adapters default to
         ``open``, so ``_is_user_authorized`` only trusts them under an actual ``allowlist`` policy."""
         if not platform:
             return False
@@ -445,7 +433,7 @@ class GatewayAuthorizationMixin:
     def _adapter_group_has_sender_allowlist(
         self, platform: Optional[Platform], chat_id: Optional[str], *, profile: Optional[str] = None
     ) -> bool:
-        """Whether a per-group sender allowlist (WeCom ``groups.<id>.allow_from``) gated this message:
+        """Whether a per-group sender allowlist (``groups.<id>.allow_from``) gated this message:
         a group may be open at the chat level while restricting senders, so reaching the gateway
         means the adapter already checked that list."""
         if not platform or not chat_id:
@@ -490,7 +478,7 @@ class GatewayAuthorizationMixin:
         if self._adapter_policy(source.platform, "group" if is_group else "dm", adapter_profile) != "allowlist":
             return None
         # Re-check DMs via the live adapter's ``_is_dm_allowed`` when present: pairing revoke can clear
-        # WHATSAPP_ALLOWED_USERS while a construction-time snapshot would keep authorizing until
+        # ``<PLATFORM>_ALLOWED_USERS`` while a construction-time snapshot would keep authorizing until
         # restart. Others keep the historical rubber-stamp.
         if not is_group:
             adapter = self._authorization_adapter(source.platform, profile=adapter_profile)
@@ -506,13 +494,10 @@ class GatewayAuthorizationMixin:
         if adapter is None:
             return False
         extra = _adapter_config_extra(adapter)
-        # ``group_allow_from`` is a separate group list (Telegram); an adapter with a single user
-        # allowlist (Discord) declares ``allow_from_covers_groups`` so its groups read ``allow_from``.
-        groups_use_allow_from = getattr(adapter, "allow_from_covers_groups", False) is True
-        group_key = "allow_from" if groups_use_allow_from else "group_allow_from"
-        adapter_allow = extra.get(group_key if is_group else "allow_from")
+        # ``group_allow_from`` is a separate group list (Telegram).
+        adapter_allow = extra.get("group_allow_from" if is_group else "allow_from")
         if not adapter_allow:
-            # Plugin platforms (Buzz, DingTalk) spell their env allowlist as ``extra.allowed_users``;
+            # Plugin platforms (e.g. Buzz) spell their env allowlist as ``extra.allowed_users``;
             # under multiplex only the default profile's list reaches the env (first-writer-wins
             # bridge), so read the live adapter's.
             entry = _registry_entry(source.platform)
@@ -529,26 +514,6 @@ class GatewayAuthorizationMixin:
             # Ids and entries may spell the same principal differently (Buzz hex vs npub).
             allowed = {normalize(entry) or entry for entry in allowed}
         return _allows(allowed, user_id)
-
-    def _adapter_resolved_allowlist_ids(self, source) -> set[str]:
-        """IDs an adapter resolved from username-shaped allowlist entries at connect time (Discord).
-
-        The per-turn .env hot-reload restores RAW usernames, so from the second turn on the env
-        allowlist holds usernames while user_id is numeric. Never a widening: the empty-allowlist
-        branch already returned and adapters only resolve operator-written entries. Only called with
-        a non-empty platform allowlist so group/global-only configs never consult adapter memory;
-        type-checked so mocks cannot auto-truthy in.
-        """
-        adapter = resolved_ids = None
-        with contextlib.suppress(Exception):
-            adapter = self._delivery_adapter_for(source)
-        resolver = getattr(adapter, "resolved_allowlist_user_ids", None)
-        if callable(resolver):
-            with contextlib.suppress(Exception):
-                resolved_ids = resolver()
-        if not isinstance(resolved_ids, (set, frozenset, list, tuple)):
-            return set()
-        return {s for e in resolved_ids if isinstance(e, (str, int)) and (s := str(e).strip())}
 
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
@@ -723,24 +688,21 @@ class GatewayAuthorizationMixin:
             | _coerce_allow_set(group_user_allowlist)
             | _coerce_allow_set(global_allowlist)
         )
-        if platform_allowlist:
-            allowed_ids |= self._adapter_resolved_allowlist_ids(source)
         return "*" in allowed_ids or _principal_matches_allowlist(source, user_id, allowed_ids)
 
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform], *, profile: Optional[str] = None) -> str:
         """How unauthorized DMs are handled ("pair" / "ignore" / "decline") for a platform.
 
-        Order: explicit per-platform config; Email → "ignore" (inboxes hold arbitrary mail); explicit
-        non-default global; adapter dm_policy (pairing → "pair", allowlist/disabled → "ignore"); any
+        Order: explicit per-platform config; explicit non-default global; adapter dm_policy (pairing → "pair", allowlist/disabled → "ignore"); any
         configured allowlist → "ignore" (spamming unknown contacts with codes is noisy and leaks); else "pair".
 
-        1. 2. Email defaults to ``"ignore"`` unless explicitly opted into pairing. 3. Explicit global
+        1. Explicit per-platform config. 2. Explicit global
         ``unauthorized_dm_behavior`` in config — wins for chat-shaped platforms when no per-platform
-        override is set. 4. When an adapter-level DM policy opts into pairing or silent drop, honor it. 5.
+        override is set. 3. When an adapter-level DM policy opts into pairing or silent drop, honor it. 4.
         When an allowlist (``PLATFORM_ALLOWED_USERS``, ``PLATFORM_GROUP_ALLOWED_USERS`` /
         ``PLATFORM_GROUP_ALLOWED_CHATS``, or ``GATEWAY_ALLOWED_USERS``) is configured, default to
         ``"ignore"`` — the allowlist signals that the owner has deliberately restricted access; spamming
-        unknown contacts with pairing codes is both noisy and a potential info-leak. (#9337) 6.
+        unknown contacts with pairing codes is both noisy and a potential info-leak. (#9337) 5. Else "pair".
         """
         config = getattr(self, "config", None)
         if (
@@ -748,8 +710,6 @@ class GatewayAuthorizationMixin:
             and "unauthorized_dm_behavior" in self._config_extra(platform)
         ):
             return config.get_unauthorized_dm_behavior(platform)
-        if platform == Platform.EMAIL:
-            return "ignore"
         if config and hasattr(config, "unauthorized_dm_behavior") and config.unauthorized_dm_behavior != "pair":
             return config.unauthorized_dm_behavior
 

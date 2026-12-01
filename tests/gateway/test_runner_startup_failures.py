@@ -29,8 +29,6 @@ def _host_attach_gate_is_not_under_test(monkeypatch):
     [
         ("telegram-bot-token_lock", True),   # BasePlatformAdapter._acquire_platform_lock
         ("discord-bot-token_lock", True),
-        ("whatsapp-session_lock", True),
-        ("feishu_app_lock", True),
         ("lock_conflict", True),             # buzz / irc / line identity conflicts
         ("telegram_connect_error", False),
         ("telegram_auth_error", False),

@@ -26,7 +26,6 @@ def test_all_builtins_have_checker_or_generic_token_path():
         Platform.DISCORD,
         Platform.SLACK,
         Platform.MATRIX,
-        Platform.MATTERMOST,
     }}
 
     # Platforms with a bespoke checker
@@ -50,7 +49,7 @@ def test_all_builtins_have_checker_or_generic_token_path():
 
     # Every built-in should be in one of the sets
     all_builtins = set(_BUILTIN_PLATFORM_VALUES) & (
-        Platform._scan_bundled_plugin_platforms()[0] | {"local", "api_server", "webhook", "msgraph_webhook", "relay"}
+        Platform._scan_bundled_plugin_platforms()[0] | {"local", "api_server", "webhook", "relay"}
     )
     missing = (
         all_builtins

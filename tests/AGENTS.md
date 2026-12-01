@@ -107,6 +107,20 @@ Equally, don't `pytest.skip()` the non-host rows of a `@parametrize` over
 platforms — split it into one marked test per OS, or only the host's row ever
 executes.
 
+## Declare what the test needs from the machine
+
+CI runs on more than GitHub's image: the project's runners are containers with no Docker,
+systemd, tmux or sudo. A test that really *runs* a tool or service the suite cannot bring
+itself says so with ONE marker, `@pytest.mark.needs("docker")` (`docker`, `gh`, `node`,
+`systemd`, `tmux`; several names in one marker, or `pytestmark = pytest.mark.needs("node")`
+when every test in the file needs it), and is skipped with the reason where it is missing.
+Mark the narrowest scope that is true. A test that only needs an *answer* (is this a
+container, which service manager, where is the binary) patches that answer at the seam
+production reads and stays unmarked, so it runs everywhere. A lane promises its needs with
+`scripts/run_tests.sh --provides` and fails when one is missing (`docs/ci.md`, "Machine needs").
+A misspelt need is a collection error. Prefer the marker to a bare `skipif(shutil.which(...))`,
+which no lane's promise can catch.
+
 ## Don't write change-detector tests
 
 A change-detector fails whenever data *expected to change* is updated — model catalogs,

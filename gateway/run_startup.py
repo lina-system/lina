@@ -1017,13 +1017,9 @@ class GatewayStartupMixin:
 
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an
     # allowlist / open-access opt-in; plugin platforms are appended at check time.
-    _ALLOWLIST_ENV_PLATFORMS = (
-        "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL", "SMS",
-        "MATTERMOST", "MATRIX", "DINGTALK", "FEISHU", "WECOM", "WECOM_CALLBACK", "WEIXIN",
-        "BLUEBUBBLES", "QQ", "YUANBAO",
-    )
+    _ALLOWLIST_ENV_PLATFORMS = ("TELEGRAM",)
     _BUILTIN_ALLOWED_USERS_VARS = tuple(f"{p}_ALLOWED_USERS" for p in _ALLOWLIST_ENV_PLATFORMS) + (
-        "SIGNAL_GROUP_ALLOWED_USERS", "TELEGRAM_GROUP_ALLOWED_USERS",
+        "TELEGRAM_GROUP_ALLOWED_USERS",
         "TELEGRAM_GROUP_ALLOWED_CHATS", "GATEWAY_ALLOWED_USERS",
     )
     _BUILTIN_ALLOW_ALL_VARS = tuple(f"{p}_ALLOW_ALL_USERS" for p in _ALLOWLIST_ENV_PLATFORMS)
@@ -1422,7 +1418,7 @@ class GatewayStartupMixin:
                     "the platform is not being served. Add its token to the profile that should "
                     "own it, or disable the platform.", _skipped.value,
                 )
-        # The mirror image: a SECONDARY enabled shared ingress (WhatsApp/Relay) that only the default can run.
+        # The mirror image: a SECONDARY enabled shared ingress (Relay) that only the default can run.
         for _line in self._unserved_shared_ingress_warnings():
             logger.warning(_line)
         return False, connected_count
@@ -1475,7 +1471,7 @@ class GatewayStartupMixin:
             # over a blip. Log the fatal side loudly and fall through to the degraded/retry path.
             self._startup_parked_platforms = True
             logger.error(
-                # WhatsApp enabled but never paired) while others hit merely transient errors (e.g. Telegram
+                # Some platforms hit a non-retryable error while others hit merely transient errors (e.g. Telegram
                 # TimedOut during polling startup). Exiting with GATEWAY_FATAL_CONFIG_EXIT_CODE here is
                 # wrong in both supervision worlds: under supervisors that honor the exit-78 contract
                 # (systemd RestartPreventExitStatus, s6 finish→125 since #51228) the gateway goes

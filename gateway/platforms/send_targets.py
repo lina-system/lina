@@ -21,13 +21,8 @@ def regex_groups_parser(regex, *, thread_group=True):
                         if (m := regex.fullmatch(ref)) else None)
 
 
-def regex_stripped_parser(regex):
-    """Explicit when ``regex`` fully matches; returns the stripped ref verbatim."""
-    return lambda ref: (ref.strip(), None) if regex.fullmatch(ref) else None
-
-
 def parse_nonempty(ref):
-    # ntfy topics and WeCom ids (the adapter picks the send command) are explicit when non-empty.
+    # ntfy topics and similar ids (the adapter picks the send command) are explicit when non-empty.
     stripped = ref.strip()
     return (stripped, None) if stripped else None
 
@@ -35,12 +30,11 @@ def parse_nonempty(ref):
 @dataclass(frozen=True)
 class StandaloneSendPolicy:
     """How send_message routes a platform through its ``standalone_sender_fn`` instead of the
-    live adapter (Discord: forums/threads/multipart; Slack: files_upload_v2; WhatsApp: Baileys
-    /send-media; Signal: attachments ride the JSON-RPC param on the final chunk)."""
+    live adapter (e.g. forums/threads/multipart sends or a separate file-upload API)."""
 
     label: str = ""  # names the platform in "<label> plugin not registered ..." errors
     media: bool = False  # sends that carry media bypass the live adapter
-    all_sends: bool = False  # every send bypasses it, text included (Discord)
+    all_sends: bool = False  # every send bypasses it, text included
     captionable: bool = False  # one captionable file + short text ride as the media caption
     # Non-final chunks get ``media_files=[]`` (True) or ``media_files=None`` (False).
     empty_list_between_chunks: bool = False
