@@ -28,7 +28,6 @@ def _agent(provider, model, base_url, api_mode=None):
     if api_mode:
         agent.api_mode = api_mode
         agent._transport = None
-        agent._anthropic_base_url = base_url
     return agent
 
 
@@ -36,8 +35,6 @@ def _agent(provider, model, base_url, api_mode=None):
     "provider, model, base_url, api_mode",
     [
         ("opencode-go", "glm-5", "https://opencode.ai/zen/go/v1", None),  # chat_completions
-        ("opencode-go", "gpt-5.6-luna", "https://opencode.ai/zen/go/v1", None),  # codex_responses
-        ("opencode-go", "minimax-m2.7", "https://opencode.ai/zen/go/v1", "anthropic_messages"),
         ("custom", "glm-5", "https://opencode.ai/zen/go/v1", None),  # URL-only detection
     ],
 )

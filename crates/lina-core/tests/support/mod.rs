@@ -274,13 +274,14 @@ impl Database {
         )
     }
 
+    pub fn owner_dsn(&self) -> String {
+        owner_dsn(&self.store.port, &self.name)
+    }
+
     /// Runs the lina-core binary as the store owner of this database; it must succeed.
     pub fn lina_core(&self, args: &[&str]) {
         run(Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(args)
-            .env(
-                "LINA_STORE_OWNER_DSN",
-                owner_dsn(&self.store.port, &self.name),
-            ));
+            .env("LINA_STORE_OWNER_DSN", self.owner_dsn()));
     }
 }

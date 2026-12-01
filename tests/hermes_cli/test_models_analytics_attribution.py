@@ -51,7 +51,7 @@ def _by_pair(result):
 def test_session_switching_providers_yields_separated_rows(db, models):
     """One session, two routes: both pairs appear with their own tokens (#71778)."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=30_000, output_tokens=1_000)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=30_000, output_tokens=1_000)
     _touch(db, "s1", "anthropic/claude-opus-5", "nous", input_tokens=31_000, output_tokens=2_000)
     # The sessions row keeps only the final pair — the old misattribution source.
     with db._lock:
@@ -64,20 +64,20 @@ def test_session_switching_providers_yields_separated_rows(db, models):
     result = models()
     pairs = _by_pair(result)
 
-    assert ("gpt-5.6-sol", "openai-codex") in pairs, "first-phase route must stay visible"
+    assert ("gpt-5.6-sol", "zai") in pairs, "first-phase route must stay visible"
     assert ("anthropic/claude-opus-5", "nous") in pairs, "second-phase route must stay visible"
     # Tokens split per route, not all lumped on the final pair.
-    assert pairs[("gpt-5.6-sol", "openai-codex")]["input_tokens"] == 30_000
+    assert pairs[("gpt-5.6-sol", "zai")]["input_tokens"] == 30_000
     assert pairs[("anthropic/claude-opus-5", "nous")]["input_tokens"] == 31_000
     # A session counted once per pair it actually used, never COUNT(*)-inflated.
-    assert pairs[("gpt-5.6-sol", "openai-codex")]["sessions"] == 1
+    assert pairs[("gpt-5.6-sol", "zai")]["sessions"] == 1
     assert pairs[("anthropic/claude-opus-5", "nous")]["sessions"] == 1
 
 
 def test_phantom_pair_never_appears_for_switched_session(db, models):
     """The sessions-only pair (model of phase 1, provider of phase 2) must not exist."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=100, output_tokens=10)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=100, output_tokens=10)
     _touch(db, "s1", "deepseek-v4-pro", "deepseek", input_tokens=200, output_tokens=20)
     # Fallback chains rewrite the sessions row without any user action (#71778 comment).
     with db._lock:
@@ -89,26 +89,26 @@ def test_phantom_pair_never_appears_for_switched_session(db, models):
 
     pairs = _by_pair(models())
     assert ("gpt-5.6-sol", "deepseek") not in pairs
-    assert set(pairs) == {("gpt-5.6-sol", "openai-codex"), ("deepseek-v4-pro", "deepseek")}
+    assert set(pairs) == {("gpt-5.6-sol", "zai"), ("deepseek-v4-pro", "deepseek")}
 
 
 def test_tool_calls_survive_the_source_switch(db, models):
     """Tool calls stay summed from sessions; the query switch must not zero them."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=100, output_tokens=10)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=100, output_tokens=10)
     db.append_message("s1", "assistant", "running", tool_calls=[{"name": "terminal", "arguments": {}}])
     db.append_message("s1", "tool", "result")
     db.append_message("s1", "assistant", "done", tool_calls=[{"name": "read_file", "arguments": {}}])
     db.append_message("s1", "tool", "result")
 
-    row = _by_pair(models())[("gpt-5.6-sol", "openai-codex")]
+    row = _by_pair(models())[("gpt-5.6-sol", "zai")]
     assert row["tool_calls"] == 2
 
 
 def test_fallback_provider_session_attributed_to_actual_route(db, models):
     """Aux rows are folded onto the main card without duplicating it (#23270, #89631)."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=100, output_tokens=10)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=100, output_tokens=10)
     db.record_auxiliary_usage(
         "s1", "vision", model="gemini-3-flash", billing_provider="gemini",
         input_tokens=500, output_tokens=50,
@@ -116,24 +116,24 @@ def test_fallback_provider_session_attributed_to_actual_route(db, models):
 
     result = models()
     pairs = _by_pair(result)
-    assert pairs[("gpt-5.6-sol", "openai-codex")]["input_tokens"] == 100
+    assert pairs[("gpt-5.6-sol", "zai")]["input_tokens"] == 100
     assert pairs[("gemini-3-flash", "gemini")]["input_tokens"] == 500
     # Aux usage happened inside an already-counted session: the main card's
     # session count is not inflated by the aux row.
-    assert pairs[("gpt-5.6-sol", "openai-codex")]["sessions"] == 1
+    assert pairs[("gpt-5.6-sol", "zai")]["sessions"] == 1
 
 
 def test_db_without_session_model_usage_falls_back_to_sessions(db, models):
     """Pre-v17 DBs (no session_model_usage) still render the Models page."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=100, output_tokens=10)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=100, output_tokens=10)
     db.append_message("s1", "assistant", "running", tool_calls=[{"name": "terminal", "arguments": {}}])
     db.append_message("s1", "tool", "result")
     with db._lock:
         db._conn.execute("DROP TABLE session_model_usage")
         db._conn.commit()
 
-    row = _by_pair(models())[("gpt-5.6-sol", "openai-codex")]
+    row = _by_pair(models())[("gpt-5.6-sol", "zai")]
     assert row["input_tokens"] == 100
     assert row["tool_calls"] == 1
 
@@ -141,7 +141,7 @@ def test_db_without_session_model_usage_falls_back_to_sessions(db, models):
 def test_window_excludes_old_sessions(db, models):
     """The cutoff still filters by session start time."""
     db.create_session("s1", source="cli", model="gpt-5.6-sol")
-    _touch(db, "s1", "gpt-5.6-sol", "openai-codex", input_tokens=100, output_tokens=10)
+    _touch(db, "s1", "gpt-5.6-sol", "zai", input_tokens=100, output_tokens=10)
     with db._lock:
         db._conn.execute("UPDATE sessions SET started_at = ? WHERE id = ?", (time.time() - 90 * 86400, "s1"))
         db._conn.commit()

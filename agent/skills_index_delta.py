@@ -104,10 +104,10 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     by something the model has not been told yet. Returns whether it staged.
 
     A prompt without an index is never compared: it has no baseline (skills tools off, a seeded or
-    embedder-supplied prompt), and announcing the whole catalog there would only add noise. MoA and
-    codex_app_server turns never stamp the ``api_content`` sidecar, so the note could not be read
-    back from the transcript; those modes skip it, like the surface-switch note."""
-    if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
+    embedder-supplied prompt), and announcing the whole catalog there would only add noise. MoA
+    turns never stamp the ``api_content`` sidecar, so the note could not be read back from the
+    transcript; MoA skips it, like the surface-switch note."""
+    if getattr(agent, "provider", None) == "moa":
         return False
     stored = index_entries(prompt)
     if not stored:

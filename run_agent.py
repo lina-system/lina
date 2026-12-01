@@ -111,7 +111,7 @@ from agent.client_lifecycle import ClientLifecycleMixin
 from agent.stream_delivery import StreamDeliveryMixin
 from agent.status_output import StatusOutputMixin
 from agent.api_request_hooks import ApiRequestHooksMixin
-from agent.api_error_summary import ApiErrorSummaryMixin, is_provider_stream_parse_error
+from agent.api_error_summary import ApiErrorSummaryMixin
 from agent.interrupt_control import InterruptControlMixin
 from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
@@ -126,14 +126,10 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import is_local_endpoint
 from agent.message_sanitization import (
     coalesce_tool_call_id as _sanitize_coalesce_tool_call_id,
-    deterministic_call_id as _codex_deterministic_call_id,
+    deterministic_call_id as _sanitize_deterministic_call_id,
     uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids,
 )
-from agent.codex_responses_adapter import (
-    _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
-    _split_responses_tool_id as _codex_split_responses_tool_id,
-    _summarize_user_message_for_log,
-)
+from agent.message_content import _summarize_user_message_for_log
 from agent.tool_guardrails import ToolGuardrailDecision, append_toolguard_guidance, toolguard_synthetic_result
 from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision, record_guardrail_warnings
 from utils import base_url_host_matches, base_url_hostname, env_float, model_forces_max_completion_tokens
@@ -197,20 +193,6 @@ def _pool_may_recover_from_rate_limit(pool) -> bool:
     return pool is not None and pool.has_available() and len(pool.entries()) > 1
 
 
-class _StreamErrorEvent(Exception):
-    """Provider error synthesized from a standalone Responses ``type=error`` SSE frame (Codex-style backends).
-
-    Gives ``_summarize_api_error`` / the entitlement detector the familiar ``.body`` / ``.status_code`` shape.
-    """
-
-    def __init__(self, message: str, *, code: Optional[str] = None, param: Optional[str] = None,
-                 status_code: Optional[int] = None) -> None:
-        super().__init__(message)
-        self.message, self.code, self.param, self.status_code = message, code, param, status_code
-        # OpenAI SDK-shaped body so _extract_api_error_context / _summarize_api_error / classify_api_error pick it up.
-        self.body: dict[str, Any] = {"error": {"message": message, "code": code, "param": param, "type": "error"}}
-
-
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
@@ -236,7 +218,6 @@ class AIAgent(
     def __init__(
         self,
         base_url: str | None = None, api_key: str | None = None, provider: str | None = None, api_mode: str | None = None,
-        acp_command: str | None = None, acp_args: list[str] | None = None, command: str | None = None, args: list[str] | None = None,
         model: str = "",
         max_iterations: int = sys.maxsize,  # unlimited tool-calling iterations by default (shared with subagents)
         tool_delay: float | None = None,  # deprecated: accepted for compatibility, ignored
@@ -464,32 +445,9 @@ class AIAgent(
 
     switch_model = _forward("agent.agent_runtime_helpers", "switch_model")
 
-    def _disable_codex_reasoning_replay(
-        self, messages: Optional[list[dict[str, Any]]] = None, *, keep_replay: bool = False,
-    ) -> dict[str, int]:
-        """On HTTP 400 ``invalid_encrypted_content``: pop ``codex_reasoning_items`` from every assistant
-        message and, unless ``keep_replay``, disable Responses reasoning replay. Returns
-        ``{"messages", "items"}`` counts."""
-        stripped_messages = stripped_items = 0
-        for msg in (messages if isinstance(messages, list) else []):
-            if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                continue
-            items = msg.pop("codex_reasoning_items", None)
-            if isinstance(items, list) and items:
-                stripped_messages += 1
-                stripped_items += len(items)
-        if not keep_replay:
-            self._codex_reasoning_replay_enabled = False
-        return {"messages": stripped_messages, "items": stripped_items}
-
     _stream_diag_init = _forward_static("agent.stream_diag", "stream_diag_init")
     _stream_diag_capture_response = _forward("agent.stream_diag", "stream_diag_capture_response")
     _flatten_exception_chain = _forward_static("agent.stream_diag", "flatten_exception_chain")
-
-    def _is_provider_stream_parse_error(self, error: BaseException) -> bool:
-        """True for a malformed Anthropic event-stream frame (surfaced by the SDK as a plain ``ValueError``);
-        that is wire trouble, not local validation, so it follows the truncated-JSON retry path."""
-        return getattr(self, "api_mode", None) == "anthropic_messages" and is_provider_stream_parse_error(error)
 
     _log_stream_retry = _forward("agent.stream_diag", "log_stream_retry")
     _emit_stream_drop = _forward("agent.stream_diag", "emit_stream_drop")
@@ -565,17 +523,10 @@ class AIAgent(
         if uses_implicit_default and base_url and is_local_endpoint(base_url):
             return float("inf")
 
-        from agent.chat_completion_helpers import _high_effort_silence_floor, cap_to_run_budget, estimate_request_context_tokens
-        from agent.gemini_long_decode import long_decode_stale_multiplier
+        from agent.chat_completion_helpers import cap_to_run_budget, estimate_request_context_tokens
         est_tokens = estimate_request_context_tokens(api_payload)
         timeout = max(stale_base, 240.0) if est_tokens > 100_000 else max(stale_base, 150.0) if est_tokens > 50_000 else stale_base
         explicit = self._stale_timeout_is_explicit()
-        # High-effort Codex reasoning (#112909) floors the IMPLICIT stale timeout before the run-budget
-        # cap below, so the floor can never outlive the run budget.
-        if self.api_mode == "codex_responses" and not explicit:
-            timeout = max(timeout, _high_effort_silence_floor(self))
-        if not explicit:
-            timeout *= long_decode_stale_multiplier(api_payload)
         # Run-budget cap: an implicit stale timeout is capped at half the remaining budget (>= 60s) so one
         # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
         if not explicit:
@@ -588,73 +539,11 @@ class AIAgent(
         return (get_provider_stale_timeout(self.provider, self.model) is not None
                 or os.getenv("HERMES_API_CALL_STALE_TIMEOUT") is not None)
 
-    def _codex_silent_hang_hint(self, model: Optional[str] = None) -> Optional[str]:
-        """Actionable hint when the request matches a known Codex silent-reject shape (currently the ``gpt-5.5``
-        family: connection accepted, no events, no error), else None. Makes the stale timeout actionable."""
-        if self.api_mode != "codex_responses":
-            return None
-        from agent.codex_responses_adapter import classify_responses_route
-
-        if not classify_responses_route(self).is_codex_backend:
-            return None
-        eff_model = (model if model is not None else self.model) or ""
-        # Match the gpt-5.5 family at word boundaries (bare, -codex, vendor-prefixed) but not gpt-5.50.
-        if not re.search(r"(?:^|[/\-_])gpt-5\.5(?:$|[\-_])", eff_model.lower()):
-            return None
-        return (
-            f"Codex backend appears to be silently rejecting {eff_model!r} "
-            "on chatgpt.com/backend-api/codex (no stream events, no error). "
-            "This is a known backend-side pattern that has affected ChatGPT "
-            "Plus accounts intermittently. "
-            "Workaround: try `gpt-5.4` on the same OAuth profile, "
-            "or switch to a different model/provider in your fallback chain. "
-            "Some ChatGPT Codex accounts do not support `gpt-5.4-codex`. "
-            "See hermes-agent#21444 for symptom history."
-        )
-
     def _is_openrouter_url(self) -> bool:
         """Return True when the base URL targets OpenRouter."""
         return base_url_host_matches(self._base_url_lower, "openrouter.ai")
 
-    def _is_codex_backend(self) -> bool:
-        """Return True for the ChatGPT OAuth Codex Responses backend."""
-        return (getattr(self, "api_mode", None) == "codex_responses"
-                and getattr(self, "_base_url_hostname", "") == "chatgpt.com"
-                and "/backend-api/codex" in (getattr(self, "_base_url_lower", "") or ""))
-
     _anthropic_prompt_cache_policy = _forward("agent.agent_runtime_helpers", "anthropic_prompt_cache_policy")
-    _direct_native_anthropic_tool_cache_capability = _forward("agent.agent_runtime_helpers", "_direct_native_anthropic_tool_cache_capability")
-
-    @staticmethod
-    def _model_requires_responses_api(model: str) -> bool:
-        """True for GPT-5.x, which OpenAI and OpenRouter reject on /v1/chat/completions
-        (``unsupported_api_for_model``)."""
-        return model.lower().rsplit("/", 1)[-1].startswith("gpt-5")  # strip vendor prefix ("openai/gpt-5.4")
-
-    @staticmethod
-    def _provider_model_requires_responses_api(model: str, *, provider: Optional[str] = None) -> bool:
-        """Return True when this provider/model pair should use Responses API."""
-        from hermes_cli.providers import is_actual_route
-        normalized_provider = (provider or "").strip().lower()
-        # Nous serves GPT-5.x via chat completions (its /v1/responses returns 404); generic custom endpoints
-        # may relay GPT-5 without full Responses semantics — only direct OpenAI/xAI URLs auto-upgrade.
-        if normalized_provider in ("nous", "custom") or is_actual_route(provider):
-            return False
-        # ACP facades expose the OpenAI-compatible chat.completions shape regardless of model
-        # family and have no ``responses`` attribute, so neither primary routing nor GPT-5
-        # fallback activation may upgrade them. Keyed on the profile's auth_type: every
-        # external-process provider, not one vendor's names.
-        from hermes_cli.runtime_provider_backends import _is_external_process_provider
-        if _is_external_process_provider(normalized_provider):
-            return False
-        # A provider serving several wires behind one endpoint decides per model (pure, no I/O).
-        from providers import get_provider_profile
-        profile = get_provider_profile(normalized_provider) if normalized_provider else None
-        from agent.provider_route_hooks import model_api_mode
-        derived = model_api_mode(profile, model) if profile is not None else None
-        if derived is not None:
-            return derived == "codex_responses"
-        return AIAgent._model_requires_responses_api(model)
 
     def _max_tokens_param(self, value: int) -> dict:
         """``max_completion_tokens`` for newer OpenAI families (and Azure / provider routes declaring it),
@@ -741,7 +630,7 @@ class AIAgent(
             return False
         return not self._has_natural_response_ending(visible_text)
 
-    _looks_like_codex_intermediate_ack = _forward("agent.agent_runtime_helpers", "looks_like_codex_intermediate_ack")
+    _looks_like_intermediate_ack = _forward("agent.agent_runtime_helpers", "looks_like_intermediate_ack")
     _extract_reasoning = _forward("agent.agent_runtime_helpers", "extract_reasoning")
     _cleanup_task_resources = _forward("agent.chat_completion_helpers", "cleanup_task_resources")
 
@@ -929,9 +818,6 @@ class AIAgent(
         # and a cross-thread close can release TLS FDs under a still-unwinding worker.
         _quietly(self._drop_shared_client, lambda c: self._retire_shared_openai_client(c, reason="cache_evict"))
         self._close_request_clients("cache_evict")
-        # The Codex app-server child is an LLM client, not session tool state: the evicted instance is popped
-        # from the cache and a rebuilt agent spawns its own child, so an unclosed one leaks for the gateway's life.
-        _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
@@ -948,7 +834,6 @@ class AIAgent(
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
-        _quietly(self._close_codex_session)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;
         # on a closed delegate child they were the only remaining owners, pinning its history in the parent heap.
@@ -1000,15 +885,6 @@ class AIAgent(
     def _close_request_clients(self, reason: str) -> None:
         """Drop the cached per-request wire clients (reused across sequential LLM calls)."""
         _quietly(self._close_cached_request_openai_client, reason=reason)
-        _quietly(self._close_cached_request_anthropic_client, reason=reason)
-
-    def _close_codex_session(self) -> None:
-        """Close the Codex app-server session (else the child keeps running); the attribute is cleared BEFORE
-        close() so a concurrent reader can't grab a half-closed session."""
-        codex_session = getattr(self, "_codex_session", None)
-        if codex_session is not None:
-            self._codex_session = None
-            codex_session.close()
 
     @staticmethod
     def _trim_process_memory() -> None:
@@ -1122,7 +998,7 @@ class AIAgent(
     _sanitize_api_messages = _forward_static("agent.agent_runtime_helpers", "sanitize_api_messages")
 
     @staticmethod
-    def _is_thinking_only_assistant(msg: dict[str, Any], *, drop_codex_reasoning_items: bool = True) -> bool:
+    def _is_thinking_only_assistant(msg: dict[str, Any]) -> bool:
         """True if ``msg`` is an assistant turn whose only payload is reasoning (no text, no tool_calls).
 
         Providers converting reasoning to thinking blocks reject it (400 "final block cannot be thinking"), so
@@ -1136,24 +1012,14 @@ class AIAgent(
             return True
         if AIAgent._content_has_real_payload(msg.get("content")):
             return False
-        # A native compaction checkpoint makes a carrier never thinking-only, regardless of api_mode or
-        # reasoning field. Checked above every reasoning branch so no carrier shape is dropped.
-        # The checkpoint is the server-side stand-in for already-pruned history and exists in exactly one
-        # place; the codex_responses adapter also surfaces commentary text via msg["reasoning"], so the
-        # string branch below would otherwise drop a carrier before the sidecar is ever inspected. See
-        # #82108.
-        from agent.native_compaction import has_compaction_checkpoint
-
-        if has_compaction_checkpoint(msg.get("codex_reasoning_items")):
-            return False
         reasoning = msg.get("reasoning_content") or msg.get("reasoning")
         rd = msg.get("reasoning_details")
         if (isinstance(reasoning, str) and reasoning.strip()) or (isinstance(rd, list) and rd):
             return True
-        # Codex Responses keeps encrypted reasoning under a separate key; only real items count as
-        # thinking-only, empty/junk lists fall through to generic empty-turn handling.
+        # Sessions recorded on the removed Codex Responses route keep encrypted reasoning under a separate
+        # key; only real items count as thinking-only, empty/junk lists fall through to generic handling.
         codex_items = msg.get("codex_reasoning_items")
-        if drop_codex_reasoning_items and isinstance(codex_items, list):
+        if isinstance(codex_items, list):
             return any(isinstance(item, dict) and item.get("type") == "reasoning" for item in codex_items)
         return False
 
@@ -1226,11 +1092,8 @@ class AIAgent(
     _repair_tool_call = _forward("agent.agent_runtime_helpers", "repair_tool_call")
     _invalidate_system_prompt = _forward("agent.system_prompt", "invalidate_system_prompt")
 
-    # Codex Responses id policy (agent.codex_responses_adapter): deterministic call ids when the API omits one
-    # (random UUIDs would break the provider prompt cache), split stored ids, derive valid ``fc_`` ids.
-    _deterministic_call_id = staticmethod(_codex_deterministic_call_id)
-    _split_responses_tool_id = staticmethod(_codex_split_responses_tool_id)
-    _derive_responses_function_call_id = staticmethod(_codex_derive_responses_function_call_id)
+    # Deterministic call ids when the API omits one (random UUIDs would break the provider prompt cache).
+    _deterministic_call_id = staticmethod(_sanitize_deterministic_call_id)
 
     _interruptible_api_call = _forward("agent.chat_completion_helpers", "interruptible_api_call")
     _interruptible_streaming_api_call = _forward("agent.chat_completion_helpers", "interruptible_streaming_api_call")
@@ -1344,14 +1207,14 @@ class AIAgent(
 
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
-        from tools.delegate_tool import _strip_model_hidden_task_fields, delegate_task as _delegate_task
+        from tools.delegate_tool import delegate_task as _delegate_task
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway
         # session. The schema-level `background` param is intentionally ignored.
         return _delegate_task(
             goal=function_args.get("goal"), context=function_args.get("context"),
-            tasks=_strip_model_hidden_task_fields(function_args.get("tasks")),
+            tasks=function_args.get("tasks"),
             max_iterations=function_args.get("max_iterations"), role=function_args.get("role"),
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
             action=function_args.get("action"),

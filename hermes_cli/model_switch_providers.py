@@ -335,72 +335,17 @@ def _pool_usable(slug: str, *, for_picker: bool = False) -> bool:
 
 
 def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> bool:
-    """Section-2 env/SDK credential check shared by the picker and the prefetch scan.
-
-    Vertex authenticates via OAuth2 (service-account JSON / ADC), not an API key, so it gets its
-    own probe; otherwise the provider is hidden from the picker even when fully configured."""
+    """Section-2 env credential check shared by the picker and the prefetch scan."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     has_creds = False
-    if overlay.auth_type == "vertex":
-        try:
-            from agent.vertex_adapter import has_vertex_credentials
-            has_creds = has_vertex_credentials()
-        except Exception as exc:
-            logger.debug("Vertex credential check failed: %s", exc)
-    elif overlay.extra_env_vars:
+    if overlay.extra_env_vars:
         has_creds = _any_env(overlay.extra_env_vars, read_env)
     if not has_creds and overlay.auth_type == "api_key":
         for key in (pid, hermes_slug):
             pcfg = PROVIDER_REGISTRY.get(key)
             if pcfg and pcfg.api_key_env_vars and _any_env(pcfg.api_key_env_vars, read_env):
                 return True
-    if not has_creds and hermes_slug == "azure-foundry":
-        has_creds = _azure_entra_configured(read_env)
     return has_creds
-
-
-def _azure_entra_configured(read_env=os.environ.get) -> bool:
-    """Azure Foundry under ``model.auth_mode: entra_id`` mints a per-request bearer, so no
-    ``AZURE_FOUNDRY_API_KEY`` ever exists; the row is configured once the runtime resolver's own
-    inputs are (provider + auth_mode + an endpoint). No token is minted here (#27989)."""
-    from hermes_cli.models import _get_model_config_dict
-    model_cfg = _get_model_config_dict()
-    if (str(model_cfg.get("provider") or "").strip().lower() != "azure-foundry"
-            or str(model_cfg.get("auth_mode") or "").strip().lower() != "entra_id"):
-        return False
-    return bool(str(model_cfg.get("base_url") or "").strip() or read_env("AZURE_FOUNDRY_BASE_URL"))
-
-
-def _has_fast_aws_sdk_signal() -> bool:
-    """True when explicit AWS auth config is present in the environment.
-
-    Deliberately avoids botocore's full credential chain: picker discovery runs for non-Bedrock
-    providers too, and botocore may probe EC2 IMDS (169.254.169.254) before giving up."""
-    def _set(name: str) -> bool:
-        return bool(os.environ.get(name, "").strip())
-    return (
-        _set("AWS_BEARER_TOKEN_BEDROCK")
-        or (_set("AWS_ACCESS_KEY_ID") and _set("AWS_SECRET_ACCESS_KEY"))
-        or any(_set(name) for name in (
-            "AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-            "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_WEB_IDENTITY_TOKEN_FILE")))
-
-
-def _has_aws_sdk_creds_for_listing(slug: str, current_provider: str) -> bool:
-    """AWS SDK credential check; the full boto3 chain is only consulted for the *current* provider."""
-    if _has_fast_aws_sdk_signal():
-        return True
-    if str(slug or "").strip().lower() != str(current_provider or "").strip().lower():
-        return False
-    try:
-        from agent.bedrock_adapter import has_aws_credentials
-        return bool(has_aws_credentials())
-    except Exception:
-        return False
-
-
-def _is_aws_sdk(pconfig) -> bool:
-    return bool(pconfig) and getattr(pconfig, "auth_type", "") == "aws_sdk"
 
 
 def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_models_dev: bool = True,
@@ -428,17 +373,6 @@ def _first_curated(curated: dict, keys) -> list:
         if model_ids:
             break
     return model_ids
-
-
-def _aws_live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str,
-                             non_blocking: bool = False) -> list:
-    """Bedrock: live discovery reflects the active region (eu.*, ap.*) rather than the static
-    us.* list; any failure falls back to the curated list."""
-    try:
-        return _live_or_curated_ids(slug, curated, *fallback_keys, merge_models_dev=False,
-                                    non_blocking=non_blocking) or []
-    except Exception:
-        return _first_curated(curated, fallback_keys or (slug,)) or []
 
 
 def _nous_picker_model_ids(curated: dict, force_fresh_nous_tier: bool) -> list:
@@ -678,7 +612,7 @@ def _collect_authed_provider_slugs(
     mdev_to_hermes = {v: k for k, v in models_dev_provider_map().items()}
     for pid, overlay in hermes_overlays().items():
         hermes_slug = mdev_to_hermes.get(pid, pid)
-        if _skip(seen, excluded_set, pid, hermes_slug) or overlay.auth_type == "aws_sdk":
+        if _skip(seen, excluded_set, pid, hermes_slug):
             continue
         if (
             _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
@@ -864,52 +798,23 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 
 
 def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> bool:
-    """Section-2 credential ladder: env/SDK, external-process executable, auth store, pool,
-    anthropic's external credential files."""
-    if overlay.auth_type == "aws_sdk":
-        has_creds = _has_aws_sdk_creds_for_listing(hermes_slug, b.current_provider)
-    else:
-        from hermes_cli.model_switch import _scoped_key_env
-        has_creds = _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-    # External-process providers (ACP CLIs) hold no key/token/pool entry by design — the
-    # spawned subprocess brings its own auth. "Configured" means the executable resolves.
-    # "Configured" means the executable resolves, which is exactly what get_auth_status() reports for them;
-    # without this branch the has_creds filter below unconditionally hides the provider from every picker
-    # (#63662).
-    if not has_creds and overlay.auth_type == "external_process":
-        try:
-            from hermes_cli.auth import get_auth_status
-            _ext_status = get_auth_status(hermes_slug) or {}
-            has_creds = bool(_ext_status.get("logged_in") or _ext_status.get("configured"))
-        except Exception as exc:
-            logger.debug("External-process check failed for %s: %s", pid, exc)
-    # Auth store / credential pool cover OAuth providers AND api_key providers that also support
-    # OAuth (anthropic via Claude Code credential files).
+    """Section-2 credential ladder: env, auth store, pool."""
+    from hermes_cli.model_switch import _scoped_key_env
+    has_creds = _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
+    # Auth store / credential pool cover OAuth providers AND api_key providers that also support OAuth.
     has_creds = has_creds or _auth_store_has_provider(pid, hermes_slug)
     if not has_creds:
-        # Full auto-seeding pool check catches external stores (Codex CLI ~/.codex/auth.json)
-        # not yet in auth.json.
+        # Full auto-seeding pool check catches external credential stores not yet in auth.json.
         try:
             if _credential_pool_is_usable(hermes_slug, for_picker=b.for_picker):
                 has_creds = True
         except Exception as exc:
             logger.debug("Credential pool check failed for %s: %s", hermes_slug, exc)
-    if not has_creds and hermes_slug == "anthropic":
-        # The pool gates anthropic behind is_provider_explicitly_configured() (aux tasks must not
-        # consume Claude Code tokens); the picker is discovery-oriented, so read the files directly.
-        try:
-            from agent.anthropic_credentials import read_claude_code_credentials, read_hermes_oauth_credentials
-            hermes_creds = read_hermes_oauth_credentials()
-            cc_creds = read_claude_code_credentials()
-            if (hermes_creds and hermes_creds.get("accessToken")) or (cc_creds and cc_creds.get("accessToken")):
-                has_creds = True
-        except Exception as exc:
-            logger.debug("Anthropic external creds check failed: %s", exc)
     return has_creds
 
 
 def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
-    """Section 2: Hermes-only providers (nous, openai-codex, opencode-go, plugin overlays, ...)."""
+    """Section 2: Hermes-only providers (nous, opencode-go, plugin overlays, ...)."""
     from agent.models_dev import models_dev_provider_map
     from hermes_cli.model_switch import _declared_model_ids
     from hermes_cli.providers import hermes_overlays
@@ -922,15 +827,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             continue
         if not _overlay_has_creds(b, pid, hermes_slug, overlay):
             continue
-        if hermes_slug == "openai-codex":
-            # Live OAuth-backed discovery so Pro-only Codex slugs not in the static catalog
-            # appear; falls back to curated when unreachable (or not yet cached on the read path).
-            model_ids = _live_or_curated_ids(hermes_slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
-        elif overlay.auth_type == "aws_sdk":
-            model_ids = _aws_live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
-                                                 non_blocking=b.non_blocking_catalogs)
-        elif hermes_slug == "nous":
+        if hermes_slug == "nous":
             # A guest identity never needs the Portal catalog: add_builtin_row pins nous/welcome
             # (or drops the row when nous.guest is off), so only a real account fetches.
             tier_row = _free_tier_nous_row({"name": get_label(hermes_slug), "models": []})
@@ -968,23 +865,11 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             sib_vars = set(sib.api_key_env_vars) if sib else set()
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
-        has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker) or (
-            _is_aws_sdk(cp_config) and _has_aws_sdk_creds_for_listing(cp.slug, b.current_provider))
-        if not has_creds and cp_config is not None and cp_config.auth_type == "external_process":
-            # Subprocess-backed providers own their auth; the binary resolving is the credential
-            # evidence for listing (same gate as the section-2 overlay rows and hermes auth status).
-            try:
-                from hermes_cli.auth import get_external_process_provider_status
-                has_creds = bool(get_external_process_provider_status(cp.slug).get("configured"))
-            except Exception as exc:
-                logger.debug("External-process check failed for %s: %s", cp.slug, exc)
+        has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker)
         if not has_creds:
             continue
-        if _is_aws_sdk(cp_config):
-            model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs)
-        else:
-            model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
+        model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
+                                         non_blocking=b.non_blocking_catalogs)
         b.add_builtin_row(
             cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical", uncapped_ok=False)
 

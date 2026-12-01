@@ -18,7 +18,7 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
             _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
     if agent._ollama_num_ctx is None and agent.base_url and is_local_endpoint(agent.base_url):
         try:
-            # api_key may be a callable (Entra token provider); detection needs a string.
+            # api_key may be a callable (key_cmd token provider); detection needs a string.
             _key = agent.api_key if isinstance(agent.api_key, str) else ""
             _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key or "")
             if _detected and _detected > 0:

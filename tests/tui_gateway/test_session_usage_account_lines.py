@@ -20,10 +20,10 @@ def _snapshot() -> AccountUsageSnapshot:
 def test_usage_slash_shows_account_limits_before_first_turn_inside_session_scope():
     from tui_gateway import server
 
-    # Fresh chat whose composer picked Codex under an OpenRouter-default profile.
+    # Fresh chat whose composer picked magpie under an OpenRouter-default profile.
     session = {"agent": None, "profile_home": "/nonexistent/hermes-profiles/coder", "history": [],
                "running": False, "session_key": "sess-usage",
-               "model_override": {"model": "gpt-5.3-codex", "provider": "openai-codex"}}
+               "model_override": {"model": "claude-sonnet-5", "provider": "magpie"}}
     fetched: list[str] = []
     scoped: list[str] = []
 
@@ -54,6 +54,6 @@ def test_usage_slash_shows_account_limits_before_first_turn_inside_session_scope
         out = server._live_slash_command_output("sid-usage", session, "usage", "")
 
     assert scoped == ["enter", "exit"]
-    assert fetched == ["openai-codex"]
+    assert fetched == ["magpie"]
     assert "Account limits" in out and "Nous credits: 100 remaining" in out, out
     assert "send a message first" not in out

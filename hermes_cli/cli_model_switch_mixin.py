@@ -1,4 +1,4 @@
-"""Model picker, /model switch application, runtime snapshot/restore, and codex runtime handling for the interactive CLI
+"""Model picker, /model switch application, runtime snapshot/restore for the interactive CLI
 
 Mixin split out of ``cli.py``; bound onto ``HermesCLI`` via the MRO. cli.py-internal
 symbols are imported LAZILY inside each method (``from cli import ...``) — the mixin
@@ -78,9 +78,9 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         # The endpoint and its wire belong to the provider this chat left; resolve the stored one's own.
         base_url = api_mode = None
     # A row's api_mode/base_url were written for whichever model the session last ran. Providers that
-    # pick the wire per model (OpenCode Zen/Go, Nous, plugin profiles) re-derive both from the stored model, or a
-    # resumed opencode-go session keeps a MiniMax-era anthropic_messages route for a chat_completions
-    # model (#96066) — the CLI/oneshot twin of tui_gateway's _rederive_per_model_route.
+    # pick the wire per model (OpenCode Zen/Go, plugin profiles) re-derive both from the stored model, or a
+    # resumed session keeps another model's route (#96066) — the CLI/oneshot twin of tui_gateway's
+    # _rederive_per_model_route.
     from hermes_cli.model_switch import model_derived_api_mode
     derived = model_derived_api_mode(provider or "", stored_model)
     if derived is not None:
@@ -153,8 +153,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
             _acting = f"{agg.get('provider')}:{agg.get('model')}"
             _cprint(f"    {t('cli.model.acting_model', model=_acting)}")
 
-    # Provider-aware context chain: Codex OAuth / Nous / profile live-catalog caps win over the raw
-    # models.dev entry (gpt-5.5 is 1.05M on openai but 272K on Codex OAuth).
+    # Provider-aware context chain: Nous / profile live-catalog caps win over the raw models.dev entry.
     mi = result.model_info
     agent = cli.agent
     try:
@@ -176,10 +175,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         if mi.max_output:
             _cprint(f"    {t('gateway.model.max_output_label', tokens=f'{mi.max_output:,}')}")
         _cprint(f"    {t('gateway.model.capabilities_label', capabilities=mi.format_capabilities())}")
-    cache_enabled = (
-        (base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower())
-        or result.api_mode == "anthropic_messages")
-    if cache_enabled:
+    if base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower():
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
@@ -418,7 +414,7 @@ def _show_model_picker(cli, ctx, force_refresh: bool) -> None:
 
 
 class CLIModelSwitchMixin:
-    """Model picker, /model switch application, runtime snapshot/restore, and codex runtime handling for the interactive CLI"""
+    """Model picker, /model switch application, runtime snapshot/restore for the interactive CLI"""
 
     def _normalize_model_for_provider(self, resolved_provider: str) -> bool:
         """Normalize provider-specific model IDs and routing."""
@@ -483,35 +479,6 @@ class CLIModelSwitchMixin:
                 lambda m: opencode_model_api_mode(resolved_provider, m),
                 lambda new: t("cli.model.stripped_provider_prefix", old=current_model, new=new, provider=resolved_provider))
 
-        if resolved_provider != "openai-codex":
-            return changed
-
-        # 1. Strip provider prefix ("openai/gpt-5.4" → "gpt-5.4")
-        if "/" in current_model:
-            slug = current_model.split("/", 1)[1]
-            if not self._model_is_default:
-                self._console_print(
-                    "[yellow]⚠️  " + _escape(t("cli.model.stripped_provider_prefix", old=current_model, new=slug, provider="OpenAI Codex")) + "[/]")
-            self.model = slug
-            current_model = slug
-            changed = True
-
-        # 2. Replace untouched default with a Codex model
-        if self._model_is_default:
-            from hermes_cli.codex_models import DEFAULT_CODEX_MODELS, get_codex_model_ids
-
-            fallback_model = DEFAULT_CODEX_MODELS[0]
-            try:
-                # self.base_url is the route resolved with self.api_key (#121486).
-                available = get_codex_model_ids(
-                    access_token=self.api_key if self.api_key else None, base_url=self.base_url or None)
-                if available:
-                    fallback_model = available[0]
-            except Exception:
-                pass
-            if current_model != fallback_model:
-                self.model = fallback_model
-                changed = True
         return changed
 
     def _persist_model_switch_to_session(self, result) -> None:
@@ -889,7 +856,7 @@ class CLIModelSwitchMixin:
                 return
             provider_data = providers[selected]
             # Curated list (same as `hermes model` / gateway pickers); live catalog only when
-            # it is empty (user-defined endpoints, per-resource providers such as azure-foundry).
+            # it is empty (user-defined endpoints).
             # Disk-cached like the gateway pickers: the live probe can walk several api-version
             # fallbacks with a 6 s timeout each, which must not block the REPL on every select.
             model_list = provider_data.get("models", [])
@@ -1059,38 +1026,6 @@ class CLIModelSwitchMixin:
                                  reasoning_effort=reasoning_effort)
         finally:
             self._one_turn_selection_context = None
-
-    def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /codex-runtime — toggle the codex app-server runtime opt-in.
-
-        Usage:
-            /codex-runtime                       — show current state
-            /codex-runtime auto                  — Hermes default (chat_completions)
-            /codex-runtime codex_app_server      — hand turns to codex subprocess
-            /codex-runtime on / off              — synonyms for the above
-        """
-        from cli import _cprint
-        from hermes_cli import codex_runtime_switch as crs
-
-        parts = cmd_original.split(None, 1)
-        new_value, errors = crs.parse_args(parts[1].strip() if len(parts) > 1 else "")
-        if errors:
-            for err in errors:
-                _cprint(f"❌ {err}")
-            return
-        try:
-            from hermes_cli.config import load_config, save_config
-        except Exception as exc:
-            _cprint(t("cli.model.could_not_load_config", error=exc))
-            return
-        result = crs.apply(
-            load_config(), new_value,
-            persist_callback=(save_config if new_value is not None else None))
-        prefix = "✓" if result.success else "✗"
-        for line in result.message.splitlines():
-            _cprint(f"  {prefix} {line}" if line.startswith("openai_runtime") else f"    {line}")
-        if result.success and result.requires_new_session:
-            _cprint(f"    {t('cli.model.tip_reset_new_session')}")
 
     def _should_handle_model_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /model should be handled immediately on the UI thread."""

@@ -43,20 +43,20 @@ class TestAgentConfigSignature:
 
         rt1 = {
             "api_key": "eyJhbGci.token-for-account-a",
-            "base_url": "https://chatgpt.com/backend-api/codex",
-            "provider": "openai-codex",
-            "api_mode": "codex_responses",
+            "base_url": "https://portal.qwen.ai/v1",
+            "provider": "qwen-oauth",
+            "api_mode": "chat_completions",
         }
         rt2 = {
             "api_key": "eyJhbGci.token-for-account-b",
-            "base_url": "https://chatgpt.com/backend-api/codex",
-            "provider": "openai-codex",
-            "api_mode": "codex_responses",
+            "base_url": "https://portal.qwen.ai/v1",
+            "provider": "qwen-oauth",
+            "api_mode": "chat_completions",
         }
 
         assert rt1["api_key"][:8] == rt2["api_key"][:8]
-        sig1 = GatewayRunner._agent_config_signature("gpt-5.3-codex", rt1, ["hermes-telegram"], "")
-        sig2 = GatewayRunner._agent_config_signature("gpt-5.3-codex", rt2, ["hermes-telegram"], "")
+        sig1 = GatewayRunner._agent_config_signature("grok-4.6", rt1, ["hermes-telegram"], "")
+        sig2 = GatewayRunner._agent_config_signature("grok-4.6", rt2, ["hermes-telegram"], "")
         assert sig1 != sig2
 
     def test_provider_change_different_signature(self):
@@ -72,8 +72,8 @@ class TestAgentConfigSignature:
         from gateway.run import GatewayRunner
 
         runtime = {"api_key": "sk-test12345678", "base_url": "https://proxy.example/v1", "provider": "custom"}
-        native = {**runtime, "capabilities": {"openai_native_compaction": True}}
-        plain = {**runtime, "capabilities": {"openai_native_compaction": False}}
+        native = {**runtime, "capabilities": {"proxy_feature": True}}
+        plain = {**runtime, "capabilities": {"proxy_feature": False}}
         assert GatewayRunner._agent_config_signature("gpt-5.6", native, [], "") != (
             GatewayRunner._agent_config_signature("gpt-5.6", plain, [], "")
         )
@@ -93,7 +93,7 @@ class TestAgentConfigSignature:
                 "requested_provider": "custom:trusted-proxy",
                 "api_mode": "responses",
                 "capabilities": {
-                    "openai_native_compaction": True,
+                    "proxy_feature": True,
                     "ignore-me": "not-a-bool",
                 },
             },
@@ -102,7 +102,7 @@ class TestAgentConfigSignature:
 
         runtime = _resolve_runtime_agent_kwargs()
 
-        assert runtime["capabilities"] == {"openai_native_compaction": True}
+        assert runtime["capabilities"] == {"proxy_feature": True}
 
     # ---------------------------------------------------------------
     # cache_keys (compression/context config cache-busting)

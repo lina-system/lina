@@ -23,10 +23,6 @@ def _make_agent(chain):
     agent.client = MagicMock()
     agent._client_kwargs = {"api_key": "or-key", "base_url": "https://openrouter.ai/api/v1"}
     agent.context_compressor = None
-    agent._anthropic_api_key = ""
-    agent._anthropic_base_url = None
-    agent._anthropic_client = None
-    agent._is_anthropic_oauth = False
     agent._cached_system_prompt = "cached"
     agent._primary_runtime = {}
     agent._fallback_activated = False
@@ -39,9 +35,6 @@ def _make_agent(chain):
 
 def _switch_to_anthropic(agent):
     with (
-        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-        patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="sk-ant-xyz"),
-        patch("agent.anthropic_credentials._is_oauth_token", return_value=False),
         patch("hermes_cli.timeouts.get_provider_request_timeout", return_value=None),
     ):
         agent.switch_model(
@@ -49,7 +42,7 @@ def _switch_to_anthropic(agent):
             new_provider="anthropic",
             api_key="sk-ant-xyz",
             base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
+            api_mode="plugin_dialect",
         )
 
 

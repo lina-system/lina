@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +52,8 @@ struct App {
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
     waiting: Mutex<HashMap<Uuid, VecDeque<Waiting>>>,
+    /// The LINA home, whose credential stores the tools never read.
+    home: PathBuf,
 }
 
 /// A turn that waits, with the channel of its response's frames.
@@ -110,12 +113,14 @@ pub async fn serve(
     store: Store,
     model: Magpie,
     token: String,
+    home: PathBuf,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
         model,
         token,
         waiting: Mutex::default(),
+        home,
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
@@ -257,7 +262,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
             return;
         };
         drop(waiting);
-        turn::run(&app.store, &app.model, turn, frames).await;
+        turn::run(&app.store, &app.model, &app.home, turn, frames).await;
     }
 }
 

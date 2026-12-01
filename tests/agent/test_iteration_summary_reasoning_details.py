@@ -1,5 +1,5 @@
 """The max-iterations summary call treats ``reasoning_details`` per api_mode: the
-anthropic_messages converter rebuilds signed thinking blocks from it, so the summary messages
+plugin_dialect converter rebuilds signed thinking blocks from it, so the summary messages
 must keep it; a strict chat-completions route drops it on the wire via the same kwargs
 builder the main loop uses (hermes-agent#70233)."""
 
@@ -29,14 +29,6 @@ def make_agent(tmp_path, monkeypatch):
         agent._cached_system_prompt = "SYS"
         return agent
     return _make
-
-
-def test_anthropic_summary_messages_keep_reasoning_details(make_agent):
-    agent = make_agent("https://api.anthropic.com", "anthropic")
-    assert agent.api_mode == "anthropic_messages"
-    out = _iteration_summary_api_messages(agent, [dict(m) for m in _HISTORY])
-    assistant = next(m for m in out if m.get("role") == "assistant")
-    assert assistant["reasoning_details"] == _HISTORY[1]["reasoning_details"]
 
 
 def test_strict_chat_route_summary_wire_drops_reasoning_details(make_agent):

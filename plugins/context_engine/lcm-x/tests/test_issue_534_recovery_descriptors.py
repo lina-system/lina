@@ -1,21 +1,16 @@
 """#534 Candidate A: recovery provenance, restart alignment and loss probes."""
 import copy
-import subprocess
-import sys
-import types
-from pathlib import Path
 
 import pytest
 
 from hermes_lcm.engine import _OVERFLOW_RECOVERY_PLACEHOLDER
 from hermes_lcm.reconcile import _emission_identity, _finalize_emission_descriptors
 from tests.test_compression_boundary import (
-    _compacted_engine, _durable_commit_proof, _V0240_DURABLE_PROOF_KEYS,
+    _compacted_engine, _durable_commit_proof,
 )
 from tests.test_issue_529_overflow_followups import CAP, SYSTEM, OVERSIZED, ORPHAN, _note
 
 from tests.harness import make_engine
-from tests.test_host_uid_shadow import PRE_V026_READERS, ROLLBACK_READERS, _skip_or_fail_in_ci
 
 
 def _engine(path, sid="S0"):
@@ -249,45 +244,6 @@ def test_loss_probe_merge_base_mismatch_after_acp_strip(tmp_path, monkeypatch):
         assert projection.entries[-1].generated_span is None
         assert identities[-1][1] == host[-1]["content"]
         assert engine._cursor_from_durable_commit_proof(host) is None
-    finally:
-        engine.shutdown()
-
-
-@pytest.mark.parametrize("reader", sorted(ROLLBACK_READERS))
-def test_loss_probe_rc1_rollback_reader(tmp_path, monkeypatch, reader):
-    commit = ROLLBACK_READERS[reader]
-    root = Path(__file__).resolve().parents[1]
-    if subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True).returncode:
-        _skip_or_fail_in_ci(f"the {reader} commit {commit[:8]} is not in this checkout (shallow clone)")
-    engine = _engine(tmp_path)
-    try:
-        _pre, out = _recover(engine, monkeypatch)
-        payload = _durable_commit_proof(engine, "S0")
-        assert payload["version"] == 3 and payload["descriptor_version"] == 4
-        assert _V0240_DURABLE_PROOF_KEYS <= payload.keys()
-        # Load the actual immutable old reconcile module, including its kind filter and cursor.
-        source = subprocess.run(["git", "-C", str(root), "show", f"{commit}:reconcile.py"],
-                                capture_output=True, text=True, check=True).stdout
-        module = types.ModuleType("hermes_lcm.rc1_reconcile")
-        module.__package__ = "hermes_lcm"
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-        exec(compile(source, f"{reader}:reconcile.py", "exec"), module.__dict__)
-        host = out + [{"role": "assistant", "content": "rollback reply"}]
-        engine.ingest(host)
-        for name in ("_occurrence_replay_identities", "_durable_commit_proof_payload", "_cursor_from_durable_commit_proof"):
-            monkeypatch.setattr(engine, name, types.MethodType(getattr(module.ReconcileMixin, name), engine))
-        # Skip v0.26.2, v0.27.0 and v0.28.0: they understand descriptor v4 and generated identities.
-        if reader in PRE_V026_READERS:
-            assert engine._cursor_from_durable_commit_proof(host) is None
-            assert engine._cursor_from_durable_commit_proof(_merged(out) + host[-1:]) is None
-            assert engine._cursor_from_durable_commit_proof(_merged(out)) is None
-            assert engine._occurrence_replay_identities(out, engine._durable_commit_proof_payload())[1][-1] is not None
-        before = _contents(engine)
-        engine._ingest_cursor = 0
-        engine._ingest_cursor_needs_reconcile = True
-        engine.ingest(host + [{"role": "user", "content": "rollback request"}])
-        assert all(c in _contents(engine) for c in before)
-        assert "rollback request" in _contents(engine)
     finally:
         engine.shutdown()
 

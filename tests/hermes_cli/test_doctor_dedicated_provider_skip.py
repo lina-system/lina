@@ -37,9 +37,5 @@ def test_build_apikey_providers_list_skips_dedicated_check_providers():
         f"OpenRouter has a dedicated check; generic loop must skip it. "
         f"Got: {sorted(names)}"
     )
-    assert not any("bedrock" in name for name in names), (
-        f"Bedrock uses AWS SDK creds, not Bearer auth; generic loop must skip. "
-        f"Got: {sorted(names)}"
-    )
 
 

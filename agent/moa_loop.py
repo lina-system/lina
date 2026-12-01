@@ -356,17 +356,15 @@ def _maybe_apply_moa_cache_control(
             cache_disabled = runtime.get("_cache_disabled")
         provider, model, base_url = runtime.get("provider") or "", runtime.get("model") or "", runtime.get("base_url") or ""
         # blank_cache_policy_stub is the only sanctioned stub (carries _cache_disabled).
-        should_cache, native_layout = anthropic_prompt_cache_policy(
+        if not anthropic_prompt_cache_policy(
             blank_cache_policy_stub(cache_disabled), provider=provider, base_url=base_url,
             api_mode=runtime.get("api_mode") or "", model=model,
-        )
-        if not should_cache:
+        ):
             return messages
         # None → "5m"; cache-disabled routes already returned above. Envelope routes
         # reject part-level markers in tool_result.content[].
         return apply_anthropic_cache_control(
             messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model),
-            native_anthropic=native_layout,
             tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
         )
     except Exception as exc:  # pragma: no cover - decoration must never break a call
@@ -1269,8 +1267,8 @@ class MoAChatCompletions:
                     output = _extract_text(agg_response)
             trace["aggregator_output"] = output
         if stream and hasattr(agg_response, "choices"):
-            # Some adapters (openai-codex Responses) return a completed response even
-            # when streaming was requested; hand the loop a one-chunk iterator.
+            # Some adapters return a completed response even when streaming was requested;
+            # hand the loop a one-chunk iterator.
             return iter((_completed_response_as_stream_chunk(agg_response),))
         return agg_response
 

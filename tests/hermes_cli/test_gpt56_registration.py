@@ -8,7 +8,7 @@ policy). These pin the two behaviors that would silently regress:
    flagship rather than an alphabetical-first cheap tier.
 2. Pricing reachability: the ("openai", <model>) official-docs pricing keys
    must be reachable from BOTH the bare "openai" provider and the
-   "openai-api" picker slug (resolve_billing_route normalizes the latter).
+   "openai" picker slug (resolve_billing_route normalizes the latter).
 """
 
 from decimal import Decimal
@@ -64,49 +64,3 @@ class TestGpt56PricingRoute:
                 is _OFFICIAL_DOCS_PRICING[("openai", base)]
             ), base
 
-
-class TestGpt56CodexCompaction:
-    """Codex OAuth caps the whole gpt-5.6 family at 272K, same as 5.4/5.5, so
-    the compaction auto-raise (0.85) must fire for every 5.6 variant on the
-    openai-codex route and NOT on the direct-API/OpenRouter routes."""
-
-    def test_autoraise_applies_to_all_56_on_codex(self):
-        from agent.auxiliary_client import _compression_threshold_for_model
-
-        for slug in (
-            "gpt-5.6-sol",
-            "gpt-5.6-sol-pro",
-            "gpt-5.6-terra",
-            "gpt-5.6-terra-pro",
-            "gpt-5.6-luna",
-            "gpt-5.6-luna-pro",
-        ):
-            assert (
-                _compression_threshold_for_model(slug, provider="openai-codex")
-                == 0.85
-            ), slug
-
-    def test_no_autoraise_on_direct_api_route(self):
-        from agent.auxiliary_client import _compression_threshold_for_model
-
-        # Direct OpenAI API / OpenRouter expose the full 1.05M window, so the
-        # 272K-cap override must NOT apply there.
-        assert (
-            _compression_threshold_for_model("gpt-5.6-sol", provider="openai")
-            is None
-        )
-        assert (
-            _compression_threshold_for_model(
-                "openai/gpt-5.6-sol", provider="openrouter"
-            )
-            is None
-        )
-
-    def test_astra_autoraise_on_codex_unless_900k(self):
-        """Astra is 272K-capped on Codex OAuth like 5.6; the -900k opt-in variants are not."""
-        from agent.auxiliary_client import _compression_threshold_for_model
-
-        for slug in ("gpt-6-astra", "openai/gpt-6-astra-pro", "gpt-6-astra-2026-09-01"):
-            assert _compression_threshold_for_model(slug, provider="openai-codex") == 0.85, slug
-            assert _compression_threshold_for_model(slug, provider="openrouter") is None, slug
-        assert _compression_threshold_for_model("gpt-6-astra-900k", provider="openai-codex") is None

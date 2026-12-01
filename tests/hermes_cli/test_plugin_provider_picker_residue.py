@@ -2,12 +2,8 @@
 
 Residue after picker admission: `hermes model` had no flow for a plugin profile (selection was a silent
 no-op), OAuth-shaped plugins had no ``_STATUS_BY_AUTH_TYPE`` builder (``authenticated`` stayed False with
-a live pool entry) and external-process sign-in evidence existed for one bundled vendor only, so the
-Desktop ``explicit_only`` picker hid out-of-tree ACP rows.
+a live pool entry).
 """
-
-import os
-import stat
 
 import pytest
 
@@ -36,13 +32,6 @@ def plugin(monkeypatch):
     return _register
 
 
-def _fake_binary(tmp_path, monkeypatch, name: str) -> None:
-    exe = tmp_path / name
-    exe.write_text("#!/bin/sh\nexit 0\n")
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
-
-
 def _pool_entry(provider: str, **fields):
     from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
 
@@ -54,19 +43,16 @@ def _pool_entry(provider: str, **fields):
 
 
 def test_hermes_model_routes_registered_plugin_profiles_to_the_generic_flow(plugin, monkeypatch, tmp_path):
-    """Selecting an admitted external-process or OAuth plugin in `hermes model` persists config.model;
+    """Selecting an admitted OAuth plugin in `hermes model` persists config.model;
     an api_key profile still takes the api-key flow and an unknown slug stays a no-op."""
     from hermes_cli import main
     from hermes_cli import auth
     from hermes_cli.config import load_config
 
-    plugin(ProviderProfile(name="example-acp", auth_type="external_process", base_url="acp://example",
-                           process_command="example-acp-bin", fallback_models=("acp-a", "acp-b")))
     plugin(ProviderProfile(name="example-oauth", auth_type="oauth_external",
                            base_url="https://example.invalid/v1", fallback_models=("oauth-a",)))
     plugin(ProviderProfile(name="example-key", auth_type="api_key", env_vars=("EXAMPLE_API_KEY",),
                            base_url="https://example.invalid/v1", fallback_models=("key-a",)))
-    _fake_binary(tmp_path, monkeypatch, "example-acp-bin")
     _pool_entry("example-oauth", access_token="tok-1", refresh_token="rt-1")
     monkeypatch.setattr(main, "_offer_reasoning_after_pick", lambda *a, **k: None)
     monkeypatch.setattr(auth, "_prompt_model_selection", lambda models, **k: models[-1])
@@ -74,8 +60,7 @@ def test_hermes_model_routes_registered_plugin_profiles_to_the_generic_flow(plug
     monkeypatch.setattr(main, "_model_flow_api_key_provider",
                         lambda config, pid, current="": api_key_flow_calls.append(pid))
 
-    for slug, expected in (("example-acp", ("acp-b", "acp://example")),
-                           ("example-oauth", ("oauth-a", "https://example.invalid/v1"))):
+    for slug, expected in (("example-oauth", ("oauth-a", "https://example.invalid/v1")),):
         monkeypatch.setattr(main, "_pick_provider", lambda *a, _s=slug, **k: _s)
         main.select_provider_and_model(args=None)
         model = load_config()["model"]
@@ -114,38 +99,4 @@ def test_oauth_plugin_status_follows_the_credential_pool(plugin):
     # the live entry still wins for example-oauth
     assert auth.get_auth_status("example-oauth")["logged_in"] is True
 
-    assert auth.get_plugin_oauth_auth_status("openai-codex") == {"logged_in": False}
-
-
-def test_any_external_process_plugin_counts_as_signed_in_when_its_binary_resolves(plugin, monkeypatch, tmp_path):
-    """The Desktop ``explicit_only`` filter (``build_model_options_payload`` behind
-    ``tui_gateway/methods_complete.py::model.options``) keeps an out-of-tree ACP row exactly like the
-    bundled one: binary resolves → auth evidence; missing binary → hidden."""
-    import providers
-    from hermes_cli import auth
-    from hermes_cli.inventory import _external_process_signed_in, _filter_explicit_provider_rows
-
-    plugin(ProviderProfile(name="example-acp", auth_type="external_process", base_url="acp://example",
-                           process_command="example-acp-bin", fallback_models=("acp-a",)))
-
-    class _Ctx:
-        current_provider = "nous"
-
-    rows = [{"slug": "example-acp", "models": ["acp-a"]}]
-    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
-    assert _external_process_signed_in("example-acp") is False
-    assert _filter_explicit_provider_rows(rows, _Ctx()) == []
-
-    _fake_binary(tmp_path, monkeypatch, "example-acp-bin")
-    status = auth.get_external_process_provider_status("example-acp")
-    assert status["auth_verified"] is True and status["auth_source"].startswith("command: ")
-    assert [r["slug"] for r in _filter_explicit_provider_rows(rows, _Ctx())] == ["example-acp"]
-    # A profile with its own token-store evidence keeps it: a resolving binary alone is not a sign-in there.
-    class _TokenStoreProfile(ProviderProfile):
-        def external_auth_evidence(self):
-            return (False, None)
-
-    plugin(_TokenStoreProfile(name="example-acp-tokens", auth_type="external_process", base_url="acp://tokens",
-                              process_command="example-acp-tokens-bin"))
-    assert auth._external_process_auth_evidence("example-acp-tokens", str(tmp_path / "example-acp-tokens-bin")) == \
-        providers.get_provider_profile("example-acp-tokens").external_auth_evidence()
+    assert auth.get_plugin_oauth_auth_status("qwen-oauth") == {"logged_in": False}

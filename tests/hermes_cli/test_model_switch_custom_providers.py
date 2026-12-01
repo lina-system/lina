@@ -186,7 +186,7 @@ def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={},
         custom_providers=[
             {
@@ -273,7 +273,7 @@ def test_providers_singular_model_does_not_suppress_ollama_native_discovery(monk
     )
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={
             "ollama": {
                 "base_url": "http://localhost:11434/v1",
@@ -299,7 +299,7 @@ def test_list_splits_comma_chain_custom_provider_model(monkeypatch):
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={},
         custom_providers=[
             {
@@ -724,7 +724,7 @@ def test_picker_selection_resolves_named_custom_provider_model_id(monkeypatch):
 
     result = switch_model(
         raw_input="sensenova/deepseek-v4-flash",
-        current_provider="openai-codex",
+        current_provider="openrouter",
         current_model="gpt-5.4",
         explicit_provider="custom:sensenova",
         user_providers={},
@@ -823,7 +823,7 @@ def test_custom_provider_no_key_singular_model_still_probes_live_models(monkeypa
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", fake_fetch_api_models)
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={},
         custom_providers=[
             {
@@ -1001,7 +1001,7 @@ def test_list_enumerates_dict_format_models_alongside_default(monkeypatch):
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={},
         custom_providers=[
             {
@@ -1031,7 +1031,7 @@ def test_list_enumerates_dict_format_models_without_singular_model(monkeypatch):
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
-        current_provider="openai-codex",
+        current_provider="openrouter",
         user_providers={},
         custom_providers=[
             {
@@ -1305,14 +1305,14 @@ def test_list_authenticated_providers_same_url_different_key_env_and_api_mode_st
                 "name": "gpt",
                 "base_url": "https://gateway.example.com",
                 "key_env": "GPT_KEY",
-                "api_mode": "codex_responses",
+                "api_mode": "chat_completions",
                 "model": "gpt-5.5",
             },
             {
                 "name": "claude",
                 "base_url": "https://gateway.example.com",
                 "key_env": "CLAUDE_KEY",
-                "api_mode": "anthropic_messages",
+                "api_mode": "plugin_dialect",
                 "model": "claude-opus-4-8",
             },
         ],
@@ -1783,7 +1783,7 @@ def test_model_flow_named_custom_persists_discovered_models(monkeypatch):
         {
             "name": "Dragomes",
             "base_url": "http://example.com/v1",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "extra_headers": {"X-Tenant": "dragomes"},
             "api_key": "sk-test",
             "key_env": "",
@@ -1799,7 +1799,7 @@ def test_model_flow_named_custom_persists_discovered_models(monkeypatch):
             "http://example.com/v1",
             ["discovered-a", "discovered-b", "discovered-c"],
             {
-                "api_mode": "anthropic_messages",
+                "api_mode": "plugin_dialect",
                 "headers": {"X-Tenant": "dragomes"},
                 "credential_identity": "sk-test",
             },
@@ -2240,7 +2240,7 @@ def test_api_mode_rows_do_not_share_a_cached_catalog(monkeypatch):
     ``anthropic-version`` versus ``Authorization: Bearer`` — so it is part of
     both the picker's group identity and
     ``_custom_endpoint_fingerprint()``. The cache read has to pass it through
-    or an ``anthropic_messages`` row renders whatever the OpenAI-mode row
+    or an ``plugin_dialect`` row renders whatever the OpenAI-mode row
     cached against the same base_url.
     """
     import hermes_cli.models as models_mod
@@ -2288,7 +2288,7 @@ def test_api_mode_rows_do_not_share_a_cached_catalog(monkeypatch):
             "name": "Proxy Anthropic",
             "base_url": _SHARED_PROXY_URL,
             "api_key": "sk-shared",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "model": "claude-via-proxy",
         }
     )
@@ -2303,7 +2303,7 @@ def test_api_mode_rows_do_not_share_a_cached_catalog(monkeypatch):
 
     assert anthropic_row is not None and openai_row is not None
     assert anthropic_row["models"] == ["claude-via-proxy"], (
-        "an anthropic_messages row must not render the OpenAI-mode catalog "
+        "an plugin_dialect row must not render the OpenAI-mode catalog "
         "cached against the same base_url"
     )
     # ...while the row the entry actually belongs to still resolves.

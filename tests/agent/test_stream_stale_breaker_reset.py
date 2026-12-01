@@ -41,10 +41,6 @@ def _make_agent_openrouter():
         "base_url": "https://openrouter.ai/api/v1",
     }
     agent.context_compressor = None
-    agent._anthropic_api_key = ""
-    agent._anthropic_base_url = None
-    agent._anthropic_client = None
-    agent._is_anthropic_oauth = False
     agent._cached_system_prompt = "cached"
     agent._primary_runtime = {}
     agent._fallback_activated = False

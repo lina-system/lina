@@ -46,7 +46,6 @@ def _wire(provider, base_url, model="m", rejected=()):
     ("custom", "http://127.0.0.1:8080/v1", "m", {"reasoning_content", "reasoning"}),
     # everyone else: the de-facto standard alias
     ("zai", "https://api.z.ai/api/paas/v4", "glm-5.3", {"reasoning_content"}),
-    ("openai-api", "https://api.openai.com/v1", "gpt-5", {"reasoning_content"}),
 ])
 def test_each_route_gets_exactly_the_carriers_it_reads(provider, base_url, model, expected):
     turn, bare = _wire(provider, base_url, model)

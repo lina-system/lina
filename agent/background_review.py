@@ -252,19 +252,17 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
 
 def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Resolve provider/model/credentials for the review fork. Default (auto / unset / same as
-    parent): the parent's live runtime with ``routed=False`` (codex_app_server -> codex_responses
-    downgrade applied). When ``auxiliary.background_review.{provider,model}`` names a different
+    parent): the parent's live runtime with ``routed=False``. When ``auxiliary.background_review.{provider,model}`` names a different
     concrete model, resolve that runtime and set ``routed=True``."""
     parent_runtime = agent._current_main_runtime()
     parent_api_mode = parent_runtime.get("api_mode") or None
     parent = {
         "provider": agent.provider, "model": agent.model,
         "api_key": parent_runtime.get("api_key") or None, "base_url": parent_runtime.get("base_url") or None,
-        "api_mode": "codex_responses" if parent_api_mode == "codex_app_server" else parent_api_mode,
+        "api_mode": parent_api_mode,
         "credential_pool": getattr(agent, "_credential_pool", None),
         "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
-        "max_tokens": getattr(agent, "max_tokens", None), "command": getattr(agent, "acp_command", None),
-        "args": list(getattr(agent, "acp_args", []) or []), "routed": False,
+        "max_tokens": getattr(agent, "max_tokens", None), "routed": False,
     }
     task = _background_review_task_config(task_cfg)
     task_provider, task_model, task_base_url, task_api_key = (
@@ -282,9 +280,8 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
         )
         return {
             "provider": rp.get("provider") or task_provider, "model": rp.get("model") or task_model,
-            **{key: rp.get(key) for key in ("api_key", "base_url", "api_mode", "credential_pool", "command")},
-            "request_overrides": dict(rp.get("request_overrides") or {}),
-            "args": list(rp.get("args") or []), "routed": True,
+            **{key: rp.get(key) for key in ("api_key", "base_url", "api_mode", "credential_pool")},
+            "request_overrides": dict(rp.get("request_overrides") or {}), "routed": True,
         }
     except Exception as e:
         _warn_review_routing_fallback(agent, task_provider, task_model, e)
@@ -834,7 +831,7 @@ def _same_model_parity_kwargs(agent: Any) -> dict[str, Any]:
     """AIAgent kwargs that keep a SAME-model fork's request bytes identical to the parent's. Only
     for the un-routed path: on a different model the cache is cold anyway, and the parent's
     reasoning-effort vocabulary may be invalid for the routed provider (OpenRouter forwards
-    ``reasoning.effort`` unclamped; codex_responses passes ``max``/``ultra`` through unmapped)."""
+    ``reasoning.effort`` unclamped)."""
     kwargs: dict[str, Any] = {
         # Anthropic's cache key is namespaced by ``thinking`` presence; the gateway session context
         # is appended to the cached system prompt at API-call time (without it the prompt diverges).
@@ -937,8 +934,6 @@ def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iteratio
     }
     if isinstance(rt.get("max_tokens"), int):
         kwargs["max_tokens"] = rt["max_tokens"]
-    if isinstance(rt.get("command"), str) and rt["command"]:
-        kwargs.update(acp_command=rt["command"], acp_args=rt.get("args") or [])
     if not routed:
         kwargs.update(_same_model_parity_kwargs(agent))
     elif (routed_cfg := _routed_reasoning_config(task_cfg)) is not None:

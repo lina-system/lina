@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
-from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.message_content import _summarize_user_message_for_log
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
@@ -86,29 +86,8 @@ RUN_BUDGET_WRAPUP_NOTICE = (
 def _midturn_request_pressure_tokens(
     agent: Any, api_messages: list[dict[str, Any]], effective_system: str, approx_tokens: int
 ) -> int:
-    """Token figure the mid-turn pre-API compression guard compares: the pruned
-    native-Responses estimate when native compaction eligibility is proven (the generic
-    estimate overstates the wire on compacted sessions, #96995), else messages+tools.
-    The system prompt is counted exactly once.
-
-    When the upcoming request is eligible for native Responses compaction the transport will
-    checkpoint-prune the payload before sending, so the generic durable-history estimate overstates the wire
-    by orders of magnitude on a compacted session and fires a 600s local compression the main request never
-    needed (#96995).
-    """
-    try:
-        from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
-        native = estimate_native_responses_preflight_tokens(
-            agent, api_messages, system_prompt=effective_system or "",
-            tools=getattr(agent, "tools", None) or None,
-        )
-        if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
-            return native
-    except Exception:
-        logger.debug(
-            "native Responses mid-turn estimate unavailable; using generic transcript estimate",
-            exc_info=True,
-        )
+    """Token figure the mid-turn pre-API compression guard compares: messages+tools.
+    The system prompt is counted exactly once."""
     return approx_tokens + (_estimate_tools_tokens_rough(agent.tools) if agent.tools else 0)
 
 
@@ -524,37 +503,6 @@ def _billing_or_entitlement_message(
 
     provider_label = (provider or "").strip() or "the selected provider"
     model_label = (model or "").strip() or "the selected model"
-
-    # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
-    # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
-    # content-filter rejection, so hedge and name the other cause.
-    if (provider or "").strip().lower() == "anthropic":
-        switch = (
-            "You can also switch to an Anthropic API key or another provider with "
-            "/model <model> --provider <provider>."
-        )
-        if unverified:
-            return "\n".join([
-                f"{provider_label} reported that your Claude subscription usage may be exhausted for "
-                f"{model_label} (included quota + extra-usage credits) — but this specific error is "
-                "not proof of a billing problem.",
-                "If https://claude.ai/settings/usage still shows quota remaining, this is probably NOT "
-                "a billing problem: on a Claude subscription (OAuth) token Anthropic returns this same "
-                "message when its content filter rejects part of the request — typically a phrase in "
-                "the system prompt.",
-                "If usage really is exhausted: wait for the billing cycle to reset, or add extra usage "
-                "at https://claude.ai/settings/usage",
-                switch,
-                # The exhaustion latch replays the stored error without a request.
-                "Retry with a fresh credential state: `hermes auth reset anthropic`. Until that "
-                "cooldown clears, this error can be replayed from cache without contacting the API.",
-            ])
-        return "\n".join([
-            f"{provider_label} reported that your Claude subscription usage is exhausted for "
-            f"{model_label} (included quota + extra-usage credits).",
-            "Options: wait for the billing cycle to reset, or add extra usage at https://claude.ai/settings/usage",
-            switch,
-        ])
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
     try:
@@ -1020,8 +968,8 @@ def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list
     return _LENGTH_CONTINUATION_NETWORK_STUB if is_partial_stub else _LENGTH_CONTINUATION_OUTPUT_LIMIT
 
 
-# Codex/Responses turns that returned only internal reasoning: a bare retry would be
-# byte-identical, so the model repeats it.
+# Nudge the removed Codex Responses route appended after a reasoning-only turn. Kept so stored
+# histories recognize it as scaffolding (context_compressor) and the request copy drops it.
 _CODEX_INCOMPLETE_NUDGE = (
     "[System: Your previous response contained only internal reasoning and never produced a "
     "visible answer or tool call. Do not keep thinking. Produce your final answer as plain text "
@@ -1328,11 +1276,7 @@ def _redecorate_prompt_cache_for_provider(
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
             cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model),
-            native_anthropic=agent._use_native_cache_layout,
             static_system_prefix=static if isinstance(static, str) else None,
-            direct_native_tool_cache=getattr(
-                agent, "_direct_native_anthropic_tool_cache_capability", lambda: False
-            )(),
             # LiteLLM-style envelope routes forward part-level markers into
             # tool_result.content[] → non-retryable 400 (#89886).
             tool_part_markers=envelope_tool_part_cache_markers_supported(
@@ -1621,33 +1565,13 @@ def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
 
 def _turn_without_loop(agent: Any, s: _LoopState, block_message: str, local_reply: str) -> Optional[dict[str, Any]]:
     """The turn's result when it never enters the generic loop, else None. A ``pre_llm_call``
-    veto finalizes with no inference request (the block message closes the transcript pair);
-    the opt-in codex app-server runtime runs the whole turn in its subprocess
-    (agent/transports/codex_app_server_session.py)."""
+    veto finalizes with no inference request (the block message closes the transcript pair)."""
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     if local_reply:
         s.final_response, s._turn_exit_reason = local_reply, OWNER_TASTE_FORGET_EXIT_REASON
         return _finalize_from_state(agent, s)
-    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
-
-
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """The codex app-server's result for this turn, or None when its failure activated a fallback and the
-    generic loop retries the same user turn."""
-    codex_result = agent._run_codex_app_server_turn(
-        user_message=s.user_message, original_user_message=s.original_user_message,
-        messages=s.messages, effective_task_id=s.effective_task_id,
-        should_review_memory=s._should_review_memory, turn_id=s.turn_id,
-    )
-    from agent.turn_recovery import activate_codex_app_server_fallback
-    if not activate_codex_app_server_fallback(agent, codex_result):
-        return codex_result
-    # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
-    # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
-    s.api_call_count = int(codex_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
 
 
@@ -1836,7 +1760,7 @@ def run_conversation(
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
     Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
+    tool-limit, preflight timeout — passes through here, so the
     ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
     addresses, after every history rewrite including post-turn micro-compaction.
     """

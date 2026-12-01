@@ -170,7 +170,7 @@ async def _drive_picker(runner, event):
             "base_url": "https://api.custom.example/v1",
             "context_length": 1_048_576,
             "api_key": "sk-stale",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         },
         # Flat-string model: must be coerced to a nested dict on a tap (same
         # scalar-``model:`` guard the text path has) instead of raising
@@ -217,11 +217,11 @@ async def test_multiplex_picker_global_persists_only_named_profile(
     named_home.mkdir(parents=True)
     default_cfg = {
         "marker": "default",
-        "model": {"default": "default-old", "provider": "openai-codex"},
+        "model": {"default": "default-old", "provider": "openrouter"},
     }
     named_cfg = {
         "marker": "named",
-        "model": {"default": "named-old", "provider": "openai-codex"},
+        "model": {"default": "named-old", "provider": "openrouter"},
     }
     (default_home / "config.yaml").write_text(
         yaml.safe_dump(default_cfg, sort_keys=False), encoding="utf-8"

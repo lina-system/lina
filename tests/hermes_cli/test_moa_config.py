@@ -167,12 +167,12 @@ def test_print_config_marks_aggregator_as_billed_and_warns_on_provider_mismatch(
     different provider than the main model, ``hermes moa list``/``configure`` say so."""
     from hermes_cli import moa_cmd
 
-    moa_cmd._print_config({"model": {"provider": "openai-codex"}})
+    moa_cmd._print_config({"model": {"provider": "zai"}})
 
     out = capsys.readouterr().out
     # Default preset's aggregator is on openrouter → the notice names both providers.
     notice = next(line for line in out.splitlines() if "Aggregator is on" in line)
-    assert "openrouter" in notice and "openai-codex" in notice
+    assert "openrouter" in notice and "zai" in notice
 
 
 @pytest.mark.parametrize("cfg", [{"model": {"provider": "openrouter"}}, {}])

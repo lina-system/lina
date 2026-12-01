@@ -32,8 +32,8 @@ def test_auth_failure_names_the_pinned_provider_and_the_failing_profile(monkeypa
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
     msg = _summarize_cron_failure_for_delivery(
-        {**JOB, "provider": "openai-codex"}, "Error code: 401 - Unauthorized")
-    assert "`hermes -p ops auth add openai-codex --type oauth`" in msg, msg
+        {**JOB, "provider": "qwen-oauth"}, "Error code: 401 - Unauthorized")
+    assert "`hermes -p ops auth add qwen-oauth --type oauth`" in msg, msg
     assert "<provider>" not in msg
     unpinned = _summarize_cron_failure_for_delivery(JOB, "Error code: 401 - Unauthorized")
     assert "`hermes -p ops auth add <provider>`" in unpinned, unpinned

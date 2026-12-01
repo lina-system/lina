@@ -225,7 +225,7 @@ _REQUEST_OPTION_MISSING = object()
 # vocabulary clamping happens downstream in agent.reasoning_effort.
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 _RUNTIME_AGENT_OVERRIDE_KEYS = (
-    "api_key", "base_url", "provider", "api_mode", "command", "args", "credential_pool")
+    "api_key", "base_url", "provider", "api_mode", "credential_pool")
 
 
 def _clean_request_string(value: Any) -> Optional[str]:
@@ -247,7 +247,7 @@ def _apply_runtime_agent_overrides(
         value = overrides.get(key)
         if value is None:
             continue
-        runtime_kwargs[key] = list(value) if key == "args" and isinstance(value, (list, tuple)) else value
+        runtime_kwargs[key] = value
     return runtime_kwargs
 
 
@@ -261,8 +261,7 @@ def _resolve_request_runtime_agent_kwargs(provider: str, target_model: Optional[
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
     return {
-        **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode", "command")},
-        "args": list(runtime.get("args") or []),
+        **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode")},
         "credential_pool": runtime.get("credential_pool")}
 
 

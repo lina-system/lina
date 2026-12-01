@@ -31,18 +31,6 @@ def test_route_url_normalization_preserves_path_slash_before_query():
     ) != normalize_route_base_url("https://example.com/v1?tenant=large")
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def _make_direct_start_agent(
     cfg: dict, *, model: str, provider: str, base_url: str
 ) -> AIAgent:
@@ -119,8 +107,6 @@ def test_switch_model_clears_previous_config_context_length(mock_ctx_len):
     assert agent.context_compressor.context_length == 131_072
 
 
-
-
 def test_switch_model_reapplies_checked_auxiliary_compression_limit():
     """A model switch re-probes the auxiliary summariser eagerly: the trigger is clamped to its window
     before the first compaction on the new model, and un-clamped again when a later switch fits (#114707)."""
@@ -180,37 +166,6 @@ def test_switch_model_reapplies_checked_auxiliary_compression_limit():
     assert agent.context_compressor.threshold_tokens == 300_000
 
 
-def test_switch_model_omitted_base_url_preserves_direct_openai_capability():
-    """A same-provider switch resolves capabilities from the retained URL."""
-    agent = _make_agent_with_compressor(config_context_length=None)
-    agent.provider = "openai"
-    agent.model = "gpt-5.6"
-    agent.base_url = "https://api.openai.com/v1"
-    agent.runtime_capabilities = {"native_compaction": True}
-    agent._create_openai_client = lambda *_args, **_kwargs: MagicMock()
-
-    with patch("agent.model_metadata.get_model_context_length", return_value=128_000):
-        agent.switch_model("gpt-5.6", "openai", api_key="sk-new")
-
-    assert agent.base_url == "https://api.openai.com/v1"
-    assert agent.runtime_capabilities == {"native_compaction": True}
-
-
-def test_cross_provider_switch_to_default_openai_preserves_native_capability():
-    agent = _make_agent_with_compressor(config_context_length=None)
-    agent.provider = "openrouter"
-    agent.model = "gpt-5.5"
-    agent.base_url = "https://openrouter.ai/api/v1"
-    agent.runtime_capabilities = {"native_compaction": False}
-    agent._create_openai_client = lambda *_args, **_kwargs: MagicMock()
-
-    with patch("agent.model_metadata.get_model_context_length", return_value=128_000):
-        agent.switch_model("gpt-5.6", "openai", api_key="sk-new")
-
-    assert agent.base_url == "https://api.openai.com/v1"
-    assert agent.runtime_capabilities == {"native_compaction": True}
-
-
 def test_direct_start_model_override_does_not_inherit_profile_context_length():
     """A CLI ``--model`` startup override must not inherit another model's window."""
     cfg = {
@@ -231,8 +186,8 @@ def test_direct_start_model_override_does_not_inherit_profile_context_length():
     agent = _make_direct_start_agent(
         cfg,
         model="gpt-5.6-sol",
-        provider="openai-codex",
-        base_url="https://chatgpt.com/backend-api/codex",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
     )
 
     assert agent.context_compressor.config_context_length is None
@@ -243,84 +198,22 @@ def test_direct_start_preserves_context_for_normalized_default_model_alias():
     """Equivalent vendor-prefixed defaults still own their explicit window."""
     cfg = {
         "model": {
-            "default": "openai/gpt-5.6-sol",
-            "provider": "openai-codex",
-            "base_url": "https://chatgpt.com/backend-api/codex",
+            "default": "xai/grok-4.3",
+            "provider": "xai",
+            "base_url": "https://api.x.ai/v1",
             "context_length": 272_000,
         }
     }
 
     agent = _make_direct_start_agent(
         cfg,
-        model="gpt-5.6-sol",
-        provider="openai-codex",
-        base_url="https://chatgpt.com/backend-api/codex",
+        model="grok-4.3",
+        provider="xai",
+        base_url="https://api.x.ai/v1",
     )
 
     assert agent.context_compressor.config_context_length == 272_000
     assert agent.context_compressor.context_length == 272_000
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_lmstudio_switch_uses_destination_context_and_verified_runtime(monkeypatch):
@@ -364,9 +257,8 @@ def test_lmstudio_switch_uses_destination_context_and_verified_runtime(monkeypat
     assert agent.context_compressor.context_length == 100_000
 
 
-def test_later_lmstudio_failure_restores_runtime_capabilities(monkeypatch):
+def test_later_lmstudio_failure_restores_primary_runtime(monkeypatch):
     agent = _make_agent_with_compressor(config_context_length=32_768)
-    agent.runtime_capabilities = {"native_compaction": True}
     original_client = agent.client
 
     monkeypatch.setattr(
@@ -388,4 +280,3 @@ def test_later_lmstudio_failure_restores_runtime_capabilities(monkeypatch):
     assert agent.model == "primary-model"
     assert agent.provider == "openrouter"
     assert agent.client is original_client
-    assert agent.runtime_capabilities == {"native_compaction": True}

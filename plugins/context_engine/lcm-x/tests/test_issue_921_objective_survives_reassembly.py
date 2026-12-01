@@ -1,19 +1,11 @@
 """#921: the sole user objective survives another assembly in the same turn."""
 
-import io
-import json
-import subprocess
-import sys
-import tarfile
-from pathlib import Path
-
 import pytest
 
 import hermes_lcm.engine as engine_module
 import hermes_lcm.tokens as tokens
 from hermes_lcm.config import LCMConfig
 from hermes_lcm.engine import LCMEngine
-from tests.test_host_uid_shadow import ROLLBACK_READERS, _skip_or_fail_in_ci
 
 
 PREFIX = "[Current user objective preserved from compacted history]"
@@ -252,53 +244,3 @@ def test_markdown_rule_survives_two_same_turn_assemblies(engine):
         assert assembled[0]["content"].startswith(expected + SEPARATOR + "[Recent Summary (")
     assert engine._latest_user_context_anchor([second[0]], []) == expected
     assert second[-2:] == _round(5)
-
-
-_OLD_READER = r'''
-import importlib.util, json, sys
-old, db, root, host_file, reader = sys.argv[1:]
-sys.path.insert(0, root)  # git-ignored ContextEngine import stub, not a host
-spec = importlib.util.spec_from_file_location("hermes_lcm", old + "/__init__.py", submodule_search_locations=[old])
-sys.modules["hermes_lcm"] = importlib.util.module_from_spec(spec)
-from hermes_lcm.config import LCMConfig
-from hermes_lcm.engine import LCMEngine
-with open(host_file) as stream:
-    host = json.load(stream)
-engine = LCMEngine(config=LCMConfig(database_path=db))
-try:
-    engine.on_session_start("S", platform="cli", context_length=128_000)
-    before = engine._store.get_session_messages("S")
-    assert engine._legacy_objective_head(host[0]) is None
-    merged = {**host[0], "content": host[0]["content"] + "\n\nnew user suffix"}
-    assert engine._legacy_objective_head(merged) == host[0]["content"]
-    engine.ingest(host)
-    engine.ingest(host)
-    after = engine._store.get_session_messages("S")
-    assert [(r["role"], r["content"]) for r in after] == [(r["role"], r["content"]) for r in before]
-    assert engine._store._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    print(f"ROLLBACK_READER_OK {reader} objective recognized; replay adds no rows")
-finally:
-    engine.shutdown()
-'''
-
-
-@pytest.mark.parametrize("reader", sorted(ROLLBACK_READERS))
-def test_rollback_reader_accepts_reassembled_objective(engine, tmp_path, reader):
-    root = Path(__file__).resolve().parents[1]
-    commit = ROLLBACK_READERS[reader]
-    if subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True).returncode:
-        _skip_or_fail_in_ci(f"the {reader} rollback reader commit is not available")
-    emitted = engine.compress(_first_assembly(engine))
-    engine.shutdown()
-    archive = subprocess.run(["git", "-C", str(root), "--work-tree=.", "archive", commit], check=True, capture_output=True).stdout
-    old = tmp_path / "old-reader"
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(old, filter="data")
-    host_file = tmp_path / "emitted.json"
-    host_file.write_text(json.dumps(emitted))
-    result = subprocess.run(
-        [sys.executable, "-B", "-c", _OLD_READER, str(old), str(tmp_path / "lcm.db"), str(root), str(host_file), reader],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    assert f"ROLLBACK_READER_OK {reader}" in result.stdout

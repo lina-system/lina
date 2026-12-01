@@ -62,9 +62,3 @@ def test_priority_persists_contiguous_order_without_clearing_cooldown():
     assert pool.move_entry("missing", 0) is None
     assert read_credential_pool(pool.provider) == snapshot
 
-
-def test_priority_honors_anthropic_manual_first():
-    pool = _pool("anthropic")
-    pool._entries[1] = replace(pool._entries[1], source="env:ANTHROPIC_API_KEY")
-    assert pool.move_entry("row1", 0).priority == 1
-    assert [e.id for e in pool.entries()] == ["row0", "row1"]

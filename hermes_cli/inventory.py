@@ -374,7 +374,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
 
     Read-only: entries are inspected via ``load_pool(slug)`` properties (no select/rotate/refresh).
     Dedupe is scoped to provider+host+trusted decoded account id where supported (several
-    credentials of one Codex account are ONE account), else per-credential token identity — never
+    credentials of one provider account are ONE account), else per-credential token identity — never
     a provider-wide singleton. Providers without a usage fetcher still get one metadata row per
     account with state unknown/limited/unavailable, so the chip can count honestly without bogus
     fetches. DEAD auth rows stay visible as ``unavailable`` (never a quota row). No secrets, raw
@@ -452,19 +452,11 @@ def _pool_entry_host(slug: str, entry) -> str:
     """Normalized route host of one entry, for account dedupe scoping. Never serialized."""
     from agent.credential_pool import _norm_url
 
-    if slug == "openai-codex":
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
-
-        return _norm_url(_codex_pool_route_base_url(entry.runtime_base_url))
     return _norm_url(getattr(entry, "runtime_base_url", None))
 
 
 def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
     """The base URL a usage fetch for *entry* must target (its own route, never a sibling's)."""
-    if slug == "openai-codex":
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
-
-        return _codex_pool_route_base_url(entry.runtime_base_url)
     return getattr(entry, "runtime_base_url", None) or None
 
 
@@ -544,7 +536,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work."""
-    from agent.codex_service_tiers import ultrafast_offered
+    from agent.fast_mode import ultrafast_offered
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
     try:
@@ -743,33 +735,6 @@ def _append_unconfigured_rows(
     return extras
 
 
-def _anthropic_oauth_credentials_present() -> bool:
-    """True when the user explicitly authenticated Anthropic via OAuth (Hermes device flow or Claude Code
-    login) — those leave no trace in active_provider / model.provider / API-key env vars."""
-    try:
-        from agent.anthropic_credentials import read_claude_code_credentials, read_hermes_oauth_credentials
-
-        readers = (read_hermes_oauth_credentials, read_claude_code_credentials)
-        if any((read() or {}).get("accessToken") for read in readers):
-            return True
-    except Exception:
-        return False
-    # Pool-only OAuth entries (auth.json credential_pool.anthropic) are equally deliberate — discovery
-    # accepts them via pool.has_credentials(), so the filter must too or those rows are built then
-    # silently dropped. Read-only (no load_pool) so a picker open never mutates auth.json.
-    try:
-        from agent.credential_pool import AUTH_TYPE_OAUTH
-        from hermes_cli.auth import read_credential_pool
-
-        for entry in read_credential_pool("anthropic"):
-            if (isinstance(entry, dict) and entry.get("auth_type") == AUTH_TYPE_OAUTH
-                    and str(entry.get("access_token") or "").strip()):
-                return True
-    except Exception:
-        pass
-    return False
-
-
 def _filter_explicit_provider_rows(rows: list[dict], ctx: ConfigContext) -> list[dict]:
     """Keep only rows backed by explicit user configuration — ``list_authenticated_providers`` also
     discovers ambient credentials (e.g. another CLI's login token) Desktop chat pickers must not show."""
@@ -788,27 +753,10 @@ def _filter_explicit_provider_rows(rows: list[dict], ctx: ConfigContext) -> list
             # Virtual routing mode, not a configured provider: hide unless current (above) or the user
             # wrote an enabled preset into RAW config (the DEFAULT_CONFIG preset must not show MoA).
             return _raw_config_has_enabled_moa_preset()
-        return (
-            # Anthropic OAuth (device flow / Claude Code) and external-process CLIs (ACP agents) are
-            # deliberate sign-ins that leave no trace in config/env; keep the rows discovery accepted.
-            (slug == "anthropic" and _anthropic_oauth_credentials_present())
-            or _external_process_signed_in(slug)
-            or is_provider_explicitly_configured(slug)
-        )
+        return is_provider_explicitly_configured(slug)
 
     return [row for row in rows
             if (slug := str(row.get("slug", "")).strip().lower()) and _is_explicit(row, slug)]
-
-
-def _external_process_signed_in(slug: str) -> bool:
-    """True when an external-process provider has verified CLI credentials."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, get_external_process_provider_status
-        pconfig = PROVIDER_REGISTRY.get(slug)
-        return bool(pconfig and pconfig.auth_type == "external_process"
-                    and get_external_process_provider_status(slug).get("auth_verified"))
-    except Exception:
-        return False
 
 
 def _raw_config_has_enabled_moa_preset() -> bool:

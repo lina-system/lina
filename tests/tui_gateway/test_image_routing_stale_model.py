@@ -25,10 +25,10 @@ def test_missing_agent_identity_uses_runtime_fallback():
     agent = SimpleNamespace(provider="", model=None)
 
     with patch(
-        "agent.auxiliary_client._read_main_provider", return_value="openai-codex"
+        "agent.auxiliary_client._read_main_provider", return_value="deepseek"
     ), patch(
-        "agent.auxiliary_client._read_main_model", return_value="gpt-5.5-codex"
+        "agent.auxiliary_client._read_main_model", return_value="gpt-5.5"
     ):
         identity = _active_image_routing_identity(agent)
 
-    assert identity == ("openai-codex", "gpt-5.5-codex")
+    assert identity == ("deepseek", "gpt-5.5")

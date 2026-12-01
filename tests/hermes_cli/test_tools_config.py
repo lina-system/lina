@@ -179,10 +179,10 @@ def test_get_platform_tools_legacy_hermes_alias_alone():
     assert enabled
 
 
-def test_toolset_has_keys_for_vision_accepts_codex_auth(tmp_path, monkeypatch):
+def test_toolset_has_keys_for_vision_accepts_oauth_provider(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "auth.json").write_text(
-        '{"active_provider":"openai-codex","providers":{"openai-codex":{"tokens":{"access_token": "codex-...oken","refresh_token": "codex-...oken"}}}}'
+        '{"active_provider":"nous","providers":{"nous":{"access_token": "nous-...oken","refresh_token": "nous-...oken"}}}'
     )
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
@@ -190,7 +190,7 @@ def test_toolset_has_keys_for_vision_accepts_codex_auth(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "agent.auxiliary_client.resolve_vision_provider_client",
-        lambda: ("openai-codex", object(), "gpt-4.1"),
+        lambda: ("nous", object(), "gpt-4.1"),
     )
 
     assert _toolset_has_keys("vision") is True

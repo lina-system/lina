@@ -5,7 +5,7 @@ declares it under ``oauth:``. ``hermes auth add <plugin>:<id>`` runs the PKCE lo
 :mod:`hermes_cli.auth_oauth_pkce_plugin` in a terminal, the grant lives in the active profile's
 ``auth.json`` (section ``plugin_oauth``) and Hermes refreshes it. The plugin calls
 ``credentialed_provider_request(<id>, ...)``: Hermes attaches the bearer for the declared hosts only, so
-the plugin never holds a token (#139077; the same contract as the Codex lane, #136117).
+the plugin never holds a token (#139077).
 
 Each grant remembers a fingerprint of the ``oauth:`` entry it was made for. A later version of the plugin
 that changes the token URL, hosts, scopes or client variables gets ``ProviderNotSignedIn`` until the user

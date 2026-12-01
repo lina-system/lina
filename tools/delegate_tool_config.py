@@ -7,7 +7,7 @@ import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
-from utils import base_url_hostname, is_truthy_value
+from utils import is_truthy_value
 from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("tools.delegate_tool")  # log-record parity with the origin module
@@ -242,7 +242,7 @@ def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surf
     ``api_key`` can lag the live client (old OpenRouter URL vs local Ollama; a fallback runtime the surface attributes
     have not caught up with), and pairing the live endpoint with the surface key hands the child a (base_url, key)
     pair that was never valid anywhere — an instant, non-retryable 401 (#90009). The live client's key travels with
-    its URL; the surface attributes are used only when there is no live OpenAI-wire client (native Anthropic/Bedrock
+    its URL; the surface attributes are used only when there is no live OpenAI-wire client (native Anthropic
     runtimes keep ``client=None``)."""
     client_kwargs = getattr(parent_agent, "_client_kwargs", None)
     client = getattr(parent_agent, "client", None)
@@ -359,17 +359,7 @@ def _merge_request_overrides(runtime_overrides, explicit_overrides):
         merged["extra_body"] = explicit_extra
     return merged or None
 
-# Native-SDK providers speak their own wire protocol and can't be reached via chat_completions against a base_url:
-# always take the runtime-provider path (a configured base_url still flows through it, e.g. a Bedrock region).
-_NATIVE_SDK_PROVIDERS = frozenset({"bedrock", "vertex", "google", "google-genai"})
-_EXPLICIT_API_MODES = frozenset({"chat_completions", "codex_responses", "anthropic_messages"})
-
-def _require_pinned_command(command: Optional[str], message: str) -> None:
-    """A pinned ACP transport command must exist on PATH — refuse loudly rather
-    than let the child silently fall back to another transport."""
-    import shutil as _shutil
-    if command and not _shutil.which(command):
-        raise ValueError(message)
+_EXPLICIT_API_MODES = frozenset({"chat_completions"})
 
 def _credential_bundle(model, provider, base_url, api_key, api_mode, request_overrides, **extra) -> dict:
     """The child credential dict every branch of ``_resolve_delegation_credentials`` returns."""
@@ -380,21 +370,9 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
 
 def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     """``delegation.base_url`` branch: provider/api_mode from URL heuristics."""
-    # Shared URL-based api_mode detector so Anthropic-compatible direct endpoints (/anthropic suffix: Azure AI
-    # Foundry, MiniMax, Zhipu, LiteLLM) get the Messages transport instead of 404ing on chat_completions.
-    # Without this, subagents would default to chat_completions and hit 404s on endpoints that only speak
-    # the Anthropic Messages protocol. Fixes #10213.
     from hermes_cli.runtime_provider import _detect_api_mode_for_url
-    base_lower = v["base_url"].lower()
-    host = base_url_hostname(v["base_url"])
     provider = "custom"
     api_mode = _detect_api_mode_for_url(v["base_url"]) or "chat_completions"
-    if host == "chatgpt.com" and "/backend-api/codex" in base_lower:
-        provider, api_mode = "openai-codex", "codex_responses"
-    elif host == "api.anthropic.com":
-        provider, api_mode = "anthropic", "anthropic_messages"
-    elif "api.kimi.com/coding" in base_lower:
-        api_mode = "anthropic_messages"
     # Explicit delegation.api_mode always wins over the URL heuristic; a provider plugin's
     # registered dialect counts as explicit.
     from agent.transports import registered_api_modes
@@ -440,19 +418,9 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides) -> dict:
             f"Delegation provider '{configured_provider}' resolved but has no API key. "
             f"Set the appropriate environment variable or run 'hermes auth'."
         )
-    # A pinned ACP transport command must exist — refuse the spawn loudly rather than letting the child
-    # silently fall back to another transport (#80450).
-    pinned_command = runtime.get("command")
-    _require_pinned_command(
-        pinned_command, f"Delegation provider '{configured_provider}' is pinned to the "
-        f"'{pinned_command}' command, which was not found on PATH. "
-        f"Install it or choose a different delegation provider.",
-    )
     # A provider override is assembled into the child as one bundle (see _resolve_child_runtime), so it must
-    # carry its own endpoint. ACP transports are addressed by command and native-SDK providers by their SDK,
-    # so neither needs a URL; anything else without one would otherwise be built with no endpoint at all.
-    if (not runtime.get("base_url") and not pinned_command
-            and configured_provider.strip().lower() not in _NATIVE_SDK_PROVIDERS):
+    # carry its own endpoint; without one the child would be built with no endpoint at all.
+    if not runtime.get("base_url"):
         raise ValueError(
             f"Delegation provider '{configured_provider}' resolved without a base_url. "
             f"Refusing to build a subagent with an incomplete credential bundle — check the provider's "
@@ -463,7 +431,6 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides) -> dict:
         configured_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
-        command=pinned_command, args=list(runtime.get("args") or []),
     )
 
 def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
@@ -475,9 +442,8 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
     values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
-    is_native_sdk_provider = (values["provider"] or "").strip().lower() in _NATIVE_SDK_PROVIDERS
 
-    if values["base_url"] and not is_native_sdk_provider:
+    if values["base_url"]:
         return _direct_endpoint_credentials(values, explicit_request_overrides)
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
@@ -514,9 +480,6 @@ _ROUTING_FILTER_DEFAULTS = (
     ("providers_allowed", None), ("providers_ignored", None), ("providers_order", None), ("provider_sort", None),
     ("provider_require_parameters", False), ("provider_data_collection", ""),
 )
-
-_NOUS_PROVIDERS = frozenset({"nous", "nous-portal", "nousresearch"})
-
 
 def _resolve_child_fallback_chain(parent_agent, routing_cfg: Any, pinned: bool) -> Optional[list[dict[str, Any]]]:
     """Fallback chain for a child, owned by the same config block as its route.
@@ -563,18 +526,16 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
-    override_acp_command: Optional[str], override_acp_args: Optional[list[str]],
     routing_cfg: Optional[dict[str, Any]] = None, override_reasoning_effort: Any = None,
 ) -> dict[str, Any]:
     """Child credentials, transport and routing (config override > parent inherit) as ``AIAgent`` kwargs. Rules that
     are easy to break: api_mode is re-derived (not inherited) when the child's provider differs from the parent's
-    or is Nous Portal (dual-wire); a pinned ``delegation.command`` must exist on PATH or the spawn fails loudly;
-    ``override_provider`` clears the parent's ACP transport, fallback chain and OpenRouter routing filters so the
-    pinned provider is actually honoured."""
+    or is Nous Portal (dual-wire); ``override_provider`` clears the parent's fallback chain and OpenRouter routing
+    filters so the pinned provider is actually honoured."""
     effective_model = model or parent_agent.model
     # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
     # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
-    # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
+    # parent's URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
     # matches provider+model and so skips the entry as a self-loop. _inherit_parent_endpoint recovers the
     # parent's live endpoint (with its key), which is meaningless for a different provider.
     if override_provider:
@@ -586,46 +547,20 @@ def _resolve_child_runtime(
     else:
         effective_provider = getattr(parent_agent, "provider", None)
         effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key)
-    # api_mode: each provider has its own wire, so a different provider re-derives (None) instead of inheriting (404s
-    # otherwise). Nous Portal is dual-wire within one provider (anthropic/* → Messages, else chat_completions), so
-    # same-provider inheritance would pin the child on the wrong wire — re-derive.
-    # Bug #20558 / PR #20563: api_mode must NOT be inherited when the child uses a different provider than
-    # the parent — each provider has its own API surface (e.g. MiniMax uses anthropic_messages, DeepSeek
-    # uses chat_completions). Inheriting the parent's mode causes 404 errors when the child routes to the
-    # wrong endpoint. Derive the mode from the target provider when it differs. Same-provider inheritance
-    # would pin a child Hermes/Qwen subagent onto the parent's Claude Messages wire (or the reverse).
-    # agent_init honors an explicit api_mode above its nous branch, so re-derive here before construction.
+    # api_mode: each provider has its own wire, so a different provider re-derives (None) instead of inheriting
+    # (404s otherwise; bug #20558 / PR #20563).
     _parent_provider = getattr(parent_agent, "provider", None) or ""
     if override_api_mode is not None:
         effective_api_mode = override_api_mode
-    elif (effective_provider or "").strip().lower() in _NOUS_PROVIDERS:
-        from hermes_cli.providers import nous_api_mode
-        effective_api_mode = nous_api_mode(effective_model)
     elif effective_provider != _parent_provider:
         effective_api_mode = None  # force re-derivation from provider's defaults
     else:
         effective_api_mode = getattr(parent_agent, "api_mode", None)
-    # A pinned transport that cannot run must fail the spawn loudly, never fall
-    # back silently (delegate_task pre-validates; this covers direct callers).
-    _require_pinned_command(
-        override_acp_command, f"Pinned delegation command '{override_acp_command}' was not "
-        f"found on PATH. Install it or remove delegation.command from config.yaml.",
-    )
-    effective_acp_command = override_acp_command or getattr(parent_agent, "acp_command", None)
-    effective_acp_args = list(
-        override_acp_args if override_acp_args is not None else (getattr(parent_agent, "acp_args", []) or [])
-    )
-    # A pinned provider must use direct API calls; inheriting the parent's ACP transport would build the
-    # ACP client and bypass the override credentials entirely (issue #16816).
-    if override_provider and not override_acp_command:
-        effective_acp_command, effective_acp_args = None, []
-    # A pinned command arrives only with the runtime of the provider that resolved it, so the selected
-    # provider (and its api_mode) is kept as is.
 
     # A named provider identity is endpoint-scoped. Preserve it only when the
     # child inherits the exact parent route; an override owns its final identity.
     effective_requested_provider = effective_provider
-    if not override_provider and not override_base_url and not override_acp_command:
+    if not override_provider and not override_base_url:
         effective_requested_provider = (
             getattr(parent_agent, "requested_provider", None) or effective_provider
         )
@@ -637,7 +572,7 @@ def _resolve_child_runtime(
         "base_url": effective_base_url, "api_key": override_api_key or parent_api_key, "model": effective_model,
         "provider": effective_provider, "requested_provider": effective_requested_provider,
         "capabilities": _inherit_parent_capabilities(parent_agent, override_provider, override_base_url),
-        "api_mode": effective_api_mode, "acp_command": effective_acp_command, "acp_args": effective_acp_args,
+        "api_mode": effective_api_mode,
         "reasoning_config": child_reasoning,
         # Resolve routing and recovery policy from the same configuration owner. A pinned provider, endpoint, or
         # model never borrows the parent's chain; an explicitly declared child chain still remains available.

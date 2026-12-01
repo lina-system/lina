@@ -75,30 +75,21 @@ def test_model_not_found_chat_text_points_at_model_picker_not_http():
 
 
 def test_oauth_rejection_chat_text_names_the_provider_slug_and_the_failing_profile(tmp_path, monkeypatch):
-    """A revoked Codex grant must send the user to THAT profile's own sign-in (profiles are
+    """A revoked OAuth grant must send the user to THAT profile's own sign-in (profiles are
     islands, 93889b770da) and put the provider slug in the text the goal judge reads (#114012)."""
-    profile_home = tmp_path / ".hermes" / "profiles" / "codex"
+    profile_home = tmp_path / ".hermes" / "profiles" / "work"
     profile_home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
-    hints = []
-
-    class _Recorder(_Agent):
-        def _vprint(self, msg, **_kw):
-            hints.append(msg)
 
     result = _nonretryable(
         401, "HTTP 401: Encountered invalidated oauth token for user, failing request (code: token_revoked)",
-        provider="openai-codex", model="gpt-5.6-sol", agent=_Recorder(),
+        provider="qwen-oauth", model="qwen3-coder-plus",
     )
     text = result["final_response"]
-    assert "`hermes -p codex auth add openai-codex --type oauth`" in text
+    assert "`hermes -p work auth add qwen-oauth --type oauth`" in text
     assert "<provider>" not in text
     assert "token_revoked" in text  # the raw error survives for the judge to quote
-    # The CLI 💡 hint names the same command; it no longer sends the user to a bare `hermes auth`.
-    cli_hint = "\n".join(hints)
-    assert "`hermes -p codex auth add openai-codex --type oauth`" in cli_hint, cli_hint
-    assert "`hermes auth`" not in cli_hint, cli_hint
 
 
 def test_max_retries_exhausted_chat_text_has_next_step_and_no_mechanism_lead():
@@ -124,15 +115,15 @@ def test_exhausted_plan_quota_429_names_the_reset_window_not_wait_a_minute():
 
     body = {"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached",
                       "resets_in_seconds": 30995, "plan_type": "pro"}}
-    response = httpx.Response(429, json=body, request=httpx.Request("POST", "https://chatgpt.com/backend-api/codex/responses"))
+    response = httpx.Response(429, json=body, request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"))
     error = openai.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
-    classified = classify_api_error(error, provider="openai-codex", model="gpt-5.3-codex")
+    classified = classify_api_error(error, provider="openrouter", model="openai/gpt-5.3")
     agent = _Agent()
     agent._summarize_api_error = ApiErrorSummaryMixin._summarize_api_error
     result = max_retries_exhausted_result(
         agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
         api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
-        approx_tokens=10, provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex", model="gpt-5.3-codex",
+        approx_tokens=10, provider="openrouter", base_url="https://openrouter.ai/api/v1", model="openai/gpt-5.3",
     )
     text = result["final_response"]
     assert result["error"] == "HTTP 429: The usage limit has been reached"

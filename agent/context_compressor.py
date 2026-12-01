@@ -21,7 +21,6 @@ from agent.compression_marker import (
     elide_middle,
 )
 from agent.auxiliary_client import (
-    CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
     _coerce_llm_message,
     _is_connection_error,
@@ -442,9 +441,7 @@ def _is_checkpoint_item(item: Any) -> bool:
 
 def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
     """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
+    Rows recorded on the removed Codex Responses route keep the newest checkpoint run only."""
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
@@ -724,20 +721,16 @@ def _classify_summary_failure(e: Exception) -> _SummaryFailureKind:
     """
     status = _exc_status_code(e)
     err = str(e).lower()
-    # #124077: only the Codex aux stream guard's mid-stream stall is a retry-ladder timeout; real
-    # transport timeouts and the guard's no-progress/hard-ceiling timeouts stay terminal
-    # network failures (#29559/#94448).
-    stall = isinstance(e, TimeoutError) and CODEX_STREAM_STALL_MARKER in str(e)
     return _SummaryFailureKind(
         # Permanent-looking error on a distinct summary model: fall back to main instead of cooldown.
         model_not_found=status in {404, 503}
         or any(m in err for m in ("model_not_found", "does not exist", "no available channel")),
-        timeout=stall or status in {408, 429, 502, 504} or "timeout" in err or "timed out" in err,
+        timeout=status in {408, 429, 502, 504} or "timeout" in err or "timed out" in err,
         # Malformed/non-JSON bodies (HTML 502 as application/json) surface as JSONDecodeError or
         # APIResponseValidationError "expecting value"; treat as transient.
         json_decode=isinstance(e, json.JSONDecodeError) or "expecting value" in err,
         # httpx premature-close errors are transient; treat like a timeout, not a 60s cooldown.
-        streaming_closed=_is_connection_error(e) and not stall,
+        streaming_closed=_is_connection_error(e),
         # HTTP 200 with empty body from a degraded provider, plus the sibling "no usable response"
         # shapes from _validate_llm_response.
         empty_content=isinstance(e, RuntimeError) and any(
@@ -1267,7 +1260,7 @@ _REPLAY_BUDGET_KEYS = "reasoning", "reasoning_content", "codex_reasoning_items",
 
 # Keys replayed on EVERY retained assistant turn: Codex items ride every request and message items are needed
 # for prefix-cache continuity. Generic thinking keys ship for the newest turn only elsewhere (Anthropic strips
-# older, Bedrock never replays, strict chat-completions reject or pad the field); charging them everywhere overcut.
+# older, strict chat-completions reject or pad the field); charging them everywhere overcut.
 _ALWAYS_REPLAYED_BUDGET_KEYS = "codex_reasoning_items", "codex_message_items"
 _NEWEST_TURN_ONLY_BUDGET_KEYS = "reasoning", "reasoning_content"
 
@@ -2967,20 +2960,6 @@ class ContextCompressor(
         adjudicate context pressure, so rough estimates decide instead of waiting forever (#2153)."""
         self._provider_omits_usage = True
 
-    def note_native_compaction_checkpoint(self) -> None:
-        """Wait for real usage before trusting a newly checkpointed request.
-
-        Native Responses compaction replaces durable history with an opaque
-        encrypted checkpoint. Its serialized size is unrelated to the token
-        count billed by the provider, so the first rough estimate after capture
-        can jump by more than the whole context window. Reuse the one-response
-        compaction latch and discard any stale local-compression baseline; the
-        next provider response then pairs its real usage with the rough estimate
-        for the checkpointed request.
-        """
-        self.awaiting_real_usage_after_compression = True
-        self.last_compression_rough_tokens = 0
-
     def should_defer_preflight_to_real_usage(self, rough_tokens: int) -> bool:
         """True when a whole-context ROUGH estimate over threshold must wait ONE request for the
         provider's real usage. Callers skip this for usage-anchored figures (real prompt count +
@@ -3146,9 +3125,6 @@ class ContextCompressor(
         """Per-row tail price ``index -> tokens``: the walk's accounting, shared by every gate that sizes a tail region."""
         newest_asst_idx = _last_assistant_index(messages)
         charge_all_thinking = self._stale_thinking_on_wire()
-        native_budget = self._native_anthropic_budget()
-        if native_budget:
-            return lambda i: native_budget(messages[i])
         return lambda i: _estimate_msg_budget_tokens(messages[i], charge_all_thinking or i == newest_asst_idx)
 
     def _prune_boundary(
@@ -4958,30 +4934,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         except Exception:
             return False
 
-    def _native_anthropic_budget(self):
-        """Per-message tail budget on a preserved-thinking native Anthropic route, else None. That route
-        replays exactly the projected carriers minus this session's rejected signatures — what the
-        preflight estimate prices — never the canonical ``reasoning`` keys."""
-        from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
-
-        if (getattr(self, "api_mode", "") or "") != "anthropic_messages" or not native_anthropic_preserves_prior_thinking(
-            getattr(self, "base_url", ""), getattr(self, "model", "")
-        ):
-            return None
-        from agent.anthropic_thinking_replay import session_rejected_thinking, strip_rejected_thinking
-        from agent.message_sanitization import native_anthropic_accounting_projection
-
-        rejected = session_rejected_thinking(self, getattr(self, "_session_db", None), getattr(self, "_session_id", ""))
-
-        def budget(msg: dict[str, Any]) -> int:
-            request_copy = dict(msg)
-            if rejected:
-                strip_rejected_thinking(request_copy, rejected)
-            (projected,), readable = native_anthropic_accounting_projection([request_copy])
-            return _estimate_msg_budget_tokens(projected) + sum(estimate_tokens_rough(text) for text in readable)
-
-        return budget
-
     def _find_tail_cut_by_tokens(
         self, messages: list[dict[str, Any]], head_end: int, token_budget: int | None = None,
         *, allow_split_turn: bool = True,
@@ -5358,7 +5310,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
         old_content = msg.get("content", "")
         if force_user_leading and summary_role == "user":
-            # Anthropic/Bedrock: summary must lead the first visible message; the real request
+            # Anthropic: summary must lead the first visible message; the real request
             # follows the end marker.
             msg["content"] = _append_text_to_content(old_content, summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", prepend=True)
         else:

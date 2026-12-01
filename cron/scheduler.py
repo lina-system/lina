@@ -2488,8 +2488,6 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         requested_provider=runtime.get("requested_provider"),
         api_mode=runtime.get("api_mode"),
         request_overrides=runtime.get("request_overrides"),
-        acp_command=runtime.get("command"),
-        acp_args=runtime.get("args"),
         max_iterations=setup.max_iterations,
         reasoning_config=setup.reasoning_config,
         prefill_messages=setup.prefill_messages,
