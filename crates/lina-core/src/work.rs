@@ -1,14 +1,15 @@
-//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits and machines. These functions
-//! are its only writer. Each takes the caller's transaction, so a caller composes several changes and a message in one
-//! commit, then calls [`Store::appended`](crate::store::Store::appended). Each change leaves one state for another
-//! with one guarded statement; from the wrong state it changes nothing and returns false or None, never an error. Each
-//! row it inserts or moves appends one event with source `work` in the same transaction.
+//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits, machines, and schedules with
+//! their fires. These functions are its only writer. Each takes the caller's transaction, so a caller composes several
+//! changes and a message in one commit, then calls [`Store::appended`](crate::store::Store::appended). Each change
+//! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
+//! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod goal;
 mod machine;
 mod plan;
 mod read;
 mod run;
+mod schedule;
 mod wait;
 
 use uuid::Uuid;
@@ -24,6 +25,7 @@ pub use run::{
     Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
     run_queue, run_verdict,
 };
+pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
 pub use wait::{EndedBy, NewWait, wait_close, wait_open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,9 @@ pub struct WaitId(pub Uuid);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineId(pub Uuid);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduleId(pub Uuid);
+
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim(pub Uuid);
@@ -53,6 +58,7 @@ enum Kind {
     Run,
     Wait,
     Machine,
+    Schedule,
 }
 
 impl Kind {
@@ -63,6 +69,7 @@ impl Kind {
             Kind::Run => "run",
             Kind::Wait => "wait",
             Kind::Machine => "machine",
+            Kind::Schedule => "schedule",
         }
     }
 }
