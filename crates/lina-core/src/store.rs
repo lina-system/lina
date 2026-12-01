@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use deadpool_postgres::{BuildError, Manager, Pool, PoolError};
-use tokio_postgres::{Config, NoTls};
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, NoTls};
 
 pub use deadpool_postgres::Transaction;
 
@@ -24,6 +25,10 @@ impl AgentId {
 pub enum StoreError {
     #[error("the store connection string must name the lina_app user")]
     NotAppDsn,
+    #[error("another core holds this store")]
+    Locked,
+    #[error("the connection that holds the core lock ended")]
+    LockLost,
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -32,18 +37,61 @@ pub enum StoreError {
     Build(#[from] BuildError),
 }
 
+/// Refuses any user but lina_app, which owns no table, so row-level security always applies.
+fn app_config(app_dsn: &str) -> Result<Config, StoreError> {
+    let mut config: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
+    if config.get_user() != Some("lina_app") {
+        return Err(StoreError::NotAppDsn);
+    }
+    config.connect_timeout(Duration::from_secs(10));
+    Ok(config)
+}
+
+/// The one core of a store: a session-level advisory lock on a connection outside the pool. The lock ends with that
+/// connection, so a turn left unfinished when it was taken belongs to a core that died.
+pub struct CoreLock {
+    _client: Client,
+    connection: JoinHandle<Result<(), tokio_postgres::Error>>,
+}
+
+impl CoreLock {
+    /// Takes the lock, then ends every turn left queued or running as interrupted.
+    pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
+        let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
+        let connection = tokio::spawn(connection);
+        let locked: bool = client
+            .query_one(
+                "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))",
+                &[],
+            )
+            .await?
+            .get(0);
+        if !locked {
+            return Err(StoreError::Locked);
+        }
+        client.execute("SELECT memory.recover_turns()", &[]).await?;
+        Ok(CoreLock {
+            _client: client,
+            connection,
+        })
+    }
+
+    /// Returns when the lock's connection ends; the lock has then ended with it.
+    pub async fn lost(self) -> StoreError {
+        match self.connection.await {
+            Ok(Err(error)) => error.into(),
+            _ => StoreError::LockLost,
+        }
+    }
+}
+
 pub struct Store {
     pool: Pool,
 }
 
 impl Store {
-    /// Refuses any user but lina_app, which owns no table, so row-level security always applies.
     pub async fn connect(app_dsn: &str, pool_size: usize) -> Result<Store, StoreError> {
-        let mut config: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
-        if config.get_user() != Some("lina_app") {
-            return Err(StoreError::NotAppDsn);
-        }
-        config.connect_timeout(Duration::from_secs(10));
+        let config = app_config(app_dsn)?;
         let pool = Pool::builder(Manager::new(config, NoTls))
             .max_size(pool_size)
             .build()?;
