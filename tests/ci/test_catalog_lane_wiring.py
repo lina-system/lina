@@ -133,6 +133,7 @@ def test_catalog_job_failure_fails_the_required_check():
                 "detect": {"result": "success",
                            "outputs": {"python": "false", "catalog": "true"}},
                 "linux": {"result": "skipped"},
+                "machine-needs": {"result": "skipped"},
                 "catalog": {"result": catalog_result},
             },
         }

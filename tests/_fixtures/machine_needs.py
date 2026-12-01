@@ -19,8 +19,6 @@ import shutil
 import subprocess
 from typing import Callable, Optional
 
-import pytest
-
 
 def _on_path(*tools: str) -> Callable[[], Optional[str]]:
     def probe() -> Optional[str]:
@@ -34,7 +32,7 @@ def _docker() -> Optional[str]:
     if shutil.which("docker") is None:
         return "docker not on PATH"
     try:
-        done = subprocess.run(["docker", "info"], capture_output=True, timeout=30)
+        done = subprocess.run(["docker", "info"], capture_output=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"docker info did not answer: {exc}"
     return None if done.returncode == 0 else "docker info found no running daemon"
@@ -65,6 +63,9 @@ def missing(need: str) -> Optional[str]:
 
 def needs_gate_reason(item) -> Optional[str]:
     """Skip reason when the machine lacks something the item's needs() markers name."""
+    # Imported here so CI scripts can read NEEDS without pytest installed.
+    import pytest
+
     for mark in item.iter_markers("needs"):
         unknown = [repr(need) for need in mark.args if need not in NEEDS]
         # A misspelt need is a collection error, never a skip: needs("dokcer") would
