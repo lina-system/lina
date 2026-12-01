@@ -150,11 +150,11 @@ class Hub:
         return job
 
 
-    def _seat(self, runner: str, named: str | None) -> str | None:
+    def _seat(self, runner: str, spec: dict, named: str | None) -> str | None:
         """The seat a run of *runner* takes (lina#1017): *named*, else its block's default; None for a runner
         without seats, which refuses a named one."""
         from hermes_cli import lina_runner_seats
-        pin = lina_runner_seats.pin_for(self.worker, runner)
+        pin = lina_runner_seats.pin_for(runner, spec)
         if (pin is None or not pin.seats) and not named:
             return None
         try:
@@ -177,7 +177,7 @@ class Hub:
         spec = runners.specs(self.worker).get(runner)
         if spec is None:
             raise HubError(f"no runner {runner!r} (configured: {', '.join(runners.specs(self.worker))})")
-        seat = self._seat(runner, opts.get("seat"))
+        seat = self._seat(runner, spec, opts.get("seat"))
         spec = {**spec, "seat": seat} if seat else spec
         access = opts.get("access", "workspace-write")
         ceiling = self.worker.get("access", {}).get(agent, "workspace-write")

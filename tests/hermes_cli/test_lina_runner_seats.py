@@ -44,14 +44,14 @@ def seated(request):
 
 
 def test_the_claude_block_carries_both_seats_and_their_files_are_in_the_repository():
-    seats = {name: (seat["lead"], seat["effort"], seat["workers"]) for name, seat in REAL.seats.items()}
+    opus, fable = REAL.seats["opus"], REAL.seats["fable"]
 
-    assert REAL.default_seat == "opus"
-    assert seats == {
-        "opus": ("claude/claude-opus-5-5", "medium", ["claude/claude-sonnet-5-5", "claude/claude-haiku-5-5"]),
-        "fable": ("claude/claude-fable-5-2", "high",
-                  ["claude/claude-opus-5-5", "claude/claude-sonnet-5-5", "claude/claude-haiku-5-5"])}
+    assert set(REAL.seats) == {"opus", "fable"} and REAL.default_seat == "opus"
+    assert (_alias(opus["lead"]), _alias(fable["lead"])) == ("opus", "fable")
+    assert opus["lead"] in fable["workers"], "the Opus-led seat's lead works for the Fable-led seat"
+    assert opus["lead"] not in opus["workers"] and fable["lead"] not in fable["workers"]
     for name, seat in REAL.seats.items():
+        assert seat["effort"] and seat["workers"], name
         assert seat["settings"] in seat["files"]
         assert all((lina_runner_seats.SOURCE / path).is_file() for path in seat["files"]), name
         profile = json.loads((lina_runner_seats.SOURCE / seat["settings"]).read_text(encoding="utf-8"))

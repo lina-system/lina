@@ -63,14 +63,14 @@ def spec_for(worker: dict, name: str, hub_spec: dict | None = None) -> dict | No
     if spec and spec is not hub_spec and not spec.get("model_args") and hub_spec.get("model_args"):
         spec = {**spec, "model_args": hub_spec["model_args"]}
     if spec and hub_spec.get("seat"):
-        spec = seated(worker, name, spec, hub_spec["seat"])
+        spec = seated(name, spec, hub_spec["seat"])
     return spec or None
 
 
-def seated(worker: dict, name: str, spec: dict, seat: str) -> dict:
+def seated(name: str, spec: dict, seat: str) -> dict:
     """*spec* started on *seat* of the pin that serves runner *name*."""
     from hermes_cli import lina_runner_seats
-    pin = lina_runner_seats.pin_for(worker, name)
+    pin = lina_runner_seats.pin_for(name, spec)
     try:
         if pin is None:
             raise lina_runner_seats.SeatError(f"runner {name} has no seats")

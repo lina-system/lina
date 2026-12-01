@@ -5,6 +5,8 @@ The device is this machine with a fake ``claude`` that records its arguments; ma
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -13,6 +15,7 @@ import pytest
 from hermes_cli import lina_runner_seats, lina_runners
 from hermes_cli.worker import device, record, serve
 from hermes_cli.worker.hub import Hub, HubError
+from hermes_cli.worker.runners.base import Task
 from tests.hermes_cli import _worker_fakes as fakes
 
 pytestmark = pytest.mark.platforms("posix")
@@ -86,3 +89,31 @@ def test_a_seat_the_runner_does_not_have_is_refused_at_submit(lane):
     with pytest.raises(HubError, match=r"^runner fakecli has no seats$"):
         _submit(lane, runner="fakecli", seat="fable")
     assert lane["hub"].store.all() == []
+
+
+def test_a_node_without_the_hub_s_alias_runs_the_seat_from_the_hub_s_spec(tmp_path, monkeypatch):
+    """The hub names a Claude Code runner ``research``; the node lists no such entry and builds it from the hub's
+    spec, so the seat's pin comes from that spec's command."""
+    bin_dir, ran = tmp_path / "bin", tmp_path / "argv.json"
+    bin_dir.mkdir()
+    claude = bin_dir / "claude"
+    claude.write_text(f"#!{sys.executable}\nimport json, sys\nsys.stdin.read()\n"
+                      f"open({str(ran)!r}, 'w').write(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")]))
+    monkeypatch.setattr(device, "proxy_check", lambda worker_root: {"url": "u", "health": 200, "models": 4})
+    monkeypatch.setattr(lina_runner_seats, "listed", lambda root: LEADS)
+    lina_runner_seats.put_back(lina_runners.pins()["claude"])
+    base = tmp_path / "node"
+    base.mkdir()
+    (base / "config.yaml").write_text("worker:\n  min_free_gb: 0\n  runners: {}\n", encoding="utf-8")
+    spec = {"type": "command", "argv": ["claude", "-p"], "access": "workspace-write", "seat": "fable"}
+
+    probed = device.probe(base / "worker", runner_name="research", hub_spec=spec)
+    task = Task("OT-ALIAS01", base / "worker" / "tasks" / "OT-ALIAS01", {})
+    task.work.mkdir(parents=True)
+    device.runner_for(base / "worker", task, {"runner": "research", "runner_spec": spec}).start(task, "do it", None)
+
+    assert (probed["ready"], probed.get("why")) == (True, None)
+    fakes.until(ran.is_file, what="the fake claude ran")
+    assert json.loads(ran.read_text(encoding="utf-8")) == ["-p", *_settings("fable")]

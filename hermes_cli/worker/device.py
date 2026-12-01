@@ -424,11 +424,11 @@ def probe_failed(base: Path, worker: dict, name: str) -> str | None:
         else None
 
 
-def seat_failed(base: Path, worker: dict, name: str, seat: str | None) -> str | None:
-    """Why this node cannot run *seat* of runner *name* (its files, its lead model on magpie, lina#1017); None when
-    it can or no seat was asked."""
+def seat_failed(base: Path, name: str, spec: dict, seat: str | None) -> str | None:
+    """Why this node cannot run *seat* of runner *name* built from *spec* (its files, its lead model on magpie,
+    lina#1017); None when it can or no seat was asked."""
     from hermes_cli import lina_runner_seats
-    pin = lina_runner_seats.pin_for(worker, name) if seat else None
+    pin = lina_runner_seats.pin_for(name, spec) if seat else None
     why = lina_runner_seats.why_not(pin, seat, lina_runner_seats.listed(base)) if pin is not None else None
     return f"runner {name}: seat {seat}: {why}" if why else None
 
@@ -447,7 +447,7 @@ def probe(worker_root: Path, repo: str = "", runner_name: str = "", hub_spec: di
     except RunnerError as exc:
         ready, why = False, str(exc)
     failed = (probe_failed(base_of(worker_root), worker, name)
-              or seat_failed(base_of(worker_root), worker, name, (hub_spec or {}).get("seat"))) if ready else None
+              or seat_failed(base_of(worker_root), name, spec, (hub_spec or {}).get("seat"))) if ready else None
     if failed:
         ready, why = False, failed
     heartbeat = settings.tasks_dir(worker_root).parent / HEARTBEAT

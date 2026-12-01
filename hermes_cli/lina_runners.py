@@ -574,18 +574,19 @@ def offered(worker: dict) -> list[tuple[str, str | None, RunnerPin | None]]:
     pinned by name, else by its argv's command (lina#531)."""
     from hermes_cli.worker import runners
     table = pins()
+    return [(name, spec.get("type"), serving(name, spec, table)) for name, spec in runners.specs(worker).items()]
+
+
+def serving(name: str, spec: dict, table: dict[str, RunnerPin] | None = None) -> RunnerPin | None:
+    """The pin that serves runner *name* built from *spec* (``offered``'s rule): an ``acp`` runner by its argv's
+    command, then by name; any other by name, then by its argv's command."""
+    table = pins() if table is None else table
     by_bin = {runner.bin: runner for runner in table.values()}
-    result = []
-    for name, spec in runners.specs(worker).items():
-        argv = spec.get("argv") if isinstance(spec.get("argv"), list) else []
-        command = Path(str(argv[0])).name if argv else ""
-        kind = spec.get("type")
-        if kind == "acp":
-            pin = by_bin.get(command) or table.get(name)
-        else:
-            pin = table.get(name) or by_bin.get(command)
-        result.append((name, kind, pin))
-    return result
+    argv = spec.get("argv") if isinstance(spec.get("argv"), list) else []
+    command = Path(str(argv[0])).name if argv else ""
+    if spec.get("type") == "acp":
+        return by_bin.get(command) or table.get(name)
+    return table.get(name) or by_bin.get(command)
 
 
 def _settled(future: Future, runner: RunnerPin, timeout: float) -> dict:

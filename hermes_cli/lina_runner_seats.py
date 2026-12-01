@@ -118,7 +118,8 @@ def readiness(root: Path, runner) -> dict[str, dict]:
     return {seat: {"ready": why is None, "why": why} for seat, why in found.items()}
 
 
-def pin_for(worker: dict, name: str):
-    """The pin that serves runner *name* as this side offers it (``lina_runners.offered``), None when none does."""
+def pin_for(name: str, spec: dict):
+    """The pin that serves runner *name* as *spec*, the spec the run is built from, starts it; None when none does.
+    The spec, not this side's own list: a node runs a runner the hub alone defines from the hub's spec."""
     from hermes_cli import lina_runners
-    return next((pin for offered, _kind, pin in lina_runners.offered(worker) if offered == name), None)
+    return lina_runners.serving(name, spec)
