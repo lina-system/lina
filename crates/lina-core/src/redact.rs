@@ -10,14 +10,13 @@ const SECRET: &str = "«redacted-secret»";
 /// What every line a private key block touches shows after its `N|` gutter.
 pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
 
-/// A marker never holds a newline, so it is found within one line.
+/// A marker never holds a newline, so it is found within one line. Its label is bounded, far above
+/// the longest real one (`ENCRYPTED`), so a marker that straddles two reads fits in the tail.
 static KEY_MARKER: LazyLock<bytes::Regex> =
-    LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----").unwrap());
+    LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]{0,48}PRIVATE KEY-----").unwrap());
 
-/// A marker a read has cut after its BEGIN or END. Its label has no bound, so it may be longer
-/// than the tail.
-static KEY_MARKER_HEAD: LazyLock<bytes::Regex> =
-    LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]*-{0,4}$").unwrap());
+/// The longest marker: the dashes and END or BEGIN, the label, `PRIVATE KEY-----`.
+const MARKER_BYTES: usize = 10 + 48 + 16;
 
 /// How a line stands to the private key blocks of its file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,14 +67,8 @@ impl KeyBlocks {
                 self.line = KeyLine::Closes;
             }
         }
-        let keep = text.len().saturating_sub(64);
-        self.tail = match KEY_MARKER_HEAD.captures(text) {
-            // The marker's head and the end of its label match the same way the whole one would.
-            Some(head) if head.get(0).unwrap().start() < keep => {
-                [&head[0][..5 + head[1].len()], &text[keep..]].concat()
-            }
-            _ => text[keep..].to_vec(),
-        };
+        // One byte short of a whole marker: a whole one in the tail was counted already.
+        self.tail = text[text.len().saturating_sub(MARKER_BYTES - 1)..].to_vec();
     }
 
     /// How the line just read stands; the next line starts inside a block that is still open.
