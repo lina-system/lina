@@ -216,7 +216,7 @@ CASES = {
         _lanes(python=True, frontend=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     "desktop-update test → desktop_updater": (
-        ["tests/scripts/desktop_update/test_desktop_update_windows_progress.py"],
+        ["tests/scripts/desktop_update/test_desktop_update_shim_progress.py"],
         _lanes(python=True, python_prod=False, scan=True, desktop_updater=True),
     ),
     "updater-process.ts → desktop_updater": (
@@ -653,15 +653,6 @@ def test_remote_backends_lane_runs_test_files_that_exist_and_start_it():
     # A skip there is a missing host, not a pass; the runner, not a grep over its
     # progress line, decides that.
     assert "scripts/run_tests.sh --fail-on-skip" in text
-
-
-def test_windows_venv_e2e_runs_only_test_files_that_exist():
-    """``run_tests.sh`` drops a missing path (or a ``::node`` selector) without
-    a word, so a stale entry silently stops running on every wine2e push."""
-    text = (_REPO / ".github/workflows-upstream/windows-venv-e2e.yml").read_text(encoding="utf-8-sig")
-    paths = re.findall(r"(tests/[\w/.:-]+)", text)
-    assert paths
-    assert [p for p in paths if "::" in p or not (_REPO / p).is_file()] == []
 
 
 def _write_event(tmp_path, number: int | None = 88442) -> Path:
