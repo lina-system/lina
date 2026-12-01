@@ -1,4 +1,4 @@
-"""TypeScript measurement: runs ``ts_units.mjs`` under node with the lockfile's typescript."""
+"""TypeScript measurement: runs ``ts_units.mjs`` under node with the pinned typescript."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ from scripts.code_health.gitio import git
 _SCRIPT = Path(__file__).with_name("ts_units.mjs")
 
 
-def pinned_typescript(repo: Path) -> str:
-    lock = json.loads((repo / "package-lock.json").read_text(encoding="utf-8-sig"))
-    return lock["packages"]["node_modules/typescript"]["version"]
+TYPESCRIPT = "6.0.3"
 
 
 def _version_at(pkg_dir: Path) -> str | None:
@@ -59,7 +57,7 @@ def _install(repo: Path, prefix: Path, pin: str) -> None:
 
 def resolve_typescript(repo: Path) -> Path:
     """Directory of the pinned ``typescript`` package, installing it into a cache if absent."""
-    pin = pinned_typescript(repo)
+    pin = TYPESCRIPT
     common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     for root in (repo, common.parent):
         cand = root / "node_modules" / "typescript"
