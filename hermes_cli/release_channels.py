@@ -52,6 +52,24 @@ def require_commit(value: object) -> str:
     return _match(r"[a-f0-9]{40}", value, "commit")
 
 
+_ATTEMPT_REF_RE = re.compile(r"rc\.(?P<attempt>[1-9][0-9]*)-(?P<tag>v[^/]+)")
+
+
+def parse_attempt_ref(ref: str) -> tuple[str, int] | None:
+    """``rc.<N>-vX.Y.Z`` to ``(version, N)``, or None for anything else.
+
+    The attempt comes first so the ref can never read as a SemVer prerelease
+    of the version it claims. ``STABLE_TAG_RE`` owns the version shape.
+    """
+    # update_channel imports this module at load time.
+    from hermes_cli.update_channel import STABLE_TAG_RE
+
+    match = _ATTEMPT_REF_RE.fullmatch(ref) if isinstance(ref, str) else None
+    if match is None or not STABLE_TAG_RE.fullmatch(match.group("tag")):
+        return None
+    return match.group("tag")[1:], int(match.group("attempt"))
+
+
 def build_prefix(build_id: object) -> str:
     return "releases/channel-builds/" + _match(r"[a-f0-9]{32}", build_id, "build ID") + "/"
 
@@ -159,7 +177,6 @@ def validate_request(value: object, *, repository: str | None = None,
             raise ChannelError("Release package version mismatch")
         archive_ref = request.get("archiveRef")
         if archive_ref is not None:
-            from scripts.releases.versioning import parse_attempt_ref
             parsed = parse_attempt_ref(archive_ref) if isinstance(archive_ref, str) else None
             if parsed is None:
                 if archive_ref != request["releaseTag"]:
