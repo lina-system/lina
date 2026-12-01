@@ -303,20 +303,17 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
     if _connector_lifecycle_is_stale(sid, name, args):
         return
     session = _sessions.get(sid)
+    snapshot = None
     if session is not None:
-        snapshot = None
         with contextlib.suppress(Exception):
             from agent.display import capture_local_edit_snapshot
             task_id = session.get("session_key") or getattr(session.get("agent"), "session_id", None) or sid
             snapshot = capture_local_edit_snapshot(name, args, task_id=task_id)
-        with _tool_publication() as live:
-            if not live:
-                return
-            if snapshot is not None:
-                session.setdefault("edit_snapshots", {})[tool_call_id] = snapshot
-            session.setdefault("tool_started_at", {})[tool_call_id] = time.time()
-            # A provider can reuse a call ID whose completion never fired.
-            session.setdefault("tool_result_metadata", {}).pop(tool_call_id, None)
+    with _tool_publication() as live:
+        if not live:
+            return
+    # Publish the start before recording its state. A Stop between the two
+    # publications then leaves no entry that a fenced completion never pops.
     if (_tool_progress_enabled(sid) or _tool_lifecycle_required_for_ui(name)
             or _connector_tool_lifecycle(name, args)):
         payload: dict[str, object] = {"tool_id": tool_call_id, "name": name, "context": _tool_ctx(name, args)}
@@ -329,6 +326,16 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
         if _session_verbose(sid) and (args_text := _tool_args_text(args)):
             payload["args_text"] = args_text
         _emit_tool_lifecycle("tool.start", sid, name, args, payload)
+    if session is None:
+        return
+    with _tool_publication() as live:
+        if not live:
+            return
+        if snapshot is not None:
+            session.setdefault("edit_snapshots", {})[tool_call_id] = snapshot
+        session.setdefault("tool_started_at", {})[tool_call_id] = time.time()
+        # A provider can reuse a call ID whose completion never fired.
+        session.setdefault("tool_result_metadata", {}).pop(tool_call_id, None)
 
 
 def _prepare_tool_result_metadata(sid: str, tool_call_id: str, name: str, args: dict, result: str) -> dict:
