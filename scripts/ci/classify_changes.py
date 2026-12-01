@@ -48,11 +48,12 @@ Lanes:
   ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
   any other file in the diff brings the full Python suite back.
 * ``macos``       — LINA's macOS-marked tests (ci.yml ``Python tests (macOS)``). Not from
-  :func:`classify`: :func:`macos_lane` sets it from the diff and the labels. A pull request
-  runs it when it changes a test file ``list_os_marked_tests.py macos`` lists, or a module
-  such a file imports, or carries the ``dev-red-fix`` label; any other pull request skips it
-  (runner cost). It fails open like the rest: push, dispatch, an empty diff or a ``.github/``
-  change.
+  :func:`classify`: :func:`macos_lane` sets it. A pull request or merge-queue entry runs it
+  for a path under ``helper/``, ``crates/lina-turn-host/`` or ``.github/``, a path whose
+  name contains ``macos``, ``darwin``, ``launchd`` or ``keychain``, a test file with a
+  ``platforms()`` call that runs on macOS and not on Linux, or the ``dev-red-fix`` label.
+  An empty diff fails open.
+  Pushes and manual runs run the job whatever this lane says.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -93,7 +94,6 @@ must never skip one a change could break:
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
@@ -665,8 +665,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "catalog": catalog,
         # LINA: helper/macos (LINA Helper) runs its Swift and native checks on macOS.
         "helper": any(f.startswith(_HELPER_PATHS) for f in files),
-        # Every detect output needs a key here (ci.yaml replays them). main() replaces this with
-        # macos_lane(), which reads the test tree and the labels; only the fail-open stays True.
+        # Every detect output needs a key here. main() replaces this with macos_lane().
         "macos": False,
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
     }
@@ -696,52 +695,52 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     return ret
 
 
-def _module_paths(module: str) -> tuple[str, str]:
-    base = module.replace(".", "/")
-    return f"{base}.py", f"{base}/__init__.py"
+_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/")
+_MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
-def _imported_paths(text: str) -> set[str]:
-    """Repo-relative paths an absolute import in *text* may load, wherever the import sits (test
-    functions import lazily). ``from a import b`` may name a module ``a/b`` or a symbol of ``a``."""
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return set()
-    paths: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                paths.update(_module_paths(alias.name))
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            paths.update(_module_paths(node.module))
-            for alias in node.names:
-                paths.update(_module_paths(f"{node.module}.{alias.name}"))
-    return paths
+def _macos_path(path: str) -> bool:
+    if path.startswith(_MACOS_PREFIXES):
+        return True
+    lowered = path.lower()
+    return any(token in lowered for token in _MACOS_NAME_TOKENS)
 
 
-def macos_watched_paths(root: Path = _REPO_ROOT) -> set[str]:
-    """The macOS-marked test files (the macOS job's own file list) plus every module they import."""
+def _macos_not_linux_tests(root: Path) -> set[str]:
+    """Test files with one ``platforms()`` call that runs on macOS and not on Linux.
+
+    Each call is judged alone, so a file that also has a Linux call still counts.
+    ``spec_hosts`` is the real host set. ``file_gates_on`` treats a negated spec as
+    every lane, so it cannot answer "not on Linux".
+    """
     spec = importlib.util.spec_from_file_location(
         "list_os_marked_tests", Path(__file__).with_name("list_os_marked_tests.py"))
     if spec is None or spec.loader is None:
         raise ImportError("Failed to load list_os_marked_tests.py")
     marked = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(marked)
-    watched: set[str] = set()
+    found: set[str] = set()
     for path in marked.find_marked_files("macos", root / "tests"):
-        watched.add(path.relative_to(root).as_posix())
-        watched |= _imported_paths(path.read_text(encoding="utf-8-sig", errors="replace"))
-    return watched
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        for call in marked._PLATFORMS_CALL.finditer(text):
+            hosts: set[str] = set()
+            for item in marked._QUOTED.findall(call.group(1)):
+                hosts.update(marked.spec_hosts(item.strip().lower()))
+            if "macos" in hosts and "linux" not in hosts:
+                found.add(path.relative_to(root).as_posix())
+                break
+    return found
 
 
 def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_ROOT) -> bool:
-    """Whether a pull request with this diff runs the macOS tests (``macos`` in the module doc)."""
+    """Whether a pull request or merge-queue diff runs the macOS tests (``macos`` in the module doc)."""
     files = [f.strip() for f in files if f.strip()]
-    if red_fix or not files or any(f.startswith(".github/") for f in files):
+    if red_fix or not files:
         return True
-    watched = macos_watched_paths(root)
-    return any(f in watched for f in files)
+    if any(_macos_path(f) for f in files):
+        return True
+    exclusive = _macos_not_linux_tests(root)
+    return any(f in exclusive for f in files)
 
 
 def _event_payload() -> dict:
@@ -758,9 +757,23 @@ def _event_payload() -> dict:
 
 
 def _pull_request_number() -> str | None:
-    """Read the PR number from the Actions event payload, if present."""
-    number = (_event_payload().get("pull_request") or {}).get("number")
-    return str(number) if number else None
+    """Read the PR number from the Actions event payload, if present.
+
+    A merge-queue ref names the pull request as ``gh-readonly-queue/<base>/pr-<n>-<sha>``.
+    """
+    payload = _event_payload()
+    number = (payload.get("pull_request") or {}).get("number")
+    if number:
+        return str(number)
+    if os.environ.get("EVENT_NAME") != "merge_group":
+        return None
+    name = str((payload.get("merge_group") or {}).get("head_ref") or "").rsplit("/", 1)[-1]
+    if not name.startswith("pr-"):
+        return None
+    parsed, sep, sha = name[3:].partition("-")
+    if sep and parsed.isdigit() and sha and all(c in "0123456789abcdef" for c in sha):
+        return parsed
+    return None
 
 
 def _gh_lines(*args: str) -> list[str] | None:
@@ -806,9 +819,11 @@ def pull_request_labels() -> list[str]:
 
     A re-run replays the original event payload, so the payload alone would
     miss a ``run-e2e`` label added after the push. The API answer wins; the
-    payload is the fallback when the API call fails.
+    payload is the fallback when the API call fails. A merge-queue entry has
+    no labels in its payload, so the same API call reads the pull request
+    named by the queue ref.
     """
-    if os.environ.get("EVENT_NAME") != "pull_request":
+    if os.environ.get("EVENT_NAME") not in ("pull_request", "merge_group"):
         return []
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
     pr = _pull_request_number()
@@ -820,10 +835,10 @@ def pull_request_labels() -> list[str]:
     return [label["name"] for label in labels if isinstance(label, dict) and label.get("name")]
 
 
-# LINA: a merge-queue entry is the last gate before dev, so every test suite runs on it whatever
-# the diff says (docs/delivery.md, step 7). Lanes that only gate cheap or path-bound checks
-# (helper, uv_lock, scan, ...) keep their diff value.
-MERGE_GROUP_FULL_LANES = ("python", "python_prod", "macos")
+# LINA: a merge-queue entry is the last gate before dev, so the Python suite runs on it
+# whatever the diff says (docs/delivery.md, step 7). The macOS lane follows the diff, like
+# helper, uv_lock and the other path-bound lanes.
+MERGE_GROUP_FULL_LANES = ("python", "python_prod")
 
 
 def merge_group_lanes(lanes: dict[str, bool]) -> dict[str, bool]:
