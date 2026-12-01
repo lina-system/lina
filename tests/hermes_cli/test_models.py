@@ -101,15 +101,15 @@ class TestDetectProviderForModel:
 
 
     def test_short_alias_resolves_to_static_model(self):
-        """Short aliases (e.g. sonnet) should resolve without network lookups."""
+        """Short aliases (e.g. glm) should resolve without network lookups."""
         with patch(
             "hermes_cli.models.fetch_openrouter_models",
             side_effect=AssertionError("network lookup should not run"),
         ), patch("hermes_cli.models_detect.provider_has_credentials", return_value=True):
-            result = detect_provider_for_model("sonnet", "auto")
+            result = detect_provider_for_model("glm", "auto")
         assert result is not None
-        assert result[0] == "anthropic"
-        assert result[1].startswith("claude-sonnet")
+        assert result[0] == "zai"
+        assert result[1].startswith("glm")
 
 
     def test_custom_provider_not_overridden_by_static_catalog(self):

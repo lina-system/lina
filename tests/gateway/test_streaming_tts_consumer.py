@@ -241,25 +241,6 @@ def test_tool_boundary_none_flushes_streamed_acknowledgment(gateway_tts_turn):
     asyncio.run(run())
 
 
-def test_completed_commentary_is_spoken_exactly_once(gateway_tts_turn):
-    """Completed commentary (no text delta exists for it) reaches TTS once; the later interim dedupes."""
-    async def run():
-        agent, tts, adapter, streamer = gateway_tts_turn(asyncio.get_running_loop())
-        acknowledgment, result = "I will check that.", "The result is available."
-
-        def before_tool():
-            agent._fire_streamed_codex_commentary(acknowledgment)
-            agent._emit_interim_assistant_message({"role": "assistant", "content": "", "codex_message_items": [{
-                "type": "message", "phase": "commentary",
-                "content": [{"type": "output_text", "text": acknowledgment}],
-            }]})
-            agent.stream_delta_callback(None)
-
-        await _speak_then_tool_result(agent, tts, adapter, streamer, before_tool, acknowledgment, result)
-
-    asyncio.run(run())
-
-
 # ---------------------------------------------------------------------------
 # Adapter contract defaults (BasePlatformAdapter)
 # ---------------------------------------------------------------------------

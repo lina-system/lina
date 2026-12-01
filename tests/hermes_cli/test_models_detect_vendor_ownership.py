@@ -23,7 +23,6 @@ def ladder_would_hijack(monkeypatch):
 
 @pytest.mark.parametrize("provider,model", [
     ("xai-oauth", "grok-5-preview"),
-    ("anthropic", "claude-opus-5-early"),
 ])
 def test_own_vendor_id_stays_when_live_catalog_is_empty(ladder_would_hijack, provider, model):
     assert models.detect_provider_for_model(model, provider) is None

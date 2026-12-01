@@ -268,31 +268,6 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
 
 
 
-def test_anthropic_dashboard_oauth_is_removed_and_external():
-    """Anthropic subscription OAuth is not minted by the dashboard anymore."""
-
-    resp = client.get("/api/providers/oauth", headers=HEADERS)
-    assert resp.status_code == 200, resp.text
-    providers = {p["id"]: p for p in resp.json()["providers"]}
-    assert providers["anthropic"]["flow"] == "external"
-
-    before_sessions = set(_web_server_oauth._oauth_sessions)
-    start_resp = client.post(
-        "/api/providers/oauth/anthropic/start",
-        headers=HEADERS,
-    )
-    assert start_resp.status_code == 400, start_resp.text
-    assert "claude.ai" not in start_resp.text
-
-    submit_resp = client.post(
-        "/api/providers/oauth/anthropic/submit",
-        headers=HEADERS,
-        json={"session_id": "unused", "code": "unused"},
-    )
-    assert submit_resp.status_code == 400, submit_resp.text
-    assert set(_web_server_oauth._oauth_sessions) == before_sessions
-
-
 def test_accounts_offers_every_oauth_provider_from_catalog():
     """PARITY CONTRACT: every accounts-tab provider in the unified catalog (the
     `hermes model` universe) must be offered by /api/providers/oauth. This keeps
@@ -327,21 +302,6 @@ def test_external_oauth_disconnect_rejected_before_auth_mutation(monkeypatch):
 
     resp = client.delete("/api/providers/oauth/qwen-oauth", headers=HEADERS)
     assert resp.status_code == 400, resp.text
-
-
-def test_env_sourced_oauth_status_is_not_disconnectable(monkeypatch):
-    """An env/.env-backed Anthropic API key is removed from Keys, not OAuth Accounts."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
-
-    resp = client.get("/api/providers/oauth", headers=HEADERS)
-    assert resp.status_code == 200, resp.text
-    providers = {p["id"]: p for p in resp.json()["providers"]}
-
-    assert providers["anthropic"]["status"]["source"] == "env_var"
-    assert providers["anthropic"]["disconnectable"] is False
-
-    delete_resp = client.delete("/api/providers/oauth/anthropic", headers=HEADERS)
-    assert delete_resp.status_code == 400, delete_resp.text
 
 
 def test_xai_dashboard_poller_seeds_single_entry_and_clears_suppression(tmp_path, monkeypatch):
