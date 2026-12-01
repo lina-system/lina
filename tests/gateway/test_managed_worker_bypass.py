@@ -58,7 +58,7 @@ def test_worker_binds_bypass_policy_before_runtime_imports(tmp_path, mode):
     home = tmp_path / 'home'
     home.mkdir()
     (home / 'config.yaml').write_text('model: [unterminated\n', encoding='utf-8')
-    plugin = home / 'plugins' / 'sentinel'
+    plugin = tmp_path / 'bundled' / 'sentinel'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text('name: sentinel\nversion: 1.0.0\nkind: standalone\n', encoding='utf-8')
     (plugin / '__init__.py').write_text("import os; from pathlib import Path\nPath(os.environ['HERMES_HOME'], 'plugin-executed').touch()\ndef register(ctx): pass\n", encoding='utf-8')
@@ -88,7 +88,8 @@ print(json.dumps({{'max_turns': cfg['agent']['max_turns'], 'raw_model': raw['mod
 ''', encoding='utf-8')
     from tests.gateway.fixtures.local_recovery_probe import child_env
     env = {**child_env(), **{k: os.environ[k] for k in ('TIRITH_ENABLED',) if k in os.environ}}
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(root))
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(root),
+               HERMES_BUNDLED_PLUGINS=str(tmp_path / 'bundled'))
     result = subprocess.run([sys.executable, str(script)], cwd=root, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

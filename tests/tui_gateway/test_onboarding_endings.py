@@ -11,7 +11,7 @@ from agent.onboarding_flow import End, Facts
 from hermes_cli.config import read_user_config_raw
 from tui_gateway import server
 
-FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac", plugins=())
+FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac")
 
 
 @pytest.fixture

@@ -264,9 +264,9 @@ def test_a_hung_up_connection_rereads_the_plugin_toolsets(monkeypatch):
     from hermes_cli import gateway_plugin_commands
     conn = _Conn({}, reply={"toolsets": [{"key": "old-ts"}]})
     c = _cli(monkeypatch, conn)
-    assert gateway_plugin_commands.toolsets(c) == ([("old-ts", "old-ts", "")], set())
+    assert gateway_plugin_commands.toolsets(c) == [("old-ts", "old-ts", "")]
     conn.closed, conn._reply = True, {"toolsets": [{"key": "new-ts"}]}
-    assert gateway_plugin_commands.toolsets(c) == ([("new-ts", "new-ts", "")], set())
+    assert gateway_plugin_commands.toolsets(c) == [("new-ts", "new-ts", "")]
     assert [m for m, _ in conn.calls].count("plugins.list") == 2
 
 

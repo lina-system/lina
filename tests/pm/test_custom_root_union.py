@@ -1,4 +1,4 @@
-"""Real default, custom and active-profile roots all discover sibling members."""
+"""Real default, custom and active-profile roots all discover the bundled plugins a sibling profile enables."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ def _make_dep_plugin(plugins_dir: Path, name: str) -> Path:
 @pytest.mark.parametrize("layout", ["default", "custom", "profile"])
 def test_home_layout_joins_sibling_union(tmp_path, monkeypatch, layout):
     import hermes_constants
+    from pm import paths
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     root = tmp_path / (".lina" if layout == "default" else "data-root")
@@ -46,7 +47,9 @@ def test_home_layout_joins_sibling_union(tmp_path, monkeypatch, layout):
     active.mkdir(parents=True, exist_ok=True)
     sibling = root / "profiles/sibling"
     _write_enabled(sibling, ["dep-plug"])
-    member = _make_dep_plugin(sibling / "plugins", "dep-plug")
+    core = tmp_path / "core"
+    monkeypatch.setattr(paths, "repo_root", lambda: core)
+    member = _make_dep_plugin(core / "plugins", "dep-plug")
     (root / "profiles/README.txt").write_text("not a profile")
     assert hermes_constants.get_default_hermes_root() == root
     assert ws.enabled_member_dirs() == [member]

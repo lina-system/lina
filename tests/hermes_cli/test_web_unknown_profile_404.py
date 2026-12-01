@@ -17,7 +17,6 @@ def client(_isolate_hermes_home):
 @pytest.mark.parametrize("method,path,body", [
     ("PUT", "/api/env", {"key": "FAKE_PROBE_KEY", "value": "fake-value"}),
     ("GET", "/api/learning/graph", None),
-    ("GET", "/api/dashboard/plugins/hub", None),
     ("GET", "/api/cron/delivery-targets", None),
     ("GET", "/api/cron/blueprints", None),
     ("GET", "/api/model/recommended-default", None),

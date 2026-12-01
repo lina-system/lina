@@ -12,7 +12,7 @@ import pytest
 from agent.onboarding_flow import Facts
 from tests.waiting import async_wait_until
 
-FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac", plugins=())
+FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac")
 
 
 class _Transport:

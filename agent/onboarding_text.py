@@ -14,7 +14,7 @@ from typing import Any
 from agent.onboarding_first_tasks import (
     FIXED_ID, MAX_LABEL, MAX_PICKS, OWN_TASK, TASK_BY_ID, eligible_tasks, task_skills,
 )
-from agent.onboarding_flow import Facts, next_beat
+from agent.onboarding_flow import BEAT_BY_ID, Facts, next_beat
 from tools.set_theme_tool import ACCENT_SWATCHES
 
 CHAT_TITLE = "Getting started"
@@ -304,7 +304,9 @@ def _tour(preset: str):
 
 
 def _waiting_beat(record) -> str | None:
-    return (record.get("waiting") or {}).get("beat") or next_beat(record)
+    # A run saved by an older LINA can wait on a beat the flow no longer has (the plugins card): resume at the next one.
+    beat = (record.get("waiting") or {}).get("beat")
+    return beat if beat in BEAT_BY_ID else next_beat(record)
 
 
 _REMINDERS = {

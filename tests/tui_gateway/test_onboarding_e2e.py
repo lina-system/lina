@@ -19,8 +19,7 @@ from hermes_cli.config import read_user_config_raw
 from tui_gateway import server, server_requests
 
 SID, STORED = "ui-onboarding", "onboarding-chat"
-FACTS = Facts(os="windows", arch="amd64", machine_kind="PC", nvidia_platform="discrete",
-              plugins=("nvidia-app", "nvidia-broadcast", "blender"))
+FACTS = Facts(os="windows", arch="amd64", machine_kind="PC", nvidia_platform="discrete")
 
 
 @pytest.fixture
@@ -74,21 +73,19 @@ def test_every_beat_from_the_name_card_to_done(chat):
 
     connectors = beat(chat, {"answer": {"connected": ["slack"], "newly_connected": ["slack"]}},
                       beat="connectors", suggest=["slack", "outlook"])
-    assert connectors["next"] == "plugins"
-    plugins = beat(chat, {"answer": {"installed": ["nvidia-app"]}}, beat="next")
-    assert plugins["next"] == "tour"
+    assert connectors["next"] == "tour"
     tour = beat(chat, {"answer": {"tour": "quick"}}, beat="next")
     assert '"preset":"quick"' in tour["reminder"]
     observe_tool_result(chat.agent, "gui_tour", {"action": "start", "preset": "quick"}, json.dumps({"success": True}))
 
-    build = beat(chat, {"answer": {"build": "games"}}, beat="next", options=[{"id": "games", "label": "Tune my games"}])
+    build = beat(chat, {"answer": {"build": "notes"}}, beat="next", options=[{"id": "notes", "label": "Sort my notes"}])
     assert "--accept-package-agreements" in build["reminder"] and "How does this look?" in build["reminder"]
     assert beat(chat, beat="done")["completed"] is True
 
     assert [card["beat"] for card in chat.desktop.cards] == [
-        "name", "theme", "layout", "connectors", "plugins", "tour", "build"]
+        "name", "theme", "layout", "connectors", "tour", "build"]
     assert chat.desktop.cards[3]["card"] == {"suggested": ["slack", "outlook"]}
-    assert [row["id"] for row in chat.desktop.cards[6]["card"]["options"]][:1] == ["games"]
+    assert [row["id"] for row in chat.desktop.cards[5]["card"]["options"]][:1] == ["notes"]
     record = onboarding_record.load(chat.db, STORED)
     assert record["phase"] == "complete" and record["picks"]["layout"] == "terminal-deck"
     onboarding = read_user_config_raw(chat.home / "config.yaml")["onboarding"]
