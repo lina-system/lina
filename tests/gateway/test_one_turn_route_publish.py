@@ -47,18 +47,16 @@ def test_same_provider_override_keeps_the_session_endpoint_and_key(monkeypatch):
 
     monkeypatch.setattr("hermes_cli.model_switch.switch_model", _resolve)
     monkeypatch.setattr("hermes_cli.config.get_compatible_custom_providers", lambda _config: [])
-    pool = object()
     model, runtime = one_turn_runtime(
         {"model": "openai/gpt-4.1", "provider": "openrouter"},
         "session-model",
         {"provider": "openrouter", "api_key": "sk-session", "base_url": "https://mirror.example/api/v1",
-         "credential_pool": pool, "request_overrides": {"provider": {"only": ["anthropic"]}},
+         "request_overrides": {"provider": {"only": ["anthropic"]}},
          "api_mode": "chat_completions"},
         {})
     assert model == "openai/gpt-4.1"
     assert runtime["base_url"] == "https://mirror.example/api/v1"
     assert runtime["api_key"] == "sk-session"
-    assert runtime["credential_pool"] is pool
     assert runtime["request_overrides"] == {"provider": {"only": ["anthropic"]}}
 
 
@@ -210,12 +208,10 @@ def test_a_same_provider_alias_runs_on_its_own_endpoint_and_key(alias_config, ov
     names its own, so the turn asked the session's server for the alias's model with the session's key."""
     model, runtime = one_turn_runtime(
         override, "session-model",
-        {"provider": "custom", "api_key": "sk-session", "base_url": SESSION_URL, "api_mode": "chat_completions",
-         "credential_pool": object()},
+        {"provider": "custom", "api_key": "sk-session", "base_url": SESSION_URL, "api_mode": "chat_completions"},
         alias_config)
     assert model == "fast-model"
     assert (runtime["base_url"], runtime["api_key"]) == (ALIAS_URL, "sk-alias")
-    assert runtime["credential_pool"] is None  # the session's pool holds the session's keys
 
 
 def test_a_plain_same_provider_pick_still_keeps_the_session_endpoint(alias_config):
@@ -238,7 +234,7 @@ PROXY = "https://llm-proxy.example/v1"
 ], ids=["model-id", "builtin-alias", "endpointless-alias", "model-id-reverse-matching-it", "alias-named-like-its-model"])
 def test_a_same_provider_alias_without_an_endpoint_keeps_the_session_route(monkeypatch, typed, aliases):
     """Review of #140969: every alias kind took the "alias runs whole" branch, so ``/model haiku --once`` on
-    a session behind a proxy, or rotating a pool, ran that turn on the provider's default host and key.
+    a session behind a proxy ran that turn on the provider's default host and key.
     Only an alias that names its own endpoint leaves the session's route."""
     cfg = {"model": {"default": "claude-sonnet-4-6", "provider": "deepseek"}, "model_aliases": aliases}
     monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
@@ -254,15 +250,13 @@ def test_a_same_provider_alias_without_an_endpoint_keeps_the_session_route(monke
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **_k: {
         "provider": "deepseek", "api_key": "sk-default", "base_url": "https://api.deepseek.com",
         "api_mode": "chat_completions"})
-    pool = object()
     model, runtime = one_turn_runtime(
         {"model": typed, "provider": "deepseek"}, "claude-sonnet-4-6",
         {"provider": "deepseek", "api_key": "sk-session", "base_url": PROXY, "api_mode": "chat_completions",
-         "credential_pool": pool, "request_overrides": {"metadata": {"team": "a"}}},
+         "request_overrides": {"metadata": {"team": "a"}}},
         cfg)
     assert model == "claude-haiku-4-5"
     assert (runtime["base_url"], runtime["api_key"]) == (PROXY, "sk-session")
-    assert runtime["credential_pool"] is pool
     assert runtime["request_overrides"] == {"metadata": {"team": "a"}}
 
 
@@ -290,13 +284,11 @@ def test_an_alias_runs_on_the_endpoint_the_switch_resolved_when_the_config_chang
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     model, runtime = one_turn_runtime(
         {"model": "fast", "provider": "custom"}, "session-model",
-        {"provider": "custom", "api_key": "sk-session", "base_url": SESSION_URL, "api_mode": "chat_completions",
-         "credential_pool": object()},
+        {"provider": "custom", "api_key": "sk-session", "base_url": SESSION_URL, "api_mode": "chat_completions"},
         {})
     assert edited, "the switch never validated the pick"
     assert model == "fast-model"
     assert (runtime["base_url"], runtime["api_key"]) == (ALIAS_URL, "sk-alias")
-    assert runtime["credential_pool"] is None
 
 
 def test_a_one_turn_override_carries_its_reasoning_level_for_that_admission_only():
