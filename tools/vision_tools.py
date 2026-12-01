@@ -822,11 +822,11 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
     _load_auxiliary_client()
     if response is None:
-        response = await async_call_llm(**call_kwargs)
+        response = await async_call_llm(**call_kwargs)  # aux-task: vision
     analysis = extract_content_or_reasoning(response)
     if not analysis:
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
+        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))  # aux-task: vision
     return analysis
 
 
@@ -910,7 +910,7 @@ async def vision_analyze_tool(
         call_kwargs = _aux_call_kwargs(messages, model, 120.0)
         _load_auxiliary_client()
         try:
-            response = await async_call_llm(**call_kwargs)
+            response = await async_call_llm(**call_kwargs)  # aux-task: vision
         except Exception as _api_err:
             if not (_is_image_size_error(_api_err) and len(image_data_url) > _RESIZE_TARGET_BYTES):
                 raise
@@ -919,7 +919,7 @@ async def vision_analyze_tool(
                 len(image_data_url) / (1024 * 1024), _RESIZE_TARGET_BYTES / (1024 * 1024))
             image_data_url = await _resize_prepared(prepared, _scale_info)
             messages[0]["content"][1]["image_url"]["url"] = image_data_url
-            response = await async_call_llm(**call_kwargs)
+            response = await async_call_llm(**call_kwargs)  # aux-task: vision
         analysis = await _call_vision_llm(
             call_kwargs, "Vision LLM returned empty content, retrying once", response)
         return analysis, _build_scale_note(_scale_info or None, prepared.crop_offset or None)

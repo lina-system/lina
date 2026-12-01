@@ -3828,7 +3828,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         try:
             with aux_interrupt_protection():
-                response = call_llm(**call_kwargs)
+                response = call_llm(**call_kwargs)  # aux-task: compression
         finally:
             route_known = bool(_aux_route.get("provider") and _aux_route.get("model"))
             _aux_model = _aux_route.get("model") or self.summary_model or self.model or ""

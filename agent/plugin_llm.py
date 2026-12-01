@@ -569,7 +569,7 @@ class PluginLlm:
             return self._sync_caller(**kw)
         from agent.auxiliary_client import call_llm
         call_kw, route_info = self._host_kwargs(kw)
-        return self._attributed(kw, call_llm(**call_kw), route_info)  # aux-task: dynamic -- the plugin's own task, checked by _check_task
+        return self._attributed(kw, call_llm(**call_kw), route_info)  # aux-task: * -- the plugin's own task, chosen at run time and checked by _check_task
 
     async def _invoke_async(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
         """Async sibling of :meth:`_invoke_sync` (``async_call_llm`` / ``async_caller``)."""
@@ -577,7 +577,7 @@ class PluginLlm:
             return await self._async_caller(**kw)
         from agent.auxiliary_client import async_call_llm
         call_kw, route_info = self._host_kwargs(kw)
-        return self._attributed(kw, await async_call_llm(**call_kw), route_info)  # aux-task: dynamic -- the plugin's own task, checked by _check_task
+        return self._attributed(kw, await async_call_llm(**call_kw), route_info)  # aux-task: * -- the plugin's own task, chosen at run time and checked by _check_task
 
 
 def make_plugin_llm_for_test(*, plugin_id: str, policy: _TrustPolicy, sync_caller: Optional[Callable[..., Any]] = None,
