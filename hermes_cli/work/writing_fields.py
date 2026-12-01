@@ -11,7 +11,8 @@ KO_GUIDE = {
              "업무 도구(Linear, Jira, 노션 한국어판)의 할 일처럼 쓴다."),
     "keep_out": ("이슈·PR 번호(`#19`)", "작업 번호(`OT-…`, `T…`, `G…`)", "기기 이름(`devices.workers`의 이름)",
                  "명령과 옵션(`lina worker send`, `--runner`)", "파일·경로·커밋", "영어 코드 말(`breaker`, `verdict`)",
-                 "내부 도구 이름: `장부`는 쓰지 않는다. `작업판`은 `대시보드`로, `LCM`은 `기억 압축`으로 쓴다."),
+                 "내부 도구 이름: `장부`는 쓰지 않는다. `작업판`은 `대시보드`로, `LCM`은 `기억 압축`으로, "
+                 "`omo`는 `작업`으로 쓴다."),
     "products": ("GitHub", "Claude", "OpenAI", "Gemini", "Slack", "Telegram", "NAS"),
     "english_ok": ("Codex", "Grok", "Cursor", "Antigravity", "magpie", "Synology", "iPhone", "Mac"),
 }
