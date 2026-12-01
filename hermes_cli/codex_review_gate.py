@@ -99,6 +99,11 @@ def _is_bot(item: dict[str, Any]) -> bool:
     return (item.get("user") or {}).get("login") == CODEX_BOT
 
 
+def finding_priority(body: str) -> int | None:
+    match = _BADGE.search(body or "")
+    return int(match.group(1)) if match else None
+
+
 def finding_title(body: str) -> str:
     match = _TITLE.search(body or "")
     return match.group(1).strip() if match else "(untitled finding)"
