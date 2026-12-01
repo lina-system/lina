@@ -35,18 +35,18 @@ def _saved_language(home) -> str:
 
 
 def test_bundled_language_and_alias_are_accepted(home, capsys):
-    set_config_value("display.language", "de")
-    assert _saved_language(home) == "de"
-    set_config_value("display.language", "zh-TW")  # alias of a bundled catalog; stored as typed
-    assert _saved_language(home) == "zh-TW"
-    assert i18n.get_language() == "zh-hant"
+    set_config_value("display.language", "ko")
+    assert _saved_language(home) == "ko"
+    set_config_value("display.language", "Korean")  # alias of a bundled catalog; stored as typed
+    assert _saved_language(home) == "Korean"
+    assert i18n.get_language() == "ko"
 
 
 def test_unknown_language_is_refused_with_the_available_list(home, capsys):
     with pytest.raises(SystemExit):
         set_config_value("display.language", "klingon")
     err = capsys.readouterr().err
-    assert "klingon" in err and "Available:" in err and "en, af" in err
+    assert "klingon" in err and "Available:" in err and "en, ko" in err
     assert _saved_language(home) == "en"
 
 

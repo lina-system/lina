@@ -4,80 +4,39 @@ name: LCM-X
 # subtree of electricsheephq/lcm-x: the subtree check and LCM-X's own test suite against the real LINA tree.
 # Not a required check. No upstream organisation secrets, runners or apps. Its jobs choose their
 # runner as the Linux jobs of ci.yml do (docs/ci.md, "Runners").
+# The two test jobs are long, so on the project's runners they ask for the extra label lina-ci-heavy:
+# only some runners carry it, which keeps the others free for the short required jobs.
 
 on:
   pull_request:
     branches: [dev, main]
+    # A pull request starts these jobs only when the change can reach the engine or the setup they run.
     paths:
-      - 'plugins/context_engine/lcm-x/**'
-      - 'plugins/context_engine/lcm-x-intake.md'
-      - 'plugins/context_engine/__init__.py'
-      - 'plugins/plugin_loader.py'
-      - 'hermes_cli/plugins_ledger.py'
-      - 'hermes_cli/plugins_discovery.py'
-      - 'agent/**'
-      - 'run_agent.py'
-      - 'hermes_state*.py'
-      - 'hermes_constants.py'
-      - 'hermes_cli/**'
-      - 'hermes_platform/**'
-      - 'model_tools.py'
-      - 'toolsets.py'
-      - 'tools/**'
-      - 'utils.py'
-      - 'registration_lifecycle.py'
+      - 'plugins/context_engine/**'
+      - 'plugins/memory/**'
       - 'services/store/**'
+      - 'hermes_state*.py'
       - 'tests/_fixtures/memory_store.py'
       - 'tests/waiting.py'
-      - 'scripts/run_tests.sh'
-      - 'scripts/run_tests_parallel.py'
       - 'pyproject.toml'
       - 'uv.lock'
-      - 'pm/**'
+      - '.github/workflows/lcm-x.yml'
+      - '.github/lcm-x-*.txt'
       - '.github/actions/setup-pm/**'
-      - 'scripts/ci/setup_toolchain.py'
       - 'scripts/ci/check_lcm_x_subtree.py'
       - 'scripts/ci/subtree_check.py'
-      - '.github/lcm-x-known-failures.txt'
-      - '.github/lcm-x-postgres-sqlite-only.txt'
-      - 'plugins/context_engine/lcm_x_store*.py'
-      - '.github/workflows/lcm-x.yml'
+      - 'scripts/ci/setup_toolchain.py'
+      # The Postgres job imports plugins.context_engine, and that package imports this file at load.
+      - 'plugins/plugin_loader.py'
+      # engine.py imports ContextEngine from this file at load, so the suite imports it.
+      - 'agent/context_engine.py'
+      # engine.py imports split_user_originated_turn from this file.
+      - 'agent/context_compressor.py'
+      # survival_fit.py imports estimate_messages_tokens_rough from this file.
+      - 'agent/model_metadata.py'
   push:
+    # Every push to dev runs the jobs. A change the pull request list missed still runs here.
     branches: [dev]
-    paths:
-      - 'plugins/context_engine/lcm-x/**'
-      - 'plugins/context_engine/lcm-x-intake.md'
-      - 'plugins/context_engine/__init__.py'
-      - 'plugins/plugin_loader.py'
-      - 'hermes_cli/plugins_ledger.py'
-      - 'hermes_cli/plugins_discovery.py'
-      - 'agent/**'
-      - 'run_agent.py'
-      - 'hermes_state*.py'
-      - 'hermes_constants.py'
-      - 'hermes_cli/**'
-      - 'hermes_platform/**'
-      - 'model_tools.py'
-      - 'toolsets.py'
-      - 'tools/**'
-      - 'utils.py'
-      - 'registration_lifecycle.py'
-      - 'services/store/**'
-      - 'tests/_fixtures/memory_store.py'
-      - 'tests/waiting.py'
-      - 'scripts/run_tests.sh'
-      - 'scripts/run_tests_parallel.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'pm/**'
-      - '.github/actions/setup-pm/**'
-      - 'scripts/ci/setup_toolchain.py'
-      - 'scripts/ci/check_lcm_x_subtree.py'
-      - 'scripts/ci/subtree_check.py'
-      - '.github/lcm-x-known-failures.txt'
-      - '.github/lcm-x-postgres-sqlite-only.txt'
-      - 'plugins/context_engine/lcm_x_store*.py'
-      - '.github/workflows/lcm-x.yml'
   workflow_dispatch:
 
 permissions:
@@ -108,7 +67,7 @@ jobs:
     # Upstream ci.yml "test", against LINA's own agent package and locked environment instead of the
     # ContextEngine stub upstream writes; the known failures are deselected, one reason each.
     name: LCM-X tests
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lcm-x-tests') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lcm-x-tests') && fromJSON('["self-hosted","linux","x64","lina-ci","lina-ci-heavy"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -188,7 +147,7 @@ jobs:
     # tests that test SQLite itself (.github/lcm-x-postgres-sqlite-only.txt, one reason each); the SQLite job above
     # still runs them. The same known failures are deselected. Not a required check.
     name: LCM-X tests (Postgres)
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lcm-x-tests-postgres') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lcm-x-tests-postgres') && fromJSON('["self-hosted","linux","x64","lina-ci","lina-ci-heavy"]') || 'ubuntu-24.04' }}
     # Longer than the SQLite job: the suite took 45 minutes on 6 workers locally, and the seeded cold replay
     # (18,000 messages, one text write each) alone runs 4-13 minutes on the store against 21 seconds on SQLite.
     timeout-minutes: 120

@@ -148,9 +148,31 @@ fix and remove ours, and its ledger row, in the intake pull request.
 
 ## CI
 
-`.github/workflows/lcm-x.yml` runs on pull requests and `dev` pushes that touch the subtree, its ledger, the
-context engine loader, the check scripts, the known-failures list or the workflow ([ci.md](ci.md)). It is
-not a required check.
+`.github/workflows/lcm-x.yml` runs the subtree check and the test suite on every push to `dev`.
+On a pull request it runs when a changed file matches one of these paths ([ci.md](ci.md)).
+
+- `plugins/context_engine/**`
+- `plugins/memory/**`
+- `services/store/**`
+- `hermes_state*.py`
+- `tests/_fixtures/memory_store.py`
+- `tests/waiting.py`
+- `pyproject.toml`
+- `uv.lock`
+- `.github/workflows/lcm-x.yml`
+- `.github/lcm-x-*.txt`
+- `.github/actions/setup-pm/**`
+- `scripts/ci/check_lcm_x_subtree.py`
+- `scripts/ci/subtree_check.py`
+- `scripts/ci/setup_toolchain.py`
+
+Four files outside that set stay on the pull request list because the suite imports them.
+The Postgres job imports `plugins.context_engine`, which imports `plugins/plugin_loader.py`.
+`engine.py` imports `ContextEngine` from `agent/context_engine.py` at load.
+`engine.py` imports `split_user_originated_turn` from `agent/context_compressor.py`.
+`survival_fit.py` imports `estimate_messages_tokens_rough` from `agent/model_metadata.py`.
+
+It is not a required check.
 
 - **LCM-X subtree check**: `scripts/ci/check_lcm_x_subtree.py --mirror origin/lcm-x-upstream`. The ledger's
   last upstream commit is the newest squash's `git-subtree-split`, is on `lcm-x-upstream` and has the

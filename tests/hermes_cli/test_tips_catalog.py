@@ -34,16 +34,16 @@ def test_random_tip_and_placeholder_come_from_the_catalog():
 def test_pickers_follow_active_language_with_english_fallback(tmp_path, monkeypatch):
     (tmp_path / "en.yaml").write_text(
         "tips:\n  t001: 'first'\n  t002: 'second'\n  placeholder:\n    p01: 'ask'\n", encoding="utf-8")
-    (tmp_path / "de.yaml").write_text("tips:\n  t001: 'erstens'\n", encoding="utf-8")
+    (tmp_path / "ko.yaml").write_text("tips:\n  t001: '첫째'\n", encoding="utf-8")
     monkeypatch.setattr(i18n, "_locales_dir", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_LANGUAGE", "de")
+    monkeypatch.setenv("HERMES_LANGUAGE", "ko")
     i18n.reset_language_cache()
     tips.reset_tips_cache()
     try:
         assert tips.tip_keys() == ("tips.t001", "tips.t002")  # count comes from English
         assert tips.composer_placeholder_keys() == ("tips.placeholder.p01",)
         seen = {tips.get_random_tip() for _ in range(50)}
-        assert seen == {"erstens", "second"}  # translated where present, English otherwise
+        assert seen == {"첫째", "second"}  # translated where present, English otherwise
         assert tips.get_random_composer_placeholder() == "ask"
     finally:
         i18n.reset_language_cache()
