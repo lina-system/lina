@@ -192,9 +192,10 @@ request runs in `Store::scoped` for the agent in the path, so a turn sees only t
 
 The system prompt is assembled when the conversation is created and never changes after: the base text
 (`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
-prompt plus every stored message of the conversation, in order. A turn row starts `running` and ends `complete` or
-`failed`; a second message while one turn runs is answered `429 busy`. The owner's message is written when the turn
-starts and stays when the turn fails, so the next request carries it. A reply splits into messages at a line that
+prompt plus every stored message of the conversation up to the turn's own, in order. A conversation runs one turn at
+a time. A turn row starts `queued`, becomes `running` when every turn before it has ended, and ends `complete` or
+`failed`. A message that arrives while a turn runs is answered `talk.started` at once, and its turn runs next. The
+owner's message is written when the turn is queued and stays when the turn fails, so the next request carries it. A reply splits into messages at a line that
 holds only `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The
 core writes its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
 
