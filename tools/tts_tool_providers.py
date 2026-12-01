@@ -57,13 +57,15 @@ GEMINI_AUDIO_TAG_REWRITE_TASK = "tts_audio_tags"
 
 
 _API_VERSION_SEGMENT = re.compile(r"^v\d+(?:alpha|beta)?\d*$", re.IGNORECASE)
+# The global Vertex host or a regional one (``us-central1-aiplatform.googleapis.com``).
+_VERTEX_HOST = re.compile(r"(?:[a-z0-9]+(?:-[a-z0-9]+)*-)?aiplatform\.googleapis\.com")
 
 
 def _is_vertex_express_base_url(base_url: str) -> bool:
     """An aiplatform host speaking the native API with an API key (not the OAuth ``…/endpoints/openapi`` base)."""
     normalized = str(base_url or "").strip().lower()
     host = urlparse(normalized).hostname or ""
-    return host.endswith("aiplatform.googleapis.com") and "/endpoints/" not in normalized
+    return bool(_VERTEX_HOST.fullmatch(host)) and "/endpoints/" not in normalized
 
 
 def normalize_gemini_base_url(base_url: Optional[str]) -> str:
