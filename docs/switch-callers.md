@@ -1,7 +1,7 @@
 # Switching callers to `lina worker` and `lina work`
 
 The switch is finished: agents, skills and cron jobs call the worker as `lina worker <verb> ...`. There is no
-other name for it and no shim (lina#434); `omo` is only the name of a runner (`worker.runners`).
+other name for it and no worker shim (lina#434); coding runners are configured under `worker.runners` (default `claude`).
 
 | Call | Notes |
 | --- | --- |
@@ -18,7 +18,7 @@ Called from a Hermes Agent terminal, where `HERMES_HOME` is that agent's profile
 ## The `work` shim
 
 `lina install --shims` writes `work` into `$LINA_HOME/bin/`. It installs nothing else; re-run it after moving the
-LINA checkout or its Python. It also removes an `omo-task` shim an older `lina install --shims` wrote there (it
+LINA checkout or its Python. It also removes the retired worker shim an older `lina install --shims` wrote there (it
 says so in one line); a file of that name it did not write is left alone and named.
 
 The shim prints nothing of its own on success and exits with `lina work`'s code, so callers that parse the output
@@ -42,7 +42,7 @@ worker:
 
    ```sh
    lina devices add <name> --host <ssh alias> --cap <n>   # or --host local for this machine
-   lina devices list                                      # ssh, pinned omo, free disk, cap
+   lina devices list                                      # ssh, pinned runners, free disk, cap
    lina devices check <name> --run-smoke                  # one tiny real task: done + its run ID
    ```
 
