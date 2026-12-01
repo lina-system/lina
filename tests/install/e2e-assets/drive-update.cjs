@@ -148,8 +148,8 @@ async function main() {
   }
 
   // ── Wait for the hand-off to take over ────────────────────────────────
-  // Clicking Update now spawns the detached updater (desktop-update.ps1 or
-  // the staged binary), which claims HERMES_HOME/.hermes-update-in-progress
+  // Clicking Update now spawns the detached updater (desktop-update/windows.ps1
+  // or the staged binary), which claims HERMES_HOME/.hermes-update-in-progress
   // and then the desktop quits. We do NOT rely on Playwright's app 'close'
   // event: when the app self-quits for the hand-off that event is
   // unreliable (attempt 8 timed out on it even though the hand-off log
