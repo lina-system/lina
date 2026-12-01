@@ -24,6 +24,8 @@ pub(crate) enum ModelError {
     InvalidTimeout,
     #[error("invalid session affinity headers")]
     InvalidSessionAffinity,
+    #[error("unsupported model proxy scheme")]
+    UnsupportedProxy,
     #[error("model request failed")]
     Transport,
     #[error("model connection interrupted")]
@@ -111,6 +113,7 @@ pub(crate) struct ModelClient {
     proxy: Option<reqwest::Proxy>,
     key: Option<HeaderValue>,
     authenticated_proxy: bool,
+    unsupported_proxy: bool,
     last_stream_probe: Mutex<Option<Instant>>,
 }
 
@@ -132,16 +135,23 @@ impl ModelClient {
             })
             .transpose()?;
         let mut authenticated_proxy = false;
+        let mut unsupported_proxy = false;
         let proxy = if let Some(raw) = std::env::var_os("LINA_TURN_MODEL_PROXY") {
             let mut url = Url::parse(raw.to_str().ok_or(ModelError::Transport)?)
                 .map_err(|_| ModelError::Transport)?;
             authenticated_proxy = !url.username().is_empty() || url.password().is_some();
-            // httpx sends the destination name to the SOCKS5 server for resolution.
-            if url.scheme() == "socks5" {
-                url.set_scheme("socks5h")
-                    .map_err(|_| ModelError::Transport)?;
+            match url.scheme() {
+                "http" | "https" | "socks5h" => {}
+                // httpx sends the destination name to the SOCKS5 server for resolution.
+                "socks" | "socks5" => url
+                    .set_scheme("socks5h")
+                    .map_err(|_| ModelError::Transport)?,
+                // reqwest connects directly for schemes it does not know, so turns fail instead.
+                _ => unsupported_proxy = true,
             }
-            Some(reqwest::Proxy::all(url).map_err(|_| ModelError::Transport)?)
+            (!unsupported_proxy)
+                .then(|| reqwest::Proxy::all(url).map_err(|_| ModelError::Transport))
+                .transpose()?
         } else {
             None
         };
@@ -153,6 +163,7 @@ impl ModelClient {
             http,
             key,
             authenticated_proxy,
+            unsupported_proxy,
             last_stream_probe: Mutex::new(None),
         })
     }
@@ -201,6 +212,9 @@ impl ModelClient {
     }
 
     pub(crate) fn endpoint(&self, base_url: &str) -> Result<Url, ModelError> {
+        if self.unsupported_proxy {
+            return Err(ModelError::UnsupportedProxy);
+        }
         let mut url = Url::parse(base_url).map_err(|_| ModelError::InvalidEndpoint)?;
         if !url.username().is_empty()
             || url.password().is_some()
