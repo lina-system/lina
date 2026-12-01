@@ -16,12 +16,12 @@ from tests.ci import _gha_expr as gha
 
 REPO = Path(__file__).resolve().parents[2]
 OWN = ["self-hosted", "linux", "x64", "lina-ci"]
+SHARDS = [f"linux-{n}" for n in range(1, 9)]
 HEAVY = OWN + ["lina-ci-heavy"]
 # Long jobs: on the project's runners they may take only the runners that carry the heavy label.
-HEAVY_KEYS = {"lcm-x-tests", "lcm-x-tests-postgres"}
+HEAVY_KEYS = {"lcm-x-tests", "lcm-x-tests-postgres", *SHARDS}
 HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
-SHARDS = [f"linux-{n}" for n in range(1, 9)]
 ROUTED = {
     "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "linux": SHARDS, "linux-result": ["linux-result"],
                "catalog": ["catalog"], "diff-checks": ["diff-checks"], "prune-check": ["prune-check"],
