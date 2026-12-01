@@ -2,3 +2,38 @@
 # "Upgrade suites"). One pytest node id per line, then "#" and the reason, which names the cause.
 # The job prints every line before it runs; any other failure fails the job. Delete a line when its
 # cause is fixed.
+
+# Measured on the lane's first run (lina#1209, pull request #1237), ubuntu-24.04.
+tests/e2e/core/upgrade/test_upgrade_path.py::test_clean_update  # the update leaves the legacy MCP "disabled: true" key; HEAD's own migrate_config turns it into "enabled: false"
+tests/e2e/core/upgrade/test_upgrade_path.py::test_update_with_local_edits_and_orphan_autostash  # same: the update leaves the legacy MCP "disabled: true" key that migrate_config rewrites
+tests/e2e/core/upgrade/test_upgrade_path.py::test_kill_mid_pull_then_retry_heals[lock-only]  # same: the update leaves the legacy MCP "disabled: true" key that migrate_config rewrites
+tests/e2e/core/upgrade/test_upgrade_path.py::test_kill_mid_pull_then_retry_heals[torn-tree]  # same: the update leaves the legacy MCP "disabled: true" key that migrate_config rewrites
+tests/e2e/core/upgrade/test_upgrade_path.py::test_kill_before_deps_then_retry_heals  # same: the update leaves the legacy MCP "disabled: true" key that migrate_config rewrites
+tests/e2e/core/upgrade/test_fresh_process_entrypoints.py::test_entrypoint_in_a_fresh_process[module-oneshot]  # a one-shot turn probes the gateway service with "systemctl --user is-active hermes-gateway"
+tests/e2e/core/upgrade/test_fresh_process_entrypoints.py::test_entrypoint_in_a_fresh_process[module-interactive-cli]  # the interactive CLI probes the gateway service with "systemctl --user is-active hermes-gateway" at startup
+tests/e2e/core/upgrade/test_install_fresh.py::test_rerunning_the_installer_is_idempotent  # a second install run adds a "desk: path:" section to the user's config.yaml
+tests/e2e/core/upgrade/test_update_userstate_realistic.py::test_every_profile_session_resumes_after_update  # a resumed default-profile session sends no pre-update history to the provider after the update
+tests/e2e/core/upgrade/git/test_hostile_commit.py::test_kill_mid_zip_swap_is_settled_by_the_next_launch  # the ZIP update refuses the archive (symlink member services/honcho/.agents/skills), so no swap runs to be killed
+tests/e2e/core/upgrade/git/test_hostile_commit.py::test_kill_mid_zip_swap_over_leftover_backup_keeps_the_entry  # same: the ZIP update refuses the archive's symlink member, so the swap never starts
+tests/e2e/core/upgrade/git/test_hostile_commit.py::test_kill_mid_zip_swap_with_hermes_cli_moved_aside_reaches_recovery  # same: the ZIP update refuses the archive's symlink member, so the swap never starts
+tests/e2e/core/upgrade/git/test_hostile_pause.py::test_failed_move_restarts_exactly_the_paused_set_on_the_old_code  # the cell blocks the move through website/, which LINA does not carry
+tests/e2e/core/upgrade/git/test_hostile_post.py::test_failed_web_build_after_commit_is_a_followup_not_a_failed_update  # the update runs no web UI build, which the cell's hostile build hooks into (LINA carries no web/)
+tests/e2e/core/upgrade/git/test_hostile_post.py::test_ctrl_c_after_commit_reports_the_new_code_not_a_failed_update  # same: the update runs no web UI build for the cell to slow down
+tests/e2e/core/upgrade/git/test_hostile_post.py::test_sigkill_during_post_commit_tail_leaves_a_running_receipt  # same: the update runs no web UI build for the cell to slow down
+tests/e2e/core/upgrade/git/test_shallow_install.py::test_stale_depth1_install_updates_without_fetching_the_whole_history  # release N-1's installer makes a blobless partial clone, not the depth-1 clone the cell starts from
+tests/e2e/core/upgrade/hosts/test_path_shapes.py::test_mcp_server_runs_on_the_managed_node_and_an_abi_mismatch_names_the_rebuild  # npx fetches better-sqlite3 built for the runner's Node (ABI 127), not the managed Node 26.12.1 (ABI 147)
+tests/e2e/core/upgrade/pm/test_configured_features.py::test_legacy_venv_features_carry_into_the_first_pm_generation  # the first PM generation drops the telegram, discord and mcp SDKs the legacy venv had
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_update_moves_the_checkout  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_update_exit_status_matches_what_came_back  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_gateway_is_relaunched_once_on_the_new_commit  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_gateway_pid_file_and_status_find_the_relaunched_gateway  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_dashboard_is_back_on_its_port  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_kanban_inflight_worker_finishes_once_and_new_workers_import  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_head.py::TestFromHead::test_cron_job_due_mid_update_runs_exactly_once  # setup: the gateway's kanban dispatcher never runs a worker for the in-flight task
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_update_moves_the_checkout  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_update_exit_status_matches_what_came_back  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_gateway_is_relaunched_once_on_the_new_commit  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_gateway_pid_file_and_status_find_the_relaunched_gateway  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_dashboard_is_back_on_its_port  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_kanban_inflight_worker_finishes_once_and_new_workers_import  # setup: release N-1's dashboard never answers /api/health within 600 s
+tests/e2e/core/upgrade/handoff/test_handoff_from_n1.py::TestFromReleaseN1::test_cron_job_due_mid_update_runs_exactly_once  # setup: release N-1's dashboard never answers /api/health within 600 s

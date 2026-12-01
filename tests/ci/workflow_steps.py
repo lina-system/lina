@@ -146,8 +146,8 @@ def selected_files(step: dict, ctx: dict, repo: Path) -> set[str]:
                 assert args[i] in ("platforms and integration", "platforms and not integration"), args
             elif arg.startswith("--ignore-glob="):
                 ignores.append(arg.split("=", 1)[1])
-            elif arg == "--deselect":
-                i += 1  # one test id, listed with its reason; its file stays selected
+            elif arg.startswith("--deselect="):
+                pass  # one test id, listed with its reason; its file stays selected
             elif arg in ("--", "--include-integration", "-v", "--tb=short", "-rA"):
                 pass
             else:

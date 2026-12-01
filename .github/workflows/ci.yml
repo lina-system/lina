@@ -314,7 +314,8 @@ jobs:
           while IFS= read -r line; do
             id="${line%%#*}"; id="${id%"${id##*[![:space:]]}"}"
             [ -n "$id" ] || continue
-            deselect+=(--deselect "$id")
+            # Joined form: run_tests_parallel.py would split a separate value from its flag.
+            deselect+=("--deselect=$id")
             echo "  $line"
           done < .github/upgrade-known-failures.txt
           if [ "$SHARD" = core ]; then
