@@ -48,7 +48,7 @@ pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
                 .map(|path| redact::file_content(path, false))
                 .unwrap_or_default()
         }),
-        sharing: Box::new(move |args| Sharing::Together {
+        sharing: Box::new(move |args| Sharing {
             paths: args["path"]
                 .as_str()
                 .and_then(|raw| file_policy::resolve(raw, scope.as_deref()))

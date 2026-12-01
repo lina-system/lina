@@ -16,13 +16,11 @@ use serde_json::{Value, json};
 /// an "error" string.
 pub type Body = Box<dyn Fn(Value) -> BoxFuture<'static, Value> + Send + Sync>;
 
-/// How a call may share a round with the other calls of its reply.
-pub enum Sharing {
-    /// It runs by itself, after every call before it and before every call after it.
-    #[expect(dead_code, reason = "every tool so far may share")]
-    Alone,
-    /// It may run beside other calls, unless one of them writes a path it touches or it writes one they touch.
-    Together { paths: Vec<PathBuf>, writes: bool },
+/// What a call touches. It runs beside the other calls of its reply, unless one of them writes a path it touches or
+/// it writes one they touch.
+pub struct Sharing {
+    pub paths: Vec<PathBuf>,
+    pub writes: bool,
 }
 
 /// One tool of the table.
@@ -103,7 +101,7 @@ impl Tools {
             .zip(calls)
             .map(|(checked, (_, arguments))| match checked {
                 Ok(entry) => (entry.sharing)(arguments),
-                Err(_) => Sharing::Together {
+                Err(_) => Sharing {
                     paths: Vec::new(),
                     writes: false,
                 },
@@ -161,29 +159,17 @@ fn plan(sharing: &[Sharing]) -> Vec<Range<usize>> {
     let mut runs = Vec::new();
     let mut start = 0;
     let mut held: Vec<(&Path, bool)> = Vec::new();
-    for (index, call) in sharing.iter().enumerate() {
-        match call {
-            Sharing::Alone => {
-                if start < index {
-                    runs.push(start..index);
-                }
-                runs.push(index..index + 1);
-                start = index + 1;
-                held.clear();
-            }
-            Sharing::Together { paths, writes } => {
-                let conflict = paths.iter().any(|path| {
-                    held.iter()
-                        .any(|(other, wrote)| (*writes || *wrote) && overlap(path, other))
-                });
-                if conflict {
-                    runs.push(start..index);
-                    start = index;
-                    held.clear();
-                }
-                held.extend(paths.iter().map(|path| (path.as_path(), *writes)));
-            }
+    for (index, Sharing { paths, writes }) in sharing.iter().enumerate() {
+        let conflict = paths.iter().any(|path| {
+            held.iter()
+                .any(|(other, wrote)| (*writes || *wrote) && overlap(path, other))
+        });
+        if conflict {
+            runs.push(start..index);
+            start = index;
+            held.clear();
         }
+        held.extend(paths.iter().map(|path| (path.as_path(), *writes)));
     }
     if start < sharing.len() {
         runs.push(start..sharing.len());
@@ -215,7 +201,7 @@ mod tests {
             description: String::new(),
             parameters: json!({"type": "object"}),
             preview: Box::new(|_| String::new()),
-            sharing: Box::new(move |args| Sharing::Together {
+            sharing: Box::new(move |args| Sharing {
                 paths: vec![PathBuf::from(args["path"].as_str().unwrap())],
                 writes,
             }),
