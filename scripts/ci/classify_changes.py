@@ -50,8 +50,9 @@ Lanes:
 * ``macos``       — LINA's macOS-marked tests (ci.yml ``Python tests (macOS)``). Not from
   :func:`classify`: :func:`macos_lane` sets it. A pull request or merge-queue entry runs it
   for a path under ``helper/``, ``crates/lina-turn-host/`` or ``.github/``, a path whose
-  name contains ``macos``, ``darwin``, ``launchd`` or ``keychain``, a test file marked to
-  run on macOS and not on Linux, or the ``dev-red-fix`` label. An empty diff fails open.
+  name contains ``macos``, ``darwin``, ``launchd`` or ``keychain``, a test file with a
+  ``platforms()`` call that runs on macOS and not on Linux, or the ``dev-red-fix`` label.
+  An empty diff fails open.
   Pushes and manual runs run the job whatever this lane says.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
@@ -708,10 +709,11 @@ def _macos_path(path: str) -> bool:
 
 
 def _macos_not_linux_tests(root: Path) -> set[str]:
-    """Test files whose ``platforms()`` specs run on macOS and not on Linux.
+    """Test files with one ``platforms()`` call that runs on macOS and not on Linux.
 
-    ``spec_hosts`` is the real host set. ``file_gates_on`` treats a negated spec as every
-    lane, so it cannot answer "not on Linux".
+    Each call is judged alone, so a file that also has a Linux call still counts.
+    ``spec_hosts`` is the real host set. ``file_gates_on`` treats a negated spec as
+    every lane, so it cannot answer "not on Linux".
     """
     spec = importlib.util.spec_from_file_location(
         "list_os_marked_tests", Path(__file__).with_name("list_os_marked_tests.py"))
@@ -722,11 +724,13 @@ def _macos_not_linux_tests(root: Path) -> set[str]:
     found: set[str] = set()
     for path in marked.find_marked_files("macos", root / "tests"):
         text = path.read_text(encoding="utf-8-sig", errors="replace")
-        hosts: set[str] = set()
-        for item in marked.gated_specs(text):
-            hosts.update(marked.spec_hosts(item))
-        if "macos" in hosts and "linux" not in hosts:
-            found.add(path.relative_to(root).as_posix())
+        for call in marked._PLATFORMS_CALL.finditer(text):
+            hosts: set[str] = set()
+            for item in marked._QUOTED.findall(call.group(1)):
+                hosts.update(marked.spec_hosts(item.strip().lower()))
+            if "macos" in hosts and "linux" not in hosts:
+                found.add(path.relative_to(root).as_posix())
+                break
     return found
 
 
