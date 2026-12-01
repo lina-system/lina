@@ -130,3 +130,91 @@ def test_invalid_extras_do_not_export_or_install(extras, tmp_path):
     assert "extras must be a JSON array of extra names" in result.stderr
     assert not output.exists()
     assert not home.exists()
+
+
+_WHEEL = "https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl"
+_DOWNLOAD_ERRORS = {
+    "forbidden": (
+        f"error: Failed to generate package metadata for `kittentts==0.8.1 @ direct+{_WHEEL}`\n"
+        f"  Caused by: Failed to fetch: `{_WHEEL}`\n"
+        f"  Caused by: HTTP status client error (403 Forbidden) for url ({_WHEEL})\n"
+    ),
+    "error-page-body": (
+        f"error: Failed to generate package metadata for `kittentts==0.8.1 @ direct+{_WHEEL}`\n"
+        f"  cause: Failed to read metadata: {_WHEEL}\n"
+        "  cause: Failed to read from zip file\n"
+        "  cause: Encountered an unexpected header (actual: 0x783f3c0a, expected: 0x4034b50).\n"
+    ),
+}
+_PERMANENT_ERRORS = {
+    "resolution": (
+        "  x No solution found when resolving dependencies:\n"
+        "  `-> Because only the following versions of foo are available and your project depends on foo>=9, "
+        "we can conclude that your project's requirements are unsatisfiable.\n"
+    ),
+    "hash-mismatch": (
+        "error: Failed to download `foo==1.0`\n"
+        "  Caused by: Hash mismatch for `foo==1.0`\n"
+        "Expected:\n  sha256:aaaa\nComputed:\n  sha256:bbbb\n"
+    ),
+}
+
+
+class _FakeInstaller:
+    def __init__(self, failures):
+        self.failures = list(failures)
+        self.calls = 0
+
+    def __call__(self):
+        from pm.package import InstallError
+
+        self.calls += 1
+        if self.failures:
+            # The shape PM gives a failed uv run: its exit code and output tail.
+            raise InstallError("venv", f"uv lock exited 2: {self.failures.pop(0)}")
+        return "venv"
+
+
+@pytest.fixture
+def pauses(monkeypatch):
+    from scripts.ci import setup_toolchain
+
+    slept = []
+    monkeypatch.setattr(setup_toolchain.time, "sleep", slept.append)
+    return slept
+
+
+@pytest.mark.parametrize("output", _DOWNLOAD_ERRORS.values(), ids=_DOWNLOAD_ERRORS)
+def test_dependency_download_failures_are_retried_with_pauses(output, pauses):
+    from scripts.ci.setup_toolchain import retry_downloads
+
+    installer = _FakeInstaller([output, output])
+
+    assert retry_downloads(installer) == "venv"
+    assert installer.calls == 3
+    assert len(pauses) == 2 and sum(pauses) >= 90
+
+
+def test_a_download_that_keeps_failing_fails_with_the_last_error(pauses):
+    from pm.package import InstallError
+    from scripts.ci.setup_toolchain import retry_downloads
+
+    last = _DOWNLOAD_ERRORS["error-page-body"]
+    installer = _FakeInstaller([_DOWNLOAD_ERRORS["forbidden"]] * 2 + [last])
+
+    with pytest.raises(InstallError, match="unexpected header"):
+        retry_downloads(installer)
+    assert installer.calls == 3
+
+
+@pytest.mark.parametrize("output", _PERMANENT_ERRORS.values(), ids=_PERMANENT_ERRORS)
+def test_failures_that_are_not_downloads_are_not_retried(output, pauses):
+    from pm.package import InstallError
+    from scripts.ci.setup_toolchain import retry_downloads
+
+    installer = _FakeInstaller([output])
+
+    with pytest.raises(InstallError):
+        retry_downloads(installer)
+    assert installer.calls == 1
+    assert pauses == []

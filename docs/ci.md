@@ -25,6 +25,8 @@ Like upstream `ci.yaml`, the first job (`Detect affected areas`) classifies the 
 
 Changes from upstream in the kept checks: `ubuntu-24.04`/`macos-latest` instead of Blacksmith runners, `actions/checkout` instead of `useblacksmith/checkout`, one workflow instead of `ci.yaml` calling reusable workflows, and no review-comment or timing artifacts. The advisory lint diff, the code-health ratchet, the Windows-footgun checks, the dependency-bound check, the e2e lanes and the Windows tests are not run.
 
+Every job that installs Python dependencies through `.github/actions/setup-pm` retries a failed dependency download twice, after 40 and 80 seconds (`scripts/ci/setup_toolchain.py`); a resolution error or a hash mismatch fails at once.
+
 Local equivalents: `ruff check .`, `scripts/run_tests.sh`, `python -m pm.build_env --source . --check-lock`, `python scripts/ci/check_blob_size.py --base origin/dev`, `python3 scripts/ci/check_prune_list.py`.
 
 The `macos` lane (`classify_changes.macos_lane`) is on for a pull request that changes a test file `scripts/ci/list_os_marked_tests.py macos` lists or a module such a file imports, or that carries the `dev-red-fix` label (a label added after the last push counts on a re-run). `detect` checks out `tests/` and the lister to read that list. The `helper` lane is on for `helper/`. Like every lane, both are on for pushes, manual runs, an empty diff and `.github/` changes. Upstream ran its macOS tests on every Python change; LINA narrows that to keep the macOS runner cost.

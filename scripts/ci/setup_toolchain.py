@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import sys
+import time
 
 # The runner invokes this file before the checkout has been installed.
 if __package__ in (None, ""):
@@ -19,6 +20,14 @@ from pm.registry import walk
 from pm.store import current_target
 
 _ROOTS = {"python": ["uv"], "node": ["npm"], "all": ["npm", "uv"]}
+
+# uv's wording for a fetch that failed on the wire, including a release host
+# that answers a wheel read with an XML error page. uv's own retries span
+# seconds; a flaky host recovers over minutes. A hash mismatch also reads
+# "Failed to download" but is never transient.
+_DOWNLOAD_FAILURES = ("failed to fetch", "failed to download", "error sending request",
+                      "http status", "failed to read from zip file")
+_RETRY_PAUSES = (40, 80)
 
 
 def parse_package_list(value: str) -> list[str]:
@@ -182,6 +191,24 @@ def install(args) -> None:
     print("PM toolchain ready: " + ", ".join(f"{name} {facts.get(name)['version']}" for name in names))
 
 
+def is_download_failure(error: Exception) -> bool:
+    text = str(error).lower()
+    return "hash mismatch" not in text and any(marker in text for marker in _DOWNLOAD_FAILURES)
+
+
+def retry_downloads(step):
+    """Run *step*, trying again after a pause while it fails on a download."""
+    for pause in _RETRY_PAUSES:
+        try:
+            return step()
+        except Exception as exc:
+            if not is_download_failure(exc):
+                raise
+            print(f"::warning::dependency download failed; retrying in {pause}s: {exc}", flush=True)
+        time.sleep(pause)
+    return step()
+
+
 def dependencies(args) -> None:
     if args.extras is None and not args.test_environment:
         return
@@ -198,17 +225,19 @@ def dependencies(args) -> None:
     unknown = set(extras) - metadata["project"].get("optional-dependencies", {}).keys()
     if unknown:
         raise ValueError(f"unknown project extras: {sorted(unknown)}")
-    # Frozen sync must not turn a stale project lock into a green job.
-    check_project_lock(project, explicit=True)
-    if args.test_environment:
-        from pm.testenv import ensure_testenv
 
-        # CI and activation select the same side environment, never PM facts.
-        python = ensure_testenv(project, extras)
-        venv = python.parent.parent
-    else:
+    def install_environment() -> Path:
+        # Frozen sync must not turn a stale project lock into a green job.
+        check_project_lock(project, explicit=True)
+        if args.test_environment:
+            from pm.testenv import ensure_testenv
+
+            # CI and activation select the same side environment, never PM facts.
+            return ensure_testenv(project, extras).parent.parent
         sync_venv(extras, explicit=True, plugins=Members([]))
-        venv = selected_venv(project)
+        return selected_venv(project)
+
+    venv = retry_downloads(install_environment)
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     python = bindir / ("python.exe" if os.name == "nt" else "python")
     python3_alias(python)
