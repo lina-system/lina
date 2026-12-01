@@ -3,6 +3,7 @@ mod frames;
 pub mod model;
 mod prompt;
 mod redact;
+mod round;
 pub mod schedule;
 pub mod serve;
 mod split;

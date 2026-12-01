@@ -2,7 +2,6 @@
 
 mod budget;
 mod file_policy;
-#[expect(dead_code, reason = "the round owner is its caller")]
 pub mod guard;
 mod read_file;
 
