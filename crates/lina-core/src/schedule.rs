@@ -10,6 +10,8 @@ pub enum ScheduleError {
     Cron(String, String),
     #[error("unknown time zone {0:?}")]
     Zone(String),
+    #[error("a new schedule needs a cron expression, a time zone and a prompt")]
+    Incomplete,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
