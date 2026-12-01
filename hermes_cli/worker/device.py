@@ -424,20 +424,30 @@ def probe_failed(base: Path, worker: dict, name: str) -> str | None:
         else None
 
 
+def seat_failed(base: Path, worker: dict, name: str, seat: str | None) -> str | None:
+    """Why this node cannot run *seat* of runner *name* (its files, its lead model on magpie, lina#1017); None when
+    it can or no seat was asked."""
+    from hermes_cli import lina_runner_seats
+    pin = lina_runner_seats.pin_for(worker, name) if seat else None
+    why = lina_runner_seats.why_not(pin, seat, lina_runner_seats.listed(base)) if pin is not None else None
+    return f"runner {name}: seat {seat}: {why}" if why else None
+
+
 def probe(worker_root: Path, repo: str = "", runner_name: str = "", hub_spec: dict | None = None) -> dict:
     """What the hub bids with: readiness of the runner, the service, running tasks, load, disk, available memory, the
     repo path and whether the model path answers.
     The runner is built as the run builds it (``runner_for``): the node's own entry, else the hub's *hub_spec*."""
     worker = settings.section(base_of(worker_root))
     name = runner_name or runners.default_name(worker)
-    spec = runners.spec_for(worker, name, hub_spec)
     try:
+        spec = runners.spec_for(worker, name, hub_spec)
         if spec is None:
             raise RunnerError(f"no runner {name!r} (configured: {', '.join(runners.specs(worker))})")
         ready, why = runners.build(name, spec, root=base_of(worker_root)).available()
     except RunnerError as exc:
         ready, why = False, str(exc)
-    failed = probe_failed(base_of(worker_root), worker, name) if ready else None
+    failed = (probe_failed(base_of(worker_root), worker, name)
+              or seat_failed(base_of(worker_root), worker, name, (hub_spec or {}).get("seat"))) if ready else None
     if failed:
         ready, why = False, failed
     heartbeat = settings.tasks_dir(worker_root).parent / HEARTBEAT

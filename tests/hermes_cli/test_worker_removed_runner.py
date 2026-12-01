@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_cli import lina_runner_seats
 from hermes_cli.worker import device, hub as hub_mod, serve, transport
 from hermes_cli.worker.hub import Hub, HubError
 from hermes_cli.worker.runners.base import Task
@@ -97,7 +98,8 @@ def test_with_no_runner_configured_a_submitted_run_starts_claude_code(tmp_path, 
     device.runner_for(root, task, job).start(task, "do it", None, job["access"])
     fakes.until(record.is_file, what="the claude CLI ran")
     ran = json.loads(record.read_text(encoding="utf-8"))
-    assert ran["argv"] == ["-p", "--permission-mode", "acceptEdits"]
+    opus = str(lina_runner_seats.home() / "profiles" / "opus.json")  # the default seat (lina#1017)
+    assert ran["argv"] == ["-p", "--settings", opus, "--permission-mode", "acceptEdits"]
     assert "do it" in ran["prompt"]
 
 

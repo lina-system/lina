@@ -158,7 +158,7 @@ def cards(worker_root: Path, now: float) -> list[dict]:
                     "now": _now_line(live) if state in ("in_progress", "waiting") and live else None,
                     "card": record.card_id(job), "board": (job.get("card") or {}).get("board"),
                     "model": record.served_model(job), "settingsRevision": record.settings_revision(job),
-                    "plain": plain[job["id"]]})
+                    "seat": job.get("seat"), "plain": plain[job["id"]]})
     return out
 
 
