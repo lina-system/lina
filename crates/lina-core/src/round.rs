@@ -36,7 +36,7 @@ pub const UNKNOWN: &str =
 
 const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result was recorded for this call before the core stopped, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}"#;
 
-const SKIPPED: &str = "Skipped: other tool call in this response had invalid JSON.";
+const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
 
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
@@ -101,9 +101,10 @@ impl Round {
                     call.arguments = "{}".to_owned();
                 }
                 let answer = invalid.then(|| match &parsed {
-                    Err(error) => format!(
-                        "Error: Invalid JSON arguments. {error}. For tools with no required parameters, use an empty object: {{}}. Please retry with valid JSON."
-                    ),
+                    Err(error) => json!({"error": format!(
+                        "Invalid JSON arguments. {error}. For tools with no required parameters, use an empty object: {{}}. Please retry with valid JSON."
+                    )})
+                    .to_string(),
                     Ok(_) => SKIPPED.to_owned(),
                 });
                 (call, parsed.unwrap_or_else(|_| json!({})), answer)
@@ -176,27 +177,29 @@ impl Round {
                 );
             })
             .await;
-        let mut halt = None;
-        for ((name, arguments), result) in named.iter().zip(&results) {
-            let halted = self.guard.after(name, arguments, result);
-            halt = halt.or(halted);
-        }
-
+        // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
+        // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
         let mut results = results.into_iter();
-        let texts = self.tools.fit(
-            calls
-                .iter()
-                .map(|(call, _, answer)| {
-                    let text = answer.clone().unwrap_or_else(|| {
-                        results
-                            .next()
-                            .expect("the registry answers each call it runs")
-                            .to_string()
-                    });
-                    (call.name.as_str(), text)
-                })
-                .collect(),
-        );
+        let mut halt = None;
+        let mut texts = Vec::with_capacity(calls.len());
+        for (call, arguments, answer) in &calls {
+            let (result, text) = match answer {
+                Some(text) => (
+                    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())),
+                    text.clone(),
+                ),
+                None => {
+                    let result = results
+                        .next()
+                        .expect("the registry answers each call it runs");
+                    let text = result.to_string();
+                    (result, text)
+                }
+            };
+            halt = halt.or(self.guard.after(&call.name, arguments, &result));
+            texts.push((call.name.as_str(), text));
+        }
+        let texts = self.tools.fit(texts);
         store
             .scoped(&turn.agent, async |transaction| {
                 for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
