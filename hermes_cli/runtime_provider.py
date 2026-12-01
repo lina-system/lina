@@ -177,34 +177,6 @@ def _effective_model(model_cfg: dict[str, Any], target_model: Optional[str]) -> 
     return target_model or model_cfg.get("default") or ""
 
 
-def _per_model_profile(provider: str) -> Any:
-    """The provider's profile when it routes ``api_mode`` per model (``ProviderProfile.api_mode_for_model``)."""
-    from providers import get_provider_profile
-    from providers.base import ProviderProfile
-
-    profile = get_provider_profile(provider) if provider else None
-    if profile is None or type(profile).api_mode_for_model is ProviderProfile.api_mode_for_model:
-        return None
-    return profile
-
-
-def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, *,
-                              target_model: Optional[str] = None) -> str:
-    """api_mode for a provider that routes per model: a persisted mode wins; otherwise the profile
-    decides with the live key."""
-    from agent.provider_route_hooks import model_api_mode
-    profile = _per_model_profile(provider)
-    configured_mode = _configured_api_mode(provider, model_cfg)
-    # Use the model being resolved, not the persisted default (a MoA slot resolves its own model).
-    model_name = str(_effective_model(model_cfg, target_model)).strip()
-    if configured_mode:
-        return configured_mode
-    if profile is None:
-        return "chat_completions"
-    declared = profile.api_mode or "chat_completions"  # the hook's None means "keep the static api_mode"
-    return (model_api_mode(profile, model_name, api_key=api_key) or declared) if model_name else declared
-
-
 def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], base_url: str, effective_model: Any, *,
                                      opencode_by_model: bool) -> str:
     """Persisted ``model.api_mode`` when it belongs to this provider, else URL/transport fallback.
@@ -223,8 +195,6 @@ def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], b
 def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, base_url: str, effective_model: Any, *,
                                opencode_by_model: bool) -> str:
     """api_mode for a registry ``api_key`` provider (explicit and env/config paths)."""
-    if _per_model_profile(provider) is not None:
-        return _profile_runtime_api_mode(provider, model_cfg, api_key, target_model=effective_model)
     return _configured_or_fallback_api_mode(provider, model_cfg, base_url, effective_model, opencode_by_model=opencode_by_model)
 
 
@@ -434,10 +404,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
         return api_mode, base_url or default_url
     if provider == "nous":
         return "chat_completions", (_nous_inference_env_override() or "") or base_url
-    if _per_model_profile(provider) is not None:
-        api_mode = _profile_runtime_api_mode(provider, model_cfg, getattr(entry, "runtime_api_key", ""),
-                                             target_model=effective_model)
-        return api_mode, base_url or PROVIDER_REGISTRY[provider].inference_base_url
     # Missing and registry-default endpoints may use this provider's configured URL.
     # An explicit per-credential endpoint remains authoritative.
     pconfig = PROVIDER_REGISTRY.get(provider)

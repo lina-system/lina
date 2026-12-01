@@ -1,7 +1,6 @@
 """Generic ProviderProfile wire seams, exercised through a fake plugin profile.
 
-``api_mode_for_model`` (per-model wire), ``client_headers`` (endpoint client headers, re-added on
-snapshot rebuilds), ``request_headers`` (first-call-of-a-user-turn attribution) and
+``client_headers`` (endpoint client headers, re-added on snapshot rebuilds), ``request_headers`` (first-call-of-a-user-turn attribution) and
 ``max_tokens_param``: a ``custom`` route pointed at the profile's host gets them too.
 """
 
@@ -18,13 +17,7 @@ def wire_profile():
     from providers.base import ProviderProfile
     from utils import base_url_host_matches
 
-    seen_keys = []
-
     class WireFakeProfile(ProviderProfile):
-        def api_mode_for_model(self, model, *, api_key=None):
-            seen_keys.append(api_key)
-            return "chat_completions" if model.startswith("gpt-5-lite") else None
-
         def client_headers(self, *, base_url, api_key="", has_images=False):
             if not base_url_host_matches(base_url, "wirefake.test"):
                 return None
@@ -39,7 +32,7 @@ def wire_profile():
     providers.list_providers()  # discovery first, so the fake survives it
     profile = WireFakeProfile(name="wirefake", base_url=HOST, hostnames=("wirefake.test",))
     providers.register_provider(profile)
-    yield profile, seen_keys
+    yield profile
     import hermes_cli.auth
     providers._REGISTRY.pop("wirefake", None)
     providers._SOURCES.pop("wirefake", None)
@@ -54,15 +47,6 @@ def _agent(provider, base_url, model="gpt-4.1"):
         mock_openai.return_value = MagicMock()
         return AIAgent(api_key="k", base_url=base_url, provider=provider, model=model, quiet_mode=True,
                        skip_context_files=True, skip_memory=True)
-
-
-def test_api_mode_for_model_decides_wire_per_model(wire_profile):
-    from hermes_cli.model_switch import model_derived_api_mode
-
-    # /model re-derives the wire from the profile, handing it the credential for catalog-aware ids.
-    assert model_derived_api_mode("wirefake", "gpt-5-lite", "tok") == "chat_completions"
-    _, seen_keys = wire_profile
-    assert seen_keys[-1] == "tok"
 
 
 def test_custom_route_to_profile_host_gets_client_headers_and_max_tokens_param(wire_profile):
@@ -142,7 +126,7 @@ def test_route_without_attribution_still_consumes_the_turn_flag(wire_profile):
 
 
 def test_failing_request_headers_hook_never_bills_a_follow_up_as_the_user(wire_profile):
-    profile, _ = wire_profile
+    profile = wire_profile
     agent = _agent("wirefake", HOST)
     agent._is_user_initiated_turn = True
     with patch.object(type(profile), "request_headers", side_effect=RuntimeError("plugin bug")):
