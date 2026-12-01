@@ -154,7 +154,9 @@ def kanban_command(args: argparse.Namespace) -> int:
     # Fast-fail for UX only; the durable trust boundary is in kanban_db, since children can
     # import DB mutators directly.
     if _is_delegated_child_cli_mutation(args):
-        return _err("kanban: delegate_task child contexts cannot mutate Kanban tasks via the CLI")
+        return _err("kanban: this process cannot change Kanban via the CLI: it is a delegate_task child "
+                    "or was spawned by an agent (such as a card worker's terminal). A card worker "
+                    "changes its card with the kanban_* tools.")
 
     # `boards …` manages board metadata and the current-board pointer itself, so it must ignore
     # the `--board` routing override (else `--board beta boards show` reports beta).

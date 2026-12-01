@@ -67,7 +67,6 @@ dev = [
     "basedpyright>=1.29.4",
     "pre-commit>=4.2.0",
     "pytest-cov>=6.2.1",
-    "honcho-ai",
     "scipy>=1.15.3",
     "scikit-learn>=1.6.0",
     "boto3>=1.42.5",
@@ -80,16 +79,6 @@ dev = [
 [tool.uv]
 exclude-newer = "5 days"
 exclude-newer-package = { certifi = "2026-10-21T00:00:00Z" }
-
-[tool.uv.workspace]
-members = [
-    "sdks/python",
-    "honcho-cli",
-]
-
-[tool.uv.sources]
-honcho-ai = { workspace = true }
-honcho-cli = { workspace = true }
 
 [tool.ruff.lint]
 # from https://docs.astral.sh/ruff/linter/#rule-selection example
@@ -120,12 +109,6 @@ asyncio_default_fixture_loop_scope = "session"
 addopts = "--strict-markers -n auto --ignore=tests/alembic"
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = [
-    "live_llm: calls live LLM provider APIs and requires --live-llm",
-    "requires_anthropic: requires LLM_ANTHROPIC_API_KEY",
-    "requires_openai: requires LLM_OPENAI_API_KEY",
-    "requires_gemini: requires LLM_GEMINI_API_KEY",
-]
 filterwarnings = [
     "ignore:Call to deprecated close\\. \\(Use aclose\\(\\) instead\\).*:DeprecationWarning",
     "ignore:websockets\\.legacy is deprecated; see .* for upgrade instructions:DeprecationWarning",
@@ -145,7 +128,7 @@ exclude_lines = [
 [tool.basedpyright]
 # BasedPyright currently seems like the best type checker option, much faster
 # https://docs.basedpyright.com/latest/configuration/config-files/#sample-pyprojecttoml-file
-include = ["src", "tests", "sdks/python/src"]
+include = ["src", "tests"]
 exclude = ["tests/**/disabled*.py"]
 reportIgnoreCommentWithoutRule = false
 reportMissingTypeStubs = false

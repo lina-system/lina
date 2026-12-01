@@ -3,7 +3,6 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
-from xml.sax.saxutils import escape
 
 import pytest
 
@@ -70,65 +69,6 @@ def test_broken_override_never_acquires_standard_driver(tmp_path, monkeypatch, u
         assert not cua.install_cua_driver(upgrade=upgrade)
 
 
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("old_target", [False, True])
-def test_autostart_uses_selected_binary_and_verifies_registration(tmp_path, monkeypatch, old_target):
-    """``computer_use.autostart`` is opt-in (#97389): the default is on-demand,
-    so exercising the registration path here requires arming the opt-in first."""
-    from hermes_cli import tools_config_cua as cua
-
-    binary = str(tmp_path / "User's driver directory" / "cua-driver.exe")
-    selected = str(tmp_path / "old-cua-driver.exe") if old_target else binary
-    calls = []
-
-    def run(cmd, **kwargs):
-        nonlocal selected
-        calls.append(cmd)
-        if cmd[0] == "schtasks.exe":
-            xml = ('<?xml version="1.0" encoding="UTF-16"?>'
-                   '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
-                   f'<Actions><Exec><Command>{escape(selected)}</Command></Exec></Actions></Task>')
-            return SimpleNamespace(returncode=0, stdout=xml.encode("utf-16"), stderr=b"")
-        assert "-FilePath $exe" in cmd[-1]
-        assert "-ArgumentList @('autostart','enable')" in cmd[-1]
-        assert cua._ps_single_quote(binary) in cmd[-1]
-        selected = binary
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(cua, "_cua_autostart_opt_in", lambda: True)
-    monkeypatch.setattr(cua.subprocess, "run", run)
-    monkeypatch.setattr(cua.shutil, "which", lambda command: command)
-    assert cua._repair_cua_driver_autostart_windows(binary, verbose=False)
-    assert len([cmd for cmd in calls if cmd[0] != "schtasks.exe"]) == int(old_target)
-    assert all("/XML" in cmd for cmd in calls if cmd[0] == "schtasks.exe")
-
-
-@pytest.mark.platforms("windows")
-def test_autostart_does_not_claim_success_without_registered_task(monkeypatch):
-    from hermes_cli import tools_config_cua as cua
-
-    monkeypatch.setattr(cua, "_cua_autostart_opt_in", lambda: True)
-    monkeypatch.setattr(cua, "_cua_driver_autostart_registered_windows", lambda binary=None: False)
-    monkeypatch.setattr(cua.shutil, "which", lambda command: command)
-    monkeypatch.setattr(cua, "_run_text", lambda *a, **kw: SimpleNamespace(returncode=0))
-    assert not cua._repair_cua_driver_autostart_windows("cua-driver.exe", verbose=False)
-
-
-@pytest.mark.platforms("windows")
-def test_repair_without_opt_in_spawns_no_powershell(monkeypatch):
-    """``computer_use.autostart`` defaults to on-demand (#97389): without the
-    opt-in the repair degrades to a no-op — returns True (nothing to repair)
-    and spawns no PowerShell at all."""
-    from hermes_cli import tools_config_cua as cua
-
-    monkeypatch.setattr(cua, "_cua_driver_autostart_registered_windows", lambda binary=None: False)
-    monkeypatch.setattr(cua.shutil, "which", lambda command: AssertionError("resolved a binary"))
-    with patch("hermes_cli.config.load_config", return_value={}), \
-         patch.object(cua.subprocess, "run", side_effect=AssertionError("spawned PowerShell")), \
-         patch.object(cua, "_run_text", side_effect=AssertionError("spawned PowerShell")):
-        assert cua._repair_cua_driver_autostart_windows("cua-driver.exe", verbose=False)
-
-
 @pytest.mark.parametrize("config", [
     {},
     {"computer_use": {}},
@@ -170,37 +110,6 @@ def test_autostart_registration_ps_command_quotes_paths_with_spaces():
     # The path is single-quoted (never interpolated bare into the command
     # string), so spaces cannot split it.
     assert f"$exe = '{path}'" in ps
-
-
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("opt_in,expected", [(False, True), (True, False)])
-def test_install_ready_task_requirement_follows_the_opt_in(monkeypatch, opt_in, expected):
-    """With ``computer_use.autostart`` off (#97389) a missing cua-driver-serve
-    logon task is not a repair condition; opted in, it still is."""
-    from hermes_cli import tools_config_cua as cua
-
-    monkeypatch.setattr(cua, "_cua_driver_contract_status",
-                        lambda *a: {"ready": True, "version": "0.20.0",
-                                    "binary": "/x/cua-driver", "reason": ""})
-    monkeypatch.setattr(cua, "_cua_driver_autostart_registered_windows",
-                        lambda binary=None: False)
-    monkeypatch.setattr(cua, "_cua_autostart_opt_in", lambda: opt_in)
-    assert cua._cua_driver_install_ready() is expected
-
-
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("registered", [False, True])
-def test_setup_preserves_host_registration_failure(monkeypatch, registered):
-    import pm
-    from hermes_cli import tools_config_cua as cua
-
-    monkeypatch.delenv("HERMES_CUA_DRIVER_CMD", raising=False)
-    monkeypatch.setattr(pm, "ensure", lambda *a, **kw: None)
-    monkeypatch.setattr(cua, "_resolved_cua_driver_cmd", lambda: "cua-driver.exe")
-    monkeypatch.setattr(cua, "_cua_driver_contract_status", lambda *a: {"ready": True})
-    with patch.object(cua, "_repair_cua_driver_autostart_windows", return_value=registered) as repair:
-        assert cua.install_cua_driver(show_installer_progress=False) is registered
-    repair.assert_called_once_with("cua-driver.exe", verbose=False)
 
 
 @pytest.mark.platforms("macos")

@@ -83,12 +83,12 @@ def backend() -> Literal["rust", "python"]:
 
 
 def resolve_binary() -> str | None:
-    """Prefer the service PATH, then the managed install and a local checkout build."""
+    """Prefer the service PATH, then the managed install."""
     from hermes_constants import get_default_hermes_root
 
-    path = os.pathsep.join(str(_ROOT / entry) for entry in os.get_exec_path())
-    dirs = (str(get_default_hermes_root() / "bin"), str(_ROOT / "target" / "debug"))
-    found = locate_command(_BINARY, LookupContext(path=path), known_dirs=dirs).command
+    # Relative and empty entries would name the checkout or the caller's working directory.
+    path = os.pathsep.join(entry for entry in os.get_exec_path() if os.path.isabs(entry))
+    found = locate_command(_BINARY, LookupContext(path=path), known_dirs=(str(get_default_hermes_root() / "bin"),)).command
     return found[0] if found else None
 
 
@@ -212,7 +212,7 @@ class _Client:
     def __init__(self) -> None:
         self._available = threading.Condition()
         self._channels: OrderedDict[str, _Channel] = OrderedDict()
-        self._busy: set[str] = set()
+        self._busy: dict[str, object] = {}
         self._warned: set[str] = set()
 
     def after_fork(self) -> None:
@@ -240,36 +240,36 @@ class _Client:
         logger.warning("brain_search: %s. Run python -m plugins.memory.lina.store_reader doctor", error)
 
     @contextmanager
-    def _lease(self, dsn: str, deadline: float) -> Iterator[_Channel]:
-        evicted = None
-        with self._available:
-            def ready() -> bool:
-                return dsn not in self._busy and len(self._busy) < _MAX_STORES
-
-            if not self._available.wait_for(ready, timeout=max(0.0, deadline - time.monotonic())):
-                raise ReaderError("timed out waiting for the Rust store reader")
-            if dsn not in self._channels:
-                if len(self._channels) == _MAX_STORES:
-                    oldest = next(key for key in self._channels if key not in self._busy)
-                    evicted = self._channels.pop(oldest)
-                self._channels[dsn] = _Channel()
-            channel = self._channels[dsn]
-            self._channels.move_to_end(dsn)
-            self._busy.add(dsn)
+    def _lease(self, dsn: str) -> Iterator[_Channel]:
+        lease, evicted = object(), None
         try:
+            with self._available:
+                def ready() -> bool:
+                    return dsn not in self._busy and len(self._busy) < _MAX_STORES
+
+                if not self._available.wait_for(ready, timeout=_TIMEOUT):
+                    raise ReaderError("timed out waiting for the Rust store reader")
+                if dsn not in self._channels:
+                    if len(self._channels) == _MAX_STORES:
+                        oldest = next(key for key in self._channels if key not in self._busy)
+                        evicted = self._channels.pop(oldest)
+                    self._channels[dsn] = _Channel()
+                channel = self._channels[dsn]
+                self._channels.move_to_end(dsn)
+                self._busy[dsn] = lease
             if evicted is not None:
                 evicted.close()
             yield channel
         finally:
             with self._available:
-                self._busy.remove(dsn)
+                if self._busy.get(dsn) is lease:
+                    del self._busy[dsn]
                 self._available.notify_all()
 
     def request(self, request: Request, dsn: str, *, binary: str | None = None) -> list[MemoryRow]:
-        deadline = time.monotonic() + _TIMEOUT
-        with self._lease(dsn, deadline) as channel:
+        with self._lease(dsn) as channel:
             try:
-                return channel.request(request, dsn, binary, deadline)
+                return channel.request(request, dsn, binary, time.monotonic() + _TIMEOUT)
             except BaseException:
                 channel.close()
                 raise

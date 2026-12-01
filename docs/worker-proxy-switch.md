@@ -14,20 +14,20 @@ worker:
     service: magpie     # the node's local magpie service: systemd user unit / launchd label (default magpie)
 ```
 
-A model has one name: magpie's catalog form `<provider>/<id>` (`claude/claude-opus-5-5`). The omo runner opens its
-session as `magpie` with `<remote_id>/<provider>/<id>` (`hub/claude/claude-opus-5-5`), and `lina omo routing` writes
-`magpie/<remote_id>/<provider>/<id>`.
+A model has one name: magpie's catalog form `<provider>/<id>` (`claude/claude-opus-5-5`). On a worker node linked to
+the hub's magpie, its local magpie lists those models as `<remote_id>/<provider>/<id>` (`hub/claude/claude-opus-5-5`),
+which LINA strips back to `<provider>/<id>` in its model screens and settings checks.
 
 **The hub** (the machine whose own magpie holds the models, lina#623) has no remote link: its magpie lists the models
-plainly. Set `remote_id: ""` (explicitly empty) there. Runs then open as `magpie` with `<provider>/<id>`, `lina omo
-routing` writes `magpie/<provider>/<id>`, and the device screen shows the link as `local`. A value with `/` is refused.
+plainly. Set `remote_id: ""` (explicitly empty) there. Model ids then read `<provider>/<id>` directly, and the device
+screen shows the link as `local`. A value with `/` is refused.
 
 `remote_id` is the one setting that tells the hub from a node: magpie's model list does not mark which entries come
 through a link, and a model id may itself hold `/`, so the link cannot be read off the list.
 
 ## The check the bid reads
 
-Before a node takes work for a runner that reaches models through magpie (omo, and claude, codex and their ACP
+Before a node takes work for a runner that reaches models through magpie (claude, codex and their ACP
 adapters, whose pin sign-in is `magpie`), the node asks its magpie (lina#586). magpie has no `/healthz` (it answers
 404). The node asks `http://127.0.0.1:3425/v1/models` (or `worker.proxy.health`) and needs a 200 whose list has at
 least one model. A node that fails is passed with the address in its reason (`model path does not answer (magpie
@@ -57,23 +57,12 @@ node's local magpie service, and the node refuses it while a run is active on it
 Run on the node, as the user the worker runs as.
 
 1. **Install magpie** on the node and link it to the hub's magpie (magpie's own install and link commands).
-2. **Connect the agents to the node's magpie** with magpie's own connection commands for claude, codex and omo.
+2. **Connect the agents to the node's magpie** with magpie's own connection commands for claude and codex.
 3. **Set `worker.proxy`** in the node's LINA `config.yaml` when it differs from the defaults above (`remote_id` when
    the node's magpie names its link to the hub something other than `hub`, `""` on the hub itself, `health` on a node
    whose magpie listens on another port).
-4. **Write omo's routes:** `lina omo routing plan`, review it, then `lina omo routing apply` (see below). The
-   connection command for omo changes only omo's default model; its role and category routes come from this step.
-5. **Check one real call:** submit one small run to the node (`--host <node>`) and see it end; then find the hub's
+4. **Check one real call:** submit one small run to the node (`--host <node>`) and see it end; then find the hub's
    usage line for the node's key on the hub's magpie.
-
-## omo's role and category routes
-
-`lina omo routing plan|apply|check` (lina#587) runs ocx-omo with `--remote-id <remote_id>`. ocx-omo reads
-`providers.magpie.models` of omo's `models.json` (written by magpie's connection command for omo) and writes the 14
-routes as `magpie/<remote_id>/<provider>/<id>`, searching magpie's providers in the policy's order (`codex`,
-`claude`, `grok`; Gemini is not routed). omo's recommended order and reasoning strength and LINA's policy extras stay as
-they are; a model magpie does not list is left out and listed under `not routed`. `check` exits 0 in step, 10 with
-changes to review, 2 on an error.
 
 ## Usage, quota and model screens
 
@@ -95,8 +84,6 @@ answer 503, `lina models` print `unknown: ...`, and the board's quota part one e
 
 ## Notes from the first nodes (2026-11-12)
 
-- **omo's shared RPC daemon keeps the old catalog.** If it still holds an old model catalog after the routes changed,
-  stop it when the node has no open session (`omo host stop`); the next run starts it with the new `models.json`.
 - **8 GB nodes sit close to the memory floor.** A bid also needs `worker.min_free_mem_gb` (default 4 GB) of available
   memory. On such a node that floor is near what is free with the OS and magpie running, so a pass with
   `memory N GB < 4GB` in `lina worker hosts` is the memory floor, not the proxy.

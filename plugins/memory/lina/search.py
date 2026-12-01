@@ -352,8 +352,15 @@ def _part_hit(part: Any, terms: Sequence[str]) -> Hit:
 
 
 def _reason(exc: BaseException) -> str:
+    """Why a source failed, safe to log and return: any other exception's message can hold a connection string."""
+    from . import store_reader
+
     text = str(exc).strip() or type(exc).__name__
-    return text if isinstance(exc, SourceOff) else f"{type(exc).__name__}: {text}"[:300]
+    if isinstance(exc, SourceOff):
+        return text
+    if isinstance(exc, store_reader.ReaderError):
+        return f"{type(exc).__name__}: {text}"[:300]
+    return type(exc).__name__
 
 
 class MemorySearch:
@@ -402,7 +409,7 @@ class MemorySearch:
                 return True
             except Exception as exc:  # health: allow BLE001 -- one source failing must not fail the search
                 if not isinstance(exc, SourceOff):
-                    logger.warning("brain_search: %s skipped: %s", "+".join(names), exc)
+                    logger.warning("brain_search: %s skipped: %s", "+".join(names), _reason(exc))
                 skipped.extend({"source": name, "reason": _reason(exc)} for name in names)
                 return False
 
@@ -461,7 +468,7 @@ class MemorySearch:
             except Exception as exc:  # health: allow BLE001 -- the embedding endpoint failing leaves the local keyword leg
                 if not keyword:
                     raise
-                logger.warning("brain_search: the brain's semantic leg skipped: %s", exc)
+                logger.warning("brain_search: the brain's semantic leg skipped: %s", _reason(exc))
                 skipped.append({"source": "brain", "reason": f"its semantic leg failed: {_reason(exc)}"})
         if keyword:
             lists.append([hit(page) for page in reader.keyword(query, limit=limit, types=types)])
@@ -568,8 +575,8 @@ class MemorySearch:
             return {}
         try:
             return self._readers.store().summary_grades(nodes)
-        except Exception as exc:
-            logger.warning("brain_search: summary grades unavailable, summaries read as external: %s", exc)
+        except Exception as exc:  # health: allow BLE001 -- an unavailable store leaves summaries graded external
+            logger.warning("brain_search: summary grades unavailable, summaries read as external: %s", _reason(exc))
             return {}
 
     def _lcm_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -787,6 +794,6 @@ def handle_tool_call(search: MemorySearch, name: str, args: dict[str, Any], *, s
     except (ValueError, TypeError, SourceOff) as exc:
         return tool_error(str(exc))
     except Exception as exc:  # health: allow BLE001 -- the source's failure is the tool's answer
-        logger.warning("%s failed: %s", name, exc, exc_info=True)
+        logger.warning("%s failed: %s", name, _reason(exc))
         return tool_error(f"{name} failed: {_reason(exc)}")
     return json.dumps(result, ensure_ascii=False, default=str)

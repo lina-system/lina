@@ -8,6 +8,7 @@ import json
 import stat
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -198,14 +199,56 @@ def test_validate_a_file_and_the_current_settings(root, tmp_path, capsys):
 
 def test_edit_saves_what_the_editor_left(root, tmp_path, monkeypatch, capsys):
     editor = tmp_path / "editor"
+    noted = tmp_path / "edited-path"
     editor.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
-                      "p = Path(sys.argv[1])\np.write_text('devices:\\n  workers:\\n    here: {host: local, cap: 3}\\n')\n",
+                      "p = Path(sys.argv[1])\n"
+                      f"Path({str(noted)!r}).write_text(str(p))\n"
+                      "p.write_text('devices:\\n  workers:\\n    here: {host: local, cap: 3}\\n')\n",
                       encoding="utf-8")
     editor.chmod(editor.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("EDITOR", str(editor))
     assert _lina("settings", "edit") == 0
     assert _config(root)["devices"]["workers"] == {"here": {"host": "local", "cap": 3}}
     assert "devices.workers.here" in capsys.readouterr().out
+    assert not Path(noted.read_text(encoding="utf-8")).exists()
+
+
+def test_edit_keeps_the_file_when_the_settings_change_while_it_is_open(root, tmp_path, monkeypatch, capsys):
+    """Another change landing while the editor is open makes apply raise Stale; the edited file stays and its path
+    is printed (lina#1007)."""
+    _lina("settings", "show")
+    editor = tmp_path / "editor"
+    editor.write_text(textwrap.dedent("""\
+        #!{python}
+        import os
+        import sys
+        from pathlib import Path
+        root = Path(os.environ["LINA_HOME"])
+        cfg = root / "config.yaml"
+        text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+        if "build-a" in text:
+            cfg.write_text(text.replace("cap: 2", "cap: 9"), encoding="utf-8")
+        else:
+            cfg.write_text("devices:\\n  workers:\\n    side: {{host: local}}\\n", encoding="utf-8")
+        Path(sys.argv[1]).write_text("devices:\\n  workers:\\n    here: {{host: local, cap: 3}}\\n")
+        """).format(python=sys.executable), encoding="utf-8")
+    editor.chmod(editor.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("EDITOR", str(editor))
+    monkeypatch.delenv("VISUAL", raising=False)
+    assert _lina("settings", "edit") == 2
+    err = capsys.readouterr().err
+    line = next(item for item in reversed(err.splitlines()) if item.startswith("lina worker settings:"))
+    assert line.startswith("lina worker settings: the settings changed since:")
+    assert "your text is kept in " in line
+    path = Path(line.split("your text is kept in ", 1)[1].removesuffix(")"))
+    assert path.is_file()
+    assert "cap: 3" in path.read_text(encoding="utf-8")
+    workers = _config(root)["devices"]["workers"]
+    assert "here" not in workers
+    if "build-a" in workers:
+        assert workers["build-a"]["cap"] == 9
+    else:
+        assert workers == {"side": {"host": "local"}}
 
 
 def test_route_and_models(root, capsys):

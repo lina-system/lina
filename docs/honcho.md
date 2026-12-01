@@ -5,7 +5,7 @@ Plastic Labs), so its source lives in this repository at `services/honcho/`, wit
 
 | Path or branch | What it is |
 | --- | --- |
-| `services/honcho/` | A squashed `git subtree` of Honcho. Upstream's files, plus the LINA changes listed in the ledger. |
+| `services/honcho/` | A squashed `git subtree` of Honcho: the server LINA runs, with the LINA changes listed in the ledger. Upstream's SDKs, clients, docs and release tooling are dropped (ledger `## Dropped`). |
 | `services/honcho-intake.md` | The intake ledger: one row per subtree add or pull, and every change LINA carries in `services/honcho/`. |
 | `honcho-upstream` branch | Honcho `main` exactly as upstream has it, with its full history. We never commit to it. |
 
@@ -43,7 +43,8 @@ Like `upstream`, the branch refuses force push and deletion and has no required 
    ```
 
    Resolve conflicts with LINA changes listed in the ledger; never resolve one by editing a LICENSE file or a
-   copyright or license header.
+   copyright or license header. Remove again any path under `## Dropped` in the ledger that the pull brings back
+   (`git rm -r`), keeping its license files.
 3. In the same branch:
    - add a row to `## Intakes` in `services/honcho-intake.md` with the full upstream commit sha;
    - update the modification notice at the top of `services/honcho/README.md` to that commit and date;
@@ -75,6 +76,6 @@ the workflow ([ci.md](ci.md)):
   upstream's `unittest.yml`, without its LLM API secrets.
 - **Honcho image build**: `docker build services/honcho` (built, not pushed).
 
-The workflows under `services/honcho/.github/` are upstream's and do not run. LINA's own checks skip
+LINA's own checks skip
 `services/honcho/`: ruff (`ruff.toml`), the code-health ratchet, the `/tmp` literal scan and the lazy-deps import
 scan. Honcho is held to its upstream's lint config instead.

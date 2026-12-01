@@ -26,9 +26,8 @@ import pytest
 #   @pytest.mark.platforms("linux")     → only on Linux (``sys.platform.startswith("linux")``)
 #
 # Elsewhere the test is skipped, not faked. CI runs a dedicated macOS job
-# (``-m platforms("macos")``) and a dedicated Windows job (``-m platforms("windows")``) so
-# those markers are actually exercised on their own host rather than
-# quietly skipped everywhere.
+# (``-m platforms("macos")``); no CI lane runs Windows, so platforms("windows")
+# tests are skipped everywhere.
 #
 # This does NOT mean every mention of another platform must be gated. Two
 # things are legitimately host-independent and stay on the Linux runner:

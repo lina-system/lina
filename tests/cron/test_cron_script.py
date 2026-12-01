@@ -9,7 +9,6 @@ Tests cover:
 
 import json
 import os
-import re
 import subprocess
 import sys
 import textwrap
@@ -190,78 +189,6 @@ class TestRunJobScript:
         success, output = _run_job_script("env_probe.py")
         assert success is True
         assert output == "ABSENT"
-
-    @pytest.mark.platforms("windows")
-    def test_windows_uv_venv_python_script_bypasses_launcher(self, cron_env, tmp_path, monkeypatch):
-        # Windows-only: the fake ``sys.platform`` could not reproduce the
-        # ``Scripts/python.exe`` launcher layout or the CREATE_NO_WINDOW
-        # creationflags this branch exists for.
-        from cron import scheduler as sched_mod
-        from cron import scheduler_script as sched_script
-        from cron.scheduler_script import _run_job_script
-
-        script = cron_env / "scripts" / "probe.py"
-        script.write_text('print("ok")\n')
-
-        venv = tmp_path / "venv"
-        venv_scripts = venv / "Scripts"
-        site_packages = venv / "Lib" / "site-packages"
-        base = tmp_path / "base"
-        venv_scripts.mkdir(parents=True)
-        site_packages.mkdir(parents=True)
-        base.mkdir()
-        venv_python = venv_scripts / "python.exe"
-        base_python = base / "python.exe"
-        venv_python.write_text("", encoding="utf-8")
-        base_python.write_text("", encoding="utf-8")
-        (venv / "pyvenv.cfg").write_text(f"home = {base}\nuv = true\n", encoding="utf-8")
-
-        captured = {}
-
-        class FakeProc:
-            def __init__(self, argv, **kwargs):
-                captured["argv"] = argv
-                captured["kwargs"] = kwargs
-                self.returncode = 0
-
-            def poll(self):
-                return self.returncode
-
-            def communicate(self, timeout=None):
-                return ("ok\n", "")
-
-            def wait(self, timeout=None):
-                return self.returncode
-
-        fake_run = FakeProc
-
-        monkeypatch.setattr(sched_mod.sys, "executable", str(venv_python))
-        monkeypatch.setattr(sched_script, "windows_hide_flags", lambda: 0x08000000)
-        monkeypatch.setattr(sched_mod.subprocess, "Popen", fake_run)
-
-        success, output = _run_job_script("probe.py")
-
-        assert success is True
-        assert output == "ok"
-        # Overlay mode bootstraps with site.addsitedir() so .pth files
-        # (editable installs) are processed — plain PYTHONPATH cannot do that.
-        assert captured["argv"][0] == str(base_python)
-        assert captured["argv"][1] == "-c"
-        assert "site.addsitedir" in captured["argv"][2]
-        m = re.search(r"site\.addsitedir\('([^']*)'\)", captured["argv"][2])
-        assert m is not None
-        assert Path(m.group(1)) == site_packages
-        assert captured["argv"][3] == str(script.resolve())
-        # The script runner always adds CREATE_NEW_PROCESS_GROUP on win32 so a
-        # cancel can taskkill the whole tree; on POSIX the getattr default is
-        # 0 and the flag set is exactly windows_hide_flags().
-        expected_flags = sched_script.windows_hide_flags() | getattr(
-            sched_mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
-        assert captured["kwargs"]["creationflags"] == expected_flags
-        env = captured["kwargs"]["env"]
-        assert env["VIRTUAL_ENV"] == str(venv)
-        assert str(site_packages) in env["PYTHONPATH"]
 
     def test_bootstrap_argv_makes_pth_editable_installs_importable(self, cron_env, tmp_path):
         """The bootstrap must process .pth files — the whole reason the

@@ -435,7 +435,8 @@ def _sync_job(db, j, at, missing):
     facts = _job_facts(dict(j, id=rid), who, at)
     if j.get("goal") and exists(db, "goal", j["goal"]):
         facts["goal_id"] = j["goal"]
-    set_ = {k: v for k, v in facts.items() if v is not None}
+    set_ = {k: v for k, v in facts.items()
+            if v is not None or k in ("ended_at", "exit_code", "cancelled_at")}
     db.execute(f"UPDATE run SET {', '.join(f'{k} = ?' for k in set_)} WHERE id = ?", list(set_.values()) + [rid])
     for t in dict.fromkeys(x.strip().upper() for x in todos):
         if exists(db, "todo", t):

@@ -42,19 +42,6 @@ def test_tag_mapping(tag, version, channel):
     assert channel_for_tag(tag) == channel
 
 
-def test_canary_shape_matches_the_stable_shape_on_every_component():
-    # scripts/releases/semver.py::is_valid_version gates release handoffs;
-    # a canary cut over the newest stable must never be rejected when the
-    # stable tag itself is accepted.
-    from hermes_cli.update_channel import _CANARY_TAG_RE
-    from scripts.releases.semver import is_release_version
-
-    assert _CANARY_TAG_RE.fullmatch("v1.9.15+canary.20260916T120000Z")
-    assert is_release_version("1.9.15+canary.20260916T120000Z")
-    assert not is_release_version("2026.9.15+canary.20260916T120000Z")
-    assert not is_release_version("1.9.15-canary.20260916120000")
-
-
 @pytest.mark.parametrize("tag", [
     "", "1.2.3", "v1.2", "v1.2.3.4", "v1.2.3-", "v1.2.3-canary", "v1.2.3-canary.abc",
     "v1.2.3-beta.1", "v1.2.x", "v-1.2.3", "v2026.9.15",

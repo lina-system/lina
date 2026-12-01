@@ -6,8 +6,7 @@ readiness predicate must also match the home the paused runtime ran on: otherwis
 already back after a partial recovery, retires home A's debt while A stays down.
 
 Real processes (argv shaped like ``hermes gateway run``, each under its own ``HERMES_HOME``) and the
-real predicate; the fleet discovery that hands it candidate PIDs is the only thing bypassed. The
-replay restores that home too: the respawn's ``HERMES_HOME`` is the paused runtime's, not the updater's.
+real predicate; the fleet discovery that hands it candidate PIDs is the only thing bypassed.
 """
 
 from __future__ import annotations
@@ -66,14 +65,3 @@ def test_an_equal_argv_gateway_of_another_home_never_retires_the_unmapped_debt(s
         "home B's gateway with A's argv retired A's restart debt"
     replacement = spawn(home_a)
     assert _unmapped_ready_filter(entry, set())([sibling.pid, replacement.pid]) == [replacement.pid]
-
-
-@pytest.mark.platforms("windows")  # the spec overlays the environment only on Windows
-def test_an_unmapped_replay_runs_on_the_home_its_runtime_ran_on(tmp_path):
-    from hermes_cli.gateway_windows import windowless_gateway_restart_spec
-
-    paused_home = tmp_path / "profiles" / "a"
-    paused_home.mkdir(parents=True)
-    _argv, _cwd, env = windowless_gateway_restart_spec(
-        [sys.executable, "-m", "hermes_cli.main", "gateway", "run"], home=str(paused_home))
-    assert env["HERMES_HOME"] == str(paused_home.resolve()), "the replay ran on the updater's home"

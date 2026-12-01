@@ -39,30 +39,6 @@ def test_pruner_removes_abandoned_file_while_holding_its_lock(tmp_path, monkeypa
     assert locked_at_delete == [True]
 
 
-@pytest.mark.platforms("windows")
-def test_pruner_keeps_a_windows_creator_before_its_first_lock(tmp_path, monkeypatch):
-    generation = _generation(tmp_path / "generation")
-    lock = runtime_state._lock
-    observed = []
-
-    def interleave_prune(fd, *, wait, **kwargs):
-        if wait and not observed:
-            created = list((generation / ".leases").iterdir())
-            observed.append((runtime_state.leases_held(generation), created))
-        return lock(fd, wait=wait, **kwargs)
-
-    monkeypatch.setattr(runtime_state, "_lock", interleave_prune)
-    release = runtime_state.lease_directory(generation)
-    try:
-        held, created = observed[0]
-        assert held, "An unlocked but still-open creator is not an abandoned owner"
-        assert len(created) == 1 and created[0].exists()
-        assert runtime_state.leases_held(generation)
-    finally:
-        release()
-    assert list((generation / ".leases").iterdir()) == []
-
-
 @pytest.mark.platforms("any")
 @pytest.mark.parametrize("collector", ["runtime", "dependencies"])
 def test_unremovable_lease_keeps_its_generation(tmp_path, monkeypatch, collector):

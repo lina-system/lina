@@ -754,6 +754,7 @@ DEFAULT_CONFIG = {
         "compression": _aux(120, no_progress_timeout=None),
         "skills_hub": _aux(30),
         "approval": _aux(30),   # classifier — a fast/cheap model is recommended
+        "evidence_selector": _aux(30), "selective_evidence_selector": _aux(30),  # lcm-x evidence picks
         # /review reviewer: a full subagent on the async delegation rail, credentials resolved like
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
         # chat_completions | anthropic_messages | codex_responses.
@@ -775,12 +776,13 @@ DEFAULT_CONFIG = {
             "language": "",
         },
         "memory_query_rewrite": _aux(8, reasoning_effort=False),
+        "extraction": _aux(30), "assertion_extraction": _aux(30),  # lcm-x context engine: memory extraction
         "tts_audio_tags": _aux(30),
         "voice_chat": {**_aux(120), "reasoning_effort": "none"},  # agent/voice_turn_route.py; off = lowest valid
         # Kanban: triage_specifier expands a Triage one-liner into a spec (cheap model OK);
-        # kanban_decomposer emits a JSON graph of child tasks (more tokens).
+        # kanban_decomposer emits a JSON graph of child tasks (more tokens); kanban_estimator sizes a new card.
         "triage_specifier": _aux(120),
-        "kanban_decomposer": _aux(180),
+        "kanban_decomposer": _aux(180), "kanban_estimator": _aux(60),
         "profile_describer": _aux(60), "board_lines": _aux(60),  # profile blurb; board card lines (lina#151)
         "goal_judge": _aux(60),          # /goal satisfaction + contract drafting; JSON calls
         "brain_dream": _aux(30), "brain_extract": _aux(30),  # lina brain dream / extract (docs/brain.md)
@@ -798,7 +800,7 @@ DEFAULT_CONFIG = {
         # conversation's reasoning config verbatim so its request bytes keep the parent's warm
         # prompt-cache prefix (#30532). Set provider/model below to route the review to another model
         # if you want a different effort level; a one-time warning says so when the key is set.
-        "background_review": {"enabled": True, **_aux(120)},
+        "background_review": {"enabled": True, **_aux(120)}, "side_question": _aux(30),  # /btw routes like it
         # No reasoning_effort on MoA blocks by design — configured PER SLOT in the preset
         # (moa.presets.<name>.reference_models[].reasoning_effort / aggregator.reasoning_effort).
         "moa_reference": _aux(900, reasoning_effort=False),
@@ -887,7 +889,7 @@ DEFAULT_CONFIG = {
         "focus_saved_tool_progress": "all",
         "skin": "default",
         # UI language for static messages (approval prompts, some gateway slash replies); not agent
-        # responses/logs/tool outputs. en, zh, ja, de, es, fr, tr, uk; unknown → en.
+        # responses/logs/tool outputs. en, ko; unknown → en.
         "language": "en",
         # TUI busy indicator: kaomoji | emoji | unicode (braille) | ascii. `/indicator <style>`.
         "tui_status_indicator": "kaomoji",
@@ -2354,6 +2356,10 @@ DEFAULT_CONFIG = {
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
     },
+    # Which side runs a command typed as `lina`. The Rust entry reads these itself, before Python starts;
+    # `hermes` always runs Python. impl: python (default) or rust. rust_families: `<family>: python` keeps
+    # one command family on Python under impl: rust. No family runs on Rust yet.
+    "cli": {"impl": "python", "rust_families": {}},
 
     "doctor": {
         # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.

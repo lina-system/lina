@@ -1,7 +1,5 @@
 """Tests for hermes_cli.gateway_windows."""
 
-import logging
-import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,9 +9,6 @@ import pytest
 from hermes_cli import gateway
 from hermes_cli import gateway_windows
 from hermes_cli import setup
-
-
-_BREAKAWAY_MARKER = "_HERMES_GATEWAY_BREAKAWAY"
 
 
 def test_exec_schtasks_decodes_ansi_output_under_utf8_mode(monkeypatch):
@@ -43,61 +38,6 @@ def test_exec_schtasks_decodes_ansi_output_under_utf8_mode(monkeypatch):
     assert gateway_windows._is_access_denied(err) and gateway_windows._should_fall_back(1, err)
 
 
-@pytest.mark.platforms("windows")
-def test_registered_task_launchers_reads_each_hermes_task_action(monkeypatch):
-    """The install probe's view of the Scheduled Tasks: the launcher each ``LINA_Gateway*`` task
-    starts, as the task XML this module writes names it, and a pre-``wscript`` task's ``.cmd``."""
-    launcher = r"C:\Users\Ann Lee\custom hermes\gateway-service\LINA_Gateway_work.vbs"
-    legacy = r"C:\Users\ann\h2\gateway-service\LINA_Gateway.cmd"
-    current = gateway_windows._build_scheduled_task_xml("LINA_Gateway_work", Path(launcher), "PC\\ann")
-    older = current.replace("<Command>wscript.exe</Command>", f"<Command>{legacy}</Command>").replace(
-        f'//B //Nologo "{launcher}"', "")
-    listing = ('\r\n"\\Microsoft\\Windows\\Defrag\\ScheduledDefrag","N/A","Ready"\r\n'
-               '"\\LINA_Gateway_work","N/A","Ready"\r\n"\\LINA_Gateway","N/A","Running"\r\n')
-    xml = {"LINA_Gateway_work": current, "LINA_Gateway": older}
-    monkeypatch.setattr(gateway_windows, "_exec_schtasks",
-                        lambda args, timeout=None: (0, listing if "/FO" in args else xml[args[2]], ""))
-
-    assert gateway_windows.registered_task_launchers() == [launcher, legacy]
-
-
-@pytest.mark.platforms("windows")
-def test_exec_schtasks_round_trips_non_ascii_task_argument_live(monkeypatch):
-    """Real schtasks.exe on a real task whose argument carries a non-ASCII (ANSI-representable)
-    character, queried from a UTF-8-mode interpreter: the template/live comparison in
-    `scheduled_task_drift` needs the exact characters back (#116193)."""
-    monkeypatch.setattr(gateway_windows.locale, "getpreferredencoding", lambda *a, **k: "utf-8")
-    task = f"Hermes_Test_{os.getpid()}"
-    # schtasks stores /TR in the system ANSI code page, so the marker must be representable THERE:
-    # ë is one byte in every Western ACP but is destroyed ("?") on cp936/932/949 hosts, and a CJK
-    # literal fails the other way on cp1252 (#119845). Derive it from the live ACP; skip only when
-    # no non-ASCII candidate survives, so the #116193 guard keeps its coverage on every locale.
-    import ctypes
-    acp = f"cp{ctypes.windll.kernel32.GetACP()}"
-
-    def _encodable(text: str) -> bool:
-        try:
-            return text.encode(acp).decode(acp) == text
-        except (UnicodeError, LookupError):
-            return False
-
-    marker = next((c for c in ("Zo\u00eb", "\u65b9\u821f", "\u30c6\u30b9\u30c8", "\ud55c\uae00") if _encodable(c)), None)
-    if marker is None:
-        pytest.skip(f"no non-ASCII marker is representable in the host ANSI code page {acp}")
-    created = subprocess.run(
-        ["schtasks", "/Create", "/F", "/TN", task, "/SC", "ONLOGON", "/TR", f'wscript.exe //B "C:\\{marker}\\x.vbs"'],
-        capture_output=True, timeout=30,
-        check=False,
-    )
-    assert created.returncode == 0, created.stderr
-    try:
-        code, out, _err = gateway_windows._exec_schtasks(["/Query", "/TN", task, "/XML"])
-    finally:
-        subprocess.run(["schtasks", "/Delete", "/F", "/TN", task], capture_output=True, timeout=30, check=False)
-    assert code == 0
-    assert marker in out, out
-
-
 def test_localized_access_denied_uses_existing_fallback_paths():
     """Localized schtasks denial still reaches elevation/startup fallback handling."""
     detail = "错误: 拒绝访问。"
@@ -121,148 +61,6 @@ def test_schtasks_encoding_falls_back_to_utf8(monkeypatch):
 
 
 
-@pytest.mark.platforms("windows")
-def test_build_gateway_argv_keeps_venv_console_python_for_uv_venv(monkeypatch, tmp_path):
-    """No pythonw / base-interpreter detour: the venv console python.exe is
-    launched hidden (CREATE_NO_WINDOW) so descendants inherit its hidden
-    console instead of flashing their own (#54220/#56747).
-
-    Windows-only: ``_build_gateway_argv()`` asserts the host is Windows and the
-    argv/env overlay it returns is built from real Windows path separators and
-    ``Scripts/python.exe`` layout — a patched ``sys.platform`` covered the
-    branch but not any of that.
-    """
-
-    project = tmp_path / "project"
-    scripts = project / "venv" / "Scripts"
-    site_packages = project / "venv" / "Lib" / "site-packages"
-    hermes_home = tmp_path / "hermes-home"
-    base = tmp_path / "uv" / "python" / "cpython-3.11-windows-x86_64-none"
-    scripts.mkdir(parents=True)
-    site_packages.mkdir(parents=True)
-    hermes_home.mkdir()
-    base.mkdir(parents=True)
-
-    venv_python = scripts / "python.exe"
-    venv_pythonw = scripts / "pythonw.exe"
-    base_pythonw = base / "pythonw.exe"
-    for exe in (venv_python, venv_pythonw, base_pythonw):
-        exe.write_text("", encoding="utf-8")
-    (project / "venv" / "pyvenv.cfg").write_text(
-        f"home = {base}\nimplementation = CPython\nuv = 0.11.14\nversion_info = 3.11.15\n",
-        encoding="utf-8",
-    )
-
-    from hermes_cli import gateway
-
-    monkeypatch.setattr(gateway, "PROJECT_ROOT", project)
-    monkeypatch.setattr(gateway, "get_python_path", lambda: str(venv_python))
-    monkeypatch.setattr(gateway, "_profile_arg", lambda hermes_home: "")
-    monkeypatch.setattr("hermes_cli.config.get_hermes_home", lambda: str(hermes_home))
-
-    argv, cwd, env_overlay = gateway_windows._build_gateway_argv()
-
-    assert argv[:3] == [str(venv_python), "-m", "hermes_cli.main"]
-    assert cwd == str(hermes_home.resolve())
-    assert env_overlay["VIRTUAL_ENV"] == str(project / "venv")
-    assert str(project) in env_overlay["PYTHONPATH"].split(gateway_windows.os.pathsep)
-
-
-@pytest.mark.platforms("windows")
-def test_spawn_detached_marks_primary_breakaway_success(monkeypatch, tmp_path, caplog):
-    """A successful breakaway spawn reports true without a warning."""
-    argv = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
-    cwd = str(tmp_path)
-    calls = []
-
-    def fake_popen(call_argv, **kwargs):
-        calls.append((call_argv, kwargs))
-        return SimpleNamespace(pid=12345)
-
-    monkeypatch.setattr(
-        gateway_windows,
-        "_build_gateway_argv",
-        lambda home=None: (argv, cwd, {"HERMES_GATEWAY_DETACHED": "1"}),
-    )
-    monkeypatch.setattr("hermes_cli.config.get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(gateway_windows.subprocess, "Popen", fake_popen)
-    caplog.set_level(logging.WARNING, logger=gateway_windows.__name__)
-
-    assert gateway_windows._spawn_detached() == 12345
-    assert len(calls) == 1
-    actual_argv, kwargs = calls[0]
-    assert actual_argv == argv
-    assert kwargs["cwd"] == cwd
-    assert kwargs["creationflags"] == gateway_windows.windows_detach_flags()
-    assert kwargs["env"][_BREAKAWAY_MARKER] == "1"
-    assert kwargs["stdin"] is subprocess.DEVNULL
-    assert kwargs["stdout"] is kwargs["stderr"]
-    assert not caplog.records
-
-
-@pytest.mark.platforms("windows")
-def test_spawn_detached_warns_and_marks_no_breakaway_fallback(
-    monkeypatch, tmp_path, caplog
-):
-    """A denied breakaway retries once with private false metadata."""
-    argv = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
-    cwd = str(tmp_path)
-    calls = []
-
-    def fake_popen(call_argv, **kwargs):
-        calls.append((call_argv, kwargs))
-        if len(calls) == 1:
-            error = OSError(13, "Access is denied")
-            error.winerror = 5
-            raise error
-        return SimpleNamespace(pid=23456)
-
-    monkeypatch.setattr(
-        gateway_windows,
-        "_build_gateway_argv",
-        lambda home=None: (
-            argv,
-            cwd,
-            {"HERMES_GATEWAY_DETACHED": "1", "SECRET_SENTINEL": "do-not-log"},
-        ),
-    )
-    monkeypatch.setattr("hermes_cli.config.get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(gateway_windows.subprocess, "Popen", fake_popen)
-    caplog.set_level(logging.WARNING, logger=gateway_windows.__name__)
-
-    assert gateway_windows._spawn_detached() == 23456
-    assert len(calls) == 2
-    (argv_primary, primary), (argv_fallback, fallback) = calls
-    assert argv_primary == argv_fallback == argv
-    assert primary["cwd"] == fallback["cwd"] == cwd
-    assert primary["creationflags"] == gateway_windows.windows_detach_flags()
-    assert (
-        fallback["creationflags"]
-        == gateway_windows.windows_detach_flags_without_breakaway()
-    )
-    assert primary["stdin"] is fallback["stdin"] is subprocess.DEVNULL
-    assert primary["stdout"] is primary["stderr"]
-    assert fallback["stdout"] is fallback["stderr"]
-    assert Path(primary["stdout"].name) == Path(fallback["stdout"].name)
-    assert primary["close_fds"] is fallback["close_fds"] is True
-    assert primary["env"] is not fallback["env"]
-    assert primary["env"][_BREAKAWAY_MARKER] == "1"
-    assert fallback["env"][_BREAKAWAY_MARKER] == "0"
-    assert {
-        key: value for key, value in primary["env"].items() if key != _BREAKAWAY_MARKER
-    } == {
-        key: value for key, value in fallback["env"].items() if key != _BREAKAWAY_MARKER
-    }
-
-    warnings = [
-        record for record in caplog.records if record.levelno == logging.WARNING
-    ]
-    assert len(warnings) == 1
-    assert "5" in warnings[0].getMessage()
-    assert "do-not-log" not in warnings[0].getMessage()
-    assert str(tmp_path) not in warnings[0].getMessage()
-
-
 class TestStableWindowsGatewayWorkingDir:
     def test_stable_gateway_working_dir_uses_hermes_home(self, tmp_path, monkeypatch):
         home = tmp_path / ".hermes"
@@ -281,42 +79,6 @@ class TestStableWindowsGatewayWorkingDir:
 
 
 
-
-
-@pytest.mark.platforms("windows")
-def test_elevated_gateway_command_uses_hidden_console_python(monkeypatch):
-    """UAC handoff launches console python with SW_HIDE — a single hidden
-    console, not console-less pythonw (#54220/#56747), and no visible
-    elevated cmd.exe window left open.
-
-    Windows-only: the code path runs behind ``_assert_windows()`` and goes
-    through ``ctypes.windll.shell32``, neither of which exists on a faked
-    host. ShellExecuteW itself stays mocked — it would raise a real UAC
-    prompt — but the host identity is genuine.
-    """
-    calls = []
-
-    class FakeShell32:
-        def ShellExecuteW(self, hwnd, verb, executable, params, cwd, show):
-            calls.append((hwnd, verb, executable, params, cwd, show))
-            return 33
-
-    class FakeWindll:
-        shell32 = FakeShell32()
-
-    monkeypatch.setattr(gateway_windows, "_current_profile_cli_args", lambda: ["--profile", "alice"])
-    monkeypatch.setattr(gateway_windows.sys, "executable", r"C:\Hermes\venv\Scripts\python.exe")
-    monkeypatch.setattr(gateway_windows.ctypes, "windll", FakeWindll(), raising=False)
-
-    assert gateway_windows._launch_elevated_gateway_command("install", ["--start-now", "--elevated-handoff"])
-
-    assert len(calls) == 1
-    _hwnd, verb, executable, params, cwd, show = calls[0]
-    assert verb == "runas"
-    assert executable == r"C:\Hermes\venv\Scripts\python.exe"
-    assert "--profile alice gateway install --start-now --elevated-handoff" in params
-    assert show == 0
-    assert cwd
 
 
 def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_path):

@@ -18,6 +18,8 @@ PROTOCOL_MAX = 1
 INSTANCE = "serve.instance.json"
 # hello capability: ``probe`` takes the hub's runner spec as JSON on stdin (lina#337); a node without it is sent none
 PROBE_SPEC = "probe_runner_spec"
+# hello capability: the node starts a job's ``runner_spec.seat`` (lina#1017); an older node would ignore the seat
+SEATS = "runner_seats"
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,7 @@ def hello(worker_root: Path) -> dict:
                              "proxy": device.proxy_report(worker_root),
                              **device.model_path(worker_root),
                              "access_modes": list(ACCESS), "verbs": list(verbs()),
-                             "request_keys": True, PROBE_SPEC: True}}
+                             "request_keys": True, PROBE_SPEC: True, SEATS: True}}
 
 
 def service_verb(worker_root: Path, args: list[str]) -> dict:

@@ -234,7 +234,7 @@ def card_id(job: dict) -> str | None:
 
 
 def record(worker_root: Path, run_id: str, now: float) -> dict:
-    """``{id, at, model, settingsRevision, cardId, rounds, comments, errors}``: rounds newest first, each with its rows oldest first; ``comments`` are
+    """``{id, at, model, settingsRevision, seat, cardId, rounds, comments, errors}``: rounds newest first, each with its rows oldest first; ``comments`` are
     the ones made while no round was going."""
     try:
         store = Store(worker_root)
@@ -272,4 +272,4 @@ def record(worker_root: Path, run_id: str, now: float) -> dict:
                        "result": outcome.get("result"), "verdict": outcome.get("verdict"),
                        "stopped": one["end_state"] in STOPPED_ENDS, "rows": _fold(placed[index])})
     return {"id": job["id"], "at": now, "model": served_model(job), "settingsRevision": settings_revision(job),
-            "cardId": card_id(job), "rounds": served[::-1], "comments": _fold(loose)[::-1], "errors": errors}
+            "seat": job.get("seat"), "cardId": card_id(job), "rounds": served[::-1], "comments": _fold(loose)[::-1], "errors": errors}
