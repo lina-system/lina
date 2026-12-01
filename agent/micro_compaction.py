@@ -135,7 +135,7 @@ class MicroCompactionMixin:
 
         try:
             with aux_interrupt_protection():
-                response = call_llm(**call_kwargs)  # aux-task: compression
+                response = call_llm(**call_kwargs)
         except Exception as exc:
             logger.info("micro-summarization call failed: %s", exc)
             return None

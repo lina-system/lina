@@ -252,7 +252,7 @@ async def oneshot(connection, ref, params):
         from agent.oneshot import run_oneshot
         from gateway.session_authorities import owner_scope
         with owner_scope(authority):
-            return {'text': run_oneshot(  # aux-task: * -- llm.oneshot RPC: the task comes from the request, default title_generation
+            return {'text': run_oneshot(
                 instructions=params.get('instructions') or '', user_input=params.get('input') or '',
                 template=(params.get('template') or '').strip() or None, variables=params.get('variables') or {},
                 task=(params.get('task') or '').strip() or 'title_generation',
