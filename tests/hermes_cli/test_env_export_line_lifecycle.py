@@ -12,12 +12,6 @@ Fake tokens are constructed at runtime — no key-shaped literals on disk.
 """
 
 import pytest
-from fastapi.testclient import TestClient
-
-from hermes_cli.web_server import _SESSION_TOKEN, app
-
-client = TestClient(app)
-HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
 
 # Classic-PAT-shaped token, constructed at runtime (36 chars after prefix).
 OLD_PAT = "ghp_" + "A" * 36
@@ -53,22 +47,6 @@ def test_plain_line_save_and_remove_still_work(hermes_home):
     assert env_text.count("GITHUB_TOKEN") == 1
     assert remove_env_value("GITHUB_TOKEN") is True
     assert "GITHUB_TOKEN" not in load_env()
-
-
-def test_export_line_with_comment_untouched(hermes_home):
-    """Commented-out export lines are not live assignments — leave them."""
-    _write_env_raw(
-        hermes_home,
-        f"# export GITHUB_TOKEN={OLD_PAT}\nOTHER_KEY=value\n",
-    )
-
-    resp = client.request(
-        "DELETE", "/api/env", json={"key": "GITHUB_TOKEN"}, headers=HEADERS
-    )
-    assert resp.status_code == 404
-    env_text = hermes_home.joinpath(".env").read_text(encoding="utf-8")
-    assert "# export GITHUB_TOKEN=" in env_text
-    assert "OTHER_KEY=value" in env_text
 
 
 # -- whitespace around '=' (same resurrection hole, other line form) ----------

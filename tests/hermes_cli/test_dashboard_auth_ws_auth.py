@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 from hermes_cli import web_server
 import hermes_cli.web_server_ws_auth as _ws_auth
 from hermes_cli.dashboard_auth import clear_providers, register_provider
-from hermes_cli.web_server_boundary import ws_client_reason, ws_host_origin_reason
 from hermes_cli.dashboard_auth.ws_tickets import (
     _reset_for_tests,
     internal_ws_credential,
@@ -469,7 +468,7 @@ class TestWsRequestIsAllowedGated:
         guessing it."""
         ws = _fake_ws(query={}, client_host="192.168.1.42")
         ws.headers = {"host": "127.0.0.1:8080"}
-        assert (ws_host_origin_reason(ws, web_server.app.state) is None and ws_client_reason(ws, web_server.app.state) is None) is False
+        assert _ws_auth._ws_request_is_allowed(ws) is False
 
 
     def test_non_loopback_peer_allowed_in_insecure_public_mode(self, insecure_public_app):
@@ -485,7 +484,7 @@ class TestWsRequestIsAllowedGated:
             "host": "192.168.0.222:9120",
             "origin": "http://192.168.0.222:9120",
         }
-        assert (ws_host_origin_reason(ws, web_server.app.state) is None and ws_client_reason(ws, web_server.app.state) is None) is True
+        assert _ws_auth._ws_request_is_allowed(ws) is True
 
     def test_peer_allowed_on_explicit_non_loopback_bind(self, insecure_explicit_host_app):
         """`--host 100.64.0.10 --insecure` (Tailscale/LAN IP) is an explicit
@@ -500,7 +499,7 @@ class TestWsRequestIsAllowedGated:
             "host": "100.64.0.10:9119",
             "origin": "http://100.64.0.10:9119",
         }
-        assert (ws_host_origin_reason(ws, web_server.app.state) is None and ws_client_reason(ws, web_server.app.state) is None) is True
+        assert _ws_auth._ws_request_is_allowed(ws) is True
 
 
 
@@ -527,7 +526,7 @@ class TestWsRequestIsAllowedGated:
             "host": "192.168.0.222:9120",
             "origin": "http://192.168.0.222:9120",
         }
-        assert ws_client_reason(ws, web_server.app.state) is None
+        assert _ws_auth._ws_client_is_allowed(ws) is True
 
 
 class TestWsHostOriginGuardOrigins:
@@ -560,7 +559,7 @@ class TestWsHostOriginGuardOrigins:
         non-gated mode the legacy session token remains the auth boundary.
         """
         ws = self._ws(origin="file://", host="100.64.0.10:9119")
-        assert ws_host_origin_reason(ws, web_server.app.state) is None
+        assert _ws_auth._ws_host_origin_is_allowed(ws) is True
 
 
 
@@ -577,4 +576,4 @@ class TestWsHostOriginGuardOrigins:
         # gated bind: a cross-site http origin whose netloc doesn't match the
         # bound host is rejected. Real browser DNS-rebinding defence unchanged.
         ws = self._ws(origin=origin, host="fly-app.fly.dev")
-        assert ws_host_origin_reason(ws, web_server.app.state) is not None
+        assert _ws_auth._ws_host_origin_is_allowed(ws) is False

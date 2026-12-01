@@ -4,14 +4,26 @@ gateway's native ticketed ``/api/ws`` (``gateway/run_api.py``) hands every other
 
 import asyncio
 import contextlib
+from typing import Optional
 
 from fastapi import APIRouter, WebSocket
 
-from hermes_cli.web_server_boundary import ws_client_reason, ws_host_origin_reason
-from hermes_cli.web_server_ws_auth import _ws_auth_ok
+from hermes_cli.web_server_ws_auth import _ws_auth_ok, _ws_request_is_allowed
 from hermes_cli.web_session_sockets import GATEWAY_SOCKET
 
 router = APIRouter()
+
+
+async def _close_unless_sidecar_allowed(ws: WebSocket, *, allow_internal: bool = False,
+                                        socket: Optional[str] = None) -> bool:
+    """Pre-accept gate: 4401 on bad auth, 4403 when the request isn't allowed."""
+    if not _ws_auth_ok(ws, allow_internal=allow_internal, socket=socket):
+        await ws.close(code=4401)
+        return False
+    if not _ws_request_is_allowed(ws):
+        await ws.close(code=4403)
+        return False
+    return True
 
 
 def _authority_for_ticket_home(authority, home: str):
@@ -27,11 +39,7 @@ def _authority_for_ticket_home(authority, home: str):
 
 @router.websocket("/api/ws")
 async def gateway_ws(ws: WebSocket) -> None:
-    if not _ws_auth_ok(ws, allow_internal=True, socket=GATEWAY_SOCKET):
-        await ws.close(code=4401)
-        return
-    if ws_host_origin_reason(ws, ws.app.state) is not None or ws_client_reason(ws, ws.app.state) is not None:
-        await ws.close(code=4403)
+    if not await _close_unless_sidecar_allowed(ws, allow_internal=True, socket=GATEWAY_SOCKET):
         return
     from hermes_cli.mcp_startup import start_deferred_mcp_discovery_now
     from tui_gateway.ws import handle_ws

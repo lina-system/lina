@@ -125,7 +125,7 @@ def test_first_gateway_ws_client_starts_the_armed_discovery_once(monkeypatch):
     )
     assert calls == []
 
-    def _allowed(ws, *, allow_internal=False, socket=None):
+    async def _allowed(ws, *, allow_internal=False, socket=None):
         assert allow_internal is True
         assert socket == GATEWAY_SOCKET  # /api/ws accepts only tickets minted for it
         return True
@@ -133,12 +133,10 @@ def test_first_gateway_ws_client_starts_the_armed_discovery_once(monkeypatch):
     async def _handle_ws(ws, **kwargs):
         return None
 
-    monkeypatch.setattr(chat_ws, "_ws_auth_ok", _allowed)
+    monkeypatch.setattr(chat_ws, "_close_unless_sidecar_allowed", _allowed)
     monkeypatch.setattr("tui_gateway.ws.handle_ws", _handle_ws)
     # The handler reads the app's session authority off the socket, as a real WebSocket carries it.
-    ws = types.SimpleNamespace(
-        app=types.SimpleNamespace(state=types.SimpleNamespace()), client=types.SimpleNamespace(host="127.0.0.1")
-    )
+    ws = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespace()))
     asyncio.run(chat_ws.gateway_ws(ws))
     asyncio.run(chat_ws.gateway_ws(ws))
 

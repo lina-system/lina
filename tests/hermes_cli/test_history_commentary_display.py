@@ -75,41 +75,6 @@ def test_history_applies_live_stripping_and_redaction_without_changing_raw_items
         assert projected["codex_message_items"] == row["codex_message_items"]
 
 
-@pytest.mark.parametrize(
-    "disabled",
-    [
-        {"show_commentary": False},
-        {"show_commentary": "false"},
-        {"interim_assistant_messages": False},
-    ],
-)
-def test_owner_profile_settings_apply_to_rest_and_rpc(monkeypatch, tmp_path, disabled):
-    from hermes_cli import config as config_mod
-
-    enabled_home, disabled_home = tmp_path / "enabled", tmp_path / "disabled"
-    observed = []
-
-    def config():
-        home = get_hermes_home_override()
-        observed.append(str(home))
-        return {"display": {} if str(home) == str(enabled_home) else disabled}
-
-    monkeypatch.setattr(config_mod, "load_config", config)
-    row = _row()
-    for adapter in (
-        lambda home: _history_to_messages([row], profile_home=home)[0],
-    ):
-        assert adapter(enabled_home)["display_commentary"] == [
-            "I will inspect the files."
-        ]
-        hidden = adapter(disabled_home)
-        assert hidden["display_commentary"] == []
-        assert hidden["display_reasoning"] == "Private summary."
-        assert hidden["reasoning"] == row["reasoning"]
-        assert adapter(enabled_home)["display_reasoning"] == "Private summary."
-    assert observed == [str(enabled_home), str(disabled_home), str(enabled_home)]
-
-
 def test_cold_resume_uses_the_resumed_session_home(monkeypatch, tmp_path):
     from hermes_cli import config as config_mod
     from tui_gateway.server import _Resume

@@ -1,4 +1,4 @@
-"""The WebSocket upgrade's credential gate (``/api/lina/events``): the session token or a one-use ticket."""
+"""The WebSocket upgrade gate (``/api/lina/events``, ``/api/ws``): the session token or a one-use ticket, and the peer and Host/Origin checks."""
 
 import functools
 import hmac
@@ -261,3 +261,34 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
 def _ws_auth_ok(ws: WebSocket, *, allow_internal: bool = False, socket: Optional[str] = None) -> bool:
     """True when the WS-upgrade credential is accepted. See _ws_auth_reason."""
     return _ws_auth_reason(ws, allow_internal=allow_internal, socket=socket)[0] is None
+
+
+def _ws_client_reason(ws: WebSocket) -> Optional[str]:
+    """Return a rejection reason token for the peer IP, or None when allowed
+    (:func:`hermes_cli.web_server_boundary.ws_client_reason` on the dashboard app state)."""
+    from hermes_cli.web_server import app
+    from hermes_cli.web_server_boundary import ws_client_reason
+    return ws_client_reason(ws, app.state)
+
+
+def _ws_client_is_allowed(ws: WebSocket) -> bool:
+    """True when the peer IP passes :func:`_ws_client_reason`."""
+    return _ws_client_reason(ws) is None
+
+
+def _ws_host_origin_reason(ws: WebSocket) -> Optional[str]:
+    """Return ``host_mismatch …`` / ``origin_mismatch …``, or None when allowed
+    (:func:`hermes_cli.web_server_boundary.ws_host_origin_reason` on the dashboard app state)."""
+    from hermes_cli.web_server import app
+    from hermes_cli.web_server_boundary import ws_host_origin_reason
+    return ws_host_origin_reason(ws, app.state)
+
+
+def _ws_host_origin_is_allowed(ws: WebSocket) -> bool:
+    """True when the upgrade passes the dashboard Host/Origin guard."""
+    return _ws_host_origin_reason(ws) is None
+
+
+def _ws_request_is_allowed(ws: WebSocket) -> bool:
+    """Return True when the WebSocket upgrade matches dashboard boundaries."""
+    return _ws_host_origin_is_allowed(ws) and _ws_client_is_allowed(ws)

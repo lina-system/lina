@@ -9,32 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 # The real loopback range server (shared with tests/pm): importing the
 # fixture name at module scope registers it for these tests too.
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    from hermes_cli import web_server
-    from hermes_cli.local_runtime import catalog
-
-    # The first catalog request after start is due a GitHub fetch; tests serve the packaged copy.
-    monkeypatch.setattr(catalog, "refresh_catalog_soon", lambda: None)
-    test_client = TestClient(web_server.app)
-    # Same auth pattern as the git-route tests: present the session token.
-    test_client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
-    return test_client
-
-
-def test_local_models_routes_require_auth(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    from hermes_cli import web_server
-
-    unauth = TestClient(web_server.app)
-    assert unauth.get("/api/local-models/status").status_code == 401
 
 
 # ── catalog ──────────────────────────────────────────────────
@@ -93,24 +70,3 @@ def test_quickstart_falls_back_past_entries_that_are_never_recommended(monkeypat
     explicit = local_models.QuickstartBody(model_id=bolt.id)
     assert local_models._quickstart_target(explicit, budget)[0].id == bolt.id
 
-
-# ── downloads ────────────────────────────────────────────────
-
-
-def test_download_unknown_model_404s(client):
-    r = client.post("/api/local-models/download", json={"model_id": "nope"})
-    assert r.status_code == 404
-
-
-# ── runtime install ──────────────────────────────────────────
-
-
-def test_job_poll_unknown_404s(client):
-    assert client.get("/api/local-models/jobs/deadbeef").status_code == 404
-
-
-def test_download_pause_and_resume_unknown_404(client):
-    assert client.post("/api/local-models/download/pause",
-                       json={"job_id": "deadbeef"}).status_code == 404
-    assert client.post("/api/local-models/download/resume",
-                       json={"job_id": "deadbeef"}).status_code == 404

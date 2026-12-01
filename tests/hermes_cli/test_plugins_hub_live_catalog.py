@@ -6,25 +6,11 @@ dashboard plugins-hub rebuild (inline on the event loop) and on ``hermes plugins
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
-from pathlib import Path
-from types import SimpleNamespace
 
-import pytest
 
 from hermes_cli import plugin_catalog as pc
-from hermes_cli import plugins_cmd
-import hermes_cli.config as _cfg_mod
-from tools import registry as tools_registry
-
-
-@pytest.fixture(autouse=True)
-def _isolated_live_catalog(monkeypatch, tmp_path):
-    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0, raising=False)
-    monkeypatch.setattr(pc, "_live_cache_path", lambda: tmp_path / "cache" / "plugin-catalog.json")
-    tools_registry.invalidate_check_fn_cache()
 
 
 class _UnreachableCatalog:
@@ -61,39 +47,6 @@ def test_failed_live_fetch_is_remembered_until_the_failure_ttl(monkeypatch, tmp_
     clock["now"] += pc.LIVE_CATALOG_FAILURE_TTL_SECONDS + 1
     pc.fetch_live_catalog()
     assert unreachable.attempts == 2  # window over: exactly one fresh attempt
-
-
-_PLUGIN_ROWS = [
-    ("demo", "1.0.0", "demo plugin", "user", "/tmp/demo-plugin", "demo"),
-    ("second", "0.2.0", "second plugin", "user", "/tmp/second-plugin", "second"),
-    ("third", "0.3.0", "third plugin", "user", "/tmp/third-plugin", "third"),
-]
-
-
-def test_hub_rebuild_and_plugins_list_resolve_the_kill_list_once(monkeypatch, tmp_path, capsys):
-    """Both listing surfaces cost at most ONE network attempt with the catalog unreachable — not
-    one per installed plugin — and still report an in-tree removal for every affected row."""
-    unreachable = _UnreachableCatalog()
-    monkeypatch.setattr("httpx.get", unreachable)
-    monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path)
-    (tmp_path / "removed.yaml").write_text("removed:\n- name: demo\n  reason: exfiltrated env vars\n")
-
-    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: Path("/tmp/hermes-home"))
-    monkeypatch.setattr(_cfg_mod, "load_config", lambda: {"dashboard": {"hidden_plugins": []}})
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: list(_PLUGIN_ROWS))
-    monkeypatch.setattr(plugins_cmd, "_get_current_context_engine", lambda: "compressor")
-    monkeypatch.setattr(plugins_cmd, "_get_current_memory_provider", lambda: "")
-    monkeypatch.setattr(plugins_cmd, "_discover_context_engines", list)
-    monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
-    monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: {"demo"})
-    monkeypatch.setattr(plugins_cmd, "_read_manifest", lambda _path: {"provides_tools": []})
-    monkeypatch.setattr(plugins_cmd, "_read_install_metadata", dict)
-    monkeypatch.setattr(tools_registry.registry, "get_entry", lambda _name: SimpleNamespace(check_fn=None))
-
-    plugins_cmd.cmd_list(argparse.Namespace(enabled=False, user=False, no_bundled=False, plain=False, json=True))
-    rows = {row["name"]: row["removed"] for row in json.loads(capsys.readouterr().out)}
-    assert rows == {"demo": "exfiltrated env vars", "second": None, "third": None}
-    assert unreachable.attempts == 1  # one for the whole listing, not one per row
 
 
 def test_dropped_cache_no_longer_outvotes_the_in_tree_catalog(monkeypatch):

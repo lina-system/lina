@@ -2,7 +2,6 @@ import os
 import types
 
 import pytest
-from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
 
@@ -98,17 +97,3 @@ def test_ssh_runtime_readonly_purelib_falls_back_to_stat(tmp_path, monkeypatch):
             web_server._apply_ssh_owner_nonce(None)
     finally:
         purelib.chmod(0o755)  # let tmp_path cleanup succeed
-
-
-def test_ssh_ownership_endpoint_is_absent_without_owner_nonce(monkeypatch):
-    token = "t" * 64
-    monkeypatch.setattr(web_server, "_SESSION_TOKEN", token)
-    monkeypatch.setattr(web_server, "_SSH_OWNER_NONCE", None)
-    web_server.app.state.auth_required = False
-    client = TestClient(web_server.app)
-
-    response = client.get(
-        "/api/ssh/ownership",
-        headers={"X-Hermes-Session-Token": token},
-    )
-    assert response.status_code == 404

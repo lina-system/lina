@@ -108,9 +108,9 @@ def gateway(tmp_path, monkeypatch):
     from hermes_cli import mcp_startup
     from hermes_cli.web_routers import chat_ws
 
-    monkeypatch.setattr(chat_ws, "_ws_auth_ok", lambda *_a, **_k: True)
-    monkeypatch.setattr(chat_ws, "ws_host_origin_reason", lambda *_a: None)
-    monkeypatch.setattr(chat_ws, "ws_client_reason", lambda *_a: None)
+    async def allowed(*_a, **_k):
+        return True
+    monkeypatch.setattr(chat_ws, "_close_unless_sidecar_allowed", allowed)
     monkeypatch.setattr(mcp_startup, "start_deferred_mcp_discovery_now", lambda: None)
     try:
         yield SimpleNamespace(launch=launch, b=b, authority=runner.session_authority, portal_hits=portal_hits)

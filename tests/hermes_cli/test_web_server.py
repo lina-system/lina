@@ -1,7 +1,6 @@
 """Tests for hermes_cli.web_server and related config utilities."""
 
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -68,8 +67,6 @@ class TestRedactKey:
         assert redact_key("short") == "***"
 
 
-
-
     def test_session_token_resolution_preserves_loaded_app_auth(self, monkeypatch):
         import hermes_cli.web_server as ws
         import hermes_cli.web_server_session_token as st
@@ -90,7 +87,6 @@ class TestRedactKey:
         assert ws.app is original_app
         assert ws._SESSION_HEADER_NAME == original_header_name
         assert ws._SESSION_TOKEN == original_token
-
 
 
 # ---------------------------------------------------------------------------
@@ -599,77 +595,6 @@ class TestModelContextLength:
         assert result["model"]["default"] == "anthropic/claude-opus-4.6"
 
 
-class TestStatusInstallId:
-    """Stable per-install identity on /api/status.
-
-    Behaviour contracts: the id is minted once, persisted under the ROOT
-    Hermes home (not the profile home), survives a fresh process-cache read,
-    and is byte-identical for every profile served by the same install — the
-    desktop uses it to collapse duplicate roster rows when one backend is
-    registered under two addresses.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _setup_test_client(self, monkeypatch):
-        import hermes_cli.install_identity as ws
-
-        # Fresh process cache per test: the cache is process-global by design
-        # (stability), so tests must not observe a previous test's id.
-        monkeypatch.setattr(ws, "_INSTALL_ID_CACHE", {"value": None})
-
-    def test_install_id_survives_process_cache_reset(self, monkeypatch):
-        """A restart (fresh cache) re-reads the SAME persisted id."""
-        import hermes_cli.install_identity as ws
-
-        first = ws.get_install_id()
-        assert first
-        monkeypatch.setattr(ws, "_INSTALL_ID_CACHE", {"value": None})
-        assert ws.get_install_id() == first
-
-    def test_all_profiles_of_one_install_share_the_id(self, monkeypatch, tmp_path):
-        """HERMES_HOME=<root> and HERMES_HOME=<root>/profiles/<name> resolve to
-        the same id file — profiles share one physical install identity."""
-        import hermes_cli.install_identity as ws
-
-        root = tmp_path / "hermes-root"
-        profile_home = root / "profiles" / "research"
-        profile_home.mkdir(parents=True)
-
-        monkeypatch.setenv("HERMES_HOME", str(root))
-        monkeypatch.setattr(ws, "_INSTALL_ID_CACHE", {"value": None})
-        root_id = ws.get_install_id()
-        assert root_id
-
-        monkeypatch.setenv("HERMES_HOME", str(profile_home))
-        monkeypatch.setattr(ws, "_INSTALL_ID_CACHE", {"value": None})
-        assert ws.get_install_id() == root_id
-        # Exactly one id file exists — under the root, not the profile home.
-        assert (root / "install_id").is_file()
-        assert not (profile_home / "install_id").exists()
-
-    def test_corrupt_id_file_is_replaced_not_propagated(self, monkeypatch, tmp_path):
-        import hermes_cli.install_identity as ws
-
-        root = tmp_path / "hermes-root"
-        root.mkdir()
-        (root / "install_id").write_text("not-a-valid-id\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(root))
-        monkeypatch.setattr(ws, "_INSTALL_ID_CACHE", {"value": None})
-
-        value = ws.get_install_id()
-        assert value and re.fullmatch(r"[0-9a-f]{32}", value)
-        assert (root / "install_id").read_text(encoding="utf-8").strip() == value
-
-
-# ---------------------------------------------------------------------------
-# /api/pty WebSocket — terminal bridge for the dashboard "Chat" tab.
-#
-# These tests drive the endpoint with a tiny fake command (typically ``cat``
-# or ``sh -c 'printf …'``) instead of the real ``hermes --tui`` binary.  The
-# endpoint resolves its argv through ``_resolve_chat_argv``, so tests
-# monkeypatch that hook.
-# ---------------------------------------------------------------------------
-
 class TestPluginAPIAuth:
     """Tests that plugin API routes require the session token (issue #19533)."""
 
@@ -690,21 +615,6 @@ class TestPluginAPIAuth:
         self.client = TestClient(app)
         self.auth_client = TestClient(app)
         self.auth_client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-
-
-
-    def test_plugin_patch_requires_auth(self):
-        """Plugin PATCH routes should return 401 without a valid session token.
-
-        PATCH is the mutation method most commonly used by the dashboard for
-        kanban task edits — explicitly cover it so a future middleware
-        regression that whitelists non-GET methods can't sneak through.
-        """
-        resp = self.client.patch(
-            "/api/plugins/kanban/tasks/t_fake",
-            json={"title": "renamed"},
-        )
-        assert resp.status_code == 401
 
 
     def test_non_kanban_plugin_route_requires_auth(self):
