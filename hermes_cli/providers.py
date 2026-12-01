@@ -31,8 +31,6 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "nous": HermesOverlay(auth_type="oauth_device_code", base_url_override="https://inference-api.nousresearch.com/v1"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
-    "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
-                              base_url_env_var="LM_BASE_URL"),
     "zai": HermesOverlay(extra_env_vars=("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), base_url_env_var="GLM_BASE_URL"),
     "kimi-for-coding": HermesOverlay(base_url_env_var="KIMI_BASE_URL"),
     "stepfun": HermesOverlay(extra_env_vars=("STEPFUN_API_KEY",),
@@ -108,10 +106,9 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "gmi": ("gmi-cloud", "gmicloud"), "fireworks": ("fireworks-ai", "fw"), "upstage": ("solar",),
     "actual": ("actual-computer", "actualcomputer", "aci"),
     "nebius-token-factory": ("nebius", "nebius-tokenfactory", "nebius-tf", "token-factory", "tokenfactory"),
-    "lmstudio": ("lmstudio", "lm-studio", "lm_studio"),
     # Local OpenAI-compatible servers route through the generic "custom" provider,
     # matching hermes_cli.auth and hermes_cli.models so every layer agrees. Issue #62213.
-    "custom": ("ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"),
+    "custom": ("local", "vllm"),
 }
 ALIASES: dict[str, str] = {alias: canon for canon, aliases in _ALIAS_GROUPS.items() for alias in aliases}
 
@@ -122,7 +119,7 @@ _LABEL_OVERRIDES: dict[str, str] = {
     "moa": "Mixture of Agents", "nous": "Nous Portal",
     "stepfun": "StepFun Step Plan", "xiaomi": "Xiaomi MiMo", "gmi": "GMI Cloud",
     "upstage": "Upstage Solar", "actual": "Actual Computer", "tencent-tokenhub": "Tencent TokenHub",
-    "nebius-token-factory": "Nebius Token Factory", "lmstudio": "LM Studio",
+    "nebius-token-factory": "Nebius Token Factory",
     "custom": "Custom endpoint", "ollama-cloud": "Ollama Cloud",
 }
 
@@ -277,7 +274,7 @@ def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderD
     # Plugin-registered profiles (plugins/model-providers/<name>/) absent from models.dev and
     # HERMES_OVERLAYS would otherwise be "Unknown provider" in /model, --provider and model-switch
     # even though the picker lists them. Only profiles with a literal or env-configured endpoint
-    # resolve at this rung: placeholder profiles like ``custom`` (aliases ollama/local/vllm) ship
+    # resolve at this rung: placeholder profiles like ``custom`` (aliases local/vllm) ship
     # an empty base_url and are completed by config.yaml custom_providers — resolving them would
     # preempt resolve_provider_full's custom step and collapse keyed ``custom:<name>`` ids to bare
     # custom. Profiles whose endpoint is minted at runtime resolve at the END of
@@ -507,47 +504,11 @@ def _lossy_alias_registry_pdef(raw: str, canonical: str) -> Optional[ProviderDef
     return None
 
 
-# The local llama.cpp runtime's provider id + aliases: ONE definition, shared by the resolver rung
-# below and the picker's Local row (``hermes_cli/inventory.py``) — the two drifting apart is what
-# made the row's own id unresolvable.
-LLAMACPP_PROVIDER_ID = "llamacpp"
-LLAMACPP_ALIASES: tuple[str, ...] = (LLAMACPP_PROVIDER_ID, "llama.cpp", "llama-cpp")
-
-
-def _has_staged_local_models() -> bool:
-    """True when GGUFs are staged under the Hermes home's ``models/`` — the model the picker's Local
-    row offers, which the runtime seam serves by booting/attaching a server on selection."""
-    try:
-        from hermes_cli.local_runtime.bootstrap import staged_model_ids
-        return bool(staged_model_ids())
-    except Exception:
-        return False
-
-
-def _llamacpp_pdef() -> Optional[ProviderDef]:
-    """The llamacpp aliases are a real provider whenever the managed server (or a detected external
-    one) resolves — reachability is the credential — OR a model is staged for the runtime to serve.
-    The picker's Local row is built from staged GGUFs and is deliberately offline-first (selection
-    starts the server through the runtime seam), so requiring a live endpoint before admitting the id
-    made that row offer a provider the resolver rejected ("Unknown provider 'llamacpp'"). Without
-    this rung model-switch rejected the very provider the Local Models 'Use' flow writes to config."""
-    try:
-        from hermes_cli.config import load_config_readonly
-        from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=load_config_readonly(), wait_for_boot_s=0)
-    except Exception:
-        endpoint = None
-    if not endpoint and not _has_staged_local_models():
-        return None
-    return ProviderDef(id=LLAMACPP_PROVIDER_ID, name="Local", transport="openai_chat", api_key_env_vars=(),
-                       base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
-
-
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
     """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
     (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    managed llamacpp -> models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
+    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
     the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
     be hijacked by the legacy "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
@@ -575,10 +536,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    if raw in LLAMACPP_ALIASES:
-        pdef = _llamacpp_pdef()
-        if pdef is not None:
-            return pdef
     try:
         mdev_info = _models_dev_info(canonical)
         if mdev_info is not None:

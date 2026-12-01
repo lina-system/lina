@@ -76,7 +76,7 @@ def _loopback_hostname(host: str) -> bool:
 
 
 def _resolves_to_custom(name: str) -> bool:
-    """True when a provider alias (ollama, vllm, llamacpp, …) resolves to ``custom``."""
+    """True when a provider alias (vllm, local, …) resolves to ``custom``."""
     try:
         return auth_mod.resolve_provider(name) == "custom"
     except Exception:
@@ -86,8 +86,8 @@ def _resolves_to_custom(name: str) -> bool:
 def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider: str) -> bool:
     """Whether ``model.base_url`` may back bare ``custom`` runtime resolution. The picker can select
     Custom while ``model.provider`` still names a previous provider, so non-loopback URLs are rejected
-    unless the YAML provider is already ``custom`` or a local-server alias (ollama/vllm/llamacpp —
-    else a legit LAN ollama endpoint falls through to OpenRouter): a stale OpenRouter/Z.ai base_url
+    unless the YAML provider is already ``custom`` or a local-server alias (vllm/local —
+    else a legit LAN endpoint falls through to OpenRouter): a stale OpenRouter/Z.ai base_url
     cannot hijack local sessions.
 
     See #14676.
@@ -320,11 +320,9 @@ def _resolve_nous_creds() -> dict[str, Any]:
 
 def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     """Shared tail for pool-entry and api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
-    for OpenAI-compatible models), then LM Studio normalization."""
+    for OpenAI-compatible models), then the Actual base-URL normalization."""
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
-    if provider == "lmstudio":
-        base_url = auth_mod._normalize_lmstudio_runtime_base_url(base_url)
     if provider == "actual":
         base_url = normalize_actual_base_url(base_url)
     return base_url
@@ -396,7 +394,7 @@ def resolve_requested_provider(requested: Optional[str] = None) -> str:
 # ── extracted collaborators (re-exported; see module docstring) ────────────────────────────
 
 from hermes_cli.runtime_provider_custom import (
-    _LLAMACPP_ALIASES, _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
+    _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
     _try_resolve_from_custom_pool, canonical_custom_identity, expand_direct_api_alias,
@@ -689,7 +687,7 @@ def _raise_if_provider_disabled(requested_provider: str) -> None:
 
 
 def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_base_url: Optional[str]) -> None:
-    """A local-server alias (``ollama``, ``vllm`` — anything ``auth.resolve_provider`` maps to
+    """A local-server alias (``vllm``, ``local`` — anything ``auth.resolve_provider`` maps to
     ``custom`` without a rung of its own) with NO endpoint configured anywhere would otherwise walk
     the whole ladder to the OpenRouter fallback and spend an unrelated cloud key there (#113703).
     Keyed on the ABSENCE of an endpoint, not on the alias name: ``/model <direct-alias>`` resolves
@@ -698,10 +696,9 @@ def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_bas
     explicit call base_url, ``CUSTOM_BASE_URL``, a trusted ``model.base_url``, or a
     ``providers.<alias>`` block carrying a ``base_url``. ``OPENROUTER_BASE_URL`` is never the
     alias endpoint, and an explicit api_key does not lift the guard — that key was meant for the
-    alias's own server. ``llamacpp`` fails fast on its own managed-server rung."""
+    alias's own server."""
     requested_norm = (requested_provider or "").strip().lower()
-    if (requested_norm in ("", "custom") or requested_norm in _LLAMACPP_ALIASES
-            or not _resolves_to_custom(requested_norm)):
+    if requested_norm in ("", "custom") or not _resolves_to_custom(requested_norm):
         return
     if str(explicit_base_url or "").strip() or get_secret_str("CUSTOM_BASE_URL", "").strip():
         return
@@ -764,7 +761,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     rung returns or raises, else falls to the next):
       1. disabled-provider guard (``providers.<name>.enabled: false``)
       2. requested-name shortcuts: moa
-      3. named custom provider / llamacpp alias / bare-custom direct alias
+      3. named custom provider / bare-custom direct alias
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
@@ -792,7 +789,7 @@ def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict
     bypass, pool, ``key_cmd``) yields a key, a callable or the ``no-key-required`` placeholder, so
     an EMPTY key on a ``custom`` runtime is exactly the dead shape that otherwise dies at agent
     construction as ``No LLM provider configured``. Keyed on the literal request, not the resolved
-    shape: local aliases (``ollama``, ``vllm``) are resolved tolerantly by ``/model`` direct-alias
+    shape: local aliases (``vllm``, ``local``) are resolved tolerantly by ``/model`` direct-alias
     switching, which supplies the alias endpoint AFTER this call and must not fail here. Typed
     ``AuthError`` so every caller's fallback chain (CLI, gateway, TUI, cron) still advances (#17929).
     """
@@ -812,7 +809,7 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     yield _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model)
     yield _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model)
     # If provider is "auto" (or unset) but config.yaml has an explicit base_url pointing at a custom/local
-    # endpoint (e.g. Ollama at localhost:11434), route through the OpenAI-compatible resolver instead of
+    # endpoint (e.g. a server at localhost:8000), route through the OpenAI-compatible resolver instead of
     # letting resolve_provider() pick up an ANTHROPIC_API_KEY or OPENAI_API_KEY from the environment and
     # send the request to a cloud API. Fixes #3846.
     if not explicit_base_url and not explicit_api_key:

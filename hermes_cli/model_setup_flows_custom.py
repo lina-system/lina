@@ -126,13 +126,13 @@ def _model_flow_custom(config):
         return
     effective_key = api_key or current_key
 
-    # Most local servers (Ollama, vLLM, llama.cpp) need /v1 for OpenAI-compatible
-    # chat completions — offer to append it when the URL looks local without it.
+    # Most local servers need /v1 for OpenAI-compatible chat completions — offer to append it
+    # when the URL looks local without it.
     _url_lower = effective_url.rstrip("/").lower()
-    _looks_local = any(h in _url_lower for h in ("localhost", "127.0.0.1", "0.0.0.0", ":11434", ":8080", ":5000"))
+    _looks_local = any(h in _url_lower for h in ("localhost", "127.0.0.1", "0.0.0.0", ":8080", ":5000"))
     if _looks_local and not _url_lower.endswith("/v1"):
         _say("", "  Hint: Did you mean to add /v1 at the end?",
-             "  Most local model servers (Ollama, vLLM, llama.cpp) require it.", f"  e.g. {effective_url.rstrip('/')}/v1")
+             "  Most local model servers require it.", f"  e.g. {effective_url.rstrip('/')}/v1")
         if _ask("  Add /v1? [Y/n]: ", raw=True, cancel_msg=None, on_cancel="n").lower() in {"", "y", "yes"}:
             effective_url = effective_url.rstrip("/") + "/v1"
             print(f"  Updated URL: {effective_url}")
@@ -231,54 +231,23 @@ def _configured_model_ids(cfg_models) -> list[str]:
 
 
 def _discover_named_custom_models(provider_info: dict, api_key: str, configured_models: list, explicit_catalog: bool):
-    """Live catalog probe for a named custom endpoint (native ``/api/tags`` for Ollama).
-    Returns ``(models, native_catalog_empty)``; persists the live catalog as a side effect."""
+    """Live ``/models`` catalog probe for a named custom endpoint; persists the live catalog as a
+    side effect."""
     from hermes_cli.config import normalize_extra_headers
-    from hermes_cli.models import fetch_api_models, _get_ollama_native_headers
-    from hermes_cli.models_local import (
-        fetch_ollama_local_models,
-        _normalize_openai_base_url,
-        should_use_ollama_native_catalog,
-    )
+    from hermes_cli.models import fetch_api_models
 
     from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
     source = build_command_token_provider(provider_info.get("key_cmd", ""), provider_info["name"])
     api_key = materialize_probe_api_key(source if source is not None else api_key)
-    name, base_url = provider_info["name"], provider_info["base_url"]
+    base_url = provider_info["base_url"]
     api_mode = provider_info.get("api_mode", "")
-    provider_key = (provider_info.get("provider_key") or "").strip()
     print("Fetching available models...")
     fetch_kwargs = {"timeout": 8.0}
     if api_mode:
         fetch_kwargs["api_mode"] = api_mode
-    native_catalog_provider = "ollama" if provider_key.lower() == "ollama" or name.strip().lower() == "ollama" else "custom"
     extra_headers = normalize_extra_headers(provider_info.get("extra_headers")) or {}
-    candidate_headers = _get_ollama_native_headers(base_url, api_key=api_key)
-    for key in tuple(candidate_headers):
-        if any(key.lower() == existing.lower() for existing in extra_headers):
-            del candidate_headers[key]
-    candidate_headers.update(extra_headers)
-    caller_has_authorization = any(key.lower() == "authorization" for key in extra_headers)
-    if api_key and not caller_has_authorization:
-        for key in tuple(candidate_headers):
-            if key.lower() == "authorization":
-                del candidate_headers[key]
-        candidate_headers["Authorization"] = f"Bearer {api_key}"
-    use_native = should_use_ollama_native_catalog(native_catalog_provider, base_url, headers=candidate_headers or None)
-    native_headers_arg = candidate_headers or None if use_native else (extra_headers or None)
-    native_catalog_empty = False
-    if use_native:
-        if explicit_catalog and configured_models:
-            live_models = configured_models
-        else:
-            live_models = fetch_ollama_local_models(base_url, timeout=8.0, headers=native_headers_arg)
-            native_catalog_empty = live_models == []
-            if live_models is None:
-                live_models = fetch_api_models(api_key, _normalize_openai_base_url(base_url), headers=native_headers_arg, **fetch_kwargs)
-                native_catalog_empty = False
-    else:
-        live_models = fetch_api_models(api_key, base_url, headers=native_headers_arg, **fetch_kwargs)
-    models = configured_models if explicit_catalog else [] if native_catalog_empty else (live_models or configured_models)
+    live_models = fetch_api_models(api_key, base_url, headers=extra_headers or None, **fetch_kwargs)
+    models = configured_models if explicit_catalog else (live_models or configured_models)
     # Persist the live catalog to the custom_providers entry so no-probe surfaces
     # (dashboard, desktop, ACP) show the full list; mirrors model_switch.py's
     # _save_discovered_models_to_config. A failed save is non-fatal.
@@ -288,7 +257,7 @@ def _discover_named_custom_models(provider_info: dict, api_key: str, configured_
             _save_discovered_models_to_config(
                 base_url, live_models, api_mode=api_mode, headers=extra_headers or None,
                 credential_identity=_entry_credentials(provider_info, "key_env", "api_key_env")[2])
-    return models, native_catalog_empty
+    return models
 
 
 def _pick_named_custom_model(name: str, models: list, saved_model: str):
@@ -320,8 +289,7 @@ def _pick_named_custom_model(name: str, models: list, saved_model: str):
 
 def _model_flow_named_custom(config, provider_info):
     """Named custom provider from ``custom_providers`` / ``providers.<key>``: probes the model
-    catalog (native ``/api/tags`` for endpoints conservatively identified as Ollama); a previously
-    saved model is pre-selected and is the fallback when probing fails."""
+    catalog; a previously saved model is pre-selected and is the fallback when probing fails."""
     from hermes_cli.main_provider_setup import _custom_provider_api_key_config_value, _custom_provider_base_url_config_value, _save_custom_provider
     from hermes_cli.auth import _save_model_choice
     from hermes_cli.config import load_config, save_config
@@ -359,19 +327,18 @@ def _model_flow_named_custom(config, provider_info):
         print(f"  Current:  {saved_model}")
     print()
 
-    native_catalog_empty = False
     if not discover:
         # Never probe. The active model is a usable sole choice, not a catalog.
         models = configured_models or ([saved_model] if saved_model else [])
         print(f"Using configured models (discover_models: false): {len(models)}")
     else:
-        models, native_catalog_empty = _discover_named_custom_models(provider_info, api_key, configured_models, explicit_catalog)
+        models = _discover_named_custom_models(provider_info, api_key, configured_models, explicit_catalog)
 
     if models:
         model_name = _pick_named_custom_model(name, models, saved_model)
         if model_name is None:
             return
-    elif saved_model and not native_catalog_empty:
+    elif saved_model:
         print("Could not fetch models from endpoint.")
         model_name = _ask(f"Model name [{saved_model}]: ")
         if model_name is None:

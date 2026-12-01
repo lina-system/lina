@@ -102,24 +102,6 @@ def build_models_payload(
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
     )
 
-    # Managed local runtime: staged GGUFs are selectable like any provider's models, but
-    # list_authenticated_providers can't know about them (no credential — reachability is the
-    # credential), so inject the row here where every picker surface inherits it.
-    local_row = _local_runtime_row(ctx)
-    if local_row is not None:
-        rows = _without_slug(rows, "llamacpp") + [local_row]
-        # A live session on the managed server reports provider "custom" (raw base_url label), which
-        # would materialize a duplicate "Custom endpoint" row with the same staged models stealing the
-        # checkmark. The Local row owns the managed server's identity — drop such custom rows.
-        if local_row.get("is_current"):
-            staged = set(local_row["models"])
-
-            def _is_managed_custom(row: dict) -> bool:
-                models = {str(m) for m in (row.get("models") or [])}
-                return _slug(row) == "custom" and bool(models) and models <= staged
-
-            rows = [r for r in rows if not _is_managed_custom(r)]
-
     moa_row = _moa_provider_row(ctx.current_provider)
     if moa_row is not None:
         rows = [moa_row] + _without_slug(rows, "moa")
@@ -953,37 +935,6 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                 row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
                 # Window plans: the picker shows the usage word, not per-token prices.
                 row.pop("pricing", None)
-
-
-def _local_runtime_row(ctx: ConfigContext) -> dict | None:
-    """The ``llamacpp`` row from staged GGUFs (``None`` when none) — downloaded models must be selectable
-    before the server runs (selection starts it via the runtime_provider seam). The row's id comes from
-    the provider registry's own definition, never a local literal: a row the resolver can't resolve is
-    the bug this row's offline-first contract depends on not having."""
-    try:
-        from hermes_cli.local_runtime.bootstrap import staged_model_ids
-        from hermes_cli.providers import LLAMACPP_ALIASES, LLAMACPP_PROVIDER_ID
-
-        staged = staged_model_ids()
-        if not staged:
-            return None
-        current = (ctx.current_provider or "").strip().lower() in LLAMACPP_ALIASES
-        if not current:
-            # A LIVE session on the managed server reports provider "custom" with the managed base_url;
-            # match on the endpoint so the session being chatted in still shows a selection.
-            try:
-                from hermes_cli.local_runtime.endpoint import _state_endpoint
-
-                managed = _state_endpoint()
-                current = bool(managed and (ctx.current_base_url or "").strip().rstrip("/")
-                               == managed["base_url"].rstrip("/"))
-            except Exception:
-                current = False
-        # Bare "Local" user-facing (engine name is an implementation detail); authenticated = reachability.
-        return _row(LLAMACPP_PROVIDER_ID, "Local", current, models=staged, total_models=len(staged),
-                    source="local-runtime", authenticated=True, auth_type="local", warning=None)
-    except Exception:
-        return None
 
 
 def _prewarm_pricing_async(

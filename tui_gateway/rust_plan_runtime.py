@@ -53,7 +53,7 @@ def _plain_chat_provider(provider: str) -> bool:
     return bool(profile and profile.api_mode == "chat_completions" and profile.auth_type == "api_key"
                 and type(profile).create_client is ProviderProfile.create_client
                 and not profile.refresh_credential and not profile.classify_api_error
-                and provider not in {"moa", "lmstudio", "openrouter"})
+                and provider not in {"moa", "openrouter"})
 
 
 def _plain_route_requested(server, overrides) -> bool:
@@ -175,8 +175,7 @@ def _project_request_policy(state, server, overrides, cfg) -> bool:
 def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionReason | None:
     """Borrow the caller's profile and DB. A refusal or None selects normal agent construction."""
     from agent.agent_init import (
-        _build_context_engine, _configure_ollama_num_ctx, _enforce_minimum_context, _parse_compression_config,
-        _setup_logging,
+        _build_context_engine, _enforce_minimum_context, _parse_compression_config, _setup_logging,
     )
     from agent.agent_init_params import _CALLBACK_PARAMS
     from agent.onboarding_session import onboarding_toolsets
@@ -231,10 +230,6 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionRe
         )
     if refusal := _agent_refusal(state):
         return refusal
-    _configure_ollama_num_ctx(state, cfg.get("model"), state._config_context_length)
-    if state._ollama_num_ctx:
-        # Native chat bodies cannot carry the provider-specific num_ctx option.
-        return None
     try:
         _enforce_minimum_context(state)
     except ValueError:

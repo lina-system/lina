@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
+    ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
@@ -73,7 +73,7 @@ def _models_config_is_allowlist(value: Any, discovered: bool = False) -> bool:
 
     A mapping like ``{model_id: {context_length: N}}`` is per-model *metadata* written by
     ``_save_custom_provider`` / the wizard, not a catalog narrow (treating it as one made GUI
-    pickers show only the saved default for keyless Ollama while the CLI live-probed). List and
+    pickers show only the saved default for keyless endpoints while the CLI live-probed). List and
     string shapes remain allowlists for no-key endpoints; pin a dict catalog with
     ``discover_models: false``. A catalog Hermes itself persisted (``discovered``) is never a pin."""
     if discovered:
@@ -1029,12 +1029,6 @@ def _entry_configured_key(cfg: dict, read_env) -> str:
     return key
 
 
-def _ollama_configured_base() -> tuple[dict, str]:
-    from hermes_cli.models import _get_provider_config_dict
-    cfg = _get_provider_config_dict("ollama")
-    return cfg, _clean(cfg.get("base_url") or cfg.get("api") or cfg.get("url"))
-
-
 def _unknown_provider_message(explicit_provider: str) -> str:
     from hermes_cli.left_core_migration import provider_install_hint
     if moved := provider_install_hint(explicit_provider):
@@ -1111,7 +1105,6 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
     own endpoint decides: its declared key; else the session key only for the SAME ORIGIN; else a
     fresh resolution against the alias base_url (env-key fallbacks are host-gated: OLLAMA_API_KEY
     resolves for ollama.com, OPENROUTER_API_KEY never reaches an unrelated host)."""
-    from hermes_cli.models_local import _same_ollama_native_root
     from hermes_cli.runtime_provider import resolve_runtime_provider
     alias_key = direct_alias_api_key(da)
     same_host = _may_reuse_session_credential(st.base_url, da.base_url)
@@ -1134,19 +1127,6 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
         if resolved_key == "no-key-required":
             resolved_key = ""
         st.api_key = resolved_key or (st.api_key if same_host else "") or "no-key-required"
-
-    # providers.ollama refinement: pick up the configured key only for the configured native
-    # root; drop key and provider-level headers for any other origin. Skipped when the alias
-    # declared its own credential (explicit api_key/key_env outranks a provider-level config key).
-    if not alias_key and st.target_provider.strip().lower() == "ollama":
-        ollama_cfg, ollama_cfg_base = _ollama_configured_base()
-        if ollama_cfg_base and _same_ollama_native_root(st.base_url, ollama_cfg_base):
-            configured_key = _entry_configured_key(ollama_cfg, lambda n: os.environ.get(n, "").strip())
-            if configured_key:
-                st.api_key = configured_key
-        else:
-            # Different origin, or no configured root to safely associate the headers with.
-            st.validation_headers, st.suppress_ollama_headers, st.api_key = {}, True, "no-key-required"
     st.api_key = st.api_key or "no-key-required"
     st.api_mode = ""  # clear so determine_api_mode re-detects from URL
 
@@ -1186,7 +1166,6 @@ class _Switch:
     base_url: str = ""
     api_mode: str = ""
     validation_headers: dict = field(default_factory=dict)
-    suppress_ollama_headers: bool = False
     validation: dict = field(default_factory=dict)
 
     def fail(self, message: str, **fields) -> ModelSwitchResult:
@@ -1282,11 +1261,11 @@ def _convert_vendor_colon_slug(st: _Switch) -> None:
 
     On an aggregator every ``left:right`` is a slug. Elsewhere the colon is converted only when
     ``left`` names a provider Hermes knows, so ``/model alibaba:qwen3.6-plus`` routes like
-    ``alibaba/qwen3.6-plus`` (#9748) while Ollama-style tags (``qwen3.5:4b``) stay intact."""
+    ``alibaba/qwen3.6-plus`` (#9748) while model tags (``qwen3.5:4b``) stay intact."""
     raw_input = st.raw_input
     colon_pos = raw_input.find(":")
     cur_norm = str(st.current_provider).strip().lower()
-    if colon_pos <= 0 or "/" in raw_input or cur_norm.startswith("custom") or cur_norm == "ollama":
+    if colon_pos <= 0 or "/" in raw_input or cur_norm.startswith("custom"):
         return
     left = raw_input[:colon_pos].strip().lower()
     right = raw_input[colon_pos + 1:].strip()
@@ -1451,7 +1430,7 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         st.api_key, st.base_url = key, url
         st.api_mode = determine_api_mode(st.target_provider, st.base_url)
     else:
-        # A URL-bearing LOCAL direct alias (ollama, vllm — labels that resolve to `custom`)
+        # A URL-bearing LOCAL direct alias (vllm, local — labels that resolve to `custom`)
         # supplies its endpoint HERE as well as in _apply_direct_alias_endpoint: the resolver
         # refuses such an alias with no endpoint configured anywhere, and this alias does have
         # one. A built-in label (anthropic, openai, …) must NOT get the alias URL: its resolver
@@ -1463,10 +1442,6 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         try:
             st.resolve_runtime(requested=st.target_provider, explicit_base_url=alias_url or None)
         except Exception as e:
-            if st.target_provider.strip().lower() in LLAMACPP_ALIASES:
-                # A local-runtime alias has no credential to add: the seam's own message ("server
-                # isn't running" / "turned off") is the actionable one, the auth hint below is noise.
-                return st.fail_on_target(str(e))
             return st.fail_on_target(
                 f"{st.provider_label} is not connected: no API key or login was found for it. Add one with "
                 f"`hermes auth add {st.target_provider}`, or pick a connected provider in /model.\n"
@@ -1475,47 +1450,22 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
 
 
 def _creds_for_current_provider(st: _Switch) -> None:
-    """Credentials when staying on the current provider. Mid-session ``/model <name>`` on a local
-    Ollama-compatible endpoint keeps the endpoint in use; re-resolving bare ``custom`` from config
-    can fall through to an unrelated default provider."""
-    from hermes_cli.models_local import _get_ollama_request_headers, _same_ollama_native_root
-    keep_current_ollama_endpoint = False
-    ollama_headers: dict[str, str] = {}
-    if st.current_provider == "custom" and st.current_base_url:
-        try:
-            from hermes_cli.models_local import should_use_ollama_native_catalog
-            ollama_headers = _get_ollama_request_headers()
-            _, configured_ollama_base = _ollama_configured_base()
-            # Provider-level Ollama headers only belong to the configured native root; without
-            # one there is no safe origin for them.
-            if not configured_ollama_base or not _same_ollama_native_root(st.current_base_url, configured_ollama_base):
-                ollama_headers = {}
-                st.suppress_ollama_headers = True
-            keep_current_ollama_endpoint = should_use_ollama_native_catalog(
-                st.current_provider, st.current_base_url, headers=ollama_headers)
-        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-            keep_current_ollama_endpoint = False
-    if keep_current_ollama_endpoint:
-        st.api_key = st.current_api_key or "no-key-required"
-        st.base_url = st.current_base_url
+    """Credentials when staying on the current provider."""
+    try:
+        st.resolve_runtime(requested=st.current_provider)
+    except Exception:
+        pass
+    # Bare ``custom``/``local`` sessions whose base_url is session-only (not a trusted config
+    # ``model.base_url``) re-resolve to the OpenRouter DEFAULT — a host the user never picked
+    # (#74143). Keep the session endpoint + key then (also when the resolver came back empty,
+    # whatever host the session is on); a config-backed custom URL still wins so key/endpoint
+    # rotation is not pinned to a stale session.
+    if (
+        st.current_provider in {"custom", "local"} and st.current_base_url
+        and (not st.base_url or _fell_back_to_openrouter_default(st))
+    ):
+        st.base_url, st.api_key = st.current_base_url, st.current_api_key
         st.api_mode = determine_api_mode(st.current_provider, st.base_url)
-        st.validation_headers = ollama_headers
-    else:
-        try:
-            st.resolve_runtime(requested=st.current_provider)
-        except Exception:
-            pass
-        # Bare ``custom``/``local`` sessions whose base_url is session-only (not a trusted config
-        # ``model.base_url``) re-resolve to the OpenRouter DEFAULT — a host the user never picked
-        # (#74143). Keep the session endpoint + key then (also when the resolver came back empty,
-        # whatever host the session is on); a config-backed custom URL still wins so key/endpoint
-        # rotation is not pinned to a stale session.
-        if (
-            st.current_provider in {"custom", "local"} and st.current_base_url
-            and (not st.base_url or _fell_back_to_openrouter_default(st))
-        ):
-            st.base_url, st.api_key = st.current_base_url, st.current_api_key
-            st.api_mode = determine_api_mode(st.current_provider, st.base_url)
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:
@@ -1596,7 +1546,6 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
 def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     """COMMON PATH part 2: normalize the model name for the target provider, validate it, and
     accept config-declared models the remote catalog lacks."""
-    from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
     st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
@@ -1610,12 +1559,9 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
             provider_label=st.provider_label,
         )
 
-    if st.target_provider.strip().lower() == "ollama":
-        headers = {} if st.suppress_ollama_headers else (st.validation_headers or _get_ollama_request_headers())
-    else:
-        headers = st.validation_headers or (
-            _extra_headers_from_config(st.user_providers.get(st.target_provider))
-            if st.user_providers and st.target_provider in st.user_providers else None)
+    headers = st.validation_headers or (
+        _extra_headers_from_config(st.user_providers.get(st.target_provider))
+        if st.user_providers and st.target_provider in st.user_providers else None)
     # A ``providers.<key>`` endpoint is the user's own: validate it as a custom endpoint (an id its
     # listing lacks is soft-accepted) whether the slug arrived as ``custom:<key>`` or the bare key
     # the picker rows carry — otherwise the bare spelling fell into the built-in live-listing
@@ -1625,7 +1571,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
         pdef = resolve_provider_full(validate_as, st.user_providers, st.custom_providers)
         # A settings-only ``providers.<slug>`` block (no endpoint of its own) is not a
         # user-defined endpoint: only a block declaring a base_url takes the custom
-        # validation branch (#120020; mirrors ``_lap_lmstudio_row``'s endpoint test).
+        # validation branch (#120020).
         if pdef is not None and pdef.source == "user-config" and (pdef.base_url or ""):
             validate_as = f"custom:{validate_as}"
     try:

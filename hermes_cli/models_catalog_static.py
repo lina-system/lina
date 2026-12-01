@@ -281,7 +281,6 @@ CANONICAL_PROVIDERS: list[ProviderEntry] = [ProviderEntry(*row) for row in (
     ("fireworks", "Fireworks AI", "Fireworks AI (OpenAI-compatible direct model API)"),
     ("openrouter", "OpenRouter", "OpenRouter (Pay-per-use API aggregator)"),
     ("moa", "Mixture of Agents", "Mixture of Agents (named presets; aggregator acts after reference models)"),
-    ("lmstudio", "LM Studio", "LM Studio (Local desktop app with built-in model server)"),
     ("alibaba", "Qwen Cloud", "Qwen Cloud / DashScope (Qwen + multi-provider)"),
     ("xiaomi", "Xiaomi MiMo", "Xiaomi MiMo (MiMo-V2.5 and V2 models: pro, omni, flash)"),
     ("tencent-tokenhub", "Tencent TokenHub", "Tencent TokenHub (Hy4 preview via tokenhub.tencentmaas.com)"),
@@ -524,14 +523,10 @@ _PROVIDER_ALIASES = _CatalogAliases((
     ("tokenhub", "tencent-tokenhub"), ("tencent-cloud", "tencent-tokenhub"), ("tencentmaas", "tencent-tokenhub"),
     ("grok", "xai"),
     ("x-ai", "xai"), ("x.ai", "xai"), ("nim", "nvidia"), ("nvidia-nim", "nvidia"),
-    ("build-nvidia", "nvidia"), ("nemotron", "nvidia"), ("lmstudio", "lmstudio"), ("lm-studio", "lmstudio"),
-    ("lm_studio", "lmstudio"),
-    ("ollama", "custom"),  # bare "ollama" = local; use "ollama-cloud" for cloud
+    ("build-nvidia", "nvidia"), ("nemotron", "nvidia"),
     ("ollama_cloud", "ollama-cloud"),
     # Local OpenAI-compatible servers route through the generic "custom" provider
-    # (parity with hermes_cli.auth and hermes_cli.providers). Issue #62213. The llamacpp
-    # aliases stay unmapped: they are the managed local runtime's picker id, and the model
-    # validator must reach its staged-library branch before the custom one.
+    # (parity with hermes_cli.auth and hermes_cli.providers). Issue #62213.
     ("local", "custom"), ("vllm", "custom"),
 ))
 

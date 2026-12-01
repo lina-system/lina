@@ -18,7 +18,6 @@ from gateway.session import SessionSource, build_session_context_prompt
 from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -175,9 +174,7 @@ class GatewayAgentCacheMixin:
                     override[k] = runtime.get(k)
                 override["request_overrides"] = dict(runtime.get("request_overrides") or {})
                 override["capabilities"] = dict(runtime.get("capabilities") or {})
-                if not override.get("base_url") or provider.strip().lower() in LLAMACPP_ALIASES:
-                    # The managed llama.cpp supervisor owns its live port; a persisted loopback URL from a
-                    # boot that fell back to an ephemeral port would strand the session on a dead endpoint.
+                if not override.get("base_url"):
                     override["base_url"] = runtime.get("base_url")
                 from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
                 if opencode_provider_family(provider) is not None and override.get("base_url"):

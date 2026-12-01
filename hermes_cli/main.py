@@ -106,8 +106,6 @@ _ONESHOT_CLEANUPS = (
     ("tools.browser_session_lifecycle", "emergency_cleanup_all_sessions", {}, Exception),
     ("tools.mcp_tool_lifecycle", "shutdown_mcp_servers", {}, BaseException),
     ("agent.auxiliary_client", "shutdown_cached_clients", {}, Exception),
-    # A no-op unless this run booted the managed llama-server (atexit's hook is skipped here).
-    ("hermes_cli.local_runtime.bootstrap", "shutdown_local_runtime", {}, Exception),
     # The atexit hook that closes the metrics session never runs past os._exit.
     ("hermes_cli.observability.relay_shared_metrics", "shutdown_runtimes", {}, Exception),
 )
@@ -785,7 +783,6 @@ from hermes_cli.model_setup_flows import (
     _is_profile_plugin_flow_provider,
     _profile_model_setup_flow,
 )
-from hermes_cli.model_setup_flows_local import _model_flow_local
 logger = logging.getLogger(__name__)
 from hermes_cli.main_agent_cmds import (
     cmd_insights,
@@ -1074,7 +1071,7 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
     cfg = load_config()
     model_cfg = cfg.get("model")
     # Env vars (.env or shell). OPENAI_BASE_URL alone counts — local models
-    # (vLLM, llama.cpp) often need no API key.
+    # (vLLM) often need no API key.
     provider_env_vars = {
         "OPENROUTER_API_KEY",
         "OPENAI_API_KEY",
@@ -1816,7 +1813,6 @@ _PROVIDER_MODEL_FLOWS = {
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
     "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
     "custom": lambda c, m, a: _model_flow_custom(c),
-    "llamacpp": lambda c, m, a: _model_flow_local(c, m),
     "kimi-coding": lambda c, m, a: _model_flow_kimi(c, m),
     "stepfun": lambda c, m, a: _model_flow_stepfun(c, m),
 }

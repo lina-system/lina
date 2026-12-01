@@ -93,7 +93,7 @@ def _resume_counts(user_count: int, total: int) -> str:
 
 
 def _keyless_custom_base(base_url) -> bool:
-    """Custom/local endpoints (llama.cpp, ollama, vLLM) often need no auth; only a
+    """Custom/local endpoints (vLLM and other local servers) often need no auth; only a
     non-OpenRouter base_url qualifies."""
     return bool(
         isinstance(base_url, str)

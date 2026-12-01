@@ -2798,9 +2798,7 @@ cli:
   banner:
     context_too_low: "⚠️  Context length is only {tokens} tokens — this is likely too low for agent use with tools."
     context_minimum: "Hermes needs at least {tokens} tokens. Tool schemas + system prompt use a large fixed prefix."
-    fix_ollama: "Ollama fix: OLLAMA_CONTEXT_LENGTH={tokens} ollama serve"
-    fix_lm_studio: "LM Studio fix: Set context length in model settings → reload model"
-    fix_local_server: "Fix: start your server with at least {tokens_k}K context (llama.cpp: -c {tokens}), or set model.ollama_num_ctx in config.yaml to the window it really serves"
+    fix_local_server: "Fix: start your server with at least {tokens_k}K context"
     fix_config: "Fix: Set model.context_length in config.yaml, or increase your server's context setting"
     hermes_models_not_agentic: "⚠  Nous Research Hermes 3 & 4 models are NOT agentic and are not designed for use with Hermes Agent."
     hermes_models_lack_tools: "They lack tool-calling capabilities required for agent workflows. Consider using an agentic model (Claude, GPT, Gemini, DeepSeek, etc.)."
@@ -3183,7 +3181,6 @@ explainer:
     redirect_restart_limit_exceeded: "the request was cancelled by a new correction on every attempt, so the turn stopped instead of retrying forever. Your last correction is queued as the next message."
     rebuilt_restart_limit_exceeded: "every provider in the fallback chain kept failing over, so the turn stopped instead of retrying forever. Send `continue` or switch provider."
     budget_exhausted: "the per-turn iteration/cost budget was exhausted before a final answer. Send `continue` to keep going."
-    ollama_runtime_context_too_small: "the local model's context window was too small to finish. Increase the context size or use a larger model."
     pending_tool_result: "the turn stopped while a tool result was still pending and the model produced no follow-up text. Send `continue` to let it summarize."
     interrupted_during_api_call: "the request was interrupted mid-call before a reply was received. Send `continue` to retry."
     max_iterations_reached: "the maximum tool-iteration limit was reached before a final answer. Send `continue` to keep going, or raise `max_iterations`."

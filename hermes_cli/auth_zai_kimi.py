@@ -1,4 +1,4 @@
-"""Kimi Code and Z.AI endpoint auto-detection, LM Studio base-URL normalization.
+"""Kimi Code and Z.AI endpoint auto-detection.
 
 Re-exported from ``hermes_cli/auth.py`` (patch targets unchanged); origin helpers are imported
 lazily per function so ``hermes_cli.auth.<helper>`` patches still intercept and no cycle forms.
@@ -150,18 +150,3 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
         logger.warning("Z.AI: could not persist detected endpoint (%s); will re-probe next start", exc)
     logger.info("Z.AI: auto-detected endpoint %s (%s)", detected["label"], detected["base_url"])
     return detected["base_url"]
-
-
-def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:
-    """Return the OpenAI-compatible LM Studio runtime base URL.
-
-    LM Studio's native management API lives under ``/api/v1`` while its OpenAI-compatible chat
-    endpoint lives under ``/v1``; users paste either form, so normalize before the SDK appends
-    ``/chat/completions``.
-    """
-    root = str(base_url or "").strip().rstrip("/")
-    for suffix in ("/api/v1", "/api", "/v1"):
-        if root.endswith(suffix):
-            root = root[: -len(suffix)].rstrip("/")
-            break
-    return (root or "http://127.0.0.1:1234") + "/v1"

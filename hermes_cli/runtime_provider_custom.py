@@ -18,9 +18,6 @@ from utils import base_url_hostname
 
 logger = logging.getLogger("hermes_cli.runtime_provider")
 
-_LLAMACPP_ALIASES = ("llamacpp", "llama.cpp", "llama-cpp")
-
-
 def _rp():
     """Origin module, late-bound so test patches on ``hermes_cli.runtime_provider.*`` apply."""
     import hermes_cli.runtime_provider as origin
@@ -372,25 +369,10 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
             or (url and _find_custom_identity(on_url, config)) or None)
 
 
-def _endpoint_identity(base_url: str) -> Optional[str]:
-    """The menu identity that owns ``base_url``: a configured entry, else the managed server."""
-    identity = find_custom_provider_identity(base_url)
-    if identity:
-        return identity
-    # The managed server has no custom-provider config entry. Recover its menu key
-    # from the ownership-checked endpoint, never from a model name or a fixed port.
-    from hermes_cli.local_runtime.endpoint import _state_endpoint
-    endpoint = _state_endpoint()
-    if endpoint and _route_key(base_url) == _route_key(endpoint["base_url"]):
-        return "llamacpp"
-    return None
-
-
 def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider: Optional[str] = None,
                               model: Optional[str] = None, requested: Optional[str] = None) -> Optional[str]:
     """Recover the durable menu identity for a bare custom provider. Match a configured
-    endpoint first, then the ownership-checked managed server, then a configured model or
-    provider. Every session persistence/restore path shares this lookup."""
+    endpoint first, then a configured model or provider. Every session persistence/restore path shares this lookup."""
     rp = _rp()
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
@@ -443,7 +425,7 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
         if entry and _route_key(_entry_url(entry)) == url:
             return requested
     if url:
-        return _endpoint_identity(_clean(base_url)) or adapter
+        return find_custom_provider_identity(_clean(base_url)) or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
 
 
@@ -566,50 +548,6 @@ def _apply_custom_provider_extras(custom_provider: dict[str, Any], target_model:
         result["request_overrides"] = {**(result.get("request_overrides") or {}), **request_overrides}
 
 
-class LocalRuntimeUnavailableError(ValueError):
-    """The selected model is the managed local runtime and its server is not serving.
-
-    Typed so readiness probes can say "configured, but the local server is down" instead of
-    "nothing configured": provider onboarding cannot start a local server.
-    """
-
-    error_code = "local_runtime_unavailable"
-
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-
-
-def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
-    """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
-    No server => say so and stop; falling through to the generic custom path would surface "local
-    server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
-    rp = _rp()
-    try:
-        from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
-    except Exception:
-        endpoint = None
-    if endpoint:
-        return rp._runtime("custom", "chat_completions", endpoint["base_url"],
-                           (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
-                           requested_provider=requested_provider)
-    try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
-    except Exception:
-        enabled = False
-    if enabled:
-        raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
-                                           "starting — try again in a moment, or switch to another "
-                                           "model with /model.", retryable=True)
-    # Every chat surface (messaging, TUI, Webapp) shows this sentence, so it names both places a
-    # user can start the server and no Desktop-only pane; the Desktop client links its pane itself.
-    raise LocalRuntimeUnavailableError("The local model server is turned off. Start it from the Hermes "
-                                       "desktop app or `hermes model` → Local models, or switch to "
-                                       "another model with /model.")
-
-
 def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
     """``custom`` runtime dict with URL-detected api_mode fallback and the no-auth placeholder."""
     return rp._runtime("custom", api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
@@ -685,29 +623,21 @@ def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optio
 def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Optional[str] = None,
                                   explicit_base_url: Optional[str] = None,
                                   target_model: Optional[str] = None, config=None) -> Optional[dict[str, Any]]:
-    """Runtime for a llamacpp alias, a bare-custom direct alias, or a configured custom entry.
-    Aliases resolving to "custom" (ollama, vllm, llamacpp, …) are treated like bare ``custom``. A
-    llamacpp alias with no explicit base_url resolves to the managed server first; an explicit
-    base_url always wins."""
+    """Runtime for a bare-custom direct alias or a configured custom entry. Aliases resolving to
+    "custom" (vllm, local, …) are treated like bare ``custom``; an explicit base_url always wins."""
     rp = _rp()
     # Bare `provider="custom"` with an explicit base_url (e.g. propagated from a `model_aliases:`
     # direct-alias resolution) — build a runtime directly so the alias's base_url actually takes effect.
-    # GitHub #27132: provider aliases that resolve to "custom" at runtime (ollama, vllm, llamacpp, …) are
-    # treated identically here, so a YAML `provider: ollama` with a LAN/WireGuard `base_url` doesn't
+    # GitHub #27132: provider aliases that resolve to "custom" at runtime (vllm, local, …) are
+    # treated identically here, so a YAML `provider: vllm` with a LAN/WireGuard `base_url` doesn't
     # silently fall through to OpenRouter.
     requested_norm = (requested_provider or "").strip().lower()
-    custom_provider = None
-    if requested_norm in _LLAMACPP_ALIASES and not explicit_base_url:
-        custom_provider = rp._get_named_custom_provider(requested_provider)
-        if not custom_provider:
-            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key)
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:
         return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url)
-    if custom_provider is None:
-        custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
-                           else _get_named_custom_provider(requested_provider, config=config))
+    custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
+                       else _get_named_custom_provider(requested_provider, config=config))
     if not custom_provider:
         return None
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")

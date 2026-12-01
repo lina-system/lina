@@ -141,8 +141,6 @@ class SetupRuntimeCheckResult(Result):
     model: str | None = None
     source: str | None = None
     error: str | None = None
-    #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
-    error_code: str | None = None
     free_tier_route: bool | None = None
     profile: str | None = None
 

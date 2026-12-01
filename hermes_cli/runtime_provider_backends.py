@@ -36,7 +36,7 @@ def _resolve_openrouter_runtime(
     cfg_provider = (model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else "").strip().lower()
     cfg_api_key = next((v.strip() for v in (model_cfg.get("api_key"), model_cfg.get("api")) if isinstance(v, str) and v.strip()), "")
     requested_norm = (requested_provider or "").strip().lower()
-    # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
+    # Aliases resolving to "custom" (vllm, local, …) follow bare-custom trust + routing rules.
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     env_openrouter_base_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
