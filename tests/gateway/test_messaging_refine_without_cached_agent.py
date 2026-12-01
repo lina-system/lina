@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.core.chaos._gateway_harness import GatewayProc
+from tests.fakes.platforms.loopback_gateway import GatewayProc
 
 REVIEW_MARK = 'Review the conversation above'
 
@@ -66,7 +66,7 @@ class _Model(BaseHTTPRequestHandler):
 
 
 def _gateway(root, url, **overrides):
-    gw = GatewayProc(root=root, base_url=url, tag=f'refine-cold-{root.name}')
+    gw = GatewayProc(root)
     config = {
         '_config_version': 52,
         'model': {'provider': 'magpie', 'default': 'openai/gpt-5', 'base_url': url,

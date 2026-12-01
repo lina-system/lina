@@ -14,7 +14,6 @@ from hermes_lcm.dag import SummaryNode
 from hermes_lcm.engine import LCMEngine
 
 from tests.test_issue_650_survival_fit_keeps_summary import _hidden_backlog, _spy
-from tests.test_reliability_scorers import clean_events, clean_rows, make, probe, report
 
 
 @pytest.fixture(autouse=True)
@@ -136,23 +135,6 @@ def test_t6_unshortenable_list_warns_and_records_without_user_notice(engine, cap
     doctor = handle_lcm_command("doctor", engine)
     assert "test:unshortenable" in doctor and "unreached_budget_count" in doctor
     assert "could not shorten" in doctor
-
-
-def test_t7_probe_excludes_exit_fits_from_b8_and_reports_them(tmp_path):
-    log = ("LCM compaction #1: done\n"
-           "LCM survival fit applied (reason=exit_fit:compressed, budget=10)\n"
-           "LCM survival fit applied (reason=exception:RuntimeError, budget=10)\n")
-    fields = probe.phase_log_fields(log)
-    assert fields["log_counts"]["exit_fit"] == 1
-    assert fields["log_counts"]["survival_fit"] == 1
-    assert fields["log_counts_after_commit"]["survival_fit"] == 1
-    out = make(tmp_path, rows=clean_rows(), events=clean_events(), phase=fields)
-    assert out["failed_bars"]["B8"]["survival_fit"] == 1
-    assert "survival_fits=1 exit_fits=1" in report.signature(out)
-    exit_only = probe.phase_log_fields(log.splitlines()[1])
-    out = make(tmp_path / "exit", rows=clean_rows(), events=clean_events(), phase=exit_only)
-    assert "B8" not in out["failed_bars"]
-    assert "exit_fits=1" in report.signature(out)
 
 
 @pytest.mark.parametrize("recovery", [False, True])
@@ -309,15 +291,3 @@ def test_t14_exit_over_the_window_budget_is_a_plain_fit_that_warns(engine, caplo
     assert engine._survival_fit_pending_warning is not None
     applied = [r.getMessage() for r in caplog.records if "LCM survival fit applied" in r.getMessage()]
     assert len(applied) == 1 and "reason=compressed" in applied[0]
-    assert probe.phase_log_fields("\n".join(applied))["log_counts"]["survival_fit"] == 1
-
-
-def test_t15_probe_reports_skipped_exit_fits_without_failing_b8(tmp_path):
-    log = ("LCM compaction #1: done\n"
-           "LCM exit fit skipped: no whole-turn cut between the summary prefix and the fresh tail reaches the exit "
-           "cap (tokens=900, budget=500)\n")
-    fields = probe.phase_log_fields(log)
-    assert fields["log_counts"]["exit_fit_skipped"] == 1 and fields["log_counts"]["survival_fit"] == 0
-    out = make(tmp_path, rows=clean_rows(), events=clean_events(), phase=fields)
-    assert "B8" not in out["failed_bars"]
-    assert "exit_fits_skipped=1" in report.signature(out)

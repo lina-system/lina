@@ -30,12 +30,6 @@ outputs:
   nix:
     description: Run `nix flake check` (flake files and dependency manifests).
     value: ${{ steps.classify.outputs.nix }}
-  e2e:
-    description: Run the Python end-to-end suites (tests/e2e, except upgrade).
-    value: ${{ steps.classify.outputs.e2e }}
-  e2e_upgrade:
-    description: Run the N-1 to HEAD `hermes update` suites (tests/e2e/core/upgrade).
-    value: ${{ steps.classify.outputs.e2e_upgrade }}
   e2e_desktop_core:
     description: Run the Desktop core Electron suite (apps/desktop/e2e/core).
     value: ${{ steps.classify.outputs.e2e_desktop_core }}
@@ -78,6 +72,9 @@ outputs:
   macos:
     description: Run LINA's macOS-marked tests (a macOS-specific path, a macOS-not-Linux test file, or the dev-red-fix label).
     value: ${{ steps.classify.outputs.macos }}
+  head_diff:
+    description: The changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
+    value: ${{ steps.classify.outputs.head_diff }}
 
 runs:
   using: composite
