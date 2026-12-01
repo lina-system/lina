@@ -51,7 +51,6 @@ async def test_gateway_titles_original_request_without_changing_model_input(tmp_
     runner._async_session_store = SimpleNamespace(_store=runner.session_store, load_transcript=AsyncMock(return_value=[]))
     runner._hmwa_run_session_hygiene = AsyncMock(return_value=[])
     runner._hmwa_first_contact_notes = AsyncMock()
-    runner._voice_channel_sidecar_note = lambda *args: None
     runner._consume_pending_native_image_paths = lambda key: []
     runner._adapter_for_source = lambda source: None
     runner._bind_adapter_run_generation = lambda *args: None

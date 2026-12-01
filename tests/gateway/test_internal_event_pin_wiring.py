@@ -75,7 +75,6 @@ def _make_runner(
     r._is_session_run_current = lambda k, g: True
     r._begin_session_run_generation = lambda k: 1
     r._reply_anchor_for_event = lambda e: None
-    r._get_guild_id = lambda e: None
     r._should_send_voice_reply = lambda *a, **k: False
     r.hooks = MagicMock()
     r.hooks.emit = AsyncMock()

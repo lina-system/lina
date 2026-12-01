@@ -161,7 +161,7 @@ def test_a_secondary_whose_retirement_times_out_keeps_its_lock_but_is_never_star
 
         monkeypatch.setattr("gateway.session_ingress_media.collect_unheld_api_images", collect)
         monkeypatch.setattr("gateway.session_api_media.compact_settled_api_payloads", lambda db: None)
-        host._sync_voice_mode_state_to_adapter = host._bind_voice_input_callback = lambda adapter: None
+        host._sync_voice_mode_state_to_adapter = lambda adapter: None
         api_adapter = SimpleNamespace(gateway_runner=runner)
         try:
             host._publish_primary_adapter(Platform.API_SERVER, api_adapter)
