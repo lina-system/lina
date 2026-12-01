@@ -621,6 +621,33 @@ def _run_one_file(
 _FLAKY_RESULTS: list[tuple[Path, str]] = []
 _flaky_lock = threading.Lock()
 
+_FAILED_TEST_ID_RE = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
+
+
+def _report_flaky(repo_root: Path) -> None:
+    """Print the flaky files, and on CI also put them where nobody has to read the log.
+
+    A green job's log goes unread, so each flaky file also gets a line in the job summary
+    and a warning annotation, which the check-run API returns to a program.
+    """
+    if not _FLAKY_RESULTS:
+        return
+    print()
+    print(f"=== ⚠ {len(_FLAKY_RESULTS)} FLAKY file{'s' if len(_FLAKY_RESULTS) != 1 else ''} (failed once, passed on retry — fix these) ===")
+    summary_lines = []
+    for f, output in _FLAKY_RESULTS:
+        path = Path(_format_file(f, repo_root)).as_posix()
+        print(f"  {path}")
+        print(output.rstrip())
+        # The retry passed, so every FAILED/ERROR line in the stored output is from attempt 1.
+        test_ids = ", ".join(dict.fromkeys(_FAILED_TEST_ID_RE.findall(output))) or "no test ids in the output"
+        print(f"::warning file={path},title=Flaky test::{test_ids}")
+        summary_lines.append(f"- ⚠ Flaky test file `{path}`: {test_ids}\n")
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.writelines(summary_lines)
+
 
 def _run_one_file_once(
     file: Path,
@@ -1725,14 +1752,7 @@ def main() -> int:
         )
         print("  Check the per-file output above for the real error.")
 
-    # Flaky files: failed once, passed on the automatic retry. Green, but
-    # loudly reported so they get fixed instead of silently re-flaking.
-    if _FLAKY_RESULTS:
-        print()
-        print(f"=== ⚠ {len(_FLAKY_RESULTS)} FLAKY file{'s' if len(_FLAKY_RESULTS) != 1 else ''} (failed once, passed on retry — fix these) ===")
-        for f, output in _FLAKY_RESULTS:
-            print(f"  {_format_file(f, repo_root)}")
-            print(output.rstrip())
+    _report_flaky(repo_root)
 
     # Save durations for future runs (LPT slicing and the per-file timeout
     # scaler, see _effective_file_timeout). _save_durations merges with any
