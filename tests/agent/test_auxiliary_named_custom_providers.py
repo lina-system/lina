@@ -292,14 +292,14 @@ class TestCustomProviderAliasCollision:
         # Built-in kimi-coding points at api.moonshot.ai
         assert "moonshot" in base_url or "kimi" in base_url, f"unexpected base_url {base_url!r}"
 
-    @pytest.mark.parametrize("provider", ["llamacpp", "custom:llamacpp"])
-    def test_named_llamacpp_wins_over_local_server_alias(self, tmp_path, provider):
-        """A ``providers:`` entry whose name is also a local-server alias (``llamacpp``) resolves to
+    @pytest.mark.parametrize("provider", ["vllm", "custom:vllm"])
+    def test_named_vllm_wins_over_local_server_alias(self, tmp_path, provider):
+        """A ``providers:`` entry whose name is also a local-server alias (``vllm``) resolves to
         its configured base_url, not to the alias's generic ``custom`` branch (#115990)."""
         _write_config(tmp_path, {
             "model": {"provider": "openrouter", "default": "anthropic/claude-sonnet-4.6"},
             "providers": {
-                "llamacpp": {
+                "vllm": {
                     "base_url": "http://127.0.0.1:8081/v1",
                     "model": "local-model",
                 },

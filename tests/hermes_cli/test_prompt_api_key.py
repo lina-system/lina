@@ -88,8 +88,3 @@ def test_clear_wipes_env_and_aborts(profile_env):
     # Cleared, but sibling entries untouched.
     assert not get_env_value("DEEPSEEK_API_KEY")
     assert get_env_value("OTHER_VAR") == "keep-me"
-
-
-
-
-# LM Studio no-auth placeholder ────────────────────────────────────────────────

@@ -23,9 +23,8 @@ tail's start. On a miss compaction runs inline exactly as without the flag.
 
 When no completed summary exists but a running pass fits, compaction waits for
 that pass instead of starting the same summary over: the pass's streamed
-progress and local prompt reading feed the waiting compaction's hooks, so the
-host's idle watchdog and deadline extension see a live summary exactly as they
-would inline, and the wait ends at the host's deadline (the compression aux
+progress feeds the waiting compaction's hooks, so the host's idle watchdog
+sees a live summary exactly as it would inline, and the wait ends at the host's deadline (the compression aux
 timeout without one), on cancellation, or when the pass is discarded. A pass
 that compaction or a session boundary supersedes is cancelled: its summary
 stream is closed instead of being billed to completion for nothing.

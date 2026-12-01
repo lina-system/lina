@@ -2944,7 +2944,7 @@ def _run_summary_dispatch(
     from agent.conversation_compression_deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
-    # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
+    # ceiling; share the host deadline so orphans stop with it.
     # A LATE successful summary must not undo the host's timeout cooldown: the
     # compressor checks cancellation before clearing; removed in finally (no leak).
     if commit_fence is not None:

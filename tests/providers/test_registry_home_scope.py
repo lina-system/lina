@@ -28,7 +28,7 @@ _PLUGIN = textwrap.dedent(
     register_provider(ProviderProfile(
         name="{SLUG}", aliases=("{SLUG}-alias",), display_name="Ambient Fake", auth_type="api_key",
         env_vars=("FAKE_AMBIENT_GH_TOKEN",), base_url="https://ambient-fake.invalid/v1",
-        api_mode="chat_completions", registry_after="lmstudio", ambient_credentials=True))
+        api_mode="chat_completions", registry_after="deepseek", ambient_credentials=True))
     """
 )
 
@@ -150,5 +150,5 @@ def test_hidden_rows_survive_registry_reordering(homes):
     _bound(plugin_home, lambda: providers.get_provider_profile(SLUG))
     assert _bound(plugin_home, lambda: SLUG in PROVIDER_REGISTRY) is True
     row = dict.__getitem__(PROVIDER_REGISTRY, "gemini")
-    _bound(bare_home, lambda: _insert_row(PROVIDER_REGISTRY, row, "lmstudio"))
+    _bound(bare_home, lambda: _insert_row(PROVIDER_REGISTRY, row, "deepseek"))
     assert _bound(plugin_home, lambda: SLUG in PROVIDER_REGISTRY) is True
