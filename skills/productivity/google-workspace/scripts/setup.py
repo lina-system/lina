@@ -7,7 +7,7 @@ The agent mediates between this script and the user (works on CLI, Telegram, Dis
 Commands:
   setup.py --check                          # Is auth valid? Exit 0 = yes, 1 = no
   setup.py --client-secret /path/to.json    # Store OAuth client credentials
-  setup.py --auth-url                       # Print the OAuth URL for user to visit
+  setup.py --auth-url [--services LIST]     # Print the OAuth URL for user to visit
   setup.py --auth-code CODE                 # Exchange auth code for token
   setup.py --revoke                         # Revoke and delete stored token
   setup.py --install-deps                   # Install Python dependencies only
@@ -47,21 +47,39 @@ TOKEN_PATH = HERMES_HOME / "google_token.json"
 CLIENT_SECRET_PATH = HERMES_HOME / "google_client_secret.json"
 PENDING_AUTH_PATH = HERMES_HOME / "google_oauth_pending.json"
 
-SCOPES = [
-    "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/gmail.send",
-    "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/contacts.readonly",
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/documents",
-]
+_SCOPE_PREFIX = "https://www.googleapis.com/auth/"
+
+# Sending mail is its own service so read-only mail never asks for send rights.
+SERVICE_SCOPES = {
+    "email": [_SCOPE_PREFIX + "gmail.readonly"],
+    "email-send": [_SCOPE_PREFIX + "gmail.send", _SCOPE_PREFIX + "gmail.modify"],
+    "calendar": [_SCOPE_PREFIX + "calendar"],
+    "drive": [_SCOPE_PREFIX + "drive"],
+    "contacts": [_SCOPE_PREFIX + "contacts.readonly"],
+    "sheets": [_SCOPE_PREFIX + "spreadsheets"],
+    "docs": [_SCOPE_PREFIX + "documents"],
+}
+
+SCOPES = [scope for scopes in SERVICE_SCOPES.values() for scope in scopes]
 
 # OAuth redirect for "out of band" manual code copy flow.
 # Google deprecated OOB, so we use a localhost redirect and tell the user to
 # copy the code from the browser's URL bar (or the page body).
 REDIRECT_URI = "http://localhost:1"
+
+
+def parse_services(value: str) -> list[str]:
+    """Turn a comma-separated service list into the OAuth scopes it needs."""
+    names = [name.strip() for name in value.split(",") if name.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("no services given")
+    if "all" in names:
+        return list(SCOPES)
+    unknown = [name for name in names if name not in SERVICE_SCOPES]
+    if unknown:
+        choices = ", ".join(["all", *SERVICE_SCOPES])
+        raise argparse.ArgumentTypeError(f"unknown service {', '.join(unknown)} (choose from {choices})")
+    return [scope for scope in SCOPES if any(scope in SERVICE_SCOPES[name] for name in names)]
 
 
 def _normalize_authorized_user_payload(payload: dict) -> dict:
@@ -83,7 +101,9 @@ def _missing_scopes_from_payload(payload: dict) -> list[str]:
     if not raw:
         return []
     granted = {s.strip() for s in (raw.split() if isinstance(raw, str) else raw) if s.strip()}
-    return sorted(scope for scope in SCOPES if scope not in granted)
+    # Tokens from before --services carry no requested_scopes and were asked for everything.
+    requested = payload.get("requested_scopes") or SCOPES
+    return sorted(scope for scope in requested if scope not in granted)
 
 
 def _format_missing_scopes(missing_scopes: list[str]) -> str:
@@ -183,7 +203,7 @@ def check_auth(quiet: bool = False):
             creds.refresh(Request())
             TOKEN_PATH.write_text(
                 json.dumps(
-                    _normalize_authorized_user_payload(json.loads(creds.to_json())),
+                    _normalize_authorized_user_payload({**payload, **json.loads(creds.to_json())}),
                     indent=2,
                 ), encoding="utf-8"
             )
@@ -239,7 +259,7 @@ def store_client_secret(path: str):
     print(f"OK: Client secret saved to {CLIENT_SECRET_PATH}")
 
 
-def _save_pending_auth(*, state: str, code_verifier: str):
+def _save_pending_auth(*, state: str, code_verifier: str, scopes: list[str]):
     """Persist the OAuth session bits needed for a later token exchange."""
     PENDING_AUTH_PATH.write_text(
         json.dumps(
@@ -247,6 +267,7 @@ def _save_pending_auth(*, state: str, code_verifier: str):
                 "state": state,
                 "code_verifier": code_verifier,
                 "redirect_uri": REDIRECT_URI,
+                "scopes": scopes,
             },
             indent=2,
         ), encoding="utf-8"
@@ -291,7 +312,7 @@ def _extract_code_and_state(code_or_url: str) -> tuple[str, str | None]:
     return params["code"][0], state
 
 
-def get_auth_url():
+def get_auth_url(scopes: list[str] = SCOPES):
     """Print the OAuth authorization URL. User visits this in a browser."""
     if not CLIENT_SECRET_PATH.exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
@@ -302,7 +323,7 @@ def get_auth_url():
 
     flow = Flow.from_client_secrets_file(
         str(CLIENT_SECRET_PATH),
-        scopes=SCOPES,
+        scopes=scopes,
         redirect_uri=REDIRECT_URI,
         autogenerate_code_verifier=True,
     )
@@ -310,7 +331,7 @@ def get_auth_url():
         access_type="offline",
         prompt="consent",
     )
-    _save_pending_auth(state=state, code_verifier=flow.code_verifier)
+    _save_pending_auth(state=state, code_verifier=flow.code_verifier, scopes=list(scopes))
     # Print just the URL so the agent can extract it cleanly
     print(auth_url)
 
@@ -332,8 +353,9 @@ def exchange_auth_code(code: str):
     from google_auth_oauthlib.flow import Flow
     from urllib.parse import parse_qs, urlparse
 
+    requested_scopes = pending_auth.get("scopes") or list(SCOPES)
     # Extract granted scopes from the callback URL if the user pasted the full redirect URL.
-    granted_scopes = list(SCOPES)
+    granted_scopes = list(requested_scopes)
     if isinstance(raw_callback, str) and raw_callback.startswith("http"):
         params = parse_qs(urlparse(raw_callback).query)
         scope_val = (params.get("scope") or [""])[0].strip()
@@ -359,6 +381,7 @@ def exchange_auth_code(code: str):
 
     creds = flow.credentials
     token_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
+    token_payload["requested_scopes"] = requested_scopes
 
     # Store only the scopes actually granted by the user, not what was requested.
     # creds.to_json() writes the requested scopes, which causes refresh to fail
@@ -366,7 +389,7 @@ def exchange_auth_code(code: str):
     actually_granted = list(creds.granted_scopes or []) if hasattr(creds, "granted_scopes") and creds.granted_scopes else []
     if actually_granted:
         token_payload["scopes"] = actually_granted
-    elif granted_scopes != SCOPES:
+    elif granted_scopes != requested_scopes:
         # granted_scopes was extracted from the callback URL
         token_payload["scopes"] = granted_scopes
 
@@ -424,6 +447,14 @@ def main():
     group.add_argument("--auth-code", metavar="CODE", help="Exchange auth code for token")
     group.add_argument("--revoke", action="store_true", help="Revoke and delete stored token")
     group.add_argument("--install-deps", action="store_true", help="Install Python dependencies")
+    parser.add_argument(
+        "--services",
+        type=parse_services,
+        default=list(SCOPES),
+        metavar="LIST",
+        help="With --auth-url: comma-separated services to request "
+        f"({', '.join(['all', *SERVICE_SCOPES])}; default all)",
+    )
     args = parser.parse_args()
 
     if args.check:
@@ -433,7 +464,7 @@ def main():
     elif args.client_secret:
         store_client_secret(args.client_secret)
     elif args.auth_url:
-        get_auth_url()
+        get_auth_url(args.services)
     elif args.auth_code:
         exchange_auth_code(args.auth_code)
     elif args.revoke:

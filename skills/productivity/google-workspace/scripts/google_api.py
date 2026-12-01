@@ -253,9 +253,11 @@ def get_credentials():
     creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), _stored_token_scopes())
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
+        # Keep setup.py's requested_scopes so --check still knows what was asked for.
+        stored = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))
         TOKEN_PATH.write_text(
             json.dumps(
-                _normalize_authorized_user_payload(json.loads(creds.to_json())),
+                _normalize_authorized_user_payload({**stored, **json.loads(creds.to_json())}),
                 indent=2,
             ), encoding="utf-8"
         )
