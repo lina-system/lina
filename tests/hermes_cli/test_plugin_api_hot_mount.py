@@ -1,4 +1,4 @@
-"""A plugin that appears after the web server imported must serve its backend API on the first
+"""A plugin enabled after the web server imported must serve its backend API on the first
 request — no restart — and stop serving once disabled."""
 
 import json
@@ -35,21 +35,26 @@ def _add_late_plugin(bundled) -> None:
     )
 
 
-def test_plugin_added_after_startup_serves_without_restart(client, tmp_path, monkeypatch):
+def _set_disabled(names: list) -> None:
+    from hermes_cli.config import load_config, save_config
+    cfg = load_config()
+    cfg.setdefault("plugins", {})["disabled"] = names
+    save_config(cfg)
+
+
+def test_plugin_enabled_after_startup_serves_without_restart(client, tmp_path, monkeypatch):
     bundled = tmp_path / "bundled-plugins"
-    bundled.mkdir()
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    _add_late_plugin(bundled)
+    _set_disabled(["late-probe"])
 
     assert client.get("/api/plugins/late-probe/ping").status_code == 404
-    _add_late_plugin(bundled)
+    _set_disabled([])
 
     first = client.get("/api/plugins/late-probe/ping", follow_redirects=False)
     assert (first.status_code, first.json()) == (200, {"pong": True})
     assert client.get("/api/plugins/late-probe/missing").status_code == 404
 
-    from hermes_cli.config import load_config, save_config
-    cfg = load_config()
-    cfg.setdefault("plugins", {})["disabled"] = ["late-probe"]
-    save_config(cfg)
+    _set_disabled(["late-probe"])
     assert client.get("/api/plugins/late-probe/ping").status_code == 404
 

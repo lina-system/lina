@@ -203,6 +203,8 @@ def test_pre_command_fires_once_in_the_gateway_and_cli_plugins_reads_its_list(tm
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
                HERMES_BUNDLED_PLUGINS=str(tmp_path / 'bundled'))
+    # ``/plugins`` lists what is on disk here and asks the gateway for its counts: both read one bundled root.
+    monkeypatch.setenv('HERMES_BUNDLED_PLUGINS', str(tmp_path / 'bundled'))
 
     def no_local_plugin(*_a, **_k):
         pytest.fail('the CLI process loaded, read or fired plugin code')

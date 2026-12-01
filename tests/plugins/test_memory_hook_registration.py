@@ -1,5 +1,6 @@
 """Exercise dual-kind plugins through the real general and memory loaders."""
 
+import sys
 import textwrap
 
 import pytest
@@ -16,6 +17,10 @@ def _install(home, monkeypatch, *, label="first", enabled=True):
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
     # The same directory serves both loaders, as a dual-kind plugin does.
     monkeypatch.setattr(memory_plugins, "_MEMORY_PLUGINS_DIR", bundled)
+    # A bundled provider imports as ``plugins.memory.dual`` from any root: drop an earlier test's copy
+    # so this test's directory is the one both loaders see.
+    for name in [n for n in sys.modules if n == "plugins.memory.dual" or n.startswith("plugins.memory.dual.")]:
+        monkeypatch.delitem(sys.modules, name)
     monkeypatch.chdir(home)
     (home / "config.yaml").write_text(
         f"plugins:\n  enabled: {'[dual]' if enabled else '[]'}\nmemory:\n  provider: dual\n"

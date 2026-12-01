@@ -170,6 +170,7 @@ class GatewayProc:
         self.root = root
         self.home = root / "home"
         self.hermes_home = self.home / ".hermes"
+        self.hermes_home.mkdir(parents=True, exist_ok=True)
         self.bundled_plugins = root / "bundled-plugins"
         plugin_dir = self.bundled_plugins / PLUGIN_DIR_NAME
         plugin_dir.mkdir(parents=True, exist_ok=True)

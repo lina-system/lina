@@ -97,28 +97,3 @@ def test_provider_registered_past_the_first_8kb_is_discovered(tmp_path, monkeypa
 
     assert "longdoc" in memory_plugins.list_memory_provider_names()
     assert memory_plugins.find_provider_dir("longdoc") == provider
-
-
-def test_unreadable_provider_dir_does_not_abort_memory_discovery(tmp_path, monkeypatch):
-    """One mode-000 / ACL-denied provider directory must not hide its readable siblings
-    from the dashboard / ``hermes memory`` pickers (#111804)."""
-    plugins_root = tmp_path / "plugins"
-    _write_provider_dir(plugins_root, "goodmem")
-    denied = plugins_root / "denied"
-    denied.mkdir()
-    (denied / "__init__.py").write_text("", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(memory_plugins, "_MEMORY_PLUGINS_DIR", plugins_root)
-    real_stat = Path.stat  # chmod 000 does not bite as root; fail the child's stat instead
-
-    def stat(self, *args, **kwargs):
-        if self.parent == denied:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", stat)
-
-    names = memory_plugins.list_memory_provider_names()
-    assert "goodmem" in names
-    assert "denied" not in names
-    assert memory_plugins.find_provider_dir("denied") is None

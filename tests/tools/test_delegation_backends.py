@@ -57,7 +57,7 @@ OPTIONS = [
 
 def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=()):
     home = tmp_path / ".hermes"
-    home.mkdir()
+    home.mkdir(parents=True)
     # Bundled plugins: the probe plus the delegation category (the default strategy is a bundled plugin).
     bundled = tmp_path / "bundled"
     plugin_dir = bundled / "probe-options"
