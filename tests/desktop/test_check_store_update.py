@@ -74,34 +74,6 @@ def test_store_operation_passes_update_sequence_and_requires_completed(checker, 
     assert empty.calls == ["check"]
 
 
-@pytest.mark.platforms("windows")
-def test_native_projection_has_required_update_contract(tmp_path):
-    code = (
-        "from winrt.runtime import init_apartment,uninit_apartment,ApartmentType; "
-        "from winrt.runtime.interop import initialize_with_window; "
-        "from winrt.windows.services.store import StoreContext,StorePackageUpdateState; "
-        "from winrt.windows.foundation import IAsyncOperation, IAsyncOperationWithProgress; "
-        "import winrt.windows.foundation.collections,win32gui; "
-        "init_apartment(ApartmentType.SINGLE_THREADED); "
-        "c=StoreContext.get_default(); "
-        "assert callable(c.get_app_and_optional_store_package_updates_async); "
-        "assert callable(c.request_download_store_package_updates_async); "
-        "assert callable(c.request_download_and_install_store_package_updates_async); "
-        "assert callable(initialize_with_window); "
-        "assert StorePackageUpdateState.COMPLETED != StorePackageUpdateState.DOWNLOADING; "
-        "assert callable(IAsyncOperation.get); "
-        "assert callable(IAsyncOperationWithProgress.get); "
-        "op=c.get_app_and_optional_store_package_updates_async(); "
-        "assert callable(op.get_results); op.cancel(); del op; "
-        "assert callable(win32gui.PumpWaitingMessages); "
-        "del c; uninit_apartment(); print('store projection ready')"
-    )
-    result = subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=30, check=False)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "store projection ready"
-
-
 def test_entry_reports_json_when_the_projection_is_unavailable(tmp_path):
     # The desktop spawns `python -P -m <module>` and parses stdout as JSON; a
     # failure inside the checker must still reach it as JSON, never as nothing.

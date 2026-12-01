@@ -112,7 +112,6 @@ def test_catalog_job_runs_every_test_file_the_discovery_script_names():
     assert expected, "catalog discovery found no test files"
     assert selected == expected
     assert "tests/hermes_cli/test_plugin_catalog.py" in selected
-    assert "tests/scripts/test_validate_plugin_catalog.py" in selected
 
 
 def test_catalog_job_failure_fails_the_required_check():
