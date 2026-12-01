@@ -75,11 +75,8 @@ DB_URI = (
 CONNECTION_URI = make_url(DB_URI)
 
 _RUNTIME_MOCK_TEST_BLOCKLIST_PREFIXES = (
-    # Benchmarks and migration tests have their own execution/runtime constraints.
-    "tests/bench/",
+    # Migration tests have their own execution/runtime constraints.
     "tests/alembic/",
-    "tests/unified/",
-    "tests/live_llm/",
     # Pure llm unit tests should stay isolated from the broader app/runtime fixtures.
     "tests/llm/",
     # Settings validation only; no database or provider calls.
@@ -99,9 +96,6 @@ _RUNTIME_MOCK_TEST_BLOCKLIST_PREFIXES = (
     # own; the runtime mocks would patch the very seams it exists to replace.
     "tests/mock_provider/",
 )
-
-_LIVE_LLM_MARKER = "live_llm"
-_LIVE_LLM_SKIP_REASON = "live LLM tests are disabled; pass --live-llm to run them"
 
 # Property tests double the suite's wall time, so the pre-push hook skips them
 # and CI opts in. Their bugs stay covered by regression tests in tests/routes/.
@@ -123,12 +117,6 @@ def _get_nodeid(request: pytest.FixtureRequest) -> str:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
-        "--live-llm",
-        action="store_true",
-        default=False,
-        help="Run opt-in live LLM integration tests that call provider APIs.",
-    )
-    parser.addoption(
         "--fuzz",
         action="store_true",
         default=False,
@@ -140,13 +128,9 @@ def pytest_collection_modifyitems(
     config: pytest.Config,
     items: list[pytest.Item],
 ) -> None:
-    run_live = config.getoption("--live-llm")
     run_fuzz = config.getoption("--fuzz")
-    skip_live = pytest.mark.skip(reason=_LIVE_LLM_SKIP_REASON)
     skip_fuzz = pytest.mark.skip(reason=_FUZZ_SKIP_REASON)
     for item in items:
-        if not run_live and _LIVE_LLM_MARKER in item.keywords:
-            item.add_marker(skip_live)
         if not run_fuzz and item.nodeid.startswith(_FUZZ_TEST_PREFIX):
             item.add_marker(skip_fuzz)
 
