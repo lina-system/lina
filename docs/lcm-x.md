@@ -166,9 +166,11 @@ On a pull request it runs when a changed file matches one of these paths ([ci.md
 - `scripts/ci/subtree_check.py`
 - `scripts/ci/setup_toolchain.py`
 
-The suite imports two more files at load, so those stay on the pull request list.
+Four files outside that set stay on the pull request list because the suite imports them.
 The Postgres job imports `plugins.context_engine`, which imports `plugins/plugin_loader.py`.
-`engine.py` imports `ContextEngine` from `agent/context_engine.py`.
+`engine.py` imports `ContextEngine` from `agent/context_engine.py` at load.
+`engine.py` imports `split_user_originated_turn` from `agent/context_compressor.py`.
+`survival_fit.py` imports `estimate_messages_tokens_rough` from `agent/model_metadata.py`.
 
 It is not a required check.
 

@@ -17,7 +17,7 @@ WORKFLOW = REPO / ".github" / "workflows" / "lcm-x.yml"
 # These trees made nearly every pull request start the jobs. The list must not name them again.
 BROAD_TREES = frozenset({"hermes_cli/**", "agent/**", "tools/**", "pm/**"})
 
-# Paths that can reach the engine or the job setup, plus the two files the suite imports at load.
+# Paths that can reach the engine or the job setup, plus the files the suite imports outside those trees.
 PULL_REQUEST_PATHS = frozenset({
     "plugins/context_engine/**",
     "plugins/memory/**",
@@ -35,6 +35,8 @@ PULL_REQUEST_PATHS = frozenset({
     "scripts/ci/setup_toolchain.py",
     "plugins/plugin_loader.py",
     "agent/context_engine.py",
+    "agent/context_compressor.py",
+    "agent/model_metadata.py",
 })
 
 
