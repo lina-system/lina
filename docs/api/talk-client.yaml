@@ -111,7 +111,9 @@ paths:
           description: >
             The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no
             `talk.carried`. `talk.started` comes first, then `run.started`. Each `message.started` opens one message
-            of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. Once the
+            of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each
+            tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or
+            failed, with `call_id`, `tool_name` and `preview`, all before the messages of the final answer. Once the
             turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the
             last message, then `done`; a failed turn ends with `error` and `done`.
           content:
@@ -441,7 +443,10 @@ components:
     ProgressEvent:
       type: object
       required: [event, data]
-      description: Tool and commentary progress, and approval prompts, as the gateway sends them.
+      description: >
+        Tool and commentary progress, and approval prompts, as the gateway sends them. The core sends `tool.started`
+        then `tool.completed` or `tool.failed` for each tool call it runs, with `call_id`, `tool_name` and `preview`,
+        before the messages of the final answer.
       properties:
         event:
           type: string

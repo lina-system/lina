@@ -11,6 +11,7 @@ pub struct Settings<'a> {
     display_name: Option<&'a str>,
     specialty: Option<&'a str>,
     timezone: Option<&'a str>,
+    workdir: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
@@ -27,6 +28,7 @@ impl<'a> Settings<'a> {
                 "--display-name" => &mut settings.display_name,
                 "--specialty" => &mut settings.specialty,
                 "--timezone" => &mut settings.timezone,
+                "--workdir" => &mut settings.workdir,
                 _ => return Err(Error::Usage),
             };
             *column = Some(value);
@@ -62,7 +64,8 @@ pub async fn set(client: &mut Client, agent: &str, settings: &Settings<'_>) -> R
                  persona = coalesce($4, persona),
                  display_name = coalesce($5, display_name),
                  specialty = coalesce($6, specialty),
-                 timezone = coalesce($7, timezone)
+                 timezone = coalesce($7, timezone),
+                 workdir = coalesce($8, workdir)
              WHERE agent_id = $1",
             &[
                 &agent,
@@ -72,6 +75,7 @@ pub async fn set(client: &mut Client, agent: &str, settings: &Settings<'_>) -> R
                 &settings.display_name,
                 &settings.specialty,
                 &settings.timezone,
+                &settings.workdir,
             ],
         )
         .await?;

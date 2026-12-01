@@ -1,11 +1,20 @@
-//! The one store. SQL runs with an agent's rights only inside [`Store::scoped`].
+//! The one store. SQL runs with an agent's rights only inside [`Store::scoped`]; the reads of `memory.events`, which
+//! has no agent, are fixed statements, and the store wakes the events sockets when one was appended.
 
 use std::time::Duration;
 
 use deadpool_postgres::{BuildError, Manager, Pool, PoolError};
-use tokio_postgres::{Config, NoTls};
+use serde::Serialize;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, NoTls};
 
 pub use deadpool_postgres::Transaction;
+
+const LAST_EVENT: &str = "SELECT coalesce(max(seq), 0) FROM memory.events";
+
+const EVENTS_AFTER: &str = "SELECT seq, source, kind, id, floor(extract(epoch FROM at))::bigint
+    FROM memory.events WHERE seq > $1 ORDER BY seq";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentId(String);
@@ -24,6 +33,10 @@ impl AgentId {
 pub enum StoreError {
     #[error("the store connection string must name the lina_app user")]
     NotAppDsn,
+    #[error("another core holds this store")]
+    Locked,
+    #[error("the connection that holds the core lock ended")]
+    LockLost,
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -32,24 +45,84 @@ pub enum StoreError {
     Build(#[from] BuildError),
 }
 
+/// Refuses any user but lina_app, which owns no table, so row-level security always applies.
+fn app_config(app_dsn: &str) -> Result<Config, StoreError> {
+    let mut config: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
+    if config.get_user() != Some("lina_app") {
+        return Err(StoreError::NotAppDsn);
+    }
+    config.connect_timeout(Duration::from_secs(10));
+    Ok(config)
+}
+
+/// The one core of a store: a session-level advisory lock on a connection outside the pool. The lock ends with that
+/// connection, so a turn left unfinished when it was taken belongs to a core that died.
+pub struct CoreLock {
+    _client: Client,
+    connection: JoinHandle<Result<(), tokio_postgres::Error>>,
+}
+
+impl CoreLock {
+    /// Takes the lock, then ends every turn left queued or running as interrupted.
+    pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
+        let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
+        let connection = tokio::spawn(connection);
+        let locked: bool = client
+            .query_one(
+                "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))",
+                &[],
+            )
+            .await?
+            .get(0);
+        if !locked {
+            return Err(StoreError::Locked);
+        }
+        client.execute("SELECT memory.recover_turns()", &[]).await?;
+        Ok(CoreLock {
+            _client: client,
+            connection,
+        })
+    }
+
+    /// Returns when the lock's connection ends; the lock has then ended with it.
+    pub async fn lost(self) -> StoreError {
+        match self.connection.await {
+            Ok(Err(error)) => error.into(),
+            _ => StoreError::LockLost,
+        }
+    }
+}
+
+/// One row of `memory.events`; it serializes as the contract's `ChangeEvent`.
+#[derive(Serialize)]
+pub struct EventRow {
+    #[serde(skip)]
+    pub seq: i64,
+    pub source: String,
+    pub kind: String,
+    pub id: String,
+    /// Epoch seconds.
+    pub at: i64,
+}
+
 pub struct Store {
     pool: Pool,
+    /// The core is the only writer of `memory.events`, so it wakes its own sockets.
+    wake: watch::Sender<()>,
 }
 
 impl Store {
-    /// Refuses any user but lina_app, which owns no table, so row-level security always applies.
     pub async fn connect(app_dsn: &str, pool_size: usize) -> Result<Store, StoreError> {
-        let mut config: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
-        if config.get_user() != Some("lina_app") {
-            return Err(StoreError::NotAppDsn);
-        }
-        config.connect_timeout(Duration::from_secs(10));
+        let config = app_config(app_dsn)?;
         let pool = Pool::builder(Manager::new(config, NoTls))
             .max_size(pool_size)
             .build()?;
         // A store that cannot be reached fails here, not at the first request.
         drop(pool.get().await?);
-        Ok(Store { pool })
+        Ok(Store {
+            pool,
+            wake: watch::Sender::new(()),
+        })
     }
 
     /// One transaction with `lina.agent_id` set for that transaction only.
@@ -71,5 +144,37 @@ impl Store {
         let result = work(&transaction).await?;
         transaction.commit().await?;
         Ok(result)
+    }
+
+    /// Wakes every events socket; call it after the transaction that appended an event committed.
+    pub fn appended(&self) {
+        self.wake.send_replace(());
+    }
+
+    /// A receiver that sees each wake from now on.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.wake.subscribe()
+    }
+
+    /// The `seq` of the last event, or 0 when there is none.
+    pub async fn last_event(&self) -> Result<i64, StoreError> {
+        let client = self.pool.get().await?;
+        Ok(client.query_one(LAST_EVENT, &[]).await?.get(0))
+    }
+
+    /// The events after `seq`, in order.
+    pub async fn events_after(&self, seq: i64) -> Result<Vec<EventRow>, StoreError> {
+        let client = self.pool.get().await?;
+        let rows = client.query(EVENTS_AFTER, &[&seq]).await?;
+        Ok(rows
+            .iter()
+            .map(|row| EventRow {
+                seq: row.get(0),
+                source: row.get(1),
+                kind: row.get(2),
+                id: row.get(3),
+                at: row.get(4),
+            })
+            .collect())
     }
 }
