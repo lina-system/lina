@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use deadpool_postgres::{BuildError, Manager, Pool, PoolError};
+use deadpool_postgres::{BuildError, Manager, Object, Pool, PoolError};
 use serde::Serialize;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -106,6 +106,19 @@ pub struct EventRow {
     pub at: i64,
 }
 
+/// A pooled connection that goes back to the pool only once its transaction committed. A transaction dropped
+/// mid-statement leaves that statement running on the server, and the next transaction on its connection would wait
+/// behind it, so such a connection is closed instead.
+struct Lease(Option<Object>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(object) = self.0.take() {
+            drop(Object::take(object));
+        }
+    }
+}
+
 pub struct Store {
     pool: Pool,
     /// The core is the only writer of `memory.events`, so it wakes its own sockets.
@@ -150,7 +163,11 @@ impl Store {
         agent: Option<&AgentId>,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
-        let mut client = self.pool.get().await?;
+        let mut lease = Lease(Some(self.pool.get().await?));
+        let client = lease
+            .0
+            .as_mut()
+            .expect("the lease holds its connection until it ends");
         // A dropped transaction queues its ROLLBACK ahead of the connection's next use; a raw BEGIN would not.
         let transaction = client.transaction().await?;
         if let Some(agent) = agent {
@@ -163,6 +180,7 @@ impl Store {
         }
         let result = work(&transaction).await?;
         transaction.commit().await?;
+        drop(lease.0.take());
         Ok(result)
     }
 

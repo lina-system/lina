@@ -953,6 +953,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "jsonschema",
+ "lina-core",
  "regex",
  "reqwest",
  "rustix",
