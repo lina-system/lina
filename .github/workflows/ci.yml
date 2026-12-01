@@ -55,6 +55,8 @@ jobs:
       # output here the catalog job below never starts (the `rust` lane shipped
       # dead exactly this way).
       catalog: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.catalog }}
+      # A pull request head's changed paths when its shards run only the tests they select.
+      head_diff: ${{ steps.classify.outputs.head_diff }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -63,6 +65,7 @@ jobs:
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
             scripts/ci/list_os_marked_tests.py
+            scripts/run_tests_parallel.py
             tests
           sparse-checkout-cone-mode: false
 
@@ -173,8 +176,16 @@ jobs:
             test-durations-
 
       - name: Run tests
-        run: scripts/run_tests.sh
+        # A pull request head runs only the test files its diff selects (docs/ci.md); the merge
+        # queue, pushes and manual runs leave head_diff empty and run the full suite.
+        run: |
+          if [ -n "$HEAD_DIFF" ]; then
+            printf '%s\n' "$HEAD_DIFF" | python3 scripts/ci/classify_changes.py --tests > "$RUNNER_TEMP/selected-tests.txt"
+            set -- --files-from "$RUNNER_TEMP/selected-tests.txt"
+          fi
+          scripts/run_tests.sh "$@"
         env:
+          HEAD_DIFF: ${{ needs.detect.outputs.head_diff }}
           HERMES_TEST_SLICE: ${{ matrix.slice }}/8
           HERMES_TEST_WORKERS: 4
           HERMES_TEST_FILE_TIMEOUT: 600
