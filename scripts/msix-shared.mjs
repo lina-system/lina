@@ -1,5 +1,4 @@
 // Native MSIX identity/version derivation and artifact content types.
-// App Installer XML and feed publication belong to scripts.bundles.release_artifacts.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -159,7 +158,7 @@ function releaseEpoch(tag, gitRoot) {
     return Number(supplied)
   }
   const claim = process.env.RELEASE_CLAIM_TAG
-  // Attempt refs read `rc.<N>-vX.Y.Z` (scripts/releases/versioning.py::parse_attempt_ref).
+  // Attempt refs read `rc.<N>-vX.Y.Z` (hermes_cli/release_channels.py::parse_attempt_ref).
   if (claim && !new RegExp(`^rc\\.[1-9]\\d*-${tag.replaceAll('.', '\\.')}$`).test(claim)) throw new Error('Stable claim tag differs from its payload tag')
   const claimObject = process.env.RELEASE_CLAIM_OBJECT
   let timestamp
