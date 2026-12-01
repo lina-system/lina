@@ -178,6 +178,13 @@ lina-core agent set alpha --model <model> --display-name Alpha --specialty "rese
 Adding an agent is adding its row: a running core serves it on the next request, with no restart and no code
 change.
 
+`lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>] [--state on|off]` creates
+or changes the agent's schedule `name` in the agent's app conversation, made when the agent has none. It connects
+with `LINA_STORE_DSN` (the `lina_app` role), because the work module is the only writer of `work.schedules`. A flag
+that is not given keeps the stored value. A new schedule needs `--cron` (five fields), `--zone` (an IANA name) and
+`--prompt`, and is `on` unless `--state off` is given. Every set computes the next due time from now, so a resumed
+schedule does not fire for the slots it was off.
+
 Rust code reaches an agent's rows only through `Store::scoped` (`crates/lina-core/src/store.rs`): one transaction
 on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 
@@ -232,12 +239,21 @@ Rows change only through the functions of `crates/lina-core/src/work.rs`. Each t
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
 then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
 no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
-same transaction: `{source: "work", kind: goal|task|run|wait|machine, id: <the row's uuid>}`. A change to a goal or
-to one of its tasks, runs or waits also sets the goal's `changed_at` and resets `wake_tries` to 0. The store holds
-only the sha256 of a machine's join code and token.
+same transaction: `{source: "work", kind: goal|task|run|wait|machine|schedule, id: <the row's uuid>}`; a fire's
+event has its schedule's id. A change to a goal or to one of its tasks, runs or waits also sets the goal's
+`changed_at` and resets `wake_tries` to 0. The store holds only the sha256 of a machine's join code and token.
 
 The work functions run in `Store::shared`: one transaction on a `lina_app` connection with no `lina.agent_id` set.
 It commits and rolls back as `Store::scoped` does; every table with the agent policy shows no row in it.
+
+`lina-core serve` runs the scheduler's tick every 10 seconds, the first at start. Each schedule that is `on` and due
+fires in one transaction of its keeper: the guarded move of `next_due` to the first slot after now, the fire row of
+the latest due slot with the earlier due slots counted in `missed`, and the queued turn in the schedule's
+conversation. So downtime is caught up with one fire. Of two ticks that race, one fires; the primary key of
+`work.fires` also refuses a second fire of a slot. The turn's first message is `[LINA schedule]`, the time in the
+agent's zone, a blank line and the prompt, with speaker `gateway`; the turn then runs in the conversation's queue as
+a talk turn does. A fire whose turn a restart cut off is not run again: the turn ends `interrupted`, and the schedule
+stays `on` and fires at its next slot.
 
 Three views read the record; `lina_app` can select from each:
 
@@ -253,8 +269,8 @@ Three views read the record; `lina_app` can select from each:
   dropped task).
 
 `lina_app` can read, add and change these rows but not delete them. The older singular tables (`work.goal`,
-`work.run`, ...) are untouched; they go with the Python work module. `work.schedules`, `work.fires`,
-`work.artifacts`, `work.corrections` and `work.parts` have no writer yet.
+`work.run`, ...) are untouched; they go with the Python work module. `work.artifacts`, `work.corrections` and
+`work.parts` have no writer yet.
 
 ### How a turn is stored
 
