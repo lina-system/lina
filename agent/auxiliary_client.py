@@ -923,7 +923,8 @@ def _to_openai_base_url(base_url: str) -> str:
 
     MiniMax-family: ``/anthropic`` → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
     endpoint bills separately); Kimi Code ``/coding`` → ``/coding/v1`` (the OpenAI SDK path 404s
-    without it). Anthropic-only gateways keep their path.
+    without it). Anthropic-only gateways keep their path. Google AI Studio's native ``/v1beta`` (the
+    registry default and saved native-route configs) → ``/v1beta/openai``, its chat-completions surface.
     """
     url = str(base_url or "").strip().rstrip("/")
     if base_url_hostname(url) == "api.actual.inc":
@@ -945,6 +946,8 @@ def _to_openai_base_url(base_url: str) -> str:
         rewritten = url + "/v1"
         logger.debug("Auxiliary client: rewrote Kimi base URL %s → %s", url, rewritten)
         return rewritten
+    if base_url_host_matches(url, "generativelanguage.googleapis.com") and url.endswith("/v1beta"):
+        return url + "/openai"
     return url
 
 
