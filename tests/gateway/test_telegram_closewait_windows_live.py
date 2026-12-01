@@ -1,7 +1,6 @@
 """Windows live E2E probes for the CLOSE-WAIT getUpdates reconnect fix (#87057).
 
-These probes run ONLY on a real Windows runner (the on-demand
-``windows-venv-e2e.yml`` lane, fired by pushes to ``wine2e/**`` branches).
+These probes run ONLY on a real Windows host.
 They exercise the REAL PTB ``HTTPXRequest`` transport against a live local
 HTTP server whose sockets are genuinely half-closed by the server side, so
 the client's pooled connection sits in CLOSE-WAIT exactly the way a dropped
