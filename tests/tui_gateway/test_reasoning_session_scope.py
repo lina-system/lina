@@ -20,6 +20,7 @@ Covers the "desktop reverts thinking to medium after one turn" report:
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -100,6 +101,42 @@ class TestConfigSetReasoningSessionScope:
     def test_unknown_value_rejected(self) -> None:
         resp = self._dispatch({"key": "reasoning", "value": "bogus"})
         assert "error" in resp
+
+    def test_native_session_writes_the_owning_profile(self, tmp_path) -> None:
+        """A native plan drops its database when the turn ends. The next reasoning
+        change still has to land in that session's profile, not the launch store."""
+        from hermes_state import SessionDB
+
+        key = "native-owned"
+        old = {"model": "glm-5", "provider": "zai", "reasoning_config": {"enabled": True, "effort": "low"}}
+        launch = server._get_db()
+        launch.create_session(key, source="tui", model="glm-5", model_config=old)
+        profile_home = tmp_path / "profile"
+        profile_home.mkdir()
+        owned = SessionDB(db_path=profile_home / "state.db")
+        owned.create_session(key, source="tui", model="glm-5", model_config=old)
+        owned.close()
+        runtime = _agent(
+            {"enabled": True, "effort": "low"},
+            _session_db=None, base_url="", api_mode="chat_completions", requested_provider="",
+        )
+        session = {
+            "session_key": key, "agent": None, "_rust_plan_state": runtime,
+            "profile_home": str(profile_home),
+        }
+        with patch.dict(server._sessions, {"s1": session}, clear=False), patch.object(server, "_emit"):
+            resp = self._dispatch({
+                "key": "reasoning", "session_id": "s1", "value": "high", "scope": "session",
+            })
+        assert resp["result"]["value"] == "high"
+        fresh = SessionDB(db_path=profile_home / "state.db")
+        try:
+            stored = json.loads(fresh.get_session(key)["model_config"])
+        finally:
+            fresh.close()
+        launch_stored = json.loads(launch.get_session(key)["model_config"])
+        assert stored["reasoning_config"]["effort"] == "high"
+        assert launch_stored["reasoning_config"]["effort"] == "low"
 
 
 class TestLoadReasoningConfigYamlBoolean:
