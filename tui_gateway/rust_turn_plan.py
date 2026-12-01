@@ -345,8 +345,22 @@ def _assemble_local_request(session, frame, prepared, key):
     return kwargs, affinity_key, user_api_content
 
 
+def _stream_read_params(agent, kwargs, stream):
+    """The turn host recomputes the read timeout for each model request from this policy."""
+    if not stream:
+        return {}
+    from agent.chat_completion_stream_timeouts import stream_read_limits
+    from agent.image_token_cost import current_image_token_cost
+
+    steps = stream_read_limits(agent, kwargs)
+    if any(not seconds < 2**64 for _, seconds in steps):
+        return AdmissionReason.UNSUPPORTED_REQUEST  # Outside the native Duration range.
+    return {"stream_read_timeout": {
+        "steps": [list(step) for step in steps], "image_tokens": current_image_token_cost(),
+    }}
+
+
 def _assemble_prepared_plan(session, frame, prepared, surface):
-    from agent.chat_completion_helpers import _StreamingCall
     from agent.gemini_native_adapter import is_native_gemini_base_url
     from agent.turn_api_call import _should_stream
     from tui_gateway import server
@@ -368,14 +382,9 @@ def _assemble_prepared_plan(session, frame, prepared, surface):
         return request
     kwargs, affinity_key, user_api_content = request
     stream = _should_stream(agent)
-    read_timeout = None
-    if stream:
-        # The stale-stream policy uses the full request's model and context size.
-        call = _StreamingCall(agent, kwargs, None)
-        call._resolve_stale_timeout()
-        _, read_timeout, _ = call._stream_timeouts()
-        if not 0 <= read_timeout < 2**64:
-            return AdmissionReason.UNSUPPORTED_REQUEST  # Outside the native Duration range.
+    stream_params = _stream_read_params(agent, kwargs, stream)
+    if isinstance(stream_params, AdmissionReason):
+        return stream_params
     wire = kwargs.pop("messages")
     model = kwargs.pop("model")
     tools = kwargs.pop("tools", [])
@@ -404,8 +413,7 @@ def _assemble_prepared_plan(session, frame, prepared, surface):
         return AdmissionReason.UNSUPPORTED_REQUEST
     if session_affinity:
         kwargs["session_affinity"] = session_affinity
-    if read_timeout is not None:
-        kwargs["stream_read_timeout"] = read_timeout
+    kwargs.update(stream_params)
     if (not wire or wire[0].get("role") != "system"
             or not isinstance(wire[0].get("content"), str)
             or wire[-1].get("role") != "user"
