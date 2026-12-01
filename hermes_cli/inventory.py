@@ -110,12 +110,8 @@ def build_models_payload(
         rows = _filter_explicit_provider_rows(rows, ctx)
         # If the current provider lost its credential, list_authenticated_providers() omits it; keep
         # that one row so the UI shows the saved selection + a re-auth affordance instead of appearing
-        # to jump providers. Exception: a "custom" current on the managed local server is already
-        # represented by the Local row — the skeleton would resurrect the duplicate removed above.
-        _local_owns_current = bool(local_row and local_row.get("is_current")
-                                   and (ctx.current_provider or "").lower() == "custom")
-        if not _local_owns_current:
-            rows = list(rows) + _append_unconfigured_rows(rows, ctx, current_only=True)
+        # to jump providers.
+        rows = list(rows) + _append_unconfigured_rows(rows, ctx, current_only=True)
 
     # A local proxy serving a model also in an aggregator's catalog would show under both, and picking
     # the aggregator row silently breaks the call — aggregators only list models no specific provider has.
