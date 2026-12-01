@@ -161,7 +161,7 @@ def build_stamp(
 
     commit_build = os.environ.get("HERMES_BUILD_COMMIT")
     if commit_build:
-        from scripts.releases.commit_build import require_commit
+        from hermes_cli.release_channels import require_commit
 
         require_commit(commit_build)
         if os.environ.get("HERMES_PAYLOAD_TAG"):
