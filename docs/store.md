@@ -152,22 +152,55 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 
 ## Agents, conversations and turns (`lina-core`)
 
-`crates/lina-core` is the Rust core. Migration `0034_core_turns.sql` adds what the core stores. No Python code
-reads or writes these columns and tables.
+`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql` and `0035_agent_roster.sql` add what the
+core stores. No Python code reads or writes these columns and tables, except that two Python paths read
+`memory.messages.turn_id` to leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona` and `timezone` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name` and `specialty` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
 | `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app`, the owner's one app conversation with the agent |
 | `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
 | `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
 
-`lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]`
-writes or updates one agent row with the owner's connection string. A flag that is not given keeps the stored
-value. A time zone that `pg_timezone_names` does not list is refused.
+`lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
+[--display-name <text>] [--specialty <text>]` writes or updates one agent row with the owner's connection string.
+A flag that is not given keeps the stored value. A time zone that `pg_timezone_names` does not list is refused.
+`display_name` is the name the agent goes by (its id when empty) and `specialty` its field; both default to empty.
+For example:
+
+```sh
+lina-core agent set alpha --model <model> --display-name Alpha --specialty "research" --persona "<the agent's voice>"
+```
+
+Adding an agent is adding its row: a running core serves it on the next request, with no restart and no code
+change.
 
 Rust code reaches an agent's rows only through `Store::scoped` (`crates/lina-core/src/store.rs`): one transaction
 on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
+
+### Serving the app's talk route
+
+`lina-core serve --listen <addr>` serves `POST` and `GET /api/lina/agents/{agent}/talk` of
+[`docs/api/talk-client.yaml`](api/talk-client.yaml), nothing else. It reads `LINA_STORE_DSN` (the `lina_app`
+role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY` and `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`); a missing
+or empty one of the first three stops it with a message that names the variable. Every request carries
+`X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered `401 unauthorized`. Every statement of a
+request runs in `Store::scoped` for the agent in the path, so a turn sees only that agent's rows.
+
+### How a turn is stored
+
+The system prompt is assembled when the conversation is created and never changes after: the base text
+(`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
+prompt plus every stored message of the conversation, in order. A turn row starts `running` and ends `complete` or
+`failed`; a second message while one turn runs is answered `429 busy`. The owner's message is written when the turn
+starts and stays when the turn fails, so the next request carries it. A reply splits into messages at a line that
+holds only `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The
+core writes its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+
+Two Python paths leave these rows alone. `lina store gc` (`collect_unreferenced`) never collects a row that has a
+turn, and a profile rename (`move_agent_rows`) moves the rows of the profile's transcript and leaves the rows of a
+core turn with their agent row.
 
 ## Work repositories
 
@@ -305,8 +338,8 @@ profile, so row-level security keeps each profile to its rows. Agents find the s
 | `uid` | `agent:<profile>:<message uid>` for agent turns; external sources use their own prefix (#18). A later text version of the same Hermes message (see below) is `<uid>#<16 hex of its digest>` |
 | `source` | `agent` for agent turns (`messages` for external messages, #18) |
 | `agent_id` | the profile; row-level security applies through it |
-| `session_id`, `seq_in_session` | the Hermes session that first wrote the row and its row id there |
-| `conversation_id` | the conversation: from the identity registry for agent turns (#20, [memory-layer.md](memory-layer.md)), null until `lina-memory` resolves the turn; `messages:<platform>:<room_id>` for external messages |
+| `session_id`, `seq_in_session` | the Hermes session that first wrote the row and its row id there; for a row of a core turn, the conversation id and NULL |
+| `conversation_id` | the conversation: from the identity registry for agent turns (#20, [memory-layer.md](memory-layer.md)), null until `lina-memory` resolves the turn; the core's conversation id for a row of a core turn; `messages:<platform>:<room_id>` for external messages |
 | `author` | nullable author key: `<platform>:<author_id>` for external messages; NULL for agent rows (not a resolved person) |
 | `speaker` | who said it (lina#324): `owner`, `agent`, `gateway`, `outside` or `unknown`, never guessed from the text; see "Speaker kinds" below |
 | `speaker_ref` | which one: `agent:<profile>` for the agent, `tool:<name>` for a tool result, `<platform>:<user id>` for a gateway sender (`local:owner` on local surfaces), the `author` of an external message; NULL when the kind names no one |
@@ -366,7 +399,7 @@ filled once from `unknown` when lina-memory decides the turn (below). Hermes wri
 archived copy and inserts a live one, a compression child carries the tail of its parent, a prune keeps the
 original beside a shortened copy. Copies with the same text share one row; a copy whose text differs gets its
 own version row. Deleting a session deletes its `transcript_rows`, never the text: `lina store gc` (also run by the
-state.db auto-maintenance) deletes agent-turn rows (`source = 'agent'`) no transcript row of the profile points at
+state.db auto-maintenance) deletes agent-turn rows (`source = 'agent'`, no `turn_id`) no transcript row of the profile points at
 and no Honcho metadata row holds once nobody wrote or re-used them for `sessions.message_text_grace_days` (30, at least 2), counting references by
 `text_uid`, not by session, and leaving `forgotten_at` rows to the forget path. Only agent turns are collected by
 transcript references: a state.db holds only the rows it wrote, so other sources (external messages, #18) keep their
@@ -377,7 +410,7 @@ rows back (checked against content_sha256) before the restored `state.db` is use
 Both state.db `transcript_rows` (by `text_uid`) and Honcho `ltm.message_meta` (by `message_id`)
 may hold a text row. The collection DELETE checks Honcho's hold again at deletion time,
 including Honcho-origin rows whose workspace equals a profile and agent rows reused by Honcho.
-Profile rename changes the agent and UID prefix in place, preserving `message_id` and Honcho's
+Profile rename changes the agent and UID prefix of the transcript's rows in place, preserving `message_id` and Honcho's
 reference; profile deletion removes local placements, not shared text. Backup restore inserts
 missing text and refuses a conflicting UID payload rather than replacing an existing shared row.
 
@@ -515,7 +548,7 @@ are read as `external`.
 ### Gateway notes (`memory.message_parts`)
 
 A note the gateway puts in front of an inbound message (an image reading, a voice, audio, video or document note, a
-reply quote, Discord's triggering-message note, a shared room's sender label and channel context;
+reply quote, a shared room's sender label and channel context;
 `gateway/inbound_notes.py`) is a row of `memory.message_parts`, not text of the owner's message: the user row's
 `content` is the owner's words, and the model's text with the notes stays in `native.api_content`, so a replay sends
 the same bytes. The notes reach the store in the user row's display metadata (`gateway_notes`), which
