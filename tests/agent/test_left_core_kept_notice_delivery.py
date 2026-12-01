@@ -1,4 +1,4 @@
-"""Notices a left-core migration kept for a home (a gateway start, a CLI resolution) reach the first turn
+"""Notices a boot step kept for a home (a config migration, a post-update step) reach the first turn
 someone sees: an agent nobody watches (cron run, subagent, background fork) starts and runs without
 claiming them, so they are not dropped on an agent that has no way to show them."""
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ from agent.agent_init import _load_tools
 from agent.status_output import StatusOutputMixin
 from agent.turn_context import _reset_per_turn_agent_state
 
-KEPT = "✓ GitHub Copilot moved out of core — installed the 'github-copilot' plugin from the catalog."
+KEPT = "GitHub Copilot is no longer part of LINA."
 
 
 class Agent(StatusOutputMixin):
@@ -35,11 +35,10 @@ class Agent(StatusOutputMixin):
 def home(tmp_path, monkeypatch):
     import model_tools
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(lcm, "_attempted", set())
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
     monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: [])
     monkeypatch.setattr(model_tools, "check_toolset_requirements", dict)
-    lcm._queue_notice(tmp_path, KEPT)  # kept by the gateway's start
+    lcm._queue_notice(tmp_path, KEPT)  # kept by another process's boot step
     return tmp_path
 
 

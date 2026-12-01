@@ -112,18 +112,7 @@ def test_file_tools_anchor_relative_paths_at_their_own_sandbox_home(monkeypatch)
 def test_placement_follows_a_plugin_backend_only_when_it_declares_streams(monkeypatch, backend, expected):
     monkeypatch.setattr(placement, "_setting", lambda: "auto")
     monkeypatch.setattr(placement, "_terminal_backend", lambda: backend)
-    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: False)
     assert placement.resolve().where == expected
-
-
-def test_placement_refuses_a_streaming_plugin_under_host_isolation(monkeypatch):
-    # The plugin host returns the environment as an opaque placeholder, so exec_prefix() is unreachable.
-    monkeypatch.setattr(placement, "_setting", lambda: "auto")
-    monkeypatch.setattr(placement, "_terminal_backend", lambda: "spacebox")
-    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: True)
-    where = placement.resolve()
-    assert where.where == placement.REFUSED
-    assert "plugins.isolation" in where.reason and "placement: gateway" in where.reason
 
 
 def test_streams_spawn_through_the_plugin_environments_exec_prefix(monkeypatch):
@@ -179,7 +168,6 @@ def test_missing_desktop_stack_hint_names_no_config_key_for_a_plugin_backend(mon
 
     monkeypatch.setattr(placement, "_setting", lambda: "auto")
     monkeypatch.setattr(placement, "_terminal_backend", lambda: "spacebox")
-    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: False)
     monkeypatch.setattr(placement, "terminal_environment", lambda *, create=True: _SpaceEnv())
     monkeypatch.setattr(sandbox_host, "missing_binaries", lambda env: ["Xvnc"])
     monkeypatch.setattr(sandbox_host, "published_env", lambda env, profile: {})

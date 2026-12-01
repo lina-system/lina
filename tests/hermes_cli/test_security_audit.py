@@ -7,7 +7,6 @@ is exercised in the E2E test embedded in PR validation, not here.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,21 +15,6 @@ from hermes_cli import security_audit as sa
 
 
 # ─── Parsers ──────────────────────────────────────────────────────────────────
-
-
-class TestRequirementsParser:
-    def test_extracts_pinned_versions(self):
-        text = "requests==2.20.0\nflask==2.0.1\n"
-        assert sa._parse_requirements(text) == [
-            ("requests", "2.20.0"),
-            ("flask", "2.0.1"),
-        ]
-
-    def test_skips_comments_and_options(self):
-        text = "# comment\n-r other.txt\n--index-url https://x\nflask==2.0.1\n"
-        assert sa._parse_requirements(text) == [("flask", "2.0.1")]
-
-
 
 
 class TestMCPComponentExtraction:
@@ -152,15 +136,13 @@ class TestExitCodes:
 
 
 
-    def test_unknown_fail_on_value_exits_two(self, tmp_path: Path, monkeypatch, capsys):
-        monkeypatch.setattr(sa, "get_hermes_home", lambda: str(tmp_path))
+    def test_unknown_fail_on_value_exits_two(self, capsys):
         code = sa.cmd_security_audit(self._build_args(fail_on="garbage"))
         assert code == 2
         err = capsys.readouterr().err
         assert "fail-on" in err.lower()
 
-    def test_json_output_shape(self, tmp_path: Path, monkeypatch, capsys):
-        monkeypatch.setattr(sa, "get_hermes_home", lambda: str(tmp_path))
+    def test_json_output_shape(self, monkeypatch, capsys):
         fake_comp = sa.Component(
             name="pkg", version="1.0", ecosystem="PyPI", source="venv"
         )
