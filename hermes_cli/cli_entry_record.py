@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Cause = Literal[
     "launcher_switch",
-    "env",
     "default",
     "selector",
     "unported",

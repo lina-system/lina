@@ -134,9 +134,6 @@ def test_a_closed_stream_reaches_python_closed(install: Install, args: list[str]
     assert lina[3 - closed], lina
 
 
-# 3. The environment switch LINA_CLI_IMPL waits for a decision on #1155.
-
-
 # 4. A missing Python entry.
 def test_missing_python_entry_fails_in_one_line(entry: Path, tmp_path: Path) -> None:
     bin_dir = tmp_path / ".hermes" / "bin"

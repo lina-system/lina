@@ -47,9 +47,6 @@ pub enum Impl {
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     LauncherSwitch,
-    /// Reserved for the environment switch, which waits for a decision on #1155. The entry never
-    /// answers it today.
-    Env,
     Default,
     Selector,
     Unported,

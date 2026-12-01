@@ -58,7 +58,6 @@ mod tests {
         let work = Some("/home/u/.lina/profiles/work");
         let rows = [
             (Impl::Python, None, Cause::LauncherSwitch, None),
-            (Impl::Python, None, Cause::Env, None),
             (Impl::Python, None, Cause::Default, home),
             (Impl::Python, Some("logs"), Cause::Default, home),
             (Impl::Python, Some("logs"), Cause::Selector, work),
