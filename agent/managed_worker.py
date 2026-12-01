@@ -385,7 +385,9 @@ def execute(frame, channel):
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             channel.send('ready', pid=os.getpid())
-            history = store.get_messages_as_conversation(scope['session_id'])
+            from agent.replay_cleanup import parent_restart_replay_options
+            history = store.get_messages_as_conversation(
+                scope['session_id'], **parent_restart_replay_options(store.get_session(scope['session_id'])))
             from gateway.session_kanban import run_worker_turns
             if 'attachments_v1' in frame:
                 from gateway.session_ingress_media import restore_attachments

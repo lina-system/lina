@@ -1,0 +1,17 @@
+{
+  "description": "Choose which Mac this session's desktop control acts on, by name. Changing it restarts the session's desktop-control connection on the new Mac; capture again afterwards.",
+  "name": "mac_use",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "mac": {
+        "description": "Mac name from the device list (devices.macs in config.yaml).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mac"
+    ],
+    "type": "object"
+  }
+}

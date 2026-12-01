@@ -1,6 +1,7 @@
 """``lina undo snapshot``: the daily copy journals files changed outside begin/end (lina#484)."""
 
 import hashlib
+import json
 
 pytest_plugins = ["tests.hermes_cli.test_undo_support"]
 
@@ -34,6 +35,33 @@ def test_unchanged_snapshot_journals_nothing(undo):
     # Then no entry is journaled.
     assert output.strip() == "No changed files since the last snapshot"
     assert undo.journal() == []
+
+
+def test_deleted_rule_is_journaled_and_apply_restores_it(undo):
+    original = undo.rule.read_bytes()
+    undo.ok("snapshot")
+
+    undo.rule.unlink()
+    undo.ok("snapshot")
+
+    row = undo.journal()[0]
+    assert row["bot"] == "lina-rules"
+    assert row["objects"][0]["path"] == str(undo.rule)
+    assert row["objects"][0]["after"] is None
+
+    undo.ok("apply", row["change_id"])
+    assert undo.rule.read_bytes() == original
+
+
+def test_deleted_rule_remains_in_baseline_when_journaled(undo):
+    undo.ok("snapshot")
+
+    undo.rule.unlink()
+    undo.ok("snapshot")
+
+    baseline = json.loads((undo.undo_root / "snapshot.json").read_text())
+    assert str(undo.rule) in baseline["files"]
+    assert baseline["files"][str(undo.rule)]["sha256"] is None
 
 
 def test_dry_run_lists_files_and_writes_nothing(undo):

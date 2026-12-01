@@ -1,7 +1,9 @@
 """Memory search selects an available default and reports an unusable Rust reader."""
 
 import importlib.util
+import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -13,7 +15,7 @@ from hermes_cli.config import save_config
 from hermes_state_store import MemoryRow, MessageStore, PartRow
 from plugins.memory import lina
 from plugins.memory.lina import store_reader as checkout_reader
-from plugins.memory.lina.search import MemorySearch, Readers
+from plugins.memory.lina.search import MemorySearch, Readers, handle_tool_call
 
 
 @pytest.fixture
@@ -61,6 +63,36 @@ def test_reader_failure_is_visible_without_substitution(binary, tmp_path, store_
     warnings = [record for record in caplog.records if record.name == store_reader.__name__]
     assert len(warnings) == 1
     assert "unused-connection-marker" not in str((status, result, caplog.text))
+
+
+def test_unexpected_store_errors_never_show_their_message(caplog):
+    secret = "postgresql://lina_app:connection-secret@store.invalid/lina"
+
+    def store():
+        raise KeyError(secret)
+
+    search = MemorySearch(Readers(store=store))
+    with caplog.at_level(logging.DEBUG):
+        found = search.search("needle", sources=["agent"])
+        opened = handle_tool_call(search, "brain_get", {"ref": "msg:any"})
+
+    assert found["skipped"] == [{"source": "agent", "reason": "KeyError"}]
+    assert json.loads(opened) == {"error": "brain_get failed: KeyError"}
+    assert "connection-secret" not in caplog.text
+    assert caplog.records
+
+
+@pytest.mark.parametrize("location", ["empty-path-entry", "checkout-build"])
+def test_reader_lookup_ignores_the_checkout(location, tmp_path, store_reader, monkeypatch):
+    checkout = tmp_path / "installation"
+    directory = checkout if location == "empty-path-entry" else checkout / "target" / "debug"
+    directory.mkdir(parents=True, exist_ok=True)
+    shutil.copy(sys.executable, directory / ("lina-store-reader" + Path(sys.executable).suffix))
+    monkeypatch.setenv("PATH", os.pathsep + str(tmp_path))
+
+    status = store_reader.status()
+
+    assert (status["backend"], status["binary"]) == ("python", None)
 
 
 @pytest.mark.parametrize("present", [False, True], ids=["absent", "cannot-execute"])

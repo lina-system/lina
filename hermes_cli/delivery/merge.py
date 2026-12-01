@@ -32,7 +32,7 @@ def collect_pr(gh, repo: str, number: int, base: Path | None = None, *, base_bra
     head, delivery = pr["head"]["sha"], settings.delivery_branch(gh, repo, base, base_branch)
     # Rules and dev green are read on the delivery branch, never on whatever base the PR names.
     found = rule_types(gh, repo, delivery)
-    dev_ok, dev_failed = dev_state(gh, repo, delivery, settings.dev_workflow(base))
+    dev_ok, dev_failed, dev_run = dev_state(gh, repo, delivery, settings.dev_workflow(base))
     snapshot = {"repo": repo, "number": number, "state": _state(pr), "head": head, "head_ref": pr["head"]["ref"],
                 "base": pr["base"]["ref"], "delivery_branch": delivery, "node_id": pr.get("node_id"), "body": pr.get("body") or "",
                 "labels": [label["name"] for label in pr.get("labels") or []], "required": required_contexts(found),
@@ -41,7 +41,8 @@ def collect_pr(gh, repo: str, number: int, base: Path | None = None, *, base_bra
                 "reviews": gh.pages(f"repos/{repo}/pulls/{number}/reviews"),
                 "review_comments": gh.pages(f"repos/{repo}/pulls/{number}/comments"),
                 "issue_comments": gh.pages(f"repos/{repo}/issues/{number}/comments"),
-                "dev_ok": dev_ok, "dev_failed": sorted(dev_failed), "issues": {}, "label_events": [],
+                "dev_ok": dev_ok, "dev_failed": sorted(dev_failed), "dev_run": dev_run,
+                "issues": {}, "label_events": [],
                 "owner_login": settings.owner_login(base)}
     if rules.DEV_RED_APPROVED in snapshot["labels"]:
         snapshot["label_events"] = gh.pages(f"repos/{repo}/issues/{number}/timeline")

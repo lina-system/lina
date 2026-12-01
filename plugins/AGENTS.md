@@ -16,10 +16,10 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 
 ## What may live in this tree (policy)
 
-- **No new in-tree memory providers (May 2026).** `plugins/memory/` is closed (byterover,
-  retaindb stay until their Oct 15 2026 removal). hindsight (Sep 2026), supermemory,
-  mem0, openviking and holographic (Oct 2026) moved to the plugin catalog — `plugin-catalog/<name>.yaml`, auto-installed by
-  `hermes_cli/memory_provider_migration.py` for homes still configured for them. honcho is the
+- **No new in-tree memory providers (May 2026).** `plugins/memory/` is closed (only `honcho/` and
+  `lina/` live here). Earlier in-tree memory providers moved to the plugin catalog and are
+  auto-installed by `hermes_cli/memory_provider_migration.py` (`_LEFT_CORE`) for homes still
+  configured for them. honcho is the
   exception: LINA bundles it again as `plugins/memory/honcho/` (the catalog plugin at its last pin,
   `honcho` PM extra), driven only through the memory provider path, with no catalog entry and no
   `_LEFT_CORE` row. lina-memory is the second exception: LINA's own memory layer (`plugins/memory/lina/`,
@@ -29,9 +29,8 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
   `plugins.memory.import_provider_module`, never a `plugins.memory.<name>` import. New
   backends ship as standalone repos implementing the same `MemoryProvider` ABC, discovered through
   the same path, integrated via `hermes memory setup` / `post_setup()`.
-- **Other features that leave core** (Home Assistant platform + toolset, Oct 2026 →
-  `plugin-catalog/homeassistant.yaml`; Spotify toolset → `plugin-catalog/spotify.yaml`; Singularity
-  terminal backend → `plugin-catalog/singularity.yaml`) keep their
+- **Other features that leave core** (Home Assistant platform + toolset → `homeassistant`; Spotify
+  toolset → `spotify`; Singularity terminal backend → `singularity`) keep their
   names/config/env and get a row in
   `hermes_cli/left_core_migration.py::LEFT_CORE` (catalog plugin + read-only "this home uses it"
   predicate); `hermes update` and agent/gateway start install the plugin for homes that used it.
@@ -67,9 +66,10 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 ## Plugin catalog (`plugin-catalog/`, Sep 2026)
 
 The ONLY discovery system for out-of-tree plugins. One YAML per entry, 40-hex SHA pin mandatory,
-human-merged via PR (`plugin-catalog/README.md` = admission policy, mirrored word for word in
-`website/docs/developer-guide/plugins/catalog-submission.md` with the submission guide; `plugin-catalog-ci.yml` clones
-each changed entry at its pin and runs `hermes plugins validate`). `removed.yaml` is the kill list —
+human-merged via PR (submission guide in
+`website/docs/developer-guide/plugins/catalog-submission.md`; in-tree `plugin-catalog/` holds
+`removed.yaml` and local entries such as `hermes-rustpush-imessage.yaml`). `removed.yaml` is the
+kill list —
 every install path (CLI, dashboard, TUI) refuses matches (repo URLs compared by canonical
 `host/owner/repo`, so `git@`/`ssh://`/`www.` spellings match); only the CLI has a loud
 `--allow-removed`, which is recorded on the install record and is the only thing that exempts an
@@ -89,9 +89,9 @@ bare names resolve through the catalog or error.
 |---|---|---|---|
 | General | `plugins/<name>/`, `~/.hermes/plugins/`, `./.hermes/plugins/`, pip entry points | `PluginManager` (`hermes_cli/plugins.py`), later-wins | `register(ctx)` registers hooks (`pre_tool_call`, `post_tool_call`, `pre_llm_call`, `post_llm_call`, `on_session_start`, `on_session_end`), tools (`ctx.register_tool`), CLI subcommands (`ctx.register_cli_command` — argparse tree wired into `hermes` at startup, no `main.py` change), language packs (`provides_locales` in the manifest auto-registers `locales/<lang>[.tui|.desktop].yaml` via `ctx.register_locale_dir`; manifest-only packs need no `__init__.py`; `hermes_cli/plugin_validate_locales.py` validates them) |
 | Memory provider | `plugins/memory/<name>/` | `plugins/memory/__init__.py`: bundled → `$HERMES_HOME/plugins/` → `./.hermes/plugins/` (opt-in `HERMES_ENABLE_PROJECT_PLUGINS`) → `hermes_agent.memory_providers` entry points; **bundled-first** | Activated by name via `memory.provider`, so a dropped-in dir must not shadow a shipped one (reverse of general later-wins). Enumerates without importing. Implements `MemoryProvider` ABC (`agent/memory_provider.py`), orchestrated by `agent/memory_manager.py`: `sync_turn`, `prefetch`, `shutdown`, optional `post_setup`. `cli.py` with `register_cli(subparser)` is wired by `discover_plugin_cli_commands()` — only for the ACTIVE provider and the providers it names under `drives:` in its `plugin.yaml`, so `hermes --help` stays clean |
-| Model provider | `plugins/model-providers/<name>/` | `providers/__init__.py._discover_providers()`, **lazy**, on first `get_provider_profile()`/`list_providers()`; bundled → `$HERMES_HOME/plugins/model-providers/` → legacy `providers/<name>.py` | `__init__.py` calls `providers.register_provider(ProviderProfile(...))` at load; **last-writer-wins** so a user plugin overrides a bundled profile. `PluginManager` records `kind: model-provider` manifests but does NOT import them (would double-instantiate); manifests without `kind:` are auto-coerced by source heuristic (`register_provider` + `ProviderProfile`) |
-| Context engine / image-gen / delegation / others | `plugins/context_engine/`, `plugins/image_gen/`, `plugins/delegation/`, ... | ABC + orchestrator + per-plugin directory | Plug into `agent/context_engine.py`, `agent/image_gen_provider.py`, `agent/delegation_provider.py` (`plugins/delegation/default` IS today's delegation routing). `plugins/context_engine/lcm-x` is a vendored subtree (`docs/lcm-x.md`): change it only as a ledgered LINA change |
-| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (`irc`, `feishu` are canonical) |
+| Model provider | `plugins/model-providers/<name>/` | `providers/__init__.py._discover_providers()`, **lazy**, on first `get_provider_profile()`/`list_providers()`: pip entry points (`hermes_agent.plugins`) → bundled `plugins/model-providers/` → legacy `providers/<name>.py`, then the bound profile's `$HERMES_HOME/plugins/model-providers/` → flat `$HERMES_HOME/plugins/<name>/` declaring `kind: model-provider` (profile layer wins at lookup) | `__init__.py` calls `providers.register_provider(ProviderProfile(...))` at load; **last-writer-wins** within each layer, and the bound profile's layer overrides the shared registry at lookup. `PluginManager` records `kind: model-provider` manifests but does NOT import them (would double-instantiate); manifests without `kind:` are auto-coerced by source heuristic (`register_provider` + `ProviderProfile`) |
+| Context engine / delegation / image-gen / others | `plugins/context_engine/`, `plugins/delegation/`, ... | ABC + orchestrator + per-plugin directory | Plug into `agent/context_engine.py`, `agent/delegation_provider.py` (`plugins/delegation/default` IS today's delegation routing), `agent/image_gen_provider.py` (no in-tree providers). `plugins/context_engine/lcm-x` is a vendored subtree (`docs/lcm-x.md`): change it only as a ledgered LINA change |
+| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (in-tree: `bluebubbles`, `discord`, `photon`, `slack`, `telegram`) |
 
 **Discovery timing pitfall:** `discover_plugins()` runs only as a side effect of importing
 `model_tools.py`. Code that reads plugin state without importing `model_tools.py` first must call
