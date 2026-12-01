@@ -85,7 +85,7 @@ def _rust_batch(dataset, observations, binary):
         assert process.returncode == 0, f"reader exited {process.returncode}"
         opened = witness.execute(sessions).fetchone()[0] - before
         assert opened == 1, f"Rust opened {opened} PostgreSQL sessions for one batch"
-    return json.loads(process.stdout)
+    return json.loads(process.stdout), opened
 
 
 def test_order_content_and_visibility_across_reused_connection(
@@ -144,12 +144,14 @@ def test_order_content_and_visibility_across_reused_connection(
                 labels.append(label)
                 observations.append(leg)
 
-    results = _rust_batch(dataset, observations, binary)
+    results, rust_sessions = _rust_batch(dataset, observations, binary)
+    foreign_rows = 0
     for label, obs, actual in zip(labels, observations, results, strict=True):
         role = label[0]
         foreign = set().union(*(ids for other, ids in dataset.private_uids.items() if other != role))
-        assert not any(row["uid"] in foreign for row in actual), (*label, "foreign private UID")
+        foreign_rows += sum(row["uid"] in foreign for row in actual)
         assert actual == obs.expected, (*label, "ordered UID/content hash mismatch")
+    assert foreign_rows == 0, f"Rust returned {foreign_rows} private rows of other agents"
 
     with ExitStack() as stack:
         fresh = {agent: stack.enter_context(closing(MessageStore(agent, dsn=dataset.dsn)))
@@ -166,8 +168,8 @@ def test_order_content_and_visibility_across_reused_connection(
         for (role, name), counts in summary.items()
     ]))
     record_property("matched_requests", len(results))
-    record_property("rust_sessions", 1)
-    record_property("foreign_private_rows", 0)
+    record_property("rust_sessions", rust_sessions)
+    record_property("foreign_private_rows", foreign_rows)
     check_production_reader(dataset, monkeypatch, record_property)
     if request.config.getoption("--reader-benchmark"):
         record_property("reader_benchmark", benchmark_full_rows(dataset, binary))

@@ -120,8 +120,7 @@ def test_a_failing_source_is_skipped_and_the_search_still_answers(seeded, lina_e
 
     found = _call(seeded.agent, "memory_search", query="orchid")
 
-    assert [s["source"] for s in found["skipped"]] == ["honcho"]
-    assert "honcho is down" in found["skipped"][0]["reason"]
+    assert found["skipped"] == [{"source": "honcho", "reason": "RuntimeError"}]
     assert {hit["source"] for hit in found["results"]} == {"agent", "messages", "lcm"}
 
 
@@ -357,3 +356,21 @@ def test_fusion_weighs_a_hits_age_so_a_newer_hit_beats_a_much_older_one_ranked_j
     found = search.search("hub move", sources=["honcho"])
 
     assert [hit["ref"] for hit in found["results"]] == ["ltm:m:new:hs-1", "ltm:m:old:hs-1"]
+
+
+def test_the_python_reader_finds_a_very_old_row_at_the_recency_floor(memory_store_sql, python_store_reader):
+    """The Python side of the old-row recency underflow (#946): PostgreSQL power() would raise without its clamp."""
+    from hermes_state_store import MEMORY_RECENCY_FLOOR, MessageStore
+    from plugins.memory.lina.search import RRF_K, MemorySearch, Readers
+
+    _insert(memory_store_sql, uid="agent:old:1", source="agent", agent_id="old", scope="agent", role="user",
+            content="ancient orchid", ts="0001-01-01T00:00:00+00:00")
+    store = MessageStore("old")
+    try:
+        found = MemorySearch(Readers(store=lambda: store)).search("orchid", sources=["agent"])
+    finally:
+        store.close()
+
+    assert found["skipped"] == []
+    assert [(hit["ref"], hit["score"]) for hit in found["results"]] == [
+        ("msg:agent:old:1", round(MEMORY_RECENCY_FLOOR / (RRF_K + 1), 6))]
