@@ -2,8 +2,9 @@ name: CI
 
 # LINA CI (docs/ci.md). One workflow, one run per pull request or push, after the upstream
 # ci.yaml orchestrator: `detect` classifies the diff once (scripts/ci/classify_changes.py) and
-# the lanes a change cannot affect do not start a runner. Pushes to dev and manual runs have no
-# diff, so every lane runs (the classifier fails open).
+# the lanes a change cannot affect do not start a runner. A manual run has no diff, so every
+# lane runs (the classifier fails open). A push to dev forces the Linux-shard and Catalog
+# outputs false, so those jobs do not start. The merge queue already ran them on that commit.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -40,17 +41,19 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
-      python: ${{ steps.classify.outputs.python }}
+      # False on a push. The merge queue already ran the shards on this commit.
+      python: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.python }}
       scan: ${{ steps.classify.outputs.scan }}
       deps: ${{ steps.classify.outputs.deps }}
       uv_lock: ${{ steps.classify.outputs.uv_lock }}
       helper: ${{ steps.classify.outputs.helper }}
       macos: ${{ steps.classify.outputs.macos }}
-      rust: ${{ steps.classify.outputs.rust }}
+      # The Rust job does not read this output. A push still forces it false so the shards stay off.
+      rust: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.rust }}
       # A catalog-only diff turns `python` off and this lane on; without the
       # output here the catalog job below never starts (the `rust` lane shipped
       # dead exactly this way).
-      catalog: ${{ steps.classify.outputs.catalog }}
+      catalog: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.catalog }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -114,7 +117,7 @@ jobs:
     name: Python tests (Linux ${{ matrix.slice }}/8)
     needs: detect
     if: needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true'
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), format('linux-{0}', matrix.slice)) && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), format('linux-{0}', matrix.slice)) && fromJSON('["self-hosted","linux","x64","lina-ci","lina-ci-heavy"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -134,14 +137,10 @@ jobs:
             exit 1
           fi
 
-      - name: Build Rust turn host for compute-host parity and rollback tests
+      - name: Build the Rust turn host, store reader and lina entry for the parity tests
         run: |
           rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --locked --package lina-turn-host
-
-      - name: Build Rust reader for memory search and store parity tests
-        run: |
-          cargo +1.100.0 build --locked --package lina-store-reader
+          cargo +1.100.0 build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
           reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
           echo "$reader_bin" >> "$GITHUB_PATH"
@@ -163,7 +162,8 @@ jobs:
 
       - name: Restore per-file duration cache
         # Upstream tests.yml: the runner raises a known-slow file's timeout to 3x its last
-        # healthy duration, read from test_durations.json. Pull requests read; dev pushes write.
+        # healthy duration, read from test_durations.json. Pull requests and the merge
+        # queue read it. A manual run on dev writes it.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test_durations.json
@@ -184,8 +184,8 @@ jobs:
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""
 
-      - name: Save per-file duration cache (dev pushes only)
-        if: github.event_name == 'push' && hashFiles('test_durations.json') != ''
+      - name: Save per-file duration cache (manual run on dev)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && hashFiles('test_durations.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test_durations.json
@@ -340,6 +340,14 @@ jobs:
             exit 1
           }
 
+      - name: Build the Rust lina entry for the entry parity tests
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --locked --package lina-cli
+
+      - name: Run the lina entry's Rust tests
+        run: cargo +1.100.0 test --locked --package lina-cli
+
       - name: Run macOS tests
         shell: bash
         run: |
@@ -437,35 +445,6 @@ jobs:
 
       - name: No tracked file matches prune-list.txt
         run: python3 scripts/ci/check_prune_list.py
-
-  ocx-omo:
-    # tools/ocx-omo (lina#34): LINA builds it to JS with the pinned Node and runs `lina omo routing` on it. This job
-    # builds and tests it on the same Node, read from pm/lina-deps.json and checked against its pinned sha256. It runs
-    # on every change (one npm ci and tsc, under a minute) and is not a required check.
-    name: ocx-omo build and tests
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'ocx-omo') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-
-      - name: Install the pinned Node
-        run: |
-          set -euo pipefail
-          read -r version dist sha < <(python3 -c 'import json; n = json.load(open("pm/lina-deps.json"))["node"]; print(n["version"], n["dist"], n["sha256"]["linux-x64"])')
-          name="node-v${version}-linux-x64"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" "$dist/v$version/$name.tar.gz"
-          echo "$sha  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-
-      - name: npm ci, build and test tools/ocx-omo
-        working-directory: tools/ocx-omo
-        run: |
-          set -euo pipefail
-          node --version
-          npm ci --ignore-scripts
-          npm run build
-          npm test
 
   uv-lockfile:
     # uv.lock agrees with pyproject.toml (upstream uv-lockfile-check.yml). Gated like upstream

@@ -209,8 +209,7 @@ def _apply_pytest_ignores(
     Each file is handed to its own pytest as an explicit argument, and pytest
     applies ``--ignore``/``--ignore-glob`` only while recursing directories,
     never to an explicit file argument. Forwarded as-is, the flags are no-ops:
-    the CI lane's ``--ignore-glob='*test_desktop_update_windows_*.py'`` gate
-    ran every one of those files on PRs it was meant to spare. Apply them here
+    a CI lane's ``--ignore-glob`` gate ran every file it was meant to spare. Apply them here
     with pytest's own matching (``fnmatch`` on the absolute path, relative
     patterns anchored at the invocation directory, the repo root here).
     """
@@ -315,7 +314,7 @@ _HOST_LANE = {"linux": "linux", "darwin": "macos", "win32": "windows"}
 _LANES = {
     "linux": "the main Linux CI lane",
     "macos": "the macOS Python-tests lane",
-    "windows": "the Windows Python-tests lane",
+    "windows": "the Windows host (no CI lane runs it)",
 }
 
 
@@ -410,7 +409,7 @@ def _skipped_need_notes(files: list[Path]) -> list[str]:
 def _print_skip_notes(files: list[Path]) -> None:
     """Say which marked tests this run skipped and where they do run.
 
-    A green local run on Linux proves nothing about the platforms("windows") tests or
+    A green local run on Linux proves nothing about the platforms("macos") tests or
     the needs("docker") tests on a machine without Docker; the reader should know where
     they DO run rather than misread the skips as coverage.
     """
