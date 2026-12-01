@@ -110,12 +110,14 @@ paths:
         "200":
           description: >
             The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no
-            `talk.carried`. `talk.started` comes first, then `run.started`. Each `message.started` opens one message
-            of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each
-            tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or
-            failed, with `call_id`, `tool_name` and `preview`, all before the messages of the final answer. Once the
-            turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the
-            last message, then `done`; a failed turn ends with `error` and `done`.
+            `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a
+            turn of the conversation runs waits after `talk.started`, and `run.started` follows when the turns before
+            it have ended. Each `message.started` opens one message of the reply, and a turn can carry several;
+            `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
+            then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
+            `preview`, all before the messages of the final answer. Once the turn is stored, one
+            `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
+            `done`; a failed turn ends with `error` and `done`.
           content:
             text/event-stream:
               schema:
@@ -139,9 +141,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
-          description: >
-            From the core: a turn of this conversation is still running (`busy`, in the Error shape). From the relay:
-            the agent's gateway is busy; its own response body, as it answered.
+          description: The relay only. The agent's gateway is busy; its own response body, as it answered.
         "502":
           $ref: "#/components/responses/RefusedKey"
         "503":
