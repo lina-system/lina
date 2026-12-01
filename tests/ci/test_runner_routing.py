@@ -24,7 +24,7 @@ HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
 ROUTED = {
     "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "linux": SHARDS, "linux-result": ["linux-result"],
-               "catalog": ["catalog"], "diff-checks": ["diff-checks"], "prune-check": ["prune-check"],
+               "diff-checks": ["diff-checks"], "prune-check": ["prune-check"],
                "uv-lockfile": ["uv-lockfile"]},
     "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }

@@ -272,8 +272,8 @@ through `scripts/run_tests.sh`. The cache-order test passed without pinning the 
 #254 describes did not occur here. `tests/e2e/core/history/test_prefix_stability.py` fails its 3 cases on
 `no such table: messages`: its helper reads `state.db` messages (`tests/e2e/core/history/_helpers.py:166`), the same
 v33 staleness as `lina heart`. That failure has nothing to do with tastes and is filed separately, in M0. No CI job
-runs that file today: the full-suite discovery skips `e2e/` (`scripts/run_tests_parallel.py:133`), the catalog
-lane skips `tests/e2e/` (`scripts/ci/catalog_test_files.py:27`), and `.github/workflows/ci.yml` has no e2e job
+runs that file today: the full-suite discovery skips `e2e/` (`scripts/run_tests_parallel.py:133`) and
+`.github/workflows/ci.yml` has no e2e job
 (`docs/ci.md:26`: "the e2e lanes ... are not run").
 
 ### Hit rate against the #17 baseline (estimate)
