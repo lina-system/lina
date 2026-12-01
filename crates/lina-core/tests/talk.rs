@@ -1443,3 +1443,83 @@ async fn a_call_that_makes_no_progress_ends_the_turn_with_a_plain_reply() {
         json!({"role": "assistant", "content": halt})
     );
 }
+
+#[tokio::test]
+async fn a_call_id_repeated_without_end_ends_the_turn_with_a_plain_reply() {
+    let database = support::database("talk_guardrail_stored");
+    alpha(&database);
+    fs::write(
+        workdir(&database, "talk_guardrail_stored").join("notes.txt"),
+        "the notes\n",
+    )
+    .unwrap();
+    // The first runs; the next four are answered from the store with the same result.
+    let mut replies: Vec<Reply> = (1..=5)
+        .map(|_| {
+            Reply::Calls(vec![(
+                "call_read".into(),
+                "read_file".into(),
+                json!({"path": "notes.txt"}),
+            )])
+        })
+        .collect();
+    replies.push(Reply::Stream(vec!["Next answer.".into()], None));
+    let magpie = Magpie::start(replies);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Read the notes.").await;
+
+    let events = events(&frames);
+    assert_eq!(
+        events[events.len() - 5..],
+        [
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "run.completed",
+            "done"
+        ]
+    );
+    assert!(!events.contains(&"error"));
+    assert_eq!(data(&frames, "tool.started").len(), 1);
+    let halt = data(&frames, "assistant.completed")[0]["content"].clone();
+    assert!(
+        halt.as_str()
+            .unwrap()
+            .starts_with("I stopped retrying because I kept running read_file 5 times"),
+        "{halt}"
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+    assert_eq!(magpie.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn arguments_that_are_never_json_end_the_turn_with_a_plain_reply() {
+    let database = support::database("talk_guardrail_invalid");
+    alpha(&database);
+    // Every third reply is stored with an error result; the fifth stored one halts the turn.
+    let replies: Vec<Reply> = (1..=15)
+        .map(|n| {
+            Reply::Said(
+                Vec::new(),
+                vec![call(&format!("call_{n}"), "read_file", r#"{"path": "#)],
+            )
+        })
+        .collect();
+    let magpie = Magpie::start(replies);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Read the notes.").await;
+
+    let events = events(&frames);
+    assert!(!events.iter().any(|event| event.starts_with("tool.")));
+    let halt = data(&frames, "assistant.completed")[0]["content"].clone();
+    assert!(
+        halt.as_str()
+            .unwrap()
+            .starts_with("I stopped retrying because I kept running read_file 5 times"),
+        "{halt}"
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+    assert_eq!(magpie.requests().len(), 15);
+}
