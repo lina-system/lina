@@ -954,7 +954,6 @@ platform:
       attachment_failed: "⚠️ 첨부 파일을 전송할 수 없었어요."
   api_server:
     provider_auth_failed: "제공자 인증 실패"
-    provider_rate_limited: "제공자 요청 제한 적용됨"
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[스트리밍 후 응답이 변환됨]\n"
   telegram:

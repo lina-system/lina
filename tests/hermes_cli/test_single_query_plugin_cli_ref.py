@@ -42,8 +42,7 @@ def test_one_shot_turn_binds_nothing_on_the_local_plugin_manager():
 
 
 def test_quiet_turn_binds_nothing_on_the_local_plugin_manager():
-    stub = _stub(_ensure_runtime_credentials=lambda: False, _credentials_rate_limited=False,
-                 session_id="s1", model="m")
+    stub = _stub(_ensure_runtime_credentials=lambda: False, session_id="s1", model="m")
     with pytest.raises(SystemExit):
         cli._run_single_query_mode(stub, "do the thing", None, True, True)
     assert get_plugin_manager()._cli_ref is None
