@@ -2227,33 +2227,6 @@ def _seed_qwen_singleton(seed: _Seeder) -> None:
         logger.debug("Qwen OAuth token seed failed: %s", exc)
 
 
-def _seed_minimax_singleton(seed: _Seeder) -> None:
-    # Read the raw auth.json state rather than resolve_minimax_oauth_runtime_credentials,
-    # which always refreshes on expiry (surprise network calls during discovery).
-    try:
-        from hermes_cli.auth import get_provider_auth_state
-        state = get_provider_auth_state("minimax-oauth")
-        if not (state and state.get("access_token")):
-            return
-        expires_at_ms = None
-        try:
-            raw = state.get("expires_at", "")
-            if raw:
-                expires_at_ms = int(datetime.fromisoformat(raw).timestamp() * 1000)
-        except Exception:
-            expires_at_ms = None
-        seed.upsert("oauth", {
-            "auth_type": AUTH_TYPE_OAUTH,
-            "access_token": state["access_token"],
-            "refresh_token": state.get("refresh_token"),
-            "expires_at_ms": expires_at_ms,
-            "base_url": str(state.get("inference_base_url", "") or "").rstrip("/"),
-            "label": state.get("label", "") or label_from_token(state.get("access_token", ""), "oauth"),
-        })
-    except Exception as exc:
-        logger.debug("MiniMax OAuth token seed failed: %s", exc)
-
-
 def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
     """xAI: surface the auth.json ``providers.<id>.tokens`` singleton as ``device_code``."""
     state, source_path = _load_provider_state_with_source(auth_store, seed.provider)
@@ -2279,8 +2252,6 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
         _seed_nous_singleton(seed, auth_store)
     elif provider == "qwen-oauth":
         _seed_qwen_singleton(seed)
-    elif provider == "minimax-oauth":
-        _seed_minimax_singleton(seed)
     elif provider in _TOKENS_SINGLETON_PROVIDERS:
         _seed_tokens_singleton(seed, auth_store)
     else:

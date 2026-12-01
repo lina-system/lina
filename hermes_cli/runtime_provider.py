@@ -412,11 +412,10 @@ from hermes_cli.runtime_provider_backends import (
 # ── credential-pool entries ────────────────────────────────────────────────────────────────
 
 # Pool-entry providers whose api_mode is fixed: provider -> (api_mode, default base_url when the
-# pool entry carries none). Callables are evaluated lazily (registry lookups).
+# pool entry carries none).
 _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
     "xai-oauth": ("chat_completions", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": ("chat_completions", DEFAULT_QWEN_BASE_URL), "openrouter": ("chat_completions", OPENROUTER_BASE_URL),
-    "minimax-oauth": ("chat_completions", lambda: getattr(PROVIDER_REGISTRY.get("minimax-oauth"), "inference_base_url", "")),
     "xai": ("chat_completions", ""),
 }
 
@@ -434,7 +433,7 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             canonical = (PROVIDER_REGISTRY["xai"].inference_base_url or "").rstrip("/")
             if base_url.rstrip("/") in ("", canonical):
                 base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
-        return api_mode, base_url or (default_url() if callable(default_url) else default_url)
+        return api_mode, base_url or default_url
     if provider == "nous":
         return "chat_completions", (_nous_inference_env_override() or "") or base_url
     if _per_model_profile(provider) is not None:
@@ -651,15 +650,6 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
                     **{spec.expiry_key: creds.get(spec.expiry_key)}, requested_provider=requested_provider)
 
 
-def _minimax_oauth_runtime(provider, requested_provider) -> Optional[dict[str, Any]]:
-    pconfig = PROVIDER_REGISTRY.get(provider)
-    if not (pconfig and pconfig.auth_type == "oauth_minimax"):
-        return None
-    creds = auth_mod.resolve_minimax_oauth_runtime_credentials()
-    return _runtime(provider, "chat_completions", creds["base_url"], creds["api_key"], source=creds.get("source", "oauth"),
-                    requested_provider=requested_provider)
-
-
 # ── env/config paths for registry api_key providers ────────────────────────────────────────
 
 
@@ -784,8 +774,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
       7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
-         keyless fallback as ``auth_error``) → minimax-oauth
-         → registry api_key providers
+         keyless fallback as ``auth_error``) → registry api_key providers
       8. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
@@ -850,8 +839,6 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
                 raise
             logger.info("%s; falling through to next provider.", _OAUTH_RUNTIME_PROVIDERS[provider].failure_msg)
             swallowed_auth_error = exc
-    if provider == "minimax-oauth":
-        yield _minimax_oauth_runtime(provider, requested_provider)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)

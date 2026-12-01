@@ -1,10 +1,10 @@
 """Name a callable API key's credential source without calling it.
 
-A callable ``api_key`` mints a bearer on first use (a custom provider's ``key_cmd``, MiniMax
-OAuth). Display paths (``/config``, the agent's key banner) must say which
-kind it is, but calling it would mint a token just to mask it. Each builder tags the callable it
-returns with a source; display reads the tag through one source-to-label table. An untagged
-callable gets a neutral label, never another vendor's name.
+A callable ``api_key`` mints a bearer on first use (a custom provider's ``key_cmd``). Display
+paths (``/config``, the agent's key banner) must say which kind it is, but calling it would mint a
+token just to mask it. Each builder tags the callable it returns with a source; display reads the
+tag through one source-to-label table. An untagged callable gets a neutral label, never another
+vendor's name.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 from typing import Any, Callable, Optional, TypeVar
 
 KEY_CMD = "key-cmd"
-MINIMAX_OAUTH = "minimax-oauth"
 
 # Attribute read with getattr only: reading it never invokes the callable.
 SOURCE_ATTR = "hermes_credential_source"
@@ -20,7 +19,6 @@ SOURCE_ATTR = "hermes_credential_source"
 # Credential source -> i18n key. Both display surfaces resolve labels here.
 SOURCE_LABEL_KEYS = {
     KEY_CMD: "cli.config.key_cmd_token",
-    MINIMAX_OAUTH: "cli.config.minimax_oauth",
 }
 UNKNOWN_LABEL_KEY = "cli.config.token_provider"
 

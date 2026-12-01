@@ -1053,7 +1053,7 @@ class HermesCLI(CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, 
         if not get_config_backend().supports_file_tooling():  # no local file: name where config comes from
             config_path, config_status = get_config_backend().describe(_hermes_home), ""
 
-        # ``api_key`` may be a callable bearer provider (key_cmd, MiniMax OAuth, ...):
+        # ``api_key`` may be a callable bearer provider (key_cmd, ...):
         # label it by its tagged source and never invoke it (that would mint a token just to mask
         # it). Prefer the LIVE agent's key: the constructor seeds self.api_key from env before
         # provider resolution, so on non-OpenAI providers it can be another vendor's key.

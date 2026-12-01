@@ -248,8 +248,8 @@ auxiliary:
 
         _write_config(isolated_home, """
 model:
-  provider: minimax-oauth
-  default: MiniMax-M3
+  provider: xai-oauth
+  default: grok-4
   supports_vision: true
 """)
         _fresh_modules()

@@ -467,3 +467,6 @@ tests/hermes_cli/test_model_flow_external_process_setup.py
 tests/hermes_cli/test_model_switch_external_process_alias.py
 tests/tools/test_delegate_external_provider.py
 tests/tui_gateway/test_external_process_picker.py
+# MiniMax OAuth, which only served the Anthropic Messages route (lina#1283).
+hermes_cli/auth_minimax.py
+tests/hermes_cli/test_minimax_oauth.py

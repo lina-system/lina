@@ -532,7 +532,7 @@ def _setup_logging(agent):
 
 
 def _print_key_banner(key, label: str, warn_missing: bool = False) -> None:
-    """Masked credential line. A callable ``key`` (key_cmd, MiniMax OAuth, ...) is labelled
+    """Masked credential line. A callable ``key`` (key_cmd, ...) is labelled
     by its tagged source and never invoked. Keys ≤ 12 chars (incl. "dummy-key") are not shown."""
     from agent.credential_source import credential_label
     if source_label := credential_label(key):

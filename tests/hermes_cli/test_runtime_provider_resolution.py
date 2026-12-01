@@ -1456,10 +1456,6 @@ class TestProviderEntryApiKeyEnvAlias:
 # =============================================================================
 
 
-# ---------------------------------------------------------------------------
-# minimax-oauth runtime resolution tests (added by feat/minimax-oauth-provider)
-# ---------------------------------------------------------------------------
-
 # ----------------------------------------------------------------------
 # GitHub #27132 — provider aliases (ollama/vllm/llamacpp/llama-cpp) must
 # follow the same base_url trust + routing rules as bare `provider: custom`.

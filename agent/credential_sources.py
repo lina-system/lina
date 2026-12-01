@@ -127,7 +127,7 @@ def _remove_env_source(provider: str, removed) -> RemovalResult:
 
 
 def _remove_auth_store_oauth(provider: str, removed) -> RemovalResult:
-    """Clear auth.json ``providers.<provider>`` (nous, minimax-oauth, xai-oauth).
+    """Clear auth.json ``providers.<provider>`` (nous, xai-oauth).
 
     Suppression by the dispatcher is still required — otherwise
     ``_seed_from_singletons`` re-seeds from any path that rewrites the block.
@@ -189,11 +189,6 @@ _REGISTRY: list[RemovalStep] = [
             "Run `hermes auth add qwen-oauth` to re-enable if needed.",
         ),
         description="~/.qwen/oauth_creds.json",
-    ),
-    RemovalStep(
-        provider="minimax-oauth", source_id="oauth",
-        remove_fn=_remove_auth_store_oauth,
-        description="auth.json providers.minimax-oauth",
     ),
     RemovalStep(
         provider="*", source_id="config:",

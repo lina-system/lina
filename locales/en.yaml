@@ -3246,7 +3246,6 @@ cli:
     loaded: "(loaded)"
     not_found: "(not found)"
     key_cmd_token: "key_cmd token (command)"
-    minimax_oauth: "MiniMax OAuth"
     token_provider: "Token provider"
     api_key_not_set: "Not set!"
     value_not_set: "not set"

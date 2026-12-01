@@ -47,13 +47,6 @@ def _key_cmd_provider(monkeypatch):
     return cts.build_command_token_provider("print-token", "corp")
 
 
-def _minimax_provider(monkeypatch):
-    import hermes_cli.auth_minimax as mm
-
-    monkeypatch.setattr(mm, "_minimax_fresh_state", lambda: _never_called())
-    return mm.build_minimax_oauth_token_provider()
-
-
 def _untagged_provider(monkeypatch):
     def some_plugin_token_provider() -> str:
         return _never_called()
@@ -63,7 +56,6 @@ def _untagged_provider(monkeypatch):
 
 CASES = [
     pytest.param(_key_cmd_provider, "cli.config.key_cmd_token", id="key_cmd"),
-    pytest.param(_minimax_provider, "cli.config.minimax_oauth", id="minimax"),
     pytest.param(_untagged_provider, "cli.config.token_provider", id="unknown"),
 ]
 

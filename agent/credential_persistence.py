@@ -14,7 +14,6 @@ from typing import Any, Dict, Mapping
 # non-manual source is borrowed/reference-only so new external providers fail
 # closed at the disk boundary.
 _PERSISTABLE_PROVIDER_SOURCES = frozenset({
-    ("minimax-oauth", "oauth"),
     ("nous", "device_code"),
     ("xai-oauth", "device_code"),
 })

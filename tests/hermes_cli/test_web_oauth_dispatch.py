@@ -1,25 +1,7 @@
-"""Regression tests for the OAuth dispatcher in hermes_cli.web_server.
-
-Bug history (2026-05-09): the `_OAUTH_PROVIDER_CATALOG` had two entries
-flagged ``flow: "pkce"`` — anthropic and minimax-oauth — and the
-dispatcher ``start_oauth_login`` hardcoded ``_start_anthropic_pkce()``
-for any pkce-flagged provider. So clicking "Login" next to MiniMax in
-the dashboard's Keys tab silently launched the Anthropic/Claude OAuth
-flow. The Anthropic dashboard flow was later removed entirely because
-Hermes must not mint subscription OAuth tokens from an unattended HTTP
-endpoint; only the approved external CLI path remains.
-
-The fix:
-  1. Catalog entry for minimax-oauth changed from ``flow: "pkce"`` to
-     ``flow: "device_code"`` (the actual UX is verification URI + user
-     code + background poll, with PKCE as a security extension).
-  2. New MiniMax branch added to ``_start_device_code_flow``.
-  3. Anthropic's catalog entry changed to ``flow: "external"`` and its
-     dashboard start/submit routes now reject the removed flow. Any future
-     provider added without an explicit flow gets a clean error instead of
-     silently launching Anthropic OAuth.
-
-These tests pin the corrected behavior.
+"""The dashboard OAuth dispatcher (hermes_cli.web_routers.oauth / web_server_oauth): start routes,
+pollers, profile scoping and status cards. The Anthropic dashboard flow was removed because Hermes
+must not mint subscription OAuth tokens from an unattended HTTP endpoint; a provider added without
+an explicit flow gets a clean error instead of silently launching another provider's OAuth.
 """
 import json
 import time
@@ -58,6 +40,15 @@ def _fake_nous_device_data():
     }
 
 
+_FAKE_XAI_DEVICE_DATA = {
+    "device_code": "device-code",
+    "user_code": "ABCD-1234",
+    "verification_uri": "https://accounts.x.ai/device",
+    "expires_in": 600,
+    "interval": 5,
+}
+
+
 def _invoke_scope_refusal():
     request = httpx.Request("POST", "https://portal.nousresearch.com/oauth/device/code")
     response = httpx.Response(
@@ -71,92 +62,40 @@ def _invoke_scope_refusal():
     return httpx.HTTPStatusError("invalid scope", request=request, response=response)
 
 
-def test_minimax_login_does_not_launch_anthropic_flow():
-    """Click 'Login' on MiniMax → MUST NOT return claude.ai auth_url."""
-    fake_user_code_resp = {
-        "user_code": "ABCD-1234",
-        "verification_uri": "https://api.minimax.io/oauth/verify",
-        # `expired_in` < 1e12 so the heuristic treats it as seconds.
-        "expired_in": 600,
-        "interval": 2000,
-        "state": "stub-state",
-    }
-    with patch(
-        "hermes_cli.auth._minimax_request_user_code",
-        return_value=fake_user_code_resp,
-    ), patch(
-        "hermes_cli.auth._minimax_pkce_pair",
-        return_value=("verifier-stub", "challenge-stub", "stub-state"),
-    ), patch(
-        "hermes_cli.web_server_oauth._minimax_poller",
-        return_value=None,
-    ):
-        resp = client.post(
-            "/api/providers/oauth/minimax-oauth/start",
-            headers=HEADERS,
-        )
-
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-
-    # The bug used to return Anthropic's auth_url — make sure the response
-    # references neither the auth_url field nor anything Claude-related.
-    assert "auth_url" not in body
-    assert "claude.ai" not in str(body).lower()
-
-    # And the response IS the device-code shape pointing at MiniMax.
-    assert body["flow"] == "device_code"
-    assert "minimax" in body["verification_url"].lower()
-    assert body["user_code"] == "ABCD-1234"
-    assert body["expires_in"] == 600
-
-
-
-
-def test_minimax_start_route_honors_poller_mock_on_owning_module(tmp_path, monkeypatch):
-    """A monkeypatch on ``web_server_oauth._minimax_poller`` must intercept the
+def test_device_start_route_honors_poller_mock_on_owning_module(tmp_path, monkeypatch):
+    """A monkeypatch on ``web_server_oauth._xai_device_poller`` must intercept the
     background thread the /start route spawns.
 
     Regression: the router imported the poller functions at module level, so a
     test's patch on the owning module was a no-op — the REAL poller ran on the
-    leaked daemon thread, hit the live MiniMax endpoint from CI, and its
+    leaked daemon thread, hit the live provider endpoint from CI, and its
     getaddrinfo call segfaulted a later test's collection (CI flake, run
     34323790818). The router must resolve pollers late, at spawn time.
     """
     import threading
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    fake_user_code_resp = {
-        "user_code": "ABCD-1234",
-        "verification_uri": "https://api.minimax.io/oauth/verify",
-        "expired_in": 600,
-        "interval": 2000,
-        "state": "stub-state",
-    }
     mock_ran = threading.Event()
     real_network_hit = threading.Event()
 
     def fake_poller(session_id):
         mock_ran.set()
 
-    def fail_poll_token(**kwargs):
+    def fail_discovery(*args, **kwargs):
         real_network_hit.set()
-        raise AssertionError("real _minimax_poller body must not run under the mock")
+        raise AssertionError("real _xai_device_poller body must not run under the mock")
 
     with patch(
-        "hermes_cli.auth._minimax_request_user_code",
-        return_value=fake_user_code_resp,
+        "hermes_cli.auth._xai_oauth_request_device_code",
+        return_value=_FAKE_XAI_DEVICE_DATA,
     ), patch(
-        "hermes_cli.auth._minimax_pkce_pair",
-        return_value=("verifier-stub", "challenge-stub", "stub-state"),
+        "hermes_cli.auth._xai_oauth_discovery",
+        fail_discovery,
     ), patch(
-        "hermes_cli.auth._minimax_poll_token",
-        fail_poll_token,
-    ), patch(
-        "hermes_cli.web_server_oauth._minimax_poller",
+        "hermes_cli.web_server_oauth._xai_device_poller",
         fake_poller,
     ):
-        resp = client.post("/api/providers/oauth/minimax-oauth/start", headers=HEADERS)
+        resp = client.post("/api/providers/oauth/xai-oauth/start", headers=HEADERS)
         assert resp.status_code == 200, resp.text
         assert mock_ran.wait(timeout=5), "patched poller never ran — router bypassed the seam"
         assert not real_network_hit.is_set()
@@ -192,25 +131,15 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):
 
     _make_profile_home(tmp_path, monkeypatch)
-    fake_user_code_resp = {
-        "user_code": "ABCD-1234",
-        "verification_uri": "https://api.minimax.io/oauth/verify",
-        "expired_in": 600,
-        "interval": 2000,
-        "state": "stub-state",
-    }
     with patch(
-        "hermes_cli.auth._minimax_request_user_code",
-        return_value=fake_user_code_resp,
+        "hermes_cli.auth._xai_oauth_request_device_code",
+        return_value=_FAKE_XAI_DEVICE_DATA,
     ), patch(
-        "hermes_cli.auth._minimax_pkce_pair",
-        return_value=("verifier-stub", "challenge-stub", "stub-state"),
-    ), patch(
-        "hermes_cli.web_server_oauth._minimax_poller",
+        "hermes_cli.web_server_oauth._xai_device_poller",
         return_value=None,
     ):
         resp = client.post(
-            "/api/providers/oauth/minimax-oauth/start?profile=coder",
+            "/api/providers/oauth/xai-oauth/start?profile=coder",
             headers=HEADERS,
         )
 
@@ -457,9 +386,8 @@ def test_qwen_status_card_carries_the_getter_expiry_token_and_auth_file():
 
 
 
-@pytest.mark.parametrize("provider", ["xai-oauth", "minimax-oauth"])
 @pytest.mark.parametrize("event", ["cancel", "expire"])
-def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_path, monkeypatch, provider, event):
+def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_path, monkeypatch, event):
     """A login started with ``?profile=coder`` saves into coder or nowhere. The pollers looked the
     profile up by session id AFTER the provider answered; a cancel (DELETE) or the 15-minute sweep
     had removed the registry entry by then, so the tokens landed in the dashboard's launch profile
@@ -469,7 +397,7 @@ def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_p
 
     coder_home = _make_profile_home(tmp_path, monkeypatch, profile="coder")
     saved_into = []
-    sid, sess = _rt_oauth._new_oauth_session(provider, "device_code", profile="coder")
+    sid, sess = _rt_oauth._new_oauth_session("xai-oauth", "device_code", profile="coder")
 
     def provider_answers(*_a, **_k):
         if event == "cancel":
@@ -478,25 +406,17 @@ def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_p
         else:
             _web_server_oauth._oauth_sessions.pop(sid, None)
         return {"access_token": "at", "refresh_token": "rt", "id_token": "", "expires_in": 3600,
-                "expired_in": 3600, "token_type": "Bearer"}
+                "token_type": "Bearer"}
 
     record = lambda *_a, **_k: saved_into.append(str(get_hermes_home()))
-    if provider == "xai-oauth":
-        sess.update(device_code="dc", expires_at=time.time() + 600, interval=1)
-        monkeypatch.setattr(auth_mod, "_xai_oauth_discovery", lambda *a, **k: {"token_endpoint": "https://x.test/t"})
-        monkeypatch.setattr(auth_mod, "_xai_oauth_poll_device_token", provider_answers)
-        monkeypatch.setattr(auth_mod, "_save_xai_oauth_tokens", record)
-        monkeypatch.setattr(auth_mod, "mark_provider_active_if_unset", lambda *a, **k: None)
-        monkeypatch.setattr(auth_mod, "unsuppress_credential_source", lambda *a, **k: None)
-        poller = _web_server_oauth._xai_device_poller
-    else:
-        sess.update(portal_base_url="https://m.test", client_id="cid", user_code="uc", code_verifier="cv",
-                    expired_in_raw=600, interval_ms=1000)
-        monkeypatch.setattr(auth_mod, "_minimax_poll_token", provider_answers)
-        monkeypatch.setattr(auth_mod, "_minimax_save_auth_state", record)
-        poller = _web_server_oauth._minimax_poller
+    sess.update(device_code="dc", expires_at=time.time() + 600, interval=1)
+    monkeypatch.setattr(auth_mod, "_xai_oauth_discovery", lambda *a, **k: {"token_endpoint": "https://x.test/t"})
+    monkeypatch.setattr(auth_mod, "_xai_oauth_poll_device_token", provider_answers)
+    monkeypatch.setattr(auth_mod, "_save_xai_oauth_tokens", record)
+    monkeypatch.setattr(auth_mod, "mark_provider_active_if_unset", lambda *a, **k: None)
+    monkeypatch.setattr(auth_mod, "unsuppress_credential_source", lambda *a, **k: None)
     try:
-        poller(sid)
+        _web_server_oauth._xai_device_poller(sid)
     finally:
         _web_server_oauth._oauth_sessions.pop(sid, None)
 

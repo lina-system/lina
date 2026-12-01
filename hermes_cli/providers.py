@@ -42,7 +42,6 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
                              base_url_override="https://api.stepfun.ai/step_plan/v1",
                              base_url_env_var="STEPFUN_BASE_URL"),
     "minimax": HermesOverlay(base_url_env_var="MINIMAX_BASE_URL"),
-    "minimax-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://api.minimax.io/anthropic"),
     "minimax-cn": HermesOverlay(base_url_env_var="MINIMAX_CN_BASE_URL"),
     "deepseek": HermesOverlay(base_url_env_var="DEEPSEEK_BASE_URL"),
     "alibaba": HermesOverlay(base_url_env_var="DASHSCOPE_BASE_URL"),

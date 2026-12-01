@@ -3148,7 +3148,6 @@ cli:
     loaded: "(불러옴)"
     not_found: "(찾을 수 없음)"
     key_cmd_token: "key_cmd token (command)"
-    minimax_oauth: "MiniMax OAuth"
     token_provider: "Token provider"
     api_key_not_set: "설정되지 않음!"
     value_not_set: "설정되지 않음"

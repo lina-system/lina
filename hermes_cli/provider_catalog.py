@@ -17,7 +17,7 @@ from dataclasses import dataclass
 # Auth types that authenticate via an account / sign-in flow rather than a pasted API key; these
 # route to the desktop "Accounts" tab, everything else (api_key) to "API keys". Mirrors the
 # auth_type strings in PROVIDER_REGISTRY and ProviderProfile.
-_ACCOUNTS_AUTH_TYPES: frozenset[str] = frozenset({"oauth_device_code", "oauth_external", "oauth_minimax"})
+_ACCOUNTS_AUTH_TYPES: frozenset[str] = frozenset({"oauth_device_code", "oauth_external"})
 
 
 @dataclass(frozen=True)

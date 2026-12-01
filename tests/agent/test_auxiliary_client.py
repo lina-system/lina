@@ -70,7 +70,6 @@ class TestResolveTaskProviderModel:
         "provider",
         [
             "anthropic",
-            "minimax-oauth",
             "nous",
             "qwen-oauth",
             "xai-oauth",

@@ -593,14 +593,6 @@ class TestNovitaProvider:
         assert call_count["n"] == 2
 
 
-# =============================================================================
-# MiniMax OAuth provider tests (added by feat/minimax-oauth-provider)
-# =============================================================================
-
-class TestMinimaxOAuthProvider:
-    """Tests for the minimax-oauth OAuth provider."""
-
-
 @pytest.fixture
 def _deepinfra_cache_isolation(monkeypatch):
     """Reset the module-level catalog cache around each DeepInfra test.
