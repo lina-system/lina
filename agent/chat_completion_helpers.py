@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
-from hermes_cli.timeouts import get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
@@ -42,7 +42,6 @@ from agent.gemini_native_adapter import is_native_gemini_base_url
 # boxes. Non-Ollama remotes (sglang, vLLM, OpenAI-compat) expose Ollama-compat endpoints that can
 # misidentify and, without an api_key, return 401 on every leg (issue #89863).
 from agent.model_metadata import is_local_endpoint
-from agent.chat_completion_stream_timeouts import stream_socket_timeouts, stream_stale_timeout
 from agent.message_content import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
@@ -647,28 +646,23 @@ def _local_stream_stale_timeout_default() -> float:
     return env_float("HERMES_LOCAL_STREAM_STALE_TIMEOUT", local_default)
 
 
-# (tokens_above, floor_seconds), largest first; the read-limit tiers derive from it.
-_STALE_CONTEXT_FLOORS = ((100_000, 300.0), (50_000, 240.0))
-
-
 def _scale_stale_timeout_for_context(base: float, est_tokens: int) -> float:
     """Large contexts: slow models think for minutes before the first token;
     scale the threshold or the detector kills healthy streams."""
-    for above, floor in _STALE_CONTEXT_FLOORS:
-        if est_tokens > above:
-            return max(base, floor)
+    if est_tokens > 100_000:
+        return max(base, 300.0)
+    if est_tokens > 50_000:
+        return max(base, 240.0)
     return base
 
 
-def _cloud_stale_timeout(base: float, api_kwargs: dict, est_tokens: int | None = None) -> float:
+def _cloud_stale_timeout(base: float, api_kwargs: dict) -> float:
     """Cloud stale-stream patience: ``base`` scaled for context size, then floored for
     known reasoning models. ``model`` (OpenAI/Anthropic) wins over ``modelId`` (Bedrock);
     Bedrock's dotted, region-prefixed profile id can't match the floor's slug regex
     directly, so it is normalized as a fallback."""
     from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
-    if est_tokens is None:
-        est_tokens = estimate_request_context_tokens(api_kwargs)
-    timeout = _scale_stale_timeout_for_context(base, est_tokens)
+    timeout = _scale_stale_timeout_for_context(base, estimate_request_context_tokens(api_kwargs))
     floor = get_reasoning_stale_timeout_floor(api_kwargs.get("model") or api_kwargs.get("modelId") or "")
     if floor is None and api_kwargs.get("modelId"):
         floor = _bedrock_reasoning_stale_floor(api_kwargs["modelId"])
@@ -693,7 +687,7 @@ def cap_to_run_budget(agent, timeout: float) -> float:
     return min(timeout, max(60.0, remaining * 0.5))
 
 
-def _cloud_stale_timeout_for(agent, api_kwargs: dict, est_tokens: int | None = None) -> float:
+def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     """An explicit ``providers.<id>.stale_timeout_seconds`` is the operator's deadline and
     wins over every implicit floor — the context-size tier as well as the reasoning-model
     floor — so it can SHORTEN patience for a hung stream (#115024). Only the 180s default
@@ -702,7 +696,7 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict, est_tokens: int | None = N
     if explicit is not None:
         return explicit
     base, explicit_env = _stream_env_stale_base()
-    timeout = _cloud_stale_timeout(base, api_kwargs, est_tokens)
+    timeout = _cloud_stale_timeout(base, api_kwargs)
     return timeout if explicit_env else cap_to_run_budget(agent, timeout)
 
 
@@ -2897,7 +2891,25 @@ class _StreamingCall(StreamingWaitMonitor):
     # ── chat_completions wire ───────────────────────────────────────────
 
     def _stream_timeouts(self) -> tuple[float, float, float]:
-        return stream_socket_timeouts(self.agent, self._stream_stale_timeout)
+        """``(write, read, connect/pool)`` socket timeouts. Per-provider
+        ``request_timeout_seconds`` wins over HERMES_API_TIMEOUT (1800s) and
+        HERMES_STREAM_READ_TIMEOUT (120s); connect/pool cover the handshake, not
+        inference: 30s, or capped at 60s when configured."""
+        cfg = get_provider_request_timeout(self.agent.provider, self.agent.model)
+        base = cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
+        if cfg is not None:
+            return base, cfg, min(base, 60.0)
+        read = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0)
+        stale = self._stream_stale_timeout
+        if read == 120.0 and self.agent.base_url and is_local_endpoint(self.agent.base_url):
+            read = base  # local providers prefill for minutes
+            logger.debug("Local provider detected (%s) — stream read timeout raised to %.0fs", self.agent.base_url, read)
+        elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:
+            # Reasoning models pause mid-stream for minutes; the stale detector
+            # tolerates that, so the raw read timeout must not fire first.
+            read = stale
+            logger.debug("Cloud reasoning stream — read timeout raised to %.0fs to match stale-stream detector", read)
+        return base, read, 30.0
 
     @staticmethod
     def _choiceless_chunk(chunk, finish_reason):
@@ -3843,7 +3855,18 @@ class _StreamingCall(StreamingWaitMonitor):
     # ── orchestration ───────────────────────────────────────────────────
 
     def _resolve_stale_timeout(self) -> None:
-        self._stream_stale_timeout = stream_stale_timeout(self.agent, self.api_kwargs)
+        """Set ``_stream_stale_timeout``. Local endpoints (unless the env is set) get
+        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
+        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
+        crashed endpoint forever. Cloud values scale with context size and are
+        floored for known reasoning models (else BrokenPipeError from the gateway)."""
+        base = _configured_stale_base(self.agent)
+        if base == 180.0 and self.agent.base_url and is_local_endpoint(self.agent.base_url):
+            self._stream_stale_timeout = _local_stream_stale_timeout_default()
+            logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
+                self.agent.base_url, self._stream_stale_timeout)
+            return
+        self._stream_stale_timeout = _cloud_stale_timeout_for(self.agent, self.api_kwargs)
 
     def _partial_stream_stub(self, error):
         """Tokens already reached the platform: a finish_reason="length" stub fires the

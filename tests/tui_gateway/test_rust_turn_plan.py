@@ -179,7 +179,7 @@ def test_plan_preserves_stream_patience_and_request_deadline(turn, monkeypatch, 
 
     plan, _ = prepare_rust_turn("runtime", session, frame)
 
-    assert {read for _, read in plan["params"]["stream_read_timeout"]["steps"]} == {expected}
+    assert plan["params"]["stream_read_timeout"] == expected
     assert plan["params"]["timeout"] == agent._resolved_api_call_timeout()
 
 
@@ -209,7 +209,7 @@ def test_local_prefill_plan_matches_delayed_python_stream(turn, monkeypatch):
         })
         assert reply.choices[0].message.content == "ready"
         assert len(model.requests) == 1
-    assert {read for _, read in plan["params"]["stream_read_timeout"]["steps"]} == {3}
+    assert plan["params"]["stream_read_timeout"] == 3
 
 
 @pytest.mark.parametrize("hook_name", [
