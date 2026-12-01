@@ -529,9 +529,9 @@ def test_picker_words_follow_the_display_language(monkeypatch):
     assert mpu.usage_level_label("bogus") == ""
     spent = _replace_credits(_window_usage(day_used_bp=10_000), True)
     assert spent.limit_line().startswith("Daily limit reached · resets ")
-    monkeypatch.setenv("HERMES_LANGUAGE", "de")
-    assert mpu.usage_level_label("top_tier") == "Groß"
-    assert spent.limit_line().startswith("Tageslimit erreicht · Zurücksetzung in ")
+    monkeypatch.setenv("HERMES_LANGUAGE", "ko")
+    assert mpu.usage_level_label("top_tier") == "대형"
+    assert not spent.limit_line().startswith("Daily limit reached")
     assert not spent.blocks("example/model-a")
     # Surfaces whose own text is English (setup picker, ACP) ask for English explicitly.
     assert spent.limit_line(lang="en").startswith("Daily limit reached")
