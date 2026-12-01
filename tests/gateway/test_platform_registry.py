@@ -20,10 +20,10 @@ class TestPlatformEnumDynamic:
 
     def test_dynamic_member_case_normalised(self):
         """Mixed case normalised to lowercase."""
-        a = Platform("PHOTON")
-        b = Platform("photon")
+        a = Platform("TELEGRAM")
+        b = Platform("telegram")
         assert a is b
-        assert a.value == "photon"
+        assert a.value == "telegram"
 
     def test_dynamic_member_with_hyphens(self):
         """Registered plugin platforms with hyphens work once registered."""
@@ -85,7 +85,7 @@ class TestPlatformEnumDynamic:
         import gateway.config as gc
 
         names, aliases = gc.Platform._scan_bundled_plugin_platforms()
-        assert "photon" in names
+        assert "telegram" in names
         assert set(aliases.values()) <= names
         assert not (set(aliases) & names)
 
@@ -659,7 +659,7 @@ class TestMigratedPlatformWiring:
     """
 
     _LAZY_INSTALLABLE = (
-        "telegram", "discord", "slack",
+        "telegram",
     )
 
     def test_lazy_installable_platforms_have_split_wiring(self):
@@ -668,8 +668,8 @@ class TestMigratedPlatformWiring:
         discover_plugins()
         from gateway.platform_registry import platform_registry
 
-        # Materialize deferred loaders (wecom_callback is registered by the
-        # "wecom" manifest's loader; a cold get() by its own name misses).
+        # Materialize deferred loaders (a platform registered by another
+        # manifest's loader misses a cold get() by its own name).
         platform_registry.plugin_entries()
         for platform_name in self._LAZY_INSTALLABLE:
             entry = platform_registry.get(platform_name)

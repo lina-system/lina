@@ -206,22 +206,15 @@ def npm_probe(node_store, monkeypatch):
 @pytest.fixture
 def npm_consumers(npm_probe, tmp_path, monkeypatch):
     from agent.lsp.install import _install_npm
-    from hermes_cli.main_platform_setup import _whatsapp_install_bridge
-    from hermes_cli.web_routers.messaging import _ensure_whatsapp_bridge_dependencies
 
     home, _node, _binary, _publish = npm_probe
-    bridge = tmp_path / "bridge"
-    bridge.mkdir()
-    (bridge / "package.json").write_text('{"name":"test-bridge"}', encoding="utf-8")
     return {
         "lsp": (lambda: _install_npm("test-pkg", "test-server"), home / "lsp"),
-        "cli": (lambda: _whatsapp_install_bridge(bridge), bridge),
-        "dashboard": (lambda: _ensure_whatsapp_bridge_dependencies(bridge), bridge),
     }
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("consumer", ["lsp", "cli", "dashboard"])
+@pytest.mark.parametrize("consumer", ["lsp"])
 def test_npm_consumers_execute_with_pm_node(npm_probe, npm_consumers, consumer):
     _home, node, binary, publish = npm_probe
     publish()
@@ -234,60 +227,6 @@ def test_npm_consumers_execute_with_pm_node(npm_probe, npm_consumers, consumer):
         assert result["argv"][2:] == [
             "install", "--prefix", str(output_dir), "--silent", "--no-fund", "--no-audit", "test-pkg",
         ]
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("surface", ["cli", "dashboard"])
-def test_missing_npm_acquires_npm_closure_at_install_boundary(npm_probe, npm_consumers, monkeypatch, surface):
-    _home, node, binary, publish = npm_probe
-    calls = []
-
-    def ensure(name, **kwargs):
-        calls.append((name, kwargs.get("explicit", False)))
-        assert name == "npm"
-        return publish()
-
-    monkeypatch.setattr(pm, "ensure", ensure)
-    call, bridge = npm_consumers[surface]
-    call()
-    assert calls == [("npm", surface in {"cli", "dashboard", "photon-cli"})]
-    result = json.loads((bridge / "called.json").read_text())
-    assert Path(result["argv"][1]) == binary
-    assert shutil.which("node", path=result["env"]["PATH"]) == str(node)
-
-
-@pytest.mark.platforms("posix")
-def test_dashboard_pairing_prepares_npm_before_node_lookup(npm_probe, tmp_path, monkeypatch):
-    from gateway.platforms import whatsapp_common
-    from hermes_cli.web_routers.messaging import _spawn_whatsapp_pairing_process
-
-    _home, node, _npm, publish = npm_probe
-    node_facts = paths.facts_path().read_bytes()
-    paths.facts_path().unlink()
-    bridge = tmp_path / "bridge"
-    bridge.mkdir()
-    (bridge / "bridge.js").write_text('console.log(JSON.stringify({argv:process.argv, path:process.env.PATH}));\n')
-    monkeypatch.setattr(whatsapp_common, "resolve_whatsapp_bridge_dir", lambda: bridge)
-    installs = []
-
-    def ensure(name, **kwargs):
-        installs.append((name, kwargs.get("explicit", False)))
-        paths.facts_path().write_bytes(node_facts)
-        return publish()
-
-    monkeypatch.setattr(pm, "ensure", ensure)
-    child = _spawn_whatsapp_pairing_process(tmp_path / "session", "bot")
-    try:
-        output, _ = child.communicate(timeout=10)
-        assert child.returncode == 0
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait(timeout=10)
-    assert installs == [("npm", True)]
-    result = json.loads(output)
-    assert "--pair-json" in result["argv"]
-    assert shutil.which("node", path=result["path"]) == str(node)
 
 
 @pytest.mark.platforms("posix")

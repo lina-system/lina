@@ -177,8 +177,6 @@ def _reply_anchor_for_event(event) -> str | None:
         if getattr(source, "chat_type", None) != "dm":
             return None
         return getattr(event, "message_id", None) or getattr(event, "reply_to_message_id", None)
-    if platform == "feishu" and thread_id and getattr(event, "reply_to_message_id", None):
-        return getattr(event, "reply_to_message_id", None)
     return getattr(event, "message_id", None)
 
 
@@ -375,17 +373,6 @@ def _aiohttp_socks_connector(proxy_url: str):
         return None
 
 
-def proxy_kwargs_for_bot(proxy_url: str | None) -> dict:
-    """Kwargs for ``commands.Bot()`` / ``discord.Client()``: SOCKS → ``{"connector"}``,
-    HTTP → ``{"proxy": url}``, None → ``{}``."""
-    if not proxy_url:
-        return {}
-    if proxy_url.lower().startswith("socks"):
-        connector = _aiohttp_socks_connector(proxy_url)
-        return {"connector": connector} if connector is not None else {}
-    return {"proxy": proxy_url}
-
-
 def _config_section(name: str) -> dict:
     """Read-only ``config.yaml`` section ``name``; ``{}`` when unreadable/missing/not a dict."""
     try:
@@ -516,27 +503,6 @@ def validate_inbound_media_size(
         raise ValueError(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
 
 
-async def _read_httpx_body_with_limit(response, *, media_type: str) -> bytes:
-    """Read an httpx streaming body under the media cap: reject an oversized ``Content-Length``
-    early, then re-check the running total per chunk (a lying/absent header can't smuggle more)."""
-    max_bytes = get_inbound_media_max_bytes()
-    content_length = response.headers.get("content-length")
-    if content_length:
-        try:
-            declared_size = int(content_length)
-        except ValueError:
-            logger.debug("Ignoring invalid Content-Length for inbound %s: %r", media_type, content_length)
-        else:
-            validate_inbound_media_size(declared_size, media_type=media_type, max_bytes=max_bytes)
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in response.aiter_bytes():
-        total += len(chunk)
-        validate_inbound_media_size(total, media_type=media_type, max_bytes=max_bytes)
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
 def _cache_dir_accessors(kind: str, constant_name: str, new_subpath: str, old_name: str):
     """``(get_<kind>_cache_dir, cleanup_<kind>_cache)`` pair. The getter resolves fresh via
     get_hermes_dir (active profile) unless a test monkeypatched the module constant away from
@@ -641,43 +607,6 @@ async def cache_image_from_bytes_async(data: bytes, ext: str = ".jpg") -> str:
     return await asyncio.to_thread(cache_image_from_bytes, data, ext)
 
 
-async def _cache_media_from_url(url: str, ext: str, retries: int, *, media_type: str, accept: str,
-                                cache_fn, log_label: str) -> str:
-    """Shared downloader behind ``cache_*_from_url``: SSRF-checked (pre-flight + per-redirect;
-    raises ValueError), size-capped, linear-backoff retries on timeouts / 429 / 5xx."""
-    from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
-    import httpx
-    if not is_safe_url(url):
-        raise ValueError(f"Blocked unsafe URL (SSRF protection): {safe_url_for_log(url)}")
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)", "Accept": accept}
-    async with create_ssrf_safe_async_client(
-        timeout=30.0, follow_redirects=True, event_hooks={"response": [ssrf_redirect_guard]},
-    ) as client:
-        for attempt in range(retries + 1):
-            try:
-                async with client.stream("GET", url, headers=headers) as response:
-                    response.raise_for_status()
-                    content = await _read_httpx_body_with_limit(response, media_type=media_type)
-                return await asyncio.to_thread(cache_fn, content, ext)
-            except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
-                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 429:
-                    raise
-                if attempt < retries:
-                    wait = 1.5 * (attempt + 1)
-                    logger.debug("%s cache retry %d/%d for %s (%.1fs): %s", log_label, attempt + 1,
-                                 retries, safe_url_for_log(url), wait, exc)
-                    await asyncio.sleep(wait)
-                    continue
-                raise
-
-
-async def cache_image_from_url(url: str, ext: str = ".jpg", retries: int = 2) -> str:
-    """Download an image URL into the image cache; return the absolute path."""
-    return await _cache_media_from_url(
-        url, ext, retries, media_type="image", accept="image/*,*/*;q=0.8",
-        cache_fn=cache_image_from_bytes, log_label="Media")
-
-
 # Audio cache utilities (same pattern as images; feeds the STT tool).
 AUDIO_CACHE_DIR = get_hermes_dir("cache/audio", "audio_cache")
 get_audio_cache_dir, cleanup_audio_cache = _cache_dir_accessors(
@@ -695,13 +624,6 @@ def cache_audio_from_bytes(data: bytes, ext: str = ".ogg") -> str:
 async def cache_audio_from_bytes_async(data: bytes, ext: str = ".ogg") -> str:
     """Cache audio bytes without blocking the caller's event loop."""
     return await asyncio.to_thread(cache_audio_from_bytes, data, ext)
-
-
-async def cache_audio_from_url(url: str, ext: str = ".ogg", retries: int = 2) -> str:
-    """Download an audio URL into the audio cache; return the absolute path."""
-    return await _cache_media_from_url(
-        url, ext, retries, media_type="audio", accept="audio/*,*/*;q=0.8",
-        cache_fn=cache_audio_from_bytes, log_label="Audio")
 
 
 # Video cache utilities (same pattern; referenced by local path).
@@ -1435,11 +1357,6 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     return str(filepath)
 
 
-async def cache_document_from_bytes_async(data: bytes, filename: str) -> str:
-    """Cache document bytes without blocking the caller's event loop."""
-    return await asyncio.to_thread(cache_document_from_bytes, data, filename)
-
-
 # Unified media caching: classify attachment bytes by ext/MIME, route to cache_*_from_bytes.
 @dataclass
 class CachedMedia:
@@ -1765,29 +1682,6 @@ def resolve_channel_prompt(config_extra: dict, channel_id: str, parent_id: str |
     return None
 
 
-def resolve_channel_skills(
-    config_extra: dict, channel_id: str, parent_id: str | None = None) -> list[str] | None:
-    """Auto-loaded skill(s) for a channel/thread from ``channel_skill_bindings`` (entries
-    ``{id: "<channel/forum id>", skills: [...]}``; ``skill: "<name>"`` also accepted). Exact
-    *channel_id* first, then *parent_id* (threads inherit). Deduplicated ordered list or None."""
-    bindings = config_extra.get("channel_skill_bindings") or []
-    if not isinstance(bindings, list) or not bindings:
-        return None
-    # One pass per id, not one pass matching either: the parent's entry may be listed first.
-    for wanted in (str(key) for key in (channel_id, parent_id) if key):
-        for entry in bindings:
-            if not isinstance(entry, dict) or str(entry.get("id", "")) != wanted:
-                continue
-            skills = entry.get("skills") or entry.get("skill")
-            if isinstance(skills, str):
-                return [skills.strip()] if skills.strip() else None
-            if isinstance(skills, list) and skills:
-                seen = dict.fromkeys(
-                    nm for name in skills if isinstance(name, str) and (nm := name.strip()))
-                return list(seen) or None
-    return None
-
-
 def _split_post_delivery_entry(entry: Any) -> tuple[Optional[int], Any]:
     """``(generation, callback)`` from a post-delivery slot; legacy bare callbacks have no
     generation."""
@@ -1949,7 +1843,7 @@ class BasePlatformAdapter(ABC):
     @property
     def enforces_own_access_policy(self) -> bool:
         """Whether this adapter enforces its own config-driven access policy at intake
-        (``dm_policy``/``group_policy``/``allow_from``: WeCom, Weixin, QQBot, WhatsApp…). The
+        (``dm_policy``/``group_policy``/``allow_from``). The
         gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when
         the effective policy is a real ``"allowlist"`` — never ``"open"`` (the default), which would
         be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires
@@ -2643,7 +2537,7 @@ class BasePlatformAdapter(ABC):
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send ``content`` (may be markdown) to a chat; returns SendResult with message id."""
 
-    # Surfaces needing an explicit finalize edit (DingTalk AI Cards): the consumer never skips it.
+    # Surfaces needing an explicit finalize edit: the consumer never skips it.
     REQUIRES_EDIT_FINALIZE: bool = False
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
@@ -2655,8 +2549,8 @@ class BasePlatformAdapter(ABC):
     async def edit_message(
         self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
         """Edit a sent message (optional: success=False makes callers send anew). ``finalize`` marks
-        the last edit of a streamed response; surfaces with a distinct "in progress" state (DingTalk
-        AI Cards) close the message on it and set ``REQUIRES_EDIT_FINALIZE`` so it's routed even
+        the last edit of a streamed response; surfaces with a distinct "in progress" state
+        close the message on it and set ``REQUIRES_EDIT_FINALIZE`` so it's routed even
         when content is unchanged."""
         return SendResult(success=False, error="Not supported")
 
@@ -3560,7 +3454,7 @@ class BasePlatformAdapter(ABC):
         # through to the plain-text fallback, which re-enters the ban and can
         # truncate content.  Gate on the platform-neutral classifier as well so
         # platforms that surface a rate limit without a retry_after field
-        # (e.g. Weixin raising a bare RuntimeError) get the same treatment.
+        # (e.g. a bare RuntimeError) get the same treatment.
         is_rate_limited = self._is_rate_limited_error(error_str)
         is_network = (
             result.retryable
@@ -3680,7 +3574,7 @@ class BasePlatformAdapter(ABC):
     async def _send_plain_fallback(
             self, chat_id: str, content: str, *, reply_to: Optional[str], metadata: Any) -> SendResult:
         """Last-resort send after a non-transient failure; platforms whose markup is not the
-        likely culprit override it (Photon drops rich links instead of adding the banner)."""
+        likely culprit override it."""
         return await self.send(
             chat_id=chat_id, content=self.warning_text(
                 t("gateway.notify.plain_fallback_prefix", content=content[:3500]), content[:3500],
@@ -3962,7 +3856,7 @@ class BasePlatformAdapter(ABC):
                            expected_session_key, session_key)
             return
         from gateway.session_ingress_burst import burst_gate
-        behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
+        behind_burst = await burst_gate(self, event, session_key)
         # On-entry self-heal: clear a guard whose owner task already exited.
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)

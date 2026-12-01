@@ -251,25 +251,6 @@ class TestGatewayConfigRoundtrip:
         assert restored.unauthorized_dm_behavior == "ignore"
         assert restored.platforms[Platform.WHATSAPP].extra["unauthorized_dm_behavior"] == "pair"
 
-    def test_email_defaults_to_ignore_for_unauthorized_dm_behavior(self):
-        config = GatewayConfig(
-            platforms={Platform.EMAIL: PlatformConfig(enabled=True)},
-        )
-
-        assert config.get_unauthorized_dm_behavior(Platform.EMAIL) == "ignore"
-
-    def test_email_can_opt_into_pairing_for_unauthorized_dm_behavior(self):
-        config = GatewayConfig(
-            platforms={
-                Platform.EMAIL: PlatformConfig(
-                    enabled=True,
-                    extra={"unauthorized_dm_behavior": "pair"},
-                ),
-            },
-        )
-
-        assert config.get_unauthorized_dm_behavior(Platform.EMAIL) == "pair"
-
 
 class TestLoadGatewayConfig:
     def test_platforms_env_refs_expanded_for_adapters(self, tmp_path, monkeypatch):
@@ -328,25 +309,6 @@ class TestLoadGatewayConfig:
             config.platforms[Platform.WEBHOOK].extra["secret"]
             == "${WEBHOOK_SECRET_UNSET_FOR_TEST}"
         )
-
-    def test_slack_ignored_channels_config_sets_env_bridge(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        (hermes_home / "config.yaml").write_text(
-            "slack:\n"
-            "  ignored_channels:\n"
-            "    - C0123456789\n"
-            "    - C0987654321\n",
-            encoding="utf-8",
-        )
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.delenv("SLACK_IGNORED_CHANNELS", raising=False)
-
-        load_gateway_config()
-
-        assert os.getenv("SLACK_IGNORED_CHANNELS") == "C0123456789,C0987654321"
-
 
     def test_typing_status_text_from_nested_platforms_block(self, tmp_path, monkeypatch):
         """``platforms.slack.typing_status_text`` reaches PlatformConfig via
@@ -1115,7 +1077,7 @@ class TestLoadGatewayConfig:
 
         monkeypatch.setenv("HERMES_HOME", str(default_home))
         monkeypatch.setenv("API_SERVER_ENABLED", "true")
-        monkeypatch.setenv("DISCORD_BOT_TOKEN", "default-token")
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "default-token")
 
         # Model the real multiplexed gateway: run.py flips the runtime flag at
         # startup (set_multiplex_active) BEFORE any secondary-profile config
@@ -1124,7 +1086,7 @@ class TestLoadGatewayConfig:
         # would no longer exercise the cross-profile isolation it's about.
         set_multiplex_active(True)
         home_token = set_hermes_home_override(str(secondary_home))
-        secret_token = set_secret_scope({"DISCORD_BOT_TOKEN": "worker-token"})
+        secret_token = set_secret_scope({"TELEGRAM_BOT_TOKEN": "worker-token"})
         try:
             config = load_gateway_config()
         finally:
@@ -1133,7 +1095,7 @@ class TestLoadGatewayConfig:
             set_multiplex_active(False)
 
         assert config.multiplex_profiles is True
-        assert config.platforms[Platform.DISCORD].token == "worker-token"
+        assert config.platforms[Platform.TELEGRAM].token == "worker-token"
         assert Platform.API_SERVER not in config.platforms
 
 
@@ -1194,40 +1156,6 @@ class TestWebhookPortBridging:
         wh = load_gateway_config().platforms[Platform.WEBHOOK]
         assert (wh.extra.get("port"), wh.extra.get("host"), wh.extra.get("secret")) == (9999, "127.0.0.2", "fixture")
 
-    def test_msgraph_webhook_port_host_secret_bridged_from_toplevel(self, tmp_path, monkeypatch):
-        """msgraph_webhook top-level port/host/secret must be bridged into extra,
-        with an explicit extra: value still winning over the top-level one."""
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "platforms:\n"
-            "  msgraph_webhook:\n"
-            "    enabled: true\n"
-            "    host: 0.0.0.0\n"
-            "    port: 8651\n"
-            "    secret: toplevel-secret\n"
-            "    extra:\n"
-            "      client_state: my-client-state\n"
-            "      secret: extra-secret\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.delenv("MSGRAPH_WEBHOOK_ENABLED", raising=False)
-        monkeypatch.delenv("MSGRAPH_WEBHOOK_PORT", raising=False)
-        monkeypatch.delenv("MSGRAPH_WEBHOOK_CLIENT_STATE", raising=False)
-
-        config = load_gateway_config()
-
-        assert Platform.MSGRAPH_WEBHOOK in config.platforms
-        ms = config.platforms[Platform.MSGRAPH_WEBHOOK]
-        assert ms.enabled is True
-        assert ms.extra.get("port") == 8651
-        assert ms.extra.get("host") == "0.0.0.0"
-        # explicit extra: wins over top-level
-        assert ms.extra.get("secret") == "extra-secret"
-        assert ms.extra.get("client_state") == "my-client-state"
-
 
 class TestHomeChannelEnvOverrides:
     """Home channel env vars should apply even when the platform was already
@@ -1236,9 +1164,9 @@ class TestHomeChannelEnvOverrides:
     def test_existing_platform_configs_accept_home_channel_env_overrides(self):
         cases = [
             (
-                Platform.SLACK,
-                PlatformConfig(enabled=True, token="xoxb-from-config"),
-                {"SLACK_HOME_CHANNEL": "C123", "SLACK_HOME_CHANNEL_NAME": "Ops"},
+                Platform.TELEGRAM,
+                PlatformConfig(enabled=True, token="from-config"),
+                {"TELEGRAM_HOME_CHANNEL": "C123", "TELEGRAM_HOME_CHANNEL_NAME": "Ops"},
                 ("C123", "Ops"),
             ),
         ]
@@ -1449,15 +1377,10 @@ class TestWebhookEnvOverride:
 
         The fix honors the explicit disable, flagged by ``_enabled_explicit``
         in the platform's extra (set when the config.yaml pins enabled).
-        The MSGRAPH_WEBHOOK branch shares the shape and the fix.
         """
         config = GatewayConfig(
             platforms={
                 Platform.WEBHOOK: PlatformConfig(
-                    enabled=False,
-                    extra={"_enabled_explicit": True},
-                ),
-                Platform.MSGRAPH_WEBHOOK: PlatformConfig(
                     enabled=False,
                     extra={"_enabled_explicit": True},
                 ),
@@ -1471,8 +1394,6 @@ class TestWebhookEnvOverride:
                 "WEBHOOK_ENABLED": "true",
                 "WEBHOOK_PORT": "9999",
                 "WEBHOOK_SECRET": "shared-secret",
-                "MSGRAPH_WEBHOOK_ENABLED": "true",
-                "MSGRAPH_WEBHOOK_PORT": "9998",
             },
             clear=True,
         ):
@@ -1480,8 +1401,6 @@ class TestWebhookEnvOverride:
 
         # Explicit disable wins over the env-var presence.
         assert config.platforms[Platform.WEBHOOK].enabled is False
-        assert config.platforms[Platform.MSGRAPH_WEBHOOK].enabled is False
-        assert config.platforms[Platform.MSGRAPH_WEBHOOK].extra.get("port") == 9998
         # Port/secret are still wired through for the shared listener.
         assert config.platforms[Platform.WEBHOOK].extra.get("port") == 9999
         assert (
@@ -1526,19 +1445,13 @@ class TestTopLevelBlockVsAuthoredExtra:
     """The semantic YAML owner wins at both the extra and adapter/env boundaries."""
 
     @pytest.mark.parametrize("platform,block,authored,global_value,operator_env", [
-        ("slack", {"require_mention": False, "strict_mention": False, "thread_require_mention": False,
-                   "free_response_channels": [], "allow_bots": False},
-         {"require_mention": True, "strict_mention": True, "thread_require_mention": True,
-          "free_response_channels": ["C1", "C2"]}, None, None),
         ("slack", {"extra": {"strict_mention": False, "allow_bots": True}},
          {"strict_mention": True}, None, None),
         ("slack", {"allow_bots": True}, {"strict_mention": True}, None, None),
-        ("slack", {"strict_mention": True, "extra": {"strict_mention": False}}, {}, None, None),
-        ("slack", {"strict_mention": True}, {"strict_mention": True}, None, None),
         ("slack", {"reply_to_mode": "all"}, {}, None, None),
         ("telegram", {"extra": {"require_mention": False}}, {"require_mention": True}, False, None),
         ("telegram", {"extra": {"require_mention": False}}, {"require_mention": True}, False, "false"),
-    ], ids=["direct", "subdict", "fill", "block-own-extra", "equal", "no-bridged-key",
+    ], ids=["subdict", "fill", "no-bridged-key",
             "telegram-global-fallback", "operator-env"])
     def test_yaml_owner_reaches_adapter(self, platform, block, authored, global_value,
                                        operator_env, tmp_path, monkeypatch, caplog):
@@ -1575,11 +1488,6 @@ class TestTopLevelBlockVsAuthoredExtra:
         assert len(warnings) == len(conflicts)
         for key in conflicts:
             assert sum(bool(re.search(rf"\b{re.escape(key)}\b", msg)) for msg in warnings) == 1
-        if platform == "slack" and "strict_mention" in block:
-            assert os.environ["SLACK_STRICT_MENTION"] == str(expected["strict_mention"]).lower()
-        if "free_response_channels" in block:
-            assert os.environ["SLACK_THREAD_REQUIRE_MENTION"] == "true"
-            assert os.environ["SLACK_FREE_RESPONSE_CHANNELS"] == "C1,C2"
         if platform == "telegram":
             from gateway.platform_registry import platform_registry
             entry = next(e for e in platform_registry.all_entries() if e.name == "telegram")
@@ -1590,9 +1498,9 @@ class TestTopLevelBlockVsAuthoredExtra:
             assert os.environ["TELEGRAM_REQUIRE_MENTION"] == (operator_env or "true")
 
     @pytest.mark.parametrize("source,platform", [
-        *((source, "slack") for source in ("legacy", "root", "root-extra", "nested",
+        *((source, "slack") for source in ("root", "root-extra", "nested",
           "managed-extra", "mixed", "dict-disjoint", "dict-overlap", "root-sibling")),
-        ("root-sibling", "discord"), ("root-sibling", "telegram"),
+        ("root-sibling", "telegram"),
     ])
     def test_configuration_layer_owner(self, source, platform, tmp_path, monkeypatch, caplog):
         import json
@@ -1611,11 +1519,7 @@ class TestTopLevelBlockVsAuthoredExtra:
             "managed-extra": {"platforms": {platform: {"extra": pin}}},
             "mixed": {platform: pin, "gateway": {"platforms": {platform: {"extra": pin}}}},
         }.get(source, {})
-        if source == "legacy":
-            (home / "gateway.json").write_text(json.dumps({"platforms": {platform: {
-                "enabled": True, "extra": {"require_mention": True, "strict_mention": True}}}}), encoding="utf-8")
-            user = {platform: {"require_mention": False, "strict_mention": False}}
-        elif source == "managed-extra":
+        if source == "managed-extra":
             user = {platform: {"require_mention": False, "allow_from": ["U_USER"]}}
         if source.startswith("dict-"):
             user["platforms"][platform]["extra"] = {"channel_prompts": {"C_USER": "user prompt"}}
@@ -1641,21 +1545,13 @@ class TestTopLevelBlockVsAuthoredExtra:
             return
         if source == "root-sibling":
             assert str(extra["allow_bots"]).lower() == "true"
-        if source == "legacy":
-            assert extra["require_mention"] is False
-            assert extra["strict_mention"] is False
-            assert os.environ["SLACK_REQUIRE_MENTION"] == "false"
-            assert os.environ["SLACK_STRICT_MENTION"] == "false"
-        else:
-            assert extra["require_mention"] is True
-            assert extra["allow_from"] in (["U_ADMIN"], "U_ADMIN")
-            assert os.environ.get("SLACK_REQUIRE_MENTION", "true") == "true"
-            if source != "managed-extra":
-                assert extra["strict_mention"] is True
+        assert extra["require_mention"] is True
+        assert extra["allow_from"] in (["U_ADMIN"], "U_ADMIN")
+        assert os.environ.get("SLACK_REQUIRE_MENTION", "true") == "true"
+        if source != "managed-extra":
+            assert extra["strict_mention"] is True
         if source != "managed-extra":
             assert not [r for r in caplog.records if "took precedence" in r.getMessage()]
-        if source == "root-sibling" and platform == "discord":
-            assert os.environ["DISCORD_ALLOWED_USERS"] == "U_ADMIN"
         if source == "root-sibling" and platform == "telegram":
             from gateway.platform_registry import platform_registry
             entry = next(e for e in platform_registry.all_entries() if e.name == "telegram")

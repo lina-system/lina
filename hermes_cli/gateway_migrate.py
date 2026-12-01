@@ -461,12 +461,10 @@ def _multiplex_read_mode() -> Iterator[None]:
 
 def _credential_probe(platform_config) -> SimpleNamespace:
     """Config-shaped stand-in for ``GatewayRunner._adapter_credential_fingerprint`` (which probes
-    adapter attributes): token/api_key plus the id-style credentials adapters expose from ``extra``."""
-    extra = getattr(platform_config, "extra", None) or {}
+    adapter attributes): token/api_key."""
     return SimpleNamespace(
         token=getattr(platform_config, "token", None) or getattr(platform_config, "api_key", None),
-        _app_id=extra.get("app_id"), _client_id=extra.get("client_id"), _bot_id=extra.get("bot_id"),
-        _project_secret=extra.get("project_secret"), config=platform_config,
+        config=platform_config,
     )
 
 

@@ -160,16 +160,16 @@ def test_adapter_auth_check_stamps_secondary_profile(monkeypatch):
     assert captured["profile"] == "coder"
 
 
-_PHOTON = Platform("photon")
+_SECONDARY_PLATFORM = Platform.SIGNAL
 
 
-def _make_photon_multiplex_runner(monkeypatch, extra):
-    """Runner whose secondary 'coder' profile runs a live Photon adapter."""
+def _make_extra_allowlist_runner(monkeypatch, extra):
+    """Runner whose secondary 'coder' profile runs a live adapter."""
     from gateway.run import GatewayRunner
 
     for key in (
-        "PHOTON_ALLOWED_USERS",
-        "PHOTON_ALLOW_ALL_USERS",
+        "SIGNAL_ALLOWED_USERS",
+        "SIGNAL_ALLOW_ALL_USERS",
         "GATEWAY_ALLOWED_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
     ):
@@ -184,15 +184,15 @@ def _make_photon_multiplex_runner(monkeypatch, extra):
         normalize_user_id=lambda value: str(value).strip().lower(),
     )
     runner.adapters = {}
-    runner._profile_adapters = {"coder": {_PHOTON: adapter}}
+    runner._profile_adapters = {"coder": {_SECONDARY_PLATFORM: adapter}}
     runner.pairing_store = MagicMock()
     runner.pairing_store.is_approved.return_value = False
     return runner
 
 
-def _photon_source(user_id):
+def _secondary_source(user_id):
     return SessionSource(
-        platform=_PHOTON,
+        platform=_SECONDARY_PLATFORM,
         user_id=user_id,
         chat_id="chat-1",
         user_name="member",
@@ -201,51 +201,51 @@ def _photon_source(user_id):
     )
 
 
-def _patch_photon_registry(monkeypatch, allowed_users_env="PHOTON_ALLOWED_USERS"):
+def _patch_secondary_registry(monkeypatch, allowed_users_env="SIGNAL_ALLOWED_USERS"):
     from gateway.platform_registry import platform_registry
 
     real_get = platform_registry.get
 
     def _get(key):
-        if key == "photon":
+        if key == "signal":
             return SimpleNamespace(allowed_users_env=allowed_users_env)
         return real_get(key)
 
     monkeypatch.setattr(platform_registry, "get", _get)
 
 
-def test_secondary_photon_extra_allowed_users_authorizes_listed_user(monkeypatch):
+def test_secondary_extra_allowed_users_authorizes_listed_user(monkeypatch):
     """A secondary profile's extra.allowed_users must authorize its users when
     the env var only ever carried the default profile's list (#98738/#82871)."""
 
-    runner = _make_photon_multiplex_runner(
+    runner = _make_extra_allowlist_runner(
         monkeypatch, extra={"allowed_users": ["member"]}
     )
-    _patch_photon_registry(monkeypatch)
+    _patch_secondary_registry(monkeypatch)
 
-    assert runner._is_user_authorized(_photon_source("member")) is True
+    assert runner._is_user_authorized(_secondary_source("member")) is True
 
 
-def test_secondary_photon_extra_allowed_users_denies_unlisted_sender(monkeypatch):
+def test_secondary_extra_allowed_users_denies_unlisted_sender(monkeypatch):
     """Default-deny is preserved: a sender not in the profile's allowlist
     stays denied even though the adapter-level list admitted the message."""
 
-    runner = _make_photon_multiplex_runner(
+    runner = _make_extra_allowlist_runner(
         monkeypatch, extra={"allowed_users": ["other" + "b" * 56]}
     )
-    _patch_photon_registry(monkeypatch)
+    _patch_secondary_registry(monkeypatch)
 
-    assert runner._is_user_authorized(_photon_source("member")) is False
+    assert runner._is_user_authorized(_secondary_source("member")) is False
 
 
-def test_secondary_photon_without_extra_allowlist_stays_default_deny(monkeypatch):
+def test_secondary_without_extra_allowlist_stays_default_deny(monkeypatch):
     """No extra.allowed_users configured: nothing changes, the default-deny
     path applies (no fail-open via an empty list)."""
 
-    runner = _make_photon_multiplex_runner(monkeypatch, extra={})
-    _patch_photon_registry(monkeypatch)
+    runner = _make_extra_allowlist_runner(monkeypatch, extra={})
+    _patch_secondary_registry(monkeypatch)
 
-    assert runner._is_user_authorized(_photon_source("member")) is False
+    assert runner._is_user_authorized(_secondary_source("member")) is False
 
 
 def test_extra_allowed_users_not_consulted_without_registry_declaration(monkeypatch):
@@ -253,12 +253,12 @@ def test_extra_allowed_users_not_consulted_without_registry_declaration(monkeypa
     allowed_users_env — a platform without that contract keeps the previous
     behavior even if its extra happens to hold an allowed_users key."""
 
-    runner = _make_photon_multiplex_runner(
+    runner = _make_extra_allowlist_runner(
         monkeypatch, extra={"allowed_users": ["someone"]}
     )
-    _patch_photon_registry(monkeypatch, allowed_users_env="")
+    _patch_secondary_registry(monkeypatch, allowed_users_env="")
 
-    assert runner._is_user_authorized(_photon_source("someone")) is False
+    assert runner._is_user_authorized(_secondary_source("someone")) is False
 
 
 def test_extra_allowed_users_wildcard_authorizes_any_sender(monkeypatch):
@@ -266,19 +266,19 @@ def test_extra_allowed_users_wildcard_authorizes_any_sender(monkeypatch):
     semantics: any sender is authorized (still gated on the registry
     declaration)."""
 
-    runner = _make_photon_multiplex_runner(monkeypatch, extra={"allowed_users": ["*"]})
-    _patch_photon_registry(monkeypatch)
+    runner = _make_extra_allowlist_runner(monkeypatch, extra={"allowed_users": ["*"]})
+    _patch_secondary_registry(monkeypatch)
 
-    assert runner._is_user_authorized(_photon_source("member")) is True
+    assert runner._is_user_authorized(_secondary_source("member")) is True
 
 
 def test_extra_allowed_users_blank_entries_are_dropped_not_denials(monkeypatch):
     """Blank/whitespace entries are dropped at parse; an otherwise-empty
     list behaves like the absent case (default-deny), not like a wildcard."""
 
-    runner = _make_photon_multiplex_runner(
+    runner = _make_extra_allowlist_runner(
         monkeypatch, extra={"allowed_users": ["", "   ", ","]}
     )
-    _patch_photon_registry(monkeypatch)
+    _patch_secondary_registry(monkeypatch)
 
-    assert runner._is_user_authorized(_photon_source("member")) is False
+    assert runner._is_user_authorized(_secondary_source("member")) is False

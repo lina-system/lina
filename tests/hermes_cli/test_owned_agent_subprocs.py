@@ -137,11 +137,6 @@ def test_a_sigkilled_owner_takes_its_child_tree_and_spares_a_live_owners(tmp_pat
             owner.wait(timeout=10)
 
 
-def _sleeper() -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
-                            start_new_session=True)
-
-
 @pytest.fixture
 def owned(monkeypatch):
     """In-process cases: record registrations instead of starting a real supervisor in pytest."""
@@ -151,12 +146,6 @@ def owned(monkeypatch):
     monkeypatch.setattr(process_identity, "own_process_groups", lambda pgids: groups.extend(pgids))
     monkeypatch.setattr(process_identity, "register_child", lambda pid, purpose: None)
     return groups
-
-
-def _reap(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        proc.kill()
-    proc.wait(timeout=10)
 
 
 def test_verify_start_phase_owns_then_releases_the_app_group(monkeypatch, tmp_path, owned):
@@ -179,17 +168,3 @@ def test_tts_command_owns_then_releases_its_group_after_success_and_idle_kill(mo
     with pytest.raises(subprocess.TimeoutExpired):
         tts.run_command_provider("sleep 30", 0.3)
     assert len(owned) == 2 and released == owned
-
-
-def test_whatsapp_pairing_terminate_releases_the_process_it_stopped(monkeypatch):
-    from hermes_cli.web_routers import messaging
-
-    released = []
-    monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: released.append(list(pgids)))
-    pairing = _sleeper()
-    try:
-        messaging._terminate_whatsapp_pairing(pairing)
-        assert pairing.poll() is not None, "_terminate_whatsapp_pairing() left the process running"
-        assert released == [[pairing.pid]]
-    finally:
-        _reap(pairing)

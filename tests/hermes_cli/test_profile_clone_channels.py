@@ -70,7 +70,7 @@ def _fingerprints(profile_home: Path) -> set:
 
 def test_clone_strips_every_channel_credential_but_keeps_model_and_tool_keys(home):
     source_claims = _fingerprints(home)
-    assert {p for p, _ in source_claims} >= {"telegram", "discord"}
+    assert {p for p, _ in source_claims} >= {"telegram"}
 
     profile_dir = create_profile("bot2", clone_config=True, no_alias=True)
 
@@ -97,7 +97,7 @@ def test_clone_strips_every_channel_credential_but_keeps_model_and_tool_keys(hom
 def test_clone_channels_opt_in_keeps_the_source_channels(home):
     profile_dir = create_profile("twin", clone_config=True, no_alias=True, clone_channels=True)
     assert _fingerprints(profile_dir) == _fingerprints(home)
-    assert set(shared_channel_credentials(profile_dir, home)) >= {"telegram", "discord"}
+    assert set(shared_channel_credentials(profile_dir, home)) >= {"telegram"}
     assert set(channel_platforms_configured(profile_dir)) >= {"telegram", "discord", "whatsapp", "api_server"}
     assert gm.build_migration_plan().blocked
 

@@ -6,7 +6,7 @@ The receipt lets the notifier advance its cursor, so the wake is never re-sent: 
 the committed row queued, and the restarted gateway's startup recovery must run it, never twice. The
 test holds the route's FIFO claim while it commits the wake and sets the restart flag, so the
 scheduler cannot start the wake first and the assertion checks order instead of racing it. Real
-GatewayRunner, DiscordAdapter and SessionAuthority over SQLite; the restart is a second runner and
+GatewayRunner, TelegramAdapter and SessionAuthority over SQLite; the restart is a second runner and
 authority over the same state DB.
 """
 
@@ -32,18 +32,18 @@ async def authority_route(monkeypatch, instance_id, executed, hold=None):
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
     from gateway.session_results import execution_result
-    from plugins.platforms.discord.adapter import DiscordAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
-    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "42")
     runner = GatewayRunner(GatewayConfig())
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False))
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False))
 
     async def send(chat_id, content, reply_to=None, metadata=None):
         return SendResult(success=True, message_id="sent")
 
     monkeypatch.setattr(adapter, "send", send)
     adapter.gateway_runner = runner  # as GatewayRunner._create_adapter binds every adapter
-    runner.adapters = {Platform.DISCORD: adapter}
+    runner.adapters = {Platform.TELEGRAM: adapter}
     authority = await initialize_session_authority(runner, profile_id="default", instance_id=instance_id)
     runner._wire_adapter_handlers(adapter)
 

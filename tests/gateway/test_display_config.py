@@ -9,20 +9,20 @@ class TestToolProgressProvenance:
         from gateway.display_config import resolve_tool_progress
         from hermes_cli.plugins import discover_plugins
 
-        discover_plugins()  # slack's "off" default ships on its PlatformEntry (display_overrides)
+        discover_plugins()  # telegram's "off" default ships on its PlatformEntry (display_overrides)
         cases = [
             ({}, None, ("off", False)),
             ({}, "all", ("all", True)),
             ({"tool_progress": None}, "all", ("all", True)),
-            ({"platforms": {"slack": {"tool_progress": None}}}, "off", ("off", True)),
-            ({"tool_progress_overrides": {"slack": None}}, "new", ("new", True)),
+            ({"platforms": {"telegram": {"tool_progress": None}}}, "off", ("off", True)),
+            ({"tool_progress_overrides": {"telegram": None}}, "new", ("new", True)),
             ({"tool_progress": False}, "all", ("off", True)),
-            ({"tool_progress": "all", "platforms": {"slack": {"tool_progress": None}}}, "off", ("all", True)),
-            ({"tool_progress": "off", "tool_progress_overrides": {"slack": "new"}}, "all", ("new", True)),
-            ({"tool_progress_overrides": {"slack": "off"}, "platforms": {"slack": {"tool_progress": "all"}}}, None, ("all", True)),
+            ({"tool_progress": "all", "platforms": {"telegram": {"tool_progress": None}}}, "off", ("all", True)),
+            ({"tool_progress": "off", "tool_progress_overrides": {"telegram": "new"}}, "all", ("new", True)),
+            ({"tool_progress_overrides": {"telegram": "off"}, "platforms": {"telegram": {"tool_progress": "all"}}}, None, ("all", True)),
         ]
         for display, env, expected in cases:
-            assert resolve_tool_progress({"display": display}, "slack", env) == expected
+            assert resolve_tool_progress({"display": display}, "telegram", env) == expected
 
 class TestResolveDisplaySetting:
     """resolve_display_setting() resolves with correct priority."""
@@ -156,7 +156,7 @@ def assert_keeps_platform_display_defaults(cfg):
 
 class TestInstallerSeededConfigThroughGatewayResolver:
     """Regression for #121230: a fresh install copies cli-config.yaml.example to config.yaml, and the
-    gateway then rendered reasoning into QQBot/Telegram/... because the template pinned a global
+    gateway then rendered reasoning into Telegram/... because the template pinned a global
     ``display.show_reasoning: true`` over every platform's ``False`` default.
     """
 
@@ -180,10 +180,9 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         assert "display" in seeded  # the loader fails open to {}, which would pass vacuously
 
         assert_keeps_platform_display_defaults(seeded)
-        # ...and through the resolver the gateway turn actually calls (same arguments as gateway/run_turn.py).
+        # ...and through the resolver the gateway turn actually calls (same arguments as gateway/run_turn_persistence.py).
         assert _resolve_gateway_display_bool(
-            seeded, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
-            require_platform_override_for={Platform.MATTERMOST},
+            seeded, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
         ) is False
 
     def test_explicit_global_opt_in_still_reaches_gateway_platforms(self, tmp_path):
@@ -194,8 +193,7 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         (tmp_path / "config.yaml").write_text("display:\n  show_reasoning: true\n")
         cfg = _load_gateway_config(tmp_path / "config.yaml")
         assert _resolve_gateway_display_bool(
-            cfg, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
-            require_platform_override_for={Platform.MATTERMOST},
+            cfg, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
         ) is True
 
 

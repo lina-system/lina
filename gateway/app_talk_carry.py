@@ -19,7 +19,7 @@ from pathlib import Path
 CARRY_DIR = "app_talk"
 REPLY_CHARS = 2000
 # Surfaces that are not a conversation with a person on a messaging platform.
-_NOT_MESSAGING = frozenset({"local", "api_server", "webhook", "msgraph_webhook"})
+_NOT_MESSAGING = frozenset({"local", "api_server", "webhook"})
 
 
 def write_carry(home: Path, note: dict) -> Path:

@@ -2,10 +2,8 @@
 in config.yaml must survive ``_apply_env_overrides`` when that platform's
 credentials are present in the environment.
 
-Before the fix, twelve credential-presence branches (weixin, whatsapp_cloud,
-email, sms, dingtalk, feishu, wecom, wecom_callback, bluebubbles,
-qqbot, yuanbao) force-set ``enabled = True`` unconditionally, while Telegram /
-Discord / Slack routed through ``_enable_from_env`` and honored the
+Before the fix, several credential-presence branches force-set ``enabled = True``
+unconditionally, while Telegram routed through ``_enable_from_env`` and honored the
 ``_enabled_explicit`` marker.  These tests drive the real ``load_gateway_config``
 against a temp HERMES_HOME — real YAML I/O, no mocks of the code under test.
 """
@@ -19,17 +17,12 @@ from gateway.config import Platform, load_gateway_config
 
 # platform -> env credentials that trigger its env-enable branch
 CRED_ENV = {
-    "bluebubbles": {
-        "BLUEBUBBLES_SERVER_URL": "http://127.0.0.1:1234",
-        "BLUEBUBBLES_PASSWORD": "bb-password",
-    },
     "telegram": {"TELEGRAM_BOT_TOKEN": "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"},
 }
 
 _PLATFORM_ENV_PREFIXES = (
-    "TELEGRAM_", "DISCORD_", "SLACK_", "WEIXIN_", "WHATSAPP_", "HASS_", "EMAIL_",
-    "TWILIO_", "DINGTALK_", "FEISHU_", "WECOM_", "BLUEBUBBLES_", "QQ_", "QQBOT_",
-    "YUANBAO_", "GATEWAY_RELAY", "SIGNAL_", "MATTERMOST_", "MATRIX_",
+    "TELEGRAM_", "DISCORD_", "SLACK_", "WHATSAPP_", "HASS_",
+    "GATEWAY_RELAY", "SIGNAL_", "MATRIX_",
 )
 
 def _isolate(monkeypatch, tmp_path, env):
@@ -75,23 +68,6 @@ def test_env_credentials_still_enable_without_yaml_opinion(platform, tmp_path, m
         f"{platform}: env-only configuration must still enable the platform"
     )
 
-def test_env_credentials_still_populate_extra_when_yaml_disables(tmp_path, monkeypatch):
-    """The disable only gates ``enabled``; credentials are still wired through
-    (mirrors the Slack/API-server contract so send-only tooling keeps working)."""
-    hermes_home = _isolate(monkeypatch, tmp_path, CRED_ENV["bluebubbles"])
-    (hermes_home / "config.yaml").write_text(
-        "platforms:\n  bluebubbles:\n    enabled: false\n", encoding="utf-8"
-    )
-
-    config = load_gateway_config()
-
-    cfg = config.platforms[Platform.BLUEBUBBLES]
-    assert cfg.enabled is False
-    assert cfg.extra["password"] == CRED_ENV["bluebubbles"]["BLUEBUBBLES_PASSWORD"]
-    assert cfg.extra["server_url"] == CRED_ENV["bluebubbles"]["BLUEBUBBLES_SERVER_URL"]
-    # marker never leaks out of config load
-    assert "_enabled_explicit" not in cfg.extra
-
 @pytest.fixture()
 def _fresh_warn_dedup(monkeypatch):
     """The explicit-disable notice is one-time per process; start each test clean."""
@@ -123,7 +99,7 @@ def test_explicit_disable_with_env_credentials_warns_once(platform, tmp_path, mo
 
 @pytest.mark.usefixtures("_fresh_warn_dedup")
 def test_no_warning_when_yaml_has_no_opinion_or_is_enabled(tmp_path, monkeypatch, caplog):
-    hermes_home = _isolate(monkeypatch, tmp_path, {**CRED_ENV["bluebubbles"], **CRED_ENV["telegram"]})
+    hermes_home = _isolate(monkeypatch, tmp_path, CRED_ENV["telegram"])
     (hermes_home / "config.yaml").write_text(
         "platforms:\n  telegram:\n    enabled: true\n", encoding="utf-8"
     )
@@ -131,7 +107,6 @@ def test_no_warning_when_yaml_has_no_opinion_or_is_enabled(tmp_path, monkeypatch
     with caplog.at_level(logging.WARNING, logger="gateway.config"):
         config = load_gateway_config()
 
-    assert config.platforms[Platform.BLUEBUBBLES].enabled is True
     assert config.platforms[Platform.TELEGRAM].enabled is True
     assert not [r for r in caplog.records if "explicitly disabled" in r.getMessage()]
 
@@ -140,11 +115,11 @@ def test_no_warning_when_disabled_and_no_env_credentials(tmp_path, monkeypatch, 
     """The notice is about credentials being IGNORED; a plain disable is silent."""
     hermes_home = _isolate(monkeypatch, tmp_path, {})
     (hermes_home / "config.yaml").write_text(
-        "platforms:\n  bluebubbles:\n    enabled: false\n", encoding="utf-8"
+        "platforms:\n  telegram:\n    enabled: false\n", encoding="utf-8"
     )
 
     with caplog.at_level(logging.WARNING, logger="gateway.config"):
         config = load_gateway_config()
 
-    assert config.platforms[Platform.BLUEBUBBLES].enabled is False
+    assert config.platforms[Platform.TELEGRAM].enabled is False
     assert not [r for r in caplog.records if "explicitly disabled" in r.getMessage()]

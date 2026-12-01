@@ -4,7 +4,7 @@ Runs after ``GatewayConfig.from_dict`` so env always wins over config.yaml / gat
 Most platforms follow one shape — "credentials present in env ⇒ enable the platform and
 copy the values into ``extra``" — declared by each platform plugin as ``PlatformEntry.env_overrides``
 (``gateway.platform_env.EnvCred`` rows; see that module). Core-only platforms (api_server, webhook,
-msgraph_webhook, relay) keep their small functions here.
+relay) keep their small functions here.
 """
 
 import copy
@@ -141,23 +141,6 @@ def _webhook(config: GatewayConfig) -> None:
     env_extras(webhook_config.extra, (("port", "WEBHOOK_PORT", INT), ("secret", "WEBHOOK_SECRET")))
 
 
-def _msgraph_webhook(config: GatewayConfig) -> None:
-    enabled = is_truthy_value(getenv("MSGRAPH_WEBHOOK_ENABLED"))
-    client_state = getenv("MSGRAPH_WEBHOOK_CLIENT_STATE")
-    resources = getenv("MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES")
-    allowed_cidrs = getenv("MSGRAPH_WEBHOOK_ALLOWED_SOURCE_CIDRS")
-    if not (enabled or Platform.MSGRAPH_WEBHOOK in config.platforms or getenv("MSGRAPH_WEBHOOK_PORT")
-            or client_state or resources or allowed_cidrs):
-        return
-    msgraph_cfg = config.platforms.setdefault(Platform.MSGRAPH_WEBHOOK, PlatformConfig())
-    if enabled:  # same guard as webhook, but READ (don't pop) the marker: the relay pass still consults it
-        _enable_from_env(config, Platform.MSGRAPH_WEBHOOK, warn=False)
-    env_extras(msgraph_cfg.extra, (("port", "MSGRAPH_WEBHOOK_PORT", INT),))
-    if client_state:
-        msgraph_cfg.extra["client_state"] = client_state
-    csv_extras(msgraph_cfg.extra, (("accepted_resources", resources), ("allowed_source_cidrs", allowed_cidrs)))
-
-
 def _plugin_probe_seed(entry) -> Optional[dict]:
     """``env_enablement_fn()`` result as a non-empty dict, else None."""
     if entry.env_enablement_fn is None:
@@ -211,7 +194,7 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         # registered ``ensure_deps_fn`` still gets enabled here — the registry's ``create_adapter()`` runs
         # the active installer at gateway start, when the user actually wants the platform up. Historically
         # the ACTIVE installer was wired as ``check_fn`` and this sweep pip-installed
-        # Discord/Telegram/Slack/Feishu/Dingtalk SDKs on every ``load_gateway_config()`` call — including
+        # platform SDKs on every ``load_gateway_config()`` call — including
         # the desktop/dashboard readiness probe (``GET /api/status``) — blocking startup until every install
         # finished and boot-looping the desktop app at 94%. The check_fn/ensure_deps_fn split (#79812) makes
         # that impossible by construction.
@@ -366,8 +349,8 @@ def _scrub_explicit_markers(config: GatewayConfig) -> None:
 def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = None) -> None:
     """Apply environment variable overrides to *config*.
 
-    Order: plugin platforms' declared env rows, then the core-only rows (api_server, webhook,
-    msgraph_webhook; each touches only its own platform), then the registry enable pass, relay
+    Order: plugin platforms' declared env rows, then the core-only rows (api_server, webhook;
+    each touches only its own platform), then the registry enable pass, relay
     disabling (needs every platform's final ``enabled``), and the marker scrub, which must be last.
     ``only`` limits the plugin passes to that built-in platform's own entry and bundled env rows
     (no per-call manifest scan; see ``builtin_platform_status``).
@@ -380,7 +363,6 @@ def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = No
     _apply_plugin_env_overrides(config, entries + _bundled_env_fallbacks(config, entries, only=only))
     _api_server(config)
     _webhook(config)
-    _msgraph_webhook(config)
     _enable_plugin_platforms_from_env(config, entries)
     _relay(config)
     _scrub_explicit_markers(config)

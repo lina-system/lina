@@ -1,22 +1,16 @@
 """Invariants for the shared adapter boilerplate in ``gateway/platforms/_shared.py``.
 
-Contract under test: every plugin platform's env-driven enablement reads through the ONE
-profile-scoped reader (never an ambient ``os.environ``/``get_env_value`` read), and the table-driven
-``apply_yaml_bridge`` seeds ``extra`` for a secondary profile even though it must not write env.
+Contract under test: env-driven seeding reads through the ONE profile-scoped reader (never an
+ambient ``os.environ``/``get_env_value`` read), and the table-driven ``apply_yaml_bridge`` seeds
+``extra`` for a secondary profile even though it must not write env.
 """
 
 from __future__ import annotations
-
-import importlib
-import os
 
 import pytest
 
 import agent.secret_scope as ss
 import gateway.platforms._shared as shared
-import hermes_cli.config as cli_config
-
-_ENV_ENABLEMENT_PLUGINS = ("photon",)
 
 
 @pytest.fixture(autouse=True)
@@ -25,39 +19,6 @@ def _multiplex_off():
     ss.set_multiplex_active(False)
     yield
     ss.set_multiplex_active(prev)
-
-
-@pytest.mark.parametrize("plugin", _ENV_ENABLEMENT_PLUGINS)
-def test_env_enablement_reads_only_through_scoped_getter(plugin, monkeypatch):
-    """A secondary profile is seeded only from its own scope: every var the hook consults must go through
-    ``_shared.get_scoped_secret`` (a fake scope answers them) and never through a raw env read."""
-    mod = importlib.import_module(f"plugins.platforms.{plugin}.adapter")
-    # Anything the plugin resolves through raw env would be visible here; the scoped reader hides it.
-    for var in list(os.environ):
-        if var.startswith(plugin.upper()):
-            monkeypatch.delenv(var, raising=False)
-    fake_scope = {
-        "PHOTON_PROJECT_ID": "pid", "PHOTON_PROJECT_SECRET": "sec", "PHOTON_HOME_CHANNEL": "line-1",
-    }
-    scoped_hits: list[str] = []
-    raw_hits: list[str] = []
-    real = shared.get_scoped_secret
-
-    def spy(name, default=None, **kw):
-        scoped_hits.append(name)
-        return fake_scope.get(name, default)
-
-    monkeypatch.setattr(shared, "get_scoped_secret", spy)
-    monkeypatch.setattr(shared, "_scoped_get_secret", lambda name, default=None: fake_scope.get(name, default))
-    monkeypatch.setattr(cli_config, "get_env_value", lambda key: raw_hits.append(key))
-    monkeypatch.setattr(os, "getenv", lambda key, default=None: raw_hits.append(key) or default)
-
-    seed = mod._env_enablement()
-
-    assert real is not shared.get_scoped_secret  # the spy really replaced the seam
-    assert seed, f"{plugin}: fake scope holds the required vars, hook must enable"
-    assert scoped_hits, f"{plugin}: enablement never touched the scoped reader"
-    assert not raw_hits, f"{plugin}: raw env reads during enablement: {raw_hits}"
 
 
 def test_home_channel_name_defaults_to_home_everywhere(monkeypatch):

@@ -14,7 +14,7 @@ Use `lina tools list` and `lina skills list`. Check platform enablement through 
 
 ## Messaging and audio
 
-Use `lina gateway status` and the gateway log. For Discord check Message Content Intent; for Slack check subscribed channel events. Verify STT/TTS configuration and actual audio independently of magpie inference. Do not restart a busy process without accounting for its active work.
+Use `lina gateway status` and the gateway log. Verify STT/TTS configuration and actual audio independently of magpie inference. Do not restart a busy process without accounting for its active work.
 
 ## Changes not visible
 

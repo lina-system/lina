@@ -37,9 +37,6 @@ def offline_messenger_clients(monkeypatch):
         ("aiohttp", ("ClientSession",)),
         ("imaplib", ("IMAP4",)),
         ("smtplib", ("SMTP",)),
-        ("slack_sdk.web.base_client", ("BaseClient",)),
-        ("slack_sdk.web.async_base_client", ("AsyncBaseClient",)),
-        ("discord", ("Client",)),
         ("telegram", ("Bot",)),
     ):
         try:

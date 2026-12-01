@@ -24,7 +24,7 @@ from tests.ci import _gha_expr as gha
 from tests.ci import workflow_steps
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG_ONLY = ["plugin-catalog/hermes-rustpush-imessage.yaml"]
+CATALOG_ONLY = ["plugin-catalog/removed.yaml"]
 
 
 def _load(rel: str) -> Any:

@@ -84,7 +84,7 @@ class TestCronContextVarDetection:
         monkeypatch.setenv("HERMES_CRON_SESSION", "1")
         monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
         # A chat platform: unattended programmatic platforms (webhook,
-        # msgraph_webhook, api_server) are intentionally NOT gateway
+        # api_server) are intentionally NOT gateway
         # approval contexts anymore (#37284/#87509) — this test's subject
         # is the blank-cron-ContextVar masking, not platform policy.
         tokens = set_session_vars(platform="telegram", cron_session="")

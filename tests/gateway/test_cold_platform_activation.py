@@ -53,7 +53,7 @@ def test_unconfigured_profile_imports_no_platform_adapter(tmp_path):
     assert result["enabled"] == []
     assert result["adapters"] == [], f"unconfigured adapters imported at config load: {result['adapters']}"
     # Still registered (deferred): a later lookup by name imports it on demand.
-    assert {"discord", "telegram", "slack"} <= set(result["registered"])
+    assert "telegram" in result["registered"]
 
 
 @pytest.mark.parametrize("case", ["env", "dotenv"])
