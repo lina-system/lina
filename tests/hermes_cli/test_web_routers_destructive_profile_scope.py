@@ -114,18 +114,14 @@ class _StubDB:
 
 @pytest.fixture
 def seams(monkeypatch):
-    """Record the three off-process effects these routes have, and neutralise them.
+    """Record the two off-process effects these routes have, and neutralise them.
 
     ``spawn`` = the argv of every backgrounded ``hermes`` action, ``db`` = the profile every
-    session-store open names, ``pool_home`` = the home the credential-pool body resolves.
-    A route that reaches any of them after a 400 shows up as a non-empty list.
+    session-store open names. A route that reaches either after a 400 shows up as a non-empty list.
     """
-    from agent import credential_pool
-    from agent import credential_sources
     from hermes_cli import web_server_gateway, web_server_sessions
-    from hermes_cli.config import get_hermes_home
 
-    record = {"spawn": [], "db": [], "pool_home": []}
+    record = {"spawn": [], "db": []}
 
     class _Proc:
         pid = 4242
@@ -138,18 +134,8 @@ def seams(monkeypatch):
         record["db"].append(profile)
         return _StubDB()
 
-    class _Pool:
-        def remove_index(self, _index):
-            record["pool_home"].append(str(get_hermes_home()))
-            return type("_Entry", (), {"source": ""})()
-
-        def entries(self):
-            return []
-
     monkeypatch.setattr(web_server_gateway, "_spawn_hermes_action", _spawn)
     monkeypatch.setattr(web_server_sessions, "_open_session_db_for_profile", _open_db)
-    monkeypatch.setattr(credential_pool, "load_pool", lambda _provider: _Pool())
-    monkeypatch.setattr(credential_sources, "find_removal_step", lambda *_a: None)
     return record
 
 
@@ -206,7 +192,6 @@ DESTRUCTIVE = {
     "import-upload": lambda c, p, t: c.post(
         f"/api/ops/import-upload{_q(p)}",
         files={"file": ("backup.zip", _zip(t).read_bytes(), "application/zip")}),
-    "credentials-pool-delete": lambda c, p, t: c.delete(f"/api/credentials/pool/anthropic/0{_q(p)}"),
     "curator-run": lambda c, p, t: c.post(f"/api/curator/run{_q(p)}"),
     "sessions-prune": lambda c, p, t: c.post(
         "/api/sessions/prune", json={"dry_run": False, **_body_profile(p)}),
@@ -224,7 +209,7 @@ def test_destructive_route_refuses_an_unnamed_profile_while_multiplexing(
     resp = DESTRUCTIVE[route](client, "", tmp_path)
 
     assert resp.status_code == 400, resp.text
-    assert seams == {"spawn": [], "db": [], "pool_home": []}, f"{route} reached a backend anyway"
+    assert seams == {"spawn": [], "db": []}, f"{route} reached a backend anyway"
     for home in homes.values():
         assert (home / "memories" / "MEMORY.md").exists()
         assert "alerts" in json.loads((home / "webhook_subscriptions.json").read_text())
@@ -286,13 +271,6 @@ def test_session_prune_dry_run_still_works_unnamed_while_multiplexing(client, se
     assert resp.status_code == 200, resp.text
     assert resp.json()["removed"] == 0
     assert seams["db"] == [None]
-
-
-def test_credential_pool_delete_runs_in_the_named_profiles_home(client, homes, seams):
-    resp = client.delete("/api/credentials/pool/anthropic/0?profile=worker_beta")
-
-    assert resp.status_code == 200, resp.text
-    assert seams["pool_home"] == [str(homes["worker_beta"])]
 
 
 # --- activation: the wiring the 400 branch depends on -------------------------------

@@ -95,9 +95,7 @@ def pinned_env(tmp_path, monkeypatch):
     (home / "config.yaml").write_text(
         f"model:\n  provider: deepseek\n  default: deepseek-chat\n  api_key: {OLD_KEY}\n"
         "TELEGRAM_HOME_CHANNEL: '333'\n", encoding="utf-8")
-    (home / "auth.json").write_text(json.dumps({"credential_pool": {"deepseek": [{
-        "id": "e1", "label": "env", "auth_type": "api_key", "priority": 0,
-        "source": "env:DEEPSEEK_API_KEY", "access_token": OLD_KEY}]}}), encoding="utf-8")
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}), encoding="utf-8")
     cfg._LOAD_CONFIG_CACHE.clear()
     cfg._RAW_CONFIG_CACHE.clear()
     cfg.invalidate_env_cache()
@@ -138,7 +136,7 @@ _ANTHROPIC_ENV_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUT
 
 @pytest.fixture
 def anthropic_homes(tmp_path, monkeypatch):
-    """A user home whose auth.json holds a manually added anthropic key, and an empty managed dir."""
+    """A user home whose auth.json holds an anthropic sign-in, and an empty managed dir."""
     import json
 
     import hermes_cli.config as cfg
@@ -151,9 +149,8 @@ def anthropic_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     for name in _ANTHROPIC_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    (home / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
-        "id": "m1", "label": "manual", "auth_type": "api_key", "priority": 0,
-        "source": "manual", "access_token": OLD_KEY}]}}), encoding="utf-8")
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"anthropic": {
+        "access_token": OLD_KEY}}}), encoding="utf-8")
 
     def reload():
         cfg.invalidate_env_cache()
@@ -177,7 +174,7 @@ def test_disconnect_on_a_package_managed_install_still_clears_the_auth_store(ant
     monkeypatch.setenv("HERMES_MANAGED", "nixos")
     resp = _disconnect("anthropic")
     assert resp.get("result", {}).get("disconnected") is True, resp
-    assert "anthropic" not in json.loads((home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]
+    assert "anthropic" not in json.loads((home / "auth.json").read_text(encoding="utf-8"))["providers"]
 
 
 # ── bulk save strips managed leaves ──────────────────────────────────────────
