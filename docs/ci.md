@@ -132,7 +132,7 @@ A routed job picks the project's runners only when all of this is true:
 
 - the run is a push, a merge queue run, a manual dispatch on `dev`, or a pull request whose head branch is in this repository (never a fork);
 - the pull request's author, the actor and the triggering actor are all listed in the repository variable `LINA_CI_TRUSTED_ACTORS` (a JSON list of logins);
-- the job's key is listed in the repository variable `LINA_CI_SELF_HOSTED_JOBS` (a JSON list: `detect`, `lint`, `rust`, `linux-1` to `linux-8`, `linux-result`, `catalog`, `diff-checks`, `prune-check`, `ocx-omo`, `uv-lockfile`, `lcm-x-subtree`, `lcm-x-tests`, `lcm-x-tests-postgres`).
+- the job's key is listed in the repository variable `LINA_CI_SELF_HOSTED_JOBS` (a JSON list: `detect`, `lint`, `rust`, `linux-1` to `linux-8`, `linux-result`, `catalog`, `diff-checks`, `prune-check`, `uv-lockfile`, `lcm-x-subtree`, `lcm-x-tests`, `lcm-x-tests-postgres`).
 
 Who may use the runners is decided on the runners, not here: each one refuses a job that is not from this repository, on one of those events, by one of those actors, before any step runs, and a pull request cannot change that. The `runs-on` expression repeats the test so that a job from anyone else runs on a GitHub runner instead of failing.
 

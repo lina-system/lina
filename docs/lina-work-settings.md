@@ -104,12 +104,6 @@ The owner's rules for picking a worker; the settings above carry them out.
   written nowhere.
 - **Main models:** three aliases in `worker.models.aliases`: `opus` at medium thinking, `astra` at high and `fable`
   at xhigh. These are the defaults at the time of writing; `lina worker settings show` gives the live values.
-- **omo's role routes:** `lina omo routing plan|apply|check` (the `tools/ocx-omo` tool) writes each omo category and
-  agent route as omo's own recommended chain, minus the models the proxy does not carry, plus the policy's
-  `extras`. The filter is the provider list (`providers` in `tools/ocx-omo/policy.default.json`), applied in
-  `resolveMagpie` (`tools/ocx-omo/src/plan.ts:18-27`): a model that none of those providers carries in magpie's
-  catalog is left out and shown as `not routed`. There is no separate exclusion list, so a model family no listed
-  provider serves (Kimi, today) never reaches an omo route.
 
 ## Revisions and rollback
 

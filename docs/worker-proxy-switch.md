@@ -14,9 +14,7 @@ worker:
     service: magpie     # the node's local magpie service: systemd user unit / launchd label (default magpie)
 ```
 
-A model has one name: magpie's catalog form `<provider>/<id>` (`claude/claude-opus-5-5`). The omo runner opens its
-session as `magpie` with `<remote_id>/<provider>/<id>` (`hub/claude/claude-opus-5-5`), and `lina omo routing` writes
-`magpie/<remote_id>/<provider>/<id>`.
+A model has one name: magpie's catalog form `<provider>/<id>` (`claude/claude-opus-5-5`).
 
 **The hub** (the machine whose own magpie holds the models, lina#623) has no remote link: its magpie lists the models
 plainly. Set `remote_id: ""` (explicitly empty) there. Runs then open as `magpie` with `<provider>/<id>`, `lina omo
@@ -61,19 +59,8 @@ Run on the node, as the user the worker runs as.
 3. **Set `worker.proxy`** in the node's LINA `config.yaml` when it differs from the defaults above (`remote_id` when
    the node's magpie names its link to the hub something other than `hub`, `""` on the hub itself, `health` on a node
    whose magpie listens on another port).
-4. **Write omo's routes:** `lina omo routing plan`, review it, then `lina omo routing apply` (see below). The
-   connection command for omo changes only omo's default model; its role and category routes come from this step.
-5. **Check one real call:** submit one small run to the node (`--host <node>`) and see it end; then find the hub's
+4. **Check one real call:** submit one small run to the node (`--host <node>`) and see it end; then find the hub's
    usage line for the node's key on the hub's magpie.
-
-## omo's role and category routes
-
-`lina omo routing plan|apply|check` (lina#587) runs ocx-omo with `--remote-id <remote_id>`. ocx-omo reads
-`providers.magpie.models` of omo's `models.json` (written by magpie's connection command for omo) and writes the 14
-routes as `magpie/<remote_id>/<provider>/<id>`, searching magpie's providers in the policy's order (`codex`,
-`claude`, `grok`; Gemini is not routed). omo's recommended order and reasoning strength and LINA's policy extras stay as
-they are; a model magpie does not list is left out and listed under `not routed`. `check` exits 0 in step, 10 with
-changes to review, 2 on an error.
 
 ## Usage, quota and model screens
 
