@@ -921,7 +921,7 @@ def _is_dual_surface_anthropic_host(url: str) -> bool:
 def _to_openai_base_url(base_url: str) -> str:
     """Normalize dual-surface Anthropic URLs to their OpenAI-compatible sibling.
 
-    MiniMax-family and DeepSeek: ``/anthropic`` → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
+    MiniMax-family and DeepSeek: ``/anthropic`` (or ``/anthropic/v1``) → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
     endpoint bills separately); Kimi Code ``/coding`` → ``/coding/v1`` (the OpenAI SDK path 404s
     without it). Anthropic-only gateways keep their path. Google AI Studio's native ``/v1beta`` (the
     registry default and saved native-route configs) → ``/v1beta/openai``, its chat-completions surface.
@@ -930,6 +930,8 @@ def _to_openai_base_url(base_url: str) -> str:
     if base_url_hostname(url) == "api.actual.inc":
         from hermes_cli.auth import normalize_actual_base_url
         return normalize_actual_base_url(url)
+    if url.endswith("/anthropic/v1"):  # the versioned spelling the Messages client accepted
+        url = url[: -len("/v1")]
     if url.endswith("/anthropic"):
         if base_url_host_matches(url, "open.bigmodel.cn") or base_url_host_matches(url, "api.z.ai"):
             rewritten = url[: -len("/anthropic")] + "/coding/paas/v4"
