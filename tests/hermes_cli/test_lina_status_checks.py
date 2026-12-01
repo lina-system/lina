@@ -62,6 +62,20 @@ def _file(root, name, *, at, ok=True, line="all good", stale_after=3600, check=N
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
+def _deeply_nested_file(root, monkeypatch) -> None:
+    """Keep the parser outcome stable across Python versions while exercising the real file and checks boundary."""
+    from hermes_cli import lina_status_checks
+    nested = "[" * 60_000
+    (root / "status" / "nested.json").write_text(nested, encoding="utf-8")
+    loads = lina_status_checks.json.loads
+
+    def parse(value, *args, **kwargs):
+        if value == nested:
+            raise RecursionError("maximum recursion depth exceeded while decoding JSON")
+        return loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(lina_status_checks.json, "loads", parse)
+
 def _checks(client) -> dict:
     response = client.get("/api/lina/status/checks")
     assert response.status_code == 200
@@ -116,6 +130,27 @@ def test_a_malformed_file_is_one_error_row_naming_it(root, client):
     assert row["line"].startswith("broken.json: ")
     assert row["at"] == pytest.approx(broken.stat().st_mtime)
     assert next(row for row in body["checks"] if row["file"] == "tools.json")["state"] == "ok"
+
+def test_checks_keep_other_rows_when_a_file_is_deeply_nested(root, monkeypatch):
+    from hermes_cli.lina_status_checks import checks
+    _deeply_nested_file(root, monkeypatch)
+    _file(root, "tools.json", at=time.time() - 30)
+
+    body = _valid(checks())
+
+    rows = {row["file"]: row for row in body["checks"]}
+    assert rows["nested.json"]["state"] == "error"
+    assert rows["nested.json"]["line"] == "nested.json: not JSON"
+    assert rows["tools.json"]["state"] == "ok"
+
+def test_route_serves_a_deeply_nested_file_as_an_error_row(root, client, monkeypatch):
+    _deeply_nested_file(root, monkeypatch)
+
+    response = client.get("/api/lina/status/checks")
+
+    assert response.status_code == 200
+    row = _valid(response.json())["checks"][0]
+    assert (row["file"], row["state"], row["line"]) == ("nested.json", "error", "nested.json: not JSON")
 
 MISSING = object()
 

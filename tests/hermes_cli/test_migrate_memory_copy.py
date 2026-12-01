@@ -289,3 +289,34 @@ def test_honcho_snapshot_keeps_only_selected_host_identity(tmp_path: Path, profi
     assert not (copied.profile_dir / "honcho.json").exists()
     assert "OLD-ENDPOINT-DO-NOT-COPY" not in identity.read_text()
     assert "SYNTHETIC-KEY" not in identity.read_text()
+
+
+@pytest.mark.parametrize("layout", ["legacy_dot_host", "root_config_only"])
+def test_honcho_snapshot_finds_config_the_way_the_runtime_does(tmp_path: Path, layout: str) -> None:
+    # Given a named profile whose Honcho memory works at runtime: its host block sits under the legacy
+    # "hermes.alpha" key, or its only honcho.json is the root home's.
+    home = tmp_path / "source"
+    database(home / "profiles/alpha/state.db")
+    block = {"workspace": "shared", "aiPeer": "agent-a", "peerName": "person"}
+    config_dir, host = ((home / "profiles/alpha", "hermes.alpha") if layout == "legacy_dot_host"
+                        else (home, "hermes_alpha"))
+    (config_dir / "honcho.json").write_text(json.dumps({"hosts": {host: block}}))
+
+    copied = snapshot(home, "alpha", tmp_path / "work")
+
+    # Then the copy keeps the profile's Honcho identity under its canonical host key.
+    identity = copied.root / "external/honcho-config.json"
+    assert json.loads(identity.read_text()) == {"hosts": {"hermes_alpha": {**block, "observationMode": "unified"}}}
+
+
+def test_honcho_snapshot_skips_a_root_config_without_the_profile_host(tmp_path: Path) -> None:
+    # Given a named profile without Honcho, beside a root honcho.json that serves only the default profile.
+    home = tmp_path / "source"
+    database(home / "profiles/alpha/state.db")
+    (home / "honcho.json").write_text(json.dumps({"hosts": {"hermes": {
+        "workspace": "shared", "aiPeer": "agent-a", "peerName": "person"}}}))
+
+    copied = snapshot(home, "alpha", tmp_path / "work")
+
+    # Then the snapshot succeeds and carries no Honcho config, as the profile has none.
+    assert not (copied.root / "external/honcho-config.json").exists()

@@ -9,8 +9,8 @@ Node pin.
 Each runner, omo included, is one block: how it is installed and pinned, how its
 sign-in is read (`sign_in`: a named check, `{file: <path>}` or `{env: <NAME>}`),
 where its model list comes from
-(`models: {file}`), its route source (`route: {source}`,
-`ocx-omo` for omo) and its one-call probe (`trial`, `probe` in settings). The
+(`models: {file}`), its route source (`route: {source}`) and its one-call probe
+(`trial`, `probe` in settings). The
 repo describes the built-in runners in `pm/lina-deps.json` `runners.<name>`;
 `worker.runners.<name>` in the LINA root's config adds or overrides one with
 `install` (the pin fields), `sign_in`, `models`, `route` and `probe`:

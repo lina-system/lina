@@ -170,3 +170,32 @@ def test_proxy_auth_failure_keeps_credentials_off_the_wire(turn, monkeypatch, ca
         surfaces = "\n".join([*frames, json.dumps(details), caplog.text, output.out, output.err])
         if any(private in surfaces for private in (proxy_url, password, basic)):
             pytest.fail("Proxy credentials escaped into a host frame, diagnostic, or error")
+
+
+@pytest.mark.parametrize("scheme", ["ftp", "gopher", "ws", "wss", "socks5a", "x"])
+def test_unsupported_proxy_scheme_fails_closed(turn, monkeypatch, scheme):
+    frames, accepted = [], []
+    observe_frame, accept = RustHostSupervisor._handle_host_frame, ThreadingHTTPServer.get_request
+
+    def observe(self, message):
+        frames.append(message)
+        return observe_frame(self, message)
+
+    def record_accept(server):
+        accepted.append(server.server_port)
+        return accept(server)
+
+    monkeypatch.setattr(RustHostSupervisor, "_handle_host_frame", observe)
+    monkeypatch.setattr(ThreadingHTTPServer, "get_request", record_accept)
+    with (
+        ExitStack() as resources,
+        loopback_model((Reply(text="direct"),)) as model,
+        proxy_for(model, "http") as (proxy_url, connections),
+    ):
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url.replace("http", scheme, 1))
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        run_turn(turn, model.url, scheme, resources)
+        assert not accepted and not model.requests and not connections
+        errors = [(f["reason"], f["message"]) for f in frames if f["type"] == "turn.error"]
+        assert errors == [("model_endpoint", "unsupported model proxy scheme")]

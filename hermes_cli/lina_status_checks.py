@@ -65,7 +65,7 @@ def _check(path: Path) -> tuple[str, bool, str, float, float]:
         data = json.loads(raw.decode("utf-8"))
     except UnicodeDecodeError as exc:
         raise _Malformed("not UTF-8") from exc
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise _Malformed("not JSON") from exc
     if not isinstance(data, dict):
         raise _Malformed("not a JSON object")

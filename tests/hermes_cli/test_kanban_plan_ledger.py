@@ -132,6 +132,44 @@ def test_rerun_creates_nothing_and_tells_nobody(work, capsys):
     assert _record() == before and work.notices("beta") == beta and len(_tasks()) == 3
 
 
+def test_failed_notice_command_stays_owed_until_a_rerun(work, tmp_path):
+    command = tmp_path / "notice.py"
+    failed = tmp_path / "failed"
+    delivered = tmp_path / "delivered"
+    command.write_text(
+        "from pathlib import Path\n"
+        "import sys\n"
+        "line = sys.stdin.read()\n"
+        "failed = Path(sys.argv[1])\n"
+        "if not failed.exists():\n"
+        "    failed.touch()\n"
+        "    raise SystemExit(1)\n"
+        "Path(sys.argv[2]).write_text(line, encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    argv = [sys.executable, str(command), str(failed), str(delivered)]
+    work.config(extra=f"  notice: {json.dumps({'command': argv})}\n")
+
+    from hermes_cli.kanban_plan import apply_plan, parse_plan
+    from hermes_cli.kanban_plan_ledger import write
+
+    plan = parse_plan(copy.deepcopy(PLAN), is_profile=lambda _agent: True)
+    with kbc.connect_closing() as conn:
+        ids, _created = apply_plan(conn, plan, created_by="alpha")
+
+    first = write(plan, ids, board=kb.get_current_board(), runner="alpha")
+
+    assert first.notices == []
+    assert not any(body.startswith("[notice] @beta ") for body in _comments(ids["other"]))
+    assert not delivered.exists()
+
+    second = write(plan, ids, board=kb.get_current_board(), runner="alpha")
+
+    assert [notice.agent for notice in second.notices] == ["beta"]
+    assert delivered.read_text(encoding="utf-8").startswith(f"[작업 카드] {ids['other']} ")
+    assert sum(body.startswith("[notice] @beta ") for body in _comments(ids["other"])) == 1
+
+
 def _changed(**change) -> dict:
     plan = copy.deepcopy(PLAN)
     for path, value in change.items():

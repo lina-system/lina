@@ -163,7 +163,7 @@
   },
   {
    "number": 120,
-   "title": "feat(install): install a pinned omo and bring ocx-omo in as lina omo routing",
+   "title": "feat(install): install a pinned omo and bring model routing in as lina omo routing",
    "body": "",
    "labels": [],
    "sub_issues_summary": {
@@ -1426,7 +1426,7 @@
   },
   {
    "number": 120,
-   "title": "feat(install): install a pinned omo and bring ocx-omo in as lina omo routing",
+   "title": "feat(install): install a pinned omo and bring model routing in as lina omo routing",
    "head": {
     "ref": "feat/34-pinned-omo"
    },

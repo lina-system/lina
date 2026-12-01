@@ -190,6 +190,32 @@ def test_a_trial_only_needs_the_answer(tmp_path):
         (True, "answered OK")
 
 
+@pytest.mark.parametrize(("used", "expected"), [
+    (None, (True, "answered OK")),
+    ("gemini-4-neon-xhigh",
+     (False, "used model gemini-4-neon-xhigh, asked for gemini-pro-orchestrator-neon")),
+])
+def test_an_argv_trial_checks_the_model_the_runner_used(tmp_path, monkeypatch, used, expected):
+    model = "gemini-pro-orchestrator-neon"
+    runner = _installed_runner(tmp_path, {"argv": ["-p", "{prompt}"], "model": model})
+    entry = lina_runners.entry_path(tmp_path, runner, "1.0.71")
+    entry.write_text(f"""#!{sys.executable}
+import json, os, sys
+def option(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+if option("--output-format") != "stream-json":
+    print("stream-json was not requested", file=sys.stderr)
+    sys.exit(2)
+asked = option("--model")
+print(json.dumps({{"event": "init", "init": {{"model": os.environ.get("FAKE_USED_MODEL", asked)}}}}))
+print(json.dumps({{"event": "result", "result": {{"response": "OK\\n"}}}}))
+""")
+    if used:
+        monkeypatch.setenv("FAKE_USED_MODEL", used)
+
+    assert trials.trial(tmp_path, runner, "1.0.71") == expected
+
+
 _FAKE_ACP = '''#!{python}
 import json, sys
 for line in sys.stdin:
