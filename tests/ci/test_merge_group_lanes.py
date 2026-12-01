@@ -1,7 +1,7 @@
 """Merge-queue runs of CI (scripts/ci/classify_changes.py, .github/workflows/ci.yml merge_group).
 
-A queue entry is the last gate before dev: every test suite runs on it whatever the diff says,
-and lanes bound to paths (helper, uv_lock, ...) still follow the diff. docs/delivery.md, step 7.
+A queue entry runs the Python suite whatever the diff says. The macos lane follows the
+diff, like helper and the other path-bound lanes. docs/delivery.md, step 7.
 """
 
 from __future__ import annotations
@@ -26,15 +26,17 @@ def _run(event: str, paths: list[str]) -> dict[str, bool]:
 
 
 @pytest.mark.parametrize("paths", [["README.md"], ["docs/ci.md"], ["gateway/run.py"]])
-def test_queue_entry_runs_every_suite(paths):
+def test_queue_entry_runs_the_python_suite(paths):
     lanes = _run("merge_group", paths)
-    assert lanes["python"] and lanes["python_prod"] and lanes["macos"]
+    assert lanes["python"] and lanes["python_prod"]
+    assert not lanes["macos"]
 
 
 def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
     docs = _run("merge_group", ["README.md"])
-    assert not docs["helper"] and not docs["uv_lock"]
-    assert _run("merge_group", ["helper/macos/Makefile"])["helper"]
+    assert not docs["helper"] and not docs["uv_lock"] and not docs["macos"]
+    changed = _run("merge_group", ["helper/macos/Makefile"])
+    assert changed["helper"] and changed["macos"]
 
 
 def test_pull_request_of_the_same_diff_stays_narrow():

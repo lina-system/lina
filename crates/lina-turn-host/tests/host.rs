@@ -257,6 +257,8 @@ fn delayed_first_byte_obeys_each_turns_read_budget_and_request_deadline() {
         ("short-read", 0.1, 3.0, false),
         ("slow-prefill", 3.0, 3.0, true),
         ("short-request", 3.0, 0.1, false),
+        ("zero-read-uses-default", 0.0, 3.0, true),
+        ("negative-read-uses-default", -1.0, 3.0, true),
     ];
     let server = std::thread::spawn(move || {
         for (_, _, _, completes) in cases {
@@ -297,7 +299,7 @@ fn delayed_first_byte_obeys_each_turns_read_budget_and_request_deadline() {
             }
         };
         if completes {
-            assert_eq!(end["new_messages"][1]["content"], "ready");
+            assert_eq!(end["new_messages"][1]["content"], "ready", "{id}");
         } else {
             assert_eq!(end["provider_error"]["transport"], "connection", "{id}");
         }
