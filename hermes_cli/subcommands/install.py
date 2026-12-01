@@ -14,9 +14,7 @@ def _cmd_install(args) -> None:
     from hermes_cli.lina_store_reader_install import install_step as install_reader
     from hermes_cli.store import install_step
     helper = cmd_install(args)
-    reader = install_reader()
-    if reader:
-        sys.exit(max(helper, reader))
+    install_reader()
     store = install_step()
     if store:
         sys.exit(max(helper, store))
