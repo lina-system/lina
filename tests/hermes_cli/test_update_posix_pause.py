@@ -1,7 +1,6 @@
 """POSIX pre-swap gateway pause: what survives a killed updater, and what a paused update asks.
 
-Real processes and a real record; the live stop/restart of real gateways is proven by
-``tests/e2e/core/upgrade/git/test_hostile_pause.py`` (a real ``hermes update`` in a sandbox).
+Real processes and a real record.
 """
 
 from __future__ import annotations

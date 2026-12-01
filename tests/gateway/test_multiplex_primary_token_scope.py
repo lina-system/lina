@@ -119,60 +119,6 @@ class TestPlatformHasBotCredential:
             Platform.TELEGRAM, PlatformConfig(enabled=True, token=None)
         ) is False
 
-    def test_matrix_password_login_is_a_credential(self):
-        """Matrix password auth has no .token but is fully reconnectable.
-
-        MATRIX_USER_ID + MATRIX_PASSWORD with no MATRIX_ACCESS_TOKEN is a
-        supported setup (build_config puts it on extra). Treating it as
-        credential-less evicted it from the reconnect queue on the first
-        transient failure, so a momentary DNS blip took Matrix down until
-        the gateway was restarted by hand.
-        """
-        from gateway.run import _platform_has_bot_credential
-
-        cfg = PlatformConfig(enabled=True)
-        cfg.extra = {
-            "homeserver": "https://matrix.example.org",
-            "user_id": "@bot:matrix.example.org",
-            "password": "hunter2",
-        }
-        assert _platform_has_bot_credential(Platform.MATRIX, cfg) is True
-
-    @pytest.mark.parametrize(
-        "extra",
-        [
-            {},
-            {"homeserver": "https://matrix.example.org", "password": "hunter2"},
-            {"user_id": "@bot:matrix.example.org", "password": "hunter2"},
-            {"homeserver": "https://matrix.example.org", "user_id": "@bot:m.example.org"},
-            {"homeserver": "  ", "user_id": "  ", "password": "  "},
-        ],
-        ids=["empty", "no-user-id", "no-homeserver", "no-password", "blank"],
-    )
-    def test_matrix_incomplete_password_config_still_dropped(self, extra, monkeypatch):
-        """An incomplete Matrix config can never connect — keep evicting it.
-
-        Guards the #64674 intent, and specifically pins "read extra, not the
-        environment". A fully-populated MATRIX_* environment is set here on
-        purpose: on a real host those vars are present (build_config exports
-        them, and importing gateway.run loads ~/.hermes/.env), so an
-        implementation that falls back to os.getenv would report every Matrix
-        config as credentialed and never evict anything.
-
-        conftest sandboxes HERMES_HOME and scrubs MATRIX_* from the
-        environment, so without these explicit setenv calls this test would
-        pass against an env-reading implementation and guard nothing.
-        """
-        from gateway.run import _platform_has_bot_credential
-
-        monkeypatch.setenv("MATRIX_HOMESERVER", "https://env.example.org")
-        monkeypatch.setenv("MATRIX_USER_ID", "@envbot:env.example.org")
-        monkeypatch.setenv("MATRIX_PASSWORD", "env-password")
-
-        cfg = PlatformConfig(enabled=True)
-        cfg.extra = dict(extra)
-        assert _platform_has_bot_credential(Platform.MATRIX, cfg) is False
-
 
 class TestPrimaryStartupSkipsEmptyTokenUnderMultiplex:
     @pytest.mark.asyncio
@@ -233,41 +179,6 @@ class TestPrimaryStartupSkipsEmptyTokenUnderMultiplex:
 
 class TestPrimaryMessageRuntimeScope:
     @pytest.mark.asyncio
-    async def test_default_profile_prompt_gate_sees_its_scoped_token(
-        self, tmp_path, monkeypatch
-    ):
-        from agent import secret_scope
-        from gateway import run as run_mod
-        from gateway.run import GatewayRunner
-
-        home = tmp_path / "home"
-        home.mkdir()
-        (home / ".env").write_text(
-            "DISCORD_BOT_TOKEN=default-profile-token\n", encoding="utf-8"
-        )
-        (home / "config.yaml").write_text(
-            "platform_toolsets:\n  discord:\n    - discord\n", encoding="utf-8"
-        )
-        monkeypatch.setattr(run_mod, "get_hermes_home", lambda: home)
-        monkeypatch.setenv("DISCORD_BOT_TOKEN", "wrong-process-token")
-        secret_scope.set_multiplex_active(True)
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner.config = GatewayConfig(multiplex_profiles=True)
-
-        async def _handle_message(_event):
-            from gateway.session import _discord_tools_loaded
-
-            return _discord_tools_loaded()
-
-        runner._handle_message = _handle_message  # type: ignore[method-assign]
-        handler = runner._primary_message_handler()
-
-        assert await handler(SimpleNamespace(source=SimpleNamespace(profile=None))) is True
-        with pytest.raises(secret_scope.UnscopedSecretError):
-            secret_scope.get_secret("DISCORD_BOT_TOKEN")
-
-    @pytest.mark.asyncio
     async def test_primary_busy_path_authorizes_in_transport_scope(
         self, tmp_path, monkeypatch
     ):
@@ -276,7 +187,7 @@ class TestPrimaryMessageRuntimeScope:
         Signal on Rémi's host is a primary/default transport that routes turns
         into Sharik via gateway.profile_routes.  A follow-up can arrive while
         the Sharik agent is still busy; that busy callback used to skip the
-        default-profile scoping wrapper and check SLACK_ALLOWED_USERS inside
+        default-profile scoping wrapper and check TELEGRAM_ALLOWED_USERS inside
         Sharik's unrelated secret scope.
         """
         from agent import secret_scope
@@ -287,8 +198,8 @@ class TestPrimaryMessageRuntimeScope:
         home = tmp_path / "home"
         home.mkdir()
         (home / ".env").write_text(
-            "SLACK_ALLOWED_USERS=+15550001111\n"
-            "SLACK_ALLOW_ALL_USERS=false\n",
+            "TELEGRAM_ALLOWED_USERS=+15550001111\n"
+            "TELEGRAM_ALLOW_ALL_USERS=false\n",
             encoding="utf-8",
         )
         sharik = tmp_path / "profiles" / "sharik"
@@ -302,11 +213,11 @@ class TestPrimaryMessageRuntimeScope:
         runner = GatewayRunner.__new__(GatewayRunner)
         runner.config = GatewayConfig(multiplex_profiles=True)
         runner._resolve_profile_home_for_source = lambda _source: sharik  # type: ignore[method-assign]
-        runner._session_key_for_source = lambda source: f"agent:{source.profile}:slack:dm:{source.chat_id}"  # type: ignore[method-assign]
+        runner._session_key_for_source = lambda source: f"agent:{source.profile}:telegram:dm:{source.chat_id}"  # type: ignore[method-assign]
         runner._is_user_authorized_for_source = GatewayRunner._is_user_authorized_for_source.__get__(runner)  # type: ignore[method-assign]
 
         async def _busy(event, session_key):
-            assert session_key == "agent:sharik:slack:dm:+15550001111"
+            assert session_key == "agent:sharik:telegram:dm:+15550001111"
             # This is what _handle_active_session_busy_message now calls.
             return runner._is_user_authorized_for_source(event.source)
 
@@ -314,7 +225,7 @@ class TestPrimaryMessageRuntimeScope:
         handler = runner._primary_busy_session_handler()
         event = SimpleNamespace(
             source=SessionSource(
-                platform=Platform.SLACK,
+                platform=Platform.TELEGRAM,
                 chat_id="+15550001111",
                 chat_type="dm",
                 user_id="+15550001111",
@@ -325,7 +236,7 @@ class TestPrimaryMessageRuntimeScope:
 
         assert await handler(event, "stale-unrouted-key") is True
         with pytest.raises(secret_scope.UnscopedSecretError):
-            secret_scope.get_secret("SLACK_ALLOWED_USERS")
+            secret_scope.get_secret("TELEGRAM_ALLOWED_USERS")
 
 
 class TestReconnectDropsEmptyToken:

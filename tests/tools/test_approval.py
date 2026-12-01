@@ -860,7 +860,7 @@ class TestGatewayProtection:
 class TestWebhookApprovalExclusion:
     """Unattended platform sessions must NOT be treated as gateway approval contexts.
 
-    The webhook / msgraph_webhook / api_server adapters have no
+    The webhook / api_server adapters have no
     ``send_exec_approval`` method and no way to receive ``/approve`` replies.
     If such a session triggers a dangerous command and falls through to the
     gateway approval branch, the session blocks for the full timeout

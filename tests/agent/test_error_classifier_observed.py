@@ -23,7 +23,6 @@ import pytest
 
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.message_sanitization import _looks_like_image_content_rejection
-from tests.e2e.core._pending_fixes import known_failure
 
 _REQUEST = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
 
@@ -91,7 +90,8 @@ def test_affordable_402_classifies_as_billing_with_a_parseable_budget():
     assert _affordable_max_tokens_from_error(error) == 81664 - 64
 
 
+@pytest.mark.xfail(reason="#85005: text-only endpoint image rejection not recognised", raises=AssertionError,
+                   strict=False)
 def test_not_a_multimodal_model_is_an_image_rejection():
     body = str(_status(openai.BadRequestError, 400, NOT_MULTIMODAL_400))
-    with known_failure(r"not recognised", "#85005: text-only endpoint image rejection not recognised"):
-        assert _looks_like_image_content_rejection(body), f"image rejection not recognised: {body[:120]}"
+    assert _looks_like_image_content_rejection(body), f"image rejection not recognised: {body[:120]}"

@@ -3,9 +3,7 @@
 Both update shapes move HEAD off a detached commit: the branch update checks out ``main``, the
 release update checks out the release commit. A commit made there is on no branch, so after the
 move only the expiring reflog reaches it. The update must park it under
-``refs/hermes-update-backups/detached-...`` first and print the ref name. The installed-product
-proof is the e2e cell
-``tests/e2e/core/upgrade/git/test_foreign_state.py::test_work_committed_on_a_detached_head_stays_reachable``.
+``refs/hermes-update-backups/detached-...`` first and print the ref name.
 """
 
 from __future__ import annotations

@@ -1,0 +1,117 @@
+//! The frames of `AgentTalkEvent` in docs/api/talk-client.yaml, and the envelope of a turn's frames.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::response::sse::Event;
+use serde_json::{Value, json};
+
+pub enum Frame {
+    TalkStarted {
+        agent: String,
+        session_id: String,
+        message_id: String,
+    },
+    RunStarted {
+        content: String,
+    },
+    MessageStarted {
+        id: String,
+    },
+    AssistantDelta {
+        message_id: String,
+        delta: String,
+    },
+    AssistantCompleted {
+        message_id: String,
+        content: String,
+    },
+    RunCompleted {
+        message_id: String,
+        usage: Option<Value>,
+    },
+    Error {
+        message: String,
+    },
+    Done,
+}
+
+impl Frame {
+    fn event(&self) -> &'static str {
+        match self {
+            Self::TalkStarted { .. } => "talk.started",
+            Self::RunStarted { .. } => "run.started",
+            Self::MessageStarted { .. } => "message.started",
+            Self::AssistantDelta { .. } => "assistant.delta",
+            Self::AssistantCompleted { .. } => "assistant.completed",
+            Self::RunCompleted { .. } => "run.completed",
+            Self::Error { .. } => "error",
+            Self::Done => "done",
+        }
+    }
+
+    fn data(self) -> Value {
+        match self {
+            Self::TalkStarted {
+                agent,
+                session_id,
+                message_id,
+            } => json!({"agent": agent, "session_id": session_id, "message_id": message_id}),
+            Self::RunStarted { content } => {
+                json!({"user_message": {"role": "user", "content": content}})
+            }
+            Self::MessageStarted { id } => json!({"message": {"id": id, "role": "assistant"}}),
+            Self::AssistantDelta { message_id, delta } => {
+                json!({"message_id": message_id, "delta": delta})
+            }
+            Self::AssistantCompleted {
+                message_id,
+                content,
+            } => json!({"message_id": message_id, "content": content}),
+            Self::RunCompleted {
+                message_id,
+                usage: Some(usage),
+            } => json!({"message_id": message_id, "usage": usage}),
+            Self::RunCompleted {
+                message_id,
+                usage: None,
+            } => json!({"message_id": message_id}),
+            Self::Error { message } => json!({"message": message}),
+            Self::Done => json!({}),
+        }
+    }
+}
+
+/// Numbers the frames of one turn from 1 and gives each the envelope; `talk.started` alone goes without it.
+pub struct Envelope {
+    session_id: String,
+    run_id: String,
+    seq: u64,
+}
+
+impl Envelope {
+    pub fn new(session_id: String, run_id: String) -> Self {
+        Self {
+            session_id,
+            run_id,
+            seq: 0,
+        }
+    }
+
+    pub fn seal(&mut self, frame: Frame) -> Event {
+        let event = frame.event();
+        let enveloped = !matches!(frame, Frame::TalkStarted { .. });
+        let mut data = frame.data();
+        if enveloped {
+            self.seq += 1;
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            data["session_id"] = json!(self.session_id);
+            data["run_id"] = json!(self.run_id);
+            data["seq"] = json!(self.seq);
+            data["ts"] = json!(ts);
+        }
+        Event::default().event(event).data(data.to_string())
+    }
+}

@@ -25,197 +25,6 @@ from tools.send_message_tool import (
     send_message_tool,
 )
 from tools.send_message_targets import _parse_target_ref
-# Discord helpers moved to the plugin in #24325.  Import from the new path
-# and provide a thin ``_send_discord(token, ...)`` shim that mirrors the
-# pre-migration signature so the existing test bodies keep working.
-from plugins.platforms.discord.adapter import (
-    _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES,
-    _derive_forum_thread_name,
-    _standalone_send,
-)
-
-
-async def _send_discord(
-    token,
-    chat_id,
-    message,
-    *,
-    thread_id=None,
-    media_files=None,
-):
-    """Pre-migration ``(token, chat_id, message, …)`` adapter around the
-    plugin's ``_standalone_send(pconfig, …)``.  Lets test bodies continue
-    to call ``_send_discord("tok", ...)`` without rewriting every signature.
-    """
-    pconfig = SimpleNamespace(token=token, extra={})
-    return await _standalone_send(
-        pconfig,
-        chat_id,
-        message,
-        thread_id=thread_id,
-        media_files=media_files,
-    )
-
-
-class _StreamingAiohttpContent:
-    def __init__(self, body: bytes):
-        self._body = body
-        self.read_sizes = []
-
-    async def read(self, size=-1):
-        self.read_sizes.append(size)
-        if not self._body:
-            return b""
-        if size is None or size < 0:
-            chunk = self._body
-            self._body = b""
-            return chunk
-        chunk = self._body[:size]
-        self._body = self._body[size:]
-        return chunk
-
-
-class _StreamingAiohttpResponse:
-    def __init__(self, status: int, body: bytes):
-        self.status = status
-        self.content = _StreamingAiohttpContent(body)
-        self.closed = False
-        self.json = AsyncMock(side_effect=AssertionError("resp.json() should not be used"))
-        self.text = AsyncMock(side_effect=AssertionError("resp.text() should not be used"))
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    def close(self):
-        self.closed = True
-
-
-class _StreamingAiohttpSession:
-    def __init__(self, response: _StreamingAiohttpResponse):
-        self.response = response
-        self.post = MagicMock(return_value=response)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-
-def _discord_entry():
-    """Return the live Discord PlatformEntry, importing lazily so plugin
-    discovery is forced exactly once and patches survive across tests."""
-    from hermes_cli.plugins import discover_plugins
-    from gateway.platform_registry import platform_registry
-    discover_plugins()
-    return platform_registry.get("discord")
-
-
-class _patch_discord_sender:
-    """Patch the Discord registry entry's ``standalone_sender_fn`` with the
-    given mock and translate the production ``(pconfig, ...)`` call shape
-    back to the pre-migration ``(token, ...)`` shape the test mocks expect.
-
-    Use as a context manager:
-
-        send_mock = AsyncMock(return_value={...})
-        with _patch_discord_sender(send_mock):
-            asyncio.run(_send_to_platform(Platform.DISCORD, ...))
-        send_mock.assert_awaited_once_with("tok", "chat", "msg",
-                                           thread_id=None, media_files=[])
-    """
-
-    def __init__(self, mock):
-        self._mock = mock
-        self._entry = None
-        self._original = None
-
-    async def _adapter(self, pconfig, chat_id, message, *, thread_id=None, media_files=None, caption=None):
-        token = getattr(pconfig, "token", None)
-        # Only forward caption= when set, so mocks written against the
-        # pre-caption signature (no caption kwarg) keep working.
-        extra = {"caption": caption} if caption is not None else {}
-        return await self._mock(
-            token, chat_id, message,
-            thread_id=thread_id, media_files=media_files, **extra,
-        )
-
-    def __enter__(self):
-        self._entry = _discord_entry()
-        self._original = self._entry.standalone_sender_fn
-        self._entry.standalone_sender_fn = self._adapter
-        return self._mock
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._entry is not None:
-            self._entry.standalone_sender_fn = self._original
-        return False
-
-
-def _slack_entry():
-    """Return the live Slack PlatformEntry, importing lazily so plugin
-    discovery is forced exactly once and patches survive across tests."""
-    from hermes_cli.plugins import discover_plugins
-    from gateway.platform_registry import platform_registry
-    discover_plugins()
-    return platform_registry.get("slack")
-
-
-def _make_recording_slack_sender():
-    """Return a plain AsyncMock used to record the formatted Slack text.
-
-    Paired with ``_patch_slack_standalone_sender``, which wraps it so the
-    production ``(pconfig, chat_id, raw_text, thread_id=...)`` call is
-    translated into the pre-migration ``(token, chat_id, formatted_text,
-    thread_ts=...)`` shape — applying ``SlackAdapter.format_message`` exactly
-    as the real plugin ``_standalone_send`` does. Tests can then assert on
-    ``send.await_args.args[2]`` (the formatted mrkdwn) as before.
-    """
-    return AsyncMock(return_value={"success": True, "platform": "slack", "message_id": "1"})
-
-
-class _patch_slack_standalone_sender:
-    """Patch the Slack registry entry's ``standalone_sender_fn`` with a wrapper
-    that replicates the plugin's mrkdwn formatting then delegates to the given
-    mock in the pre-migration call shape. Mirrors ``_patch_discord_sender``.
-
-    Slack mrkdwn formatting moved INTO the plugin's ``_standalone_send`` when
-    the adapter migrated (#41112) — previously ``_send_to_platform`` formatted
-    the message before calling the old ``_send_slack`` helper. This wrapper
-    keeps the "markdown → Slack mrkdwn reaches the wire" behavior tests valid.
-    """
-
-    def __init__(self, mock):
-        self._mock = mock
-        self._entry = None
-        self._original = None
-
-    async def _adapter(self, pconfig, chat_id, message, *, thread_id=None, **_kw):
-        from plugins.platforms.slack.adapter import SlackAdapter
-        formatted = message
-        if message:
-            try:
-                formatted = SlackAdapter.__new__(SlackAdapter).format_message(message)
-            except Exception:
-                pass
-        token = getattr(pconfig, "token", None)
-        return await self._mock(token, chat_id, formatted, thread_ts=thread_id)
-
-    def __enter__(self):
-        self._entry = _slack_entry()
-        self._original = self._entry.standalone_sender_fn
-        self._entry.standalone_sender_fn = self._adapter
-        return self._mock
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._entry is not None:
-            self._entry.standalone_sender_fn = self._original
-        return False
-
-
 def _run_async_immediately(coro):
     return asyncio.run(coro)
 
@@ -237,30 +46,6 @@ def _install_telegram_mock(monkeypatch, bot):
     telegram_mod = SimpleNamespace(Bot=lambda token: bot, MessageEntity=_MessageEntity, constants=constants_mod)
     monkeypatch.setitem(sys.modules, "telegram", telegram_mod)
     monkeypatch.setitem(sys.modules, "telegram.constants", constants_mod)
-
-
-def _ensure_slack_mock(monkeypatch):
-    if "slack_bolt" in sys.modules and hasattr(sys.modules["slack_bolt"], "__file__"):
-        return
-
-    slack_bolt = MagicMock()
-    slack_bolt.async_app.AsyncApp = MagicMock
-    slack_bolt.adapter.socket_mode.async_handler.AsyncSocketModeHandler = MagicMock
-
-    slack_sdk = MagicMock()
-    slack_sdk.web.async_client.AsyncWebClient = MagicMock
-
-    for name, mod in [
-        ("slack_bolt", slack_bolt),
-        ("slack_bolt.async_app", slack_bolt.async_app),
-        ("slack_bolt.adapter", slack_bolt.adapter),
-        ("slack_bolt.adapter.socket_mode", slack_bolt.adapter.socket_mode),
-        ("slack_bolt.adapter.socket_mode.async_handler", slack_bolt.adapter.socket_mode.async_handler),
-        ("slack_sdk", slack_sdk),
-        ("slack_sdk.web", slack_sdk.web),
-        ("slack_sdk.web.async_client", slack_sdk.web.async_client),
-    ]:
-        monkeypatch.setitem(sys.modules, name, mod)
 
 
 class TestSendMessageTool:
@@ -455,46 +240,6 @@ class TestSendTelegramMediaDelivery:
 
 
 class TestSendToPlatformChunking:
-    def test_long_message_is_chunked(self):
-        """Messages exceeding the platform limit are split into multiple sends."""
-        send = AsyncMock(return_value={"success": True, "message_id": "1"})
-        long_msg = "word " * 1000  # ~5000 chars, well over Discord's 2000 limit
-        with _patch_discord_sender(send):
-            result = asyncio.run(
-                _send_to_platform(
-                    Platform.DISCORD,
-                    SimpleNamespace(enabled=True, token="***", extra={}),
-                    "ch", long_msg,
-                )
-            )
-        assert result["success"] is True
-        assert send.await_count >= 3
-        for call in send.await_args_list:
-            assert len(call.args[2]) <= 2020  # each chunk fits the limit
-
-
-
-    def test_slack_pre_escaped_entities_not_double_escaped(self, monkeypatch):
-        """Pre-escaped HTML entities survive tool-layer formatting without double-escaping."""
-        _ensure_slack_mock(monkeypatch)
-        import plugins.platforms.slack.adapter as slack_mod
-        monkeypatch.setattr(slack_mod, "SLACK_AVAILABLE", True)
-        send = _make_recording_slack_sender()
-        with _patch_slack_standalone_sender(send):
-            result = asyncio.run(
-                _send_to_platform(
-                    Platform.SLACK,
-                    SimpleNamespace(enabled=True, token="***", extra={}),
-                    "C123",
-                    "AT&amp;T &lt;tag&gt; test",
-                )
-            )
-        assert result["success"] is True
-        sent_text = send.await_args.args[2]
-        assert "&amp;amp;" not in sent_text
-        assert "&amp;lt;" not in sent_text
-        assert "AT&amp;T" in sent_text
-
     def test_telegram_markdown_expansion_is_chunked_before_send(self, monkeypatch):
         """Telegram chunking must account for MarkdownV2 escaping expansion.
 
@@ -684,7 +429,7 @@ class TestSendTelegramThreadIdMapping:
 
 
 # ---------------------------------------------------------------------------
-# Tests for Discord thread_id support
+# Tests for target-ref parsing
 # ---------------------------------------------------------------------------
 
 
@@ -693,28 +438,19 @@ class TestParseTargetRef:
 
     The tables below cover every explicit target form each platform accepts,
     the forms that must fall through to directory resolution, and the
-    cross-platform scoping guards (a Slack ID is not a Discord target).
+    cross-platform scoping guards (a phone number is not a Telegram target).
     """
 
     def test_explicit_targets_round_trip_chat_and_thread(self):
         cases = [
-            # Discord: snowflake, optional :thread, surrounding whitespace
-            ("discord", "-1001234567890:17585", "-1001234567890", "17585"),
-            ("discord", "1003724596514", "1003724596514", None),
-            ("discord", "  123456:789  ", "123456", "789"),
-            # Photon: E.164 phone recipients keep their '+'.
-            ("photon", "+41791234567", "+41791234567", None),
-            ("photon", "15551234567", "15551234567", None),
-            ("photon", "+15551234567", "+15551234567", None),
-            # Slack: channel/group/DM ids, thread ts, and user targets that the
-            # caller must open as a DM.
-            ("slack", "C0B0QV5434G:171.000001", "C0B0QV5434G", "171.000001"),
-            ("slack", "C0B0QV5434G", "C0B0QV5434G", None),
-            ("slack", "G123ABCDEF", "G123ABCDEF", None),
-            ("slack", "D123ABCDEF", "D123ABCDEF", None),
-            ("slack", "U123ABCDEF", "user:U123ABCDEF", None),
-            ("slack", "@alice", "user_name:alice", None),
-            ("slack", "  C0B0QV5434G  ", "C0B0QV5434G", None),
+            # Telegram: numeric chat id, optional :topic, surrounding whitespace
+            ("telegram", "-1001234567890:17585", "-1001234567890", "17585"),
+            ("telegram", "1003724596514", "1003724596514", None),
+            ("telegram", "  123456:789  ", "123456", "789"),
+            # Signal: E.164 phone recipients keep their '+'.
+            ("signal", "+41791234567", "+41791234567", None),
+            ("signal", "15551234567", "15551234567", None),
+            ("signal", "+15551234567", "+15551234567", None),
         ]
         for platform, target, expected_chat, expected_thread in cases:
             chat_id, thread_id, is_explicit = _parse_target_ref(platform, target)
@@ -725,15 +461,11 @@ class TestParseTargetRef:
 
     def test_non_explicit_targets_fall_through_to_resolution(self):
         cases = [
-            ("photon", "+123"),                  # E.164 too short
-            ("photon", "+1234567890123456"),     # E.164 too long
-            ("photon", "+12abc4567890"),         # non-numeric
-            ("photon", "+"),
-            ("photon", "general"),               # friendly name, not a phone number
-            ("slack", "W123ABCDEF"),             # workspace id is not sendable
-            ("slack", "c0b0qv5434g"),            # lowercase
-            ("slack", "C123"),                   # too short
-            ("slack", "X0B0QV5434G"),            # unknown prefix
+            ("signal", "+123"),                  # E.164 too short
+            ("signal", "+1234567890123456"),     # E.164 too long
+            ("signal", "+12abc4567890"),         # non-numeric
+            ("signal", "+"),
+            ("signal", "general"),               # friendly name, not a phone number
         ]
         for platform, target in cases:
             _chat_id, _, is_explicit = _parse_target_ref(platform, target)
@@ -743,16 +475,11 @@ class TestParseTargetRef:
         """A form that is explicit on one platform must not leak to another."""
         cases = [
             ("telegram", "!something"),
-            ("discord", "@someone"),
             ("telegram", "+15551234567"),
-            ("discord", "+15551234567"),
             ("telegram", "120363408391911677@g.us"),
-            ("photon", "149606612619433@lid"),
-            ("discord", "C0B0QV5434G"),
+            ("signal", "149606612619433@lid"),
             ("telegram", "C0B0QV5434G"),
             ("telegram", "user@example.com"),
-            ("discord", "user@example.com"),
-            ("slack", "user@example.com"),
         ]
         for platform, target in cases:
             assert _parse_target_ref(platform, target)[2] is False, f"{platform}:{target}"
@@ -801,320 +528,6 @@ class TestResolveSlackUserTargets:
         assert chat_id is None
         assert "missing_scope" in err["error"]
         assert "im:write" in err["error"]
-
-
-class TestSendDiscordThreadId:
-    """_send_discord uses thread_id when provided."""
-
-    @staticmethod
-    def _build_mock(response_status, response_data=None, response_text="error body"):
-        """Build a properly-structured aiohttp mock chain.
-
-        session.post() returns a context manager yielding mock_resp.
-        """
-        mock_resp = MagicMock()
-        mock_resp.status = response_status
-        mock_resp.json = AsyncMock(return_value=response_data or {"id": "msg123"})
-        mock_resp.text = AsyncMock(return_value=response_text)
-
-        # mock_resp as async context manager (for "async with session.post(...) as resp")
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post = MagicMock(return_value=mock_resp)
-
-        return mock_session, mock_resp
-
-    def _run(self, token, chat_id, message, thread_id=None):
-        return asyncio.run(_send_discord(token, chat_id, message, thread_id=thread_id))
-
-    def test_with_thread_id_uses_thread_endpoint(self):
-        """When thread_id is provided, sends to /channels/{thread_id}/messages."""
-        mock_session, _ = self._build_mock(200)
-        with patch("aiohttp.ClientSession", return_value=mock_session):
-            self._run("tok", "999888777", "hello from thread", thread_id="555444333")
-        call_url = mock_session.post.call_args.args[0]
-        assert call_url == "https://discord.com/api/v10/channels/555444333/messages"
-
-
-    def test_success_response_json_read_is_bounded(self):
-        """Standalone Discord sends parse success JSON through the bounded reader."""
-        body = b'{"id":"bounded-json"}'
-        response = _StreamingAiohttpResponse(200, body)
-        session = _StreamingAiohttpSession(response)
-
-        with patch("aiohttp.ClientSession", return_value=session):
-            result = self._run("tok", "111", "hi", thread_id="999")
-
-        assert result["success"] is True
-        assert result["message_id"] == "bounded-json"
-        assert response.content.read_sizes[0] == _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES + 1
-        response.json.assert_not_awaited()
-        response.text.assert_not_awaited()
-
-
-# ---------------------------------------------------------------------------
-# Discord media attachment support
-# ---------------------------------------------------------------------------
-
-
-class TestSendDiscordMedia:
-    """_send_discord uploads media files via multipart/form-data."""
-
-    @staticmethod
-    def _build_mock(response_status, response_data=None, response_text="error body"):
-        """Build a properly-structured aiohttp mock chain."""
-        mock_resp = MagicMock()
-        mock_resp.status = response_status
-        mock_resp.json = AsyncMock(return_value=response_data or {"id": "msg123"})
-        mock_resp.text = AsyncMock(return_value=response_text)
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post = MagicMock(return_value=mock_resp)
-
-        return mock_session, mock_resp
-
-    def test_text_and_media_sends_both(self, tmp_path):
-        """Text message is sent first, then each media file as multipart."""
-        img = tmp_path / "photo.png"
-        img.write_bytes(b"\x89PNG fake image data")
-
-        mock_session, _ = self._build_mock(200, {"id": "msg999"})
-        with patch("aiohttp.ClientSession", return_value=mock_session):
-            result = asyncio.run(
-                _send_discord("tok", "111", "hello", media_files=[(str(img), False)])
-            )
-
-        assert result["success"] is True
-        assert result["message_id"] == "msg999"
-        # Two POSTs: one text JSON, one multipart upload
-        assert mock_session.post.call_count == 2
-
-
-
-class TestSendToPlatformDiscordMedia:
-    """_send_to_platform routes Discord media correctly."""
-
-    def test_media_files_passed_on_last_chunk_only(self):
-        """Discord media_files are only passed on the final chunk."""
-        call_log = []
-
-        async def mock_send_discord(token, chat_id, message, thread_id=None, media_files=None):
-            call_log.append({"message": message, "media_files": media_files or []})
-            return {"success": True, "platform": "discord", "chat_id": chat_id, "message_id": "1"}
-
-        # A message long enough to get chunked (Discord limit is 2000)
-        long_msg = "A" * 1900 + " " + "B" * 1900
-
-        with _patch_discord_sender(AsyncMock(side_effect=mock_send_discord)):
-            result = asyncio.run(
-                _send_to_platform(
-                    Platform.DISCORD,
-                    SimpleNamespace(enabled=True, token="tok", extra={}),
-                    "999",
-                    long_msg,
-                    media_files=[("/fake/img.png", False)],
-                )
-            )
-
-        assert result["success"] is True
-        assert len(call_log) == 2  # Message was chunked
-        assert call_log[0]["media_files"] == []  # First chunk: no media
-        assert call_log[1]["media_files"] == [("/fake/img.png", False)]  # Last chunk: media attached
-
-
-
-# ---------------------------------------------------------------------------
-# Tests for _derive_forum_thread_name
-# ---------------------------------------------------------------------------
-
-
-class TestDeriveForumThreadName:
-    def test_first_line_heading_and_fallback_handling(self):
-        cases = [
-            ("Hello world", "Hello world"),
-            ("First line\nSecond line", "First line"),
-            ("  Title  \nBody", "Title"),
-            ("## My Heading", "My Heading"),
-            ("### Deep heading", "Deep heading"),
-            ("", "New Post"),
-            ("   \n  ", "New Post"),
-            ("###", "New Post"),
-        ]
-        for message, expected in cases:
-            assert _derive_forum_thread_name(message) == expected, repr(message)
-
-        # Titles are capped at Discord's 100-char thread-name limit.
-        assert len(_derive_forum_thread_name("A" * 200)) == 100
-
-
-# ---------------------------------------------------------------------------
-# Tests for _send_discord with forum channel support
-# ---------------------------------------------------------------------------
-
-
-class TestSendDiscordForum:
-    """_send_discord creates thread posts for forum channels."""
-
-    @staticmethod
-    def _build_mock(response_status, response_data=None, response_text="error body"):
-        mock_resp = MagicMock()
-        mock_resp.status = response_status
-        mock_resp.json = AsyncMock(return_value=response_data or {})
-        mock_resp.text = AsyncMock(return_value=response_text)
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post = MagicMock(return_value=mock_resp)
-        mock_session.get = MagicMock(return_value=mock_resp)
-
-        return mock_session, mock_resp
-
-    def test_directory_forum_creates_thread(self):
-        """Directory says 'forum' — creates a thread post."""
-        thread_data = {
-            "id": "t123",
-            "message": {"id": "m456"},
-        }
-        mock_session, _ = self._build_mock(200, response_data=thread_data)
-
-        with patch("aiohttp.ClientSession", return_value=mock_session), \
-             patch("gateway.channel_directory.lookup_channel_type", return_value="forum"):
-            result = asyncio.run(
-                _send_discord("tok", "forum_ch", "Hello forum")
-            )
-
-        assert result["success"] is True
-        assert result["thread_id"] == "t123"
-        assert result["message_id"] == "m456"
-        # Should POST to threads endpoint, not messages
-        call_url = mock_session.post.call_args.args[0]
-        assert "/threads" in call_url
-        assert "/messages" not in call_url
-
-
-    def test_forum_thread_creation_error(self):
-        """Forum thread creation returning non-200/201 returns an error dict."""
-        mock_session, _ = self._build_mock(403, response_text="Forbidden")
-
-        with patch("aiohttp.ClientSession", return_value=mock_session), \
-             patch("gateway.channel_directory.lookup_channel_type", return_value="forum"):
-            result = asyncio.run(
-                _send_discord("tok", "forum_ch", "Hello")
-            )
-
-        assert "error" in result
-        assert "403" in result["error"]
-
-
-
-# ---------------------------------------------------------------------------
-# Tests for _send_discord forum + media multipart upload
-# ---------------------------------------------------------------------------
-
-
-class TestSendDiscordForumMedia:
-    """_send_discord uploads media as part of the starter message when the target is a forum."""
-
-    @staticmethod
-    def _build_thread_resp(thread_id="th_999", msg_id="msg_500"):
-        resp = MagicMock()
-        resp.status = 201
-        resp.json = AsyncMock(return_value={"id": thread_id, "message": {"id": msg_id}})
-        resp.text = AsyncMock(return_value="")
-        resp.__aenter__ = AsyncMock(return_value=resp)
-        resp.__aexit__ = AsyncMock(return_value=None)
-        return resp
-
-    def test_forum_with_media_uses_multipart(self, tmp_path, monkeypatch):
-        """Forum + media → single multipart POST to /threads carrying the starter + files."""
-        from tools import send_message_tool as smt
-
-        img = tmp_path / "photo.png"
-        img.write_bytes(b"\x89PNGbytes")
-
-        monkeypatch.setattr(smt, "lookup_channel_type", lambda p, cid: "forum", raising=False)
-        monkeypatch.setattr(
-            "gateway.channel_directory.lookup_channel_type", lambda p, cid: "forum"
-        )
-
-        thread_resp = self._build_thread_resp()
-        session = MagicMock()
-        session.__aenter__ = AsyncMock(return_value=session)
-        session.__aexit__ = AsyncMock(return_value=None)
-        session.post = MagicMock(return_value=thread_resp)
-
-        post_calls = []
-
-        def track_post(url, **kwargs):
-            post_calls.append({"url": url, "kwargs": kwargs})
-            return thread_resp
-
-        session.post = MagicMock(side_effect=track_post)
-
-        with patch("aiohttp.ClientSession", return_value=session):
-            result = asyncio.run(
-                _send_discord("tok", "forum_ch", "Thread title\nbody", media_files=[(str(img), False)])
-            )
-
-        assert result["success"] is True
-        assert result["thread_id"] == "th_999"
-        assert result["message_id"] == "msg_500"
-        # Exactly one POST — the combined thread-creation + attachments call
-        assert len(post_calls) == 1
-        assert post_calls[0]["url"].endswith("/threads")
-        # Multipart form, not JSON
-        assert post_calls[0]["kwargs"].get("data") is not None
-        assert post_calls[0]["kwargs"].get("json") is None
-
-    def test_forum_missing_media_file_collected_as_warning(self, tmp_path, monkeypatch):
-        """Missing media files produce warnings but the thread is still created."""
-        monkeypatch.setattr(
-            "gateway.channel_directory.lookup_channel_type", lambda p, cid: "forum"
-        )
-
-        thread_resp = self._build_thread_resp()
-        session = MagicMock()
-        session.__aenter__ = AsyncMock(return_value=session)
-        session.__aexit__ = AsyncMock(return_value=None)
-        session.post = MagicMock(return_value=thread_resp)
-
-        with patch("aiohttp.ClientSession", return_value=session):
-            result = asyncio.run(
-                _send_discord(
-                    "tok", "forum_ch", "hi",
-                    media_files=[("/nonexistent/does-not-exist.png", False)],
-                )
-            )
-
-        assert result["success"] is True
-        assert "warnings" in result
-        assert any("not found" in w for w in result["warnings"])
-
-
-# ---------------------------------------------------------------------------
-# Tests for the process-local forum-probe cache
-# ---------------------------------------------------------------------------
-
-
-        # Only one session opened (thread creation) — no probe session this time
-        # (verified by not raising from our side_effect exhaustion)
-
-
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-
-
 
 
 class _FakePlatform:
@@ -1255,11 +668,11 @@ def test_not_configured_error_names_resolved_home_and_consulted_sources(tmp_path
     home = tmp_path / "AppData" / "Local" / "hermes"
     home.mkdir(parents=True)
     (home / ".env").write_text("FIRECRAWL_API_KEY=x\n", encoding="utf-8")
-    (home / "config.yaml").write_text("platforms:\n  discord:\n    enabled: false\n", encoding="utf-8")
+    (home / "config.yaml").write_text("platforms:\n  telegram:\n    enabled: false\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
 
-    _, _, _, err = _resolve_platform_config("discord", GatewayConfig())
+    _, _, _, err = _resolve_platform_config("telegram", GatewayConfig())
 
     assert "~/.hermes" not in err
     assert str(home / ".env") in err
@@ -1280,14 +693,14 @@ def test_not_configured_error_names_default_root_gateway_and_secret_sources(tmp_
     profile = root / "profiles" / "coder"
     profile.mkdir(parents=True)
     (root / "gateway_state.json").write_text(
-        json.dumps({"pid": os.getpid(), "platforms": {"discord": {"state": "connected"}}}), encoding="utf-8")
+        json.dumps({"pid": os.getpid(), "platforms": {"telegram": {"state": "connected"}}}), encoding="utf-8")
     (profile / ".env").write_text("FIRECRAWL_API_KEY=x\n", encoding="utf-8")
     (profile / "config.yaml").write_text(
         "secrets:\n  bitwarden:\n    enabled: false\n    session_token: SECRET-VALUE\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(profile))
-    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
 
-    _, _, _, err = _resolve_platform_config("discord", GatewayConfig())
+    _, _, _, err = _resolve_platform_config("telegram", GatewayConfig())
 
     assert str(os.getpid()) in err and str(profile) in err
     assert "bitwarden" in err

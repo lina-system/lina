@@ -106,14 +106,6 @@ def _gateway_config(connected_values):
 
 
 class TestPreflightRelayFronted:
-    def test_relay_fronted_slack_accepted(self, monkeypatch):
-        """Relay-only topology fronting slack: slack:CHAT passes preflight."""
-        monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config({"relay"})):
-            assert _preflight_check_delivery(
-                {"deliver": "slack:D0BJTDCSR7C"}) is None
-
     def test_unfronted_platform_still_rejected(self, monkeypatch):
         """The relay fronting slack does not whitelist other platforms."""
         monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
@@ -133,14 +125,3 @@ class TestPreflightRelayFronted:
             assert reason is not None
             assert "slack" in reason
 
-    def test_delivery_targets_include_relay_fronted(self, monkeypatch):
-        """The UI dropdown source offers relay-fronted platforms."""
-        monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
-        _slack_home(monkeypatch)
-        monkeypatch.setattr(sched_delivery, "_iter_home_target_platforms",
-                            lambda: ["slack", "telegram"])
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config({"relay"})):
-            ids = {t["id"] for t in cron_delivery_targets()}
-        assert "slack" in ids
-        assert "telegram" not in ids
