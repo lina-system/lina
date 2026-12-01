@@ -1186,44 +1186,6 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert status_data["exit_code"] == 1
         assert status_data["pid"] is None
 
-    def test_update_hermes_returns_apt_guidance_without_spawning(self, monkeypatch):
-
-        spawned = False
-
-        def fail_spawn(*_args, **_kwargs):
-            nonlocal spawned
-            spawned = True
-            raise AssertionError("APT-managed update guard should not spawn hermes update")
-
-        monkeypatch.setattr(_web_server_files, "_dashboard_local_update_managed_externally", lambda: False)
-        # The shared admission gate (#91277 Phase 3) resolves the install
-        # method through hermes_cli.config directly, so patch it there (the
-        # web_server module alias only feeds the /update/check endpoint).
-        monkeypatch.setattr(
-            "hermes_cli.config.detect_install_method", lambda *_a, **_k: "apt"
-        )
-        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda _root: "apt")
-        monkeypatch.setattr(_web_server_gateway, "_spawn_hermes_action", fail_spawn)
-        _web_server_gateway._ACTION_PROCS.pop("hermes-update", None)
-        _web_server_gateway._ACTION_RESULTS.pop("hermes-update", None)
-
-        resp = self.client.post("/api/hermes/update")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["ok"] is False
-        assert data["pid"] is None
-        assert data["error"] == "apt_update_required"
-        assert data["update_command"]
-        assert spawned is False
-
-        check = self.client.get("/api/hermes/update/check")
-        assert check.status_code == 200
-        check_data = check.json()
-        assert check_data["install_method"] == "apt"
-        assert check_data["can_apply"] is False
-        assert check_data["update_command"] == data["update_command"]
-
     def test_update_hermes_spawns_with_action_id(self, monkeypatch):
         from hermes_cli import web_server
 

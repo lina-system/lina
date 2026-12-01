@@ -466,19 +466,7 @@ def record_token_is_consistent(record: HostRecord) -> bool:
 
 
 def _write_private_text(path: Path, text: str) -> None:
-    """Create/replace ``path`` with owner-only content.
-
-    POSIX: ``0o600`` via tmp + atomic replace. Windows: mode bits set NO ACLs, so the same
-    ``os.open`` would leave a live session token readable by whatever the inherited DACL grants;
-    the SSH runtime's protected owner+SYSTEM DACL writer is the repo's primitive for exactly this
-    credential class and is reused here. It also replaces in place, because ``os.replace`` onto a
-    token file another process still holds open fails on Windows.
-    """
-    if sys.platform == "win32":
-        from hermes_cli.windows_ssh_runtime import write_private_file
-
-        write_private_file(path, text.encode("utf-8"))
-        return
+    """Create/replace ``path`` with owner-only content: ``0o600`` via tmp + atomic replace."""
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

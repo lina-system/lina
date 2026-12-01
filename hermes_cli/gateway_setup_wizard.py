@@ -299,16 +299,14 @@ def _wizard_offer_service_action(action: str, question: str, failed_label: str, 
         _gw()._setup_service_action(action, failed_label=failed_label, **kwargs)
 
 
-def _setup_service_action(
-    action: str, *, failed_label: str, windows: bool = True, system: bool = False
-) -> None:
-    """Run a wizard service start/restart, printing remediation instead of raising. ``windows=False``
-    skips Windows (pre-platform status block never offers it); ``system`` is a fresh install's scope."""
+def _setup_service_action(action: str, *, failed_label: str, system: bool = False) -> None:
+    """Run a wizard service start/restart, printing remediation instead of raising. ``system`` is a
+    fresh install's scope."""
     try:
-        backend = _gw()._service_backend(windows=windows)
+        backend = _gw()._service_backend()
         if backend is not None:
             _gw()._service_call(backend, action, None if action == "restart" else system)
-        elif action == "restart" and windows:
+        elif action == "restart":
             _gw().stop_profile_gateway()
             _gw().print_info("Start manually: hermes gateway")
     except _gw().UserSystemdUnavailableError as e:
@@ -332,7 +330,7 @@ _WIZARD_BANNER = (
 )
 
 
-_WIZARD_BACKEND_LABELS = {"systemd": "systemd", "launchd": "launchd", "windows": "Scheduled Task"}
+_WIZARD_BACKEND_LABELS = {"systemd": "systemd", "launchd": "launchd"}
 
 
 # Post-setup guidance when no service backend applies, keyed by the fallthrough reason.
@@ -341,10 +339,6 @@ _WIZARD_NO_SERVICE_LINES = {
         "  WSL detected but systemd is not running.", "  Run in foreground: hermes gateway run",
         "  For persistence:   tmux new -s hermes 'hermes gateway run'",
         "  To enable systemd: add systemd=true to /etc/wsl.conf, then 'wsl --shutdown'",
-    ),
-    "termux": (
-        "  Termux does not use systemd/launchd services.", "  Run in foreground: hermes gateway run",
-        "  Or start it manually in the background (best effort): nohup hermes gateway run >{home}/logs/gateway.log 2>&1 &",
     ),
     "unsupported": (
         "  Service install not supported on this platform.", "  Run in foreground: hermes gateway run",
@@ -370,7 +364,7 @@ def _wizard_service_status_block() -> None:
         _gw().print_success("Gateway service is installed and running.")
     elif service_installed:
         _gw().print_warning("Gateway service is installed but not running.")
-        _wizard_offer_service_action("start", "  Start it now?", "Failed to start", windows=False)
+        _wizard_offer_service_action("start", "  Start it now?", "Failed to start")
     else:
         _gw().print_info("Gateway service is not installed yet.")
         _gw().print_info("You'll be offered to install it after configuring platforms.")
@@ -391,12 +385,7 @@ def _wizard_platform_loop() -> None:
 
 def _wizard_install_service(backend: str) -> None:
     """Fresh install from the wizard: ask start-now / start-on-login once, install, then start.
-
-    The Windows installer owns its start decision (Scheduled Task and Startup-folder
-    paths start the gateway themselves when start_now is true, and a UAC hand-off
-    installs and starts in the elevated child), so the wizard forwards the answers
-    and returns without a second start. Each install-intent question is asked exactly
-    once per setup run."""
+    Each install-intent question is asked exactly once per setup run."""
     wsl_note = " (note: services may not survive WSL restarts)" if _gw().is_wsl() else ""
     start_now = _gw().prompt_yes_no("  Start the gateway now?", True)
     start_on_login = _gw().prompt_yes_no(
@@ -419,9 +408,6 @@ def _wizard_install_service(backend: str) -> None:
             )
         elif backend == "launchd":
             _gw().launchd_install(force=False, start_now=start_now)
-        else:
-            _gw()._gw_windows().install(force=False, start_now=start_now, start_on_login=start_on_login)
-            return
         print()
         if did_install and start_now:
             _gw()._setup_service_action("start", failed_label="Start failed", system=installed_scope == "system")
@@ -454,14 +440,8 @@ def _wizard_post_setup() -> None:
         if backend is not None:
             _gw()._wizard_install_service(backend)
             return
-        if _gw().is_wsl():
-            reason, home = "wsl", ""
-        elif _gw().is_termux():
-            from hermes_constants import display_hermes_home as _dhh
-            reason, home = "termux", _dhh()
-        else:
-            reason, home = "unsupported", ""
-        _gw()._print_info_lines(*(line.format(home=home) for line in _WIZARD_NO_SERVICE_LINES[reason]))
+        reason = "wsl" if _gw().is_wsl() else "unsupported"
+        _gw()._print_info_lines(*_WIZARD_NO_SERVICE_LINES[reason])
 
 
 def gateway_setup():

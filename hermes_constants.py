@@ -78,14 +78,12 @@ LAUNCHD_RUNTIME_LABEL_PREFIX = "com.nousresearch.lina.runtime."
 LEGACY_GATEWAY_LAUNCHD_LABEL_BASE = "ai.hermes.gateway"
 
 
-def _platform_default_hermes_home(
-        environ: Mapping[str, str], user_home: Callable[[], Path],
-        expand: Callable[[str], Path] = _expand_hermes_home) -> Path:
+def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callable[[], Path]) -> Path:
     """LINA's root that *environ* names: ``LINA_HOME``, else the platform default with the literal
     data-directory suffix (``~/.lina``, ``%LOCALAPPDATA%\\lina``)."""
     explicit = environ.get(LINA_HOME_ENV, "").strip()
     if explicit:
-        return expand(explicit)
+        return _expand_hermes_home(explicit)
     suffix = environ.get("HERMES_DATA_DIR_SUFFIX", "")
     if sys.platform == "win32":
         local_appdata = environ.get("LOCALAPPDATA", "").strip()
@@ -198,42 +196,6 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
         return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
     return native_home
-
-
-_ENV_REFERENCE = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")
-
-
-def hermes_root_for_environment(environ: Mapping[str, str]) -> Path | None:
-    """The Hermes root that a process started with *environ* resolves, or None.
-
-    Applies the root rules of ``get_default_hermes_root`` to another process's
-    environment. ``%NAME%``, ``${NAME}`` and ``$NAME`` references and a leading
-    ``~`` expand from *environ* alone, never from this process. Returns None
-    when the answer depends on anything outside *environ*: a relative
-    HERMES_HOME or LINA_HOME, an undefined variable, or a missing user profile folder.
-    """
-    names = {key.upper(): value for key, value in environ.items()}
-    profile = names.get("USERPROFILE" if sys.platform == "win32" else "HOME", "").strip()
-
-    def user_home() -> Path:
-        if not profile:
-            raise LookupError("no user profile folder")
-        return Path(profile)
-
-    def expand(raw: str) -> Path:
-        expanded = _ENV_REFERENCE.sub(lambda match: names[match.group(match.lastindex).upper()], raw)
-        if expanded == "~" or expanded.startswith(("~/", "~\\")):
-            expanded = str(user_home()) + expanded[1:]
-        if not Path(expanded).is_absolute():
-            raise LookupError("relative home")
-        return Path(expanded)
-
-    raw = names.get("HERMES_HOME", "").strip()
-    try:
-        native_home = _platform_default_hermes_home(names, user_home, expand)
-        return _hermes_root_of(native_home, expand(raw)) if raw else native_home
-    except LookupError:
-        return None
 
 
 def sudo_invoker_default_home() -> Path | None:
@@ -1317,13 +1279,6 @@ def resolve_reasoning_config(cfg: dict | None, model: str = "") -> dict | None:
         import logging
         logging.getLogger(__name__).warning("Unknown reasoning_effort '%s', using default (medium)", effort)
     return result
-
-
-def is_termux() -> bool:
-    """Delegate Termux detection without making the bootstrap constants module depend on the full package."""
-    from hermes_platform.host.runtime import is_termux as detect
-
-    return detect()
 
 
 def is_wsl() -> bool:

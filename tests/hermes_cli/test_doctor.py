@@ -91,17 +91,6 @@ class TestDoctorPlatformHints:
         assert "docker pull nousresearch/hermes-agent:latest" in hint
         assert "hermes update" not in hint
 
-
-    def test_sqlite_upgrade_hint_apt_stamp_names_termux_external_update(self):
-        # The "apt" install method is Termux APT by contract (config.py
-        # _UPDATE_COMMAND_BY_METHOD). Deployment kinds are first-class: doctor
-        # reports the correct external update command instead of routing an
-        # out-of-place method through the in-place `hermes update` path.
-        hint = doctor_platform._sqlite_upgrade_hint("apt")
-
-        assert "run `pkg upgrade hermes-agent`" in hint
-        assert "hermes update" not in hint
-
     def test_sqlite_upgrade_hint_preserves_nix_guidance_as_prose(self):
         from hermes_cli.config import recommended_update_command_for_method
 
@@ -883,7 +872,6 @@ def test_doctor_fix_does_not_claim_success_without_published_binary(monkeypatch,
     _doctor_env_for_browser(monkeypatch, tmp_path)
 
     monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: None)
-    monkeypatch.setattr("hermes_cli.doctor_tools._is_termux", lambda: False)
     monkeypatch.setattr("pm.ensure", lambda *a, **kw: None)
 
     buf = io.StringIO()
@@ -904,7 +892,6 @@ def test_doctor_fix_reports_pm_install_failure(monkeypatch, tmp_path):
         raise pm.InstallError("chromium", "offline")
 
     monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: None)
-    monkeypatch.setattr("hermes_cli.doctor_tools._is_termux", lambda: False)
     monkeypatch.setattr(pm, "ensure", refuse)
 
     buf = io.StringIO()
@@ -1592,7 +1579,6 @@ class TestMacOSTCCGrants:
         doctor_platform.check_macos_tcc_grants()
         out = capsys.readouterr().out
         assert "TCC signing identity is stable" in out
-        assert "--setup-tcc-identity" in out
         assert "tccutil reset ScreenCapture com.nousresearch.hermes" in out
 
     def test_certificate_anchored_dr_is_stable_without_upgrade_hint(self, monkeypatch, capsys, tmp_path):
@@ -1603,7 +1589,6 @@ class TestMacOSTCCGrants:
         doctor_platform.check_macos_tcc_grants()
         out = capsys.readouterr().out
         assert "TCC signing identity is stable" in out
-        assert "--setup-tcc-identity" not in out
         assert "tccutil reset ScreenCapture com.nousresearch.hermes" in out
 
     @pytest.mark.parametrize("failure", ["none", "empty", "timeout", "no_codesign"])

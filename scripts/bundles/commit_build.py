@@ -1,4 +1,4 @@
-"""Commit identity for tagless desktop and Termux builds."""
+"""Commit identity for tagless native builds."""
 from __future__ import annotations
 
 import re

@@ -37,7 +37,6 @@ def browser_store(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "")
     monkeypatch.delenv("AGENT_BROWSER_EXECUTABLE_PATH", raising=False)
     monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
     monkeypatch.setattr(launcher, "_autoinstall_attempted", False)
     lock = pm.Lockfile(paths.lockfile_path())
     target = pm.current_target()
@@ -123,24 +122,6 @@ def test_doctor_fix_publishes_and_reads_the_pm_browser(browser_store, monkeypatc
     doctor_tools._check_chromium(True)
     assert requests == [("ensure", {"name": "chromium", "explicit": True})]
     assert str(published[0]) in capsys.readouterr().out
-
-
-def test_termux_ownership_policy_never_provisions(browser_store, monkeypatch):
-    # Exercise the real environment policy, not an emulated Android binary.
-    from hermes_cli import doctor_tools
-
-    monkeypatch.setenv("TERMUX_VERSION", "test")
-    monkeypatch.setenv("PATH", "")
-    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
-    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("Termux browser installation is externally owned")
-
-    monkeypatch.setattr(pm, "ensure", forbidden)
-    assert launcher._maybe_autoinstall_chromium() is False
-    assert launcher.chromium_ready()[0] is False
-    doctor_tools._check_chromium(True)  # not even `hermes doctor --fix`
 
 
 def test_cdp_override_does_not_require_pm_browser(browser_store, monkeypatch):
@@ -256,14 +237,12 @@ def test_chromium_autoinstall_is_one_shot(browser_store, monkeypatch, fails):
     assert calls == [("ensure", {"name": "chromium", "explicit": False})]
 
 
-@pytest.mark.parametrize("policy", ["docker", "disabled", "termux", "override"])
+@pytest.mark.parametrize("policy", ["docker", "disabled", "override"])
 def test_chromium_acquisition_policy(browser_store, monkeypatch, policy, tmp_path):
     import pm.client
 
     monkeypatch.setattr(launcher, "running_in_docker", lambda: policy == "docker")
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1" if policy == "disabled" else "0")
-    if policy == "termux":
-        monkeypatch.setenv("TERMUX_VERSION", "test")
     if policy == "override":
         override = tmp_path / "external-chrome"
         override.touch()

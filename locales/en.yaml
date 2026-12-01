@@ -1841,13 +1841,10 @@ cli:
     session_delete_missing: "✗ Session {session_id} not found for deletion"
 
   voice:
-    err_termux_app_missing: "Termux:API command package detected, but the Android app is missing.\nInstall/update the Termux:API Android app, then retry /voice on."
-    err_mic_access: "Voice mode needs microphone access.\nRun pkg install termux-api and install the Termux:API Android app, then retry /voice on."
     err_audio_capture: "Voice mode requires audio capture."
     err_stt_provider: "Voice mode requires an STT provider for transcription.\nRun hermes tools and configure Speech-to-Text, then restart Hermes."
     silence_autostop: "Silence detected, auto-stopping..."
     hint_continuous: "auto-stops on silence | {shortcut} to stop & exit continuous"
-    hint_termux: "Termux:API capture | {shortcut} to stop"
     hint_stop: "{shortcut} to stop"
     recording: "● Recording..."
     autorestart_failed: "Voice auto-restart failed: {error}"
@@ -1865,8 +1862,6 @@ cli:
     already_enabled: "Voice mode is already enabled."
     unavailable_header: "Voice mode unavailable in this environment:"
     requirements_header: "Voice mode requirements not met:"
-    termux_install_cmd: "Run: pkg install termux-api"
-    termux_install_hint: "Then install/update the Termux:API Android app for microphone capture"
     tts_enabled_suffix: " (TTS enabled)"
     enabled: "Voice mode enabled{tts_status}"
     record_key_hint: "{shortcut} to start/stop recording"
@@ -2912,7 +2907,6 @@ cli:
     tip_line: "Tip: /help skills lists skill commands · /help <text> filters · Ctrl+P opens the command palette"
     multiline_hint: "Multi-line: Ctrl+J, Alt+Enter, or \\\\+Enter for a new line"
     draft_editor_hint: "Draft editor: Ctrl+G (Alt+G in VSCode/Cursor)"
-    attach_image_hint: "Attach image: /image {path} or start your prompt with a local image path"
     paste_image_hint: "Paste image: Alt+V (or /paste)"
   insights:
     no_session_data: "No session data yet."

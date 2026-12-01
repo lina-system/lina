@@ -11,7 +11,6 @@ import time
 import urllib.error
 from pathlib import Path
 
-from pm import termux_libs
 from pm.install import _facts, _lockfile, _reclaim_set_aside, _store, ensure, stage_only
 from pm.operations import lock_project
 from pm.package import InstallError
@@ -57,16 +56,14 @@ def _relock_project(root: Path) -> int:
         print(f"✗ uv.lock refresh failed: {exc}")
         return 1
     print("✓ uv.lock updated from pyproject.toml")
-    windows = sys.platform == "win32"
-    activate = r". .\activate.ps1" if windows else "source ./activate"
+    activate = "source ./activate"
     print(f"Next: re-source activation to sync the environments: {activate}")
     opt_in = _new_opt_in_extras(root, before)
     if opt_in:
         # Activation syncs [all] plus extras already recorded, and --test-extras
         # REPLACES the default rather than adding to it, so [all] stays listed.
         names = ",".join(["all", *opt_in])
-        flag = f"-TestExtras '{names}'" if windows else f"--test-extras {names}"
-        print(f"New extras outside [all] ({', '.join(opt_in)}) need: {activate} {flag}")
+        print(f"New extras outside [all] ({', '.join(opt_in)}) need: {activate} --test-extras {names}")
     print("Then commit pyproject.toml and uv.lock together.")
     return 0
 
@@ -150,35 +147,12 @@ def _fmt_bytes(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} MiB"
 
 
-def _enable_vt(stream) -> bool:
-    """A Windows console prints ESC as a glyph (`←[2K`) until its handle opts
-    in to VT processing, and PowerShell hands children a console with VT off.
-    NUL also reports isatty() but is no console, so it fails here too."""
-    if sys.platform != "win32":
-        return True
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    try:
-        handle = msvcrt.get_osfhandle(stream.fileno())
-    except (AttributeError, OSError, ValueError):
-        return False
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    mode = wintypes.DWORD()
-    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-        return False
-    vt = 0x0004  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-    return bool(mode.value & vt or kernel32.SetConsoleMode(handle, mode.value | vt))
-
-
 def _progress_stream():
     """Stream for in-place progress, or None off a terminal. Prefer stdout;
-    fall back to stderr because activate.ps1 pipes stdout through Out-Host
-    while stderr stays on the console."""
+    fall back to stderr when stdout is redirected but stderr is a terminal."""
     for stream in (sys.stdout, sys.stderr):
         try:
-            if stream.isatty() and _enable_vt(stream):
+            if stream.isatty():
                 return stream
         except (AttributeError, ValueError):
             continue
@@ -378,8 +352,8 @@ def cmd_install(args) -> int:
 
     input_mtimes = activation_input_mtimes(repo_root()) if full_closure else {}
     # Tools before the venv. A bare `pm install` used to install tools and
-    # sync the venv in one breath, so a native build (Windows ARM64 source
-    # wheels) resolved compilers and git from the host PATH. Publish every
+    # sync the venv in one breath, so a native build (source wheels)
+    # resolved compilers and git from the host PATH. Publish every
     # tool first and put it on PATH; sync only after that.
     tool_names = names if args.names else tool_roots(names)
     if _install_names(tool_names, target=cross_target, verify=not trust_recorded):
@@ -402,7 +376,7 @@ def cmd_install(args) -> int:
     failed = _install_python_environments(extras, sync=bool(extras or not args.names),
                                           test_environment=test_environment)
     # Defaults are optional and large (Chromium, cua-driver): fetch them
-    # only once the venv, and on Windows ARM64 its build tools, succeeded.
+    # only once the venv succeeded.
     if not failed:
         _install_defaults(defaults, verify=not trust_recorded)
     if full_closure and not failed:
@@ -598,10 +572,10 @@ def _sync_venv_step() -> bool:
 
 
 def _regenerate_bootstrap_pins(lockfile) -> int:
-    """Splice the new uv and Windows git pins into this checkout's installers.
+    """Splice the new uv pins into this checkout's installer.
 
-    curl|sh and irm|iex bootstrap those tools before any checkout exists to read
-    the lock, so they carry the pins as generated fragments. A lock outside a
+    curl|sh bootstraps uv before any checkout exists to read the lock, so it
+    carries the pins as a generated fragment. A lock outside a
     checkout (a test fixture) feeds no installer.
     """
     script = lockfile.path.parent.parent / "scripts" / "gen-bootstrap-pins.py"
@@ -624,10 +598,10 @@ def _apply_pins(changed: list, lockfile) -> int:
             artifacts = _pin_artifacts(package, d, lockfile.pinned_artifacts(d.name))
         except Exception as e:
             # One broken pin — a package's resolution bug or one target's upstream
-            # pool skew (rolling Termux pool 404 while nodejs.org is ahead) — must
+            # upstream skew (one mirror 404 while nodejs.org is ahead) — must
             # not zero out the whole run. Pin the rest, report the failure (#125386).
             # str(HTTPError) omits the URL, and a bare "404" can't tell you which
-            # upstream (nodejs.org, Termux pool, mirror) is missing the file.
+            # upstream (nodejs.org, mirror) is missing the file.
             url = e.url if isinstance(e, urllib.error.HTTPError) else None
             detail = f"{e} ({url})" if url else str(e)
             print(f"✗ {d.name} pin failed: {detail}")
@@ -687,21 +661,13 @@ def _refresh_npm_lock() -> int:
 
 
 def cmd_update(args) -> int:
-    """`hermes pm update [names...] [--check] [--target T] [--skip-target T] [--uv] [--npm] [--termux]`.
+    """`hermes pm update [names...] [--check] [--target T] [--skip-target T] [--uv] [--npm]`.
 
     Resolve each package's latest via its own latest_versions() hook,
     intersect across targets, and (real mode) re-pin the lockfile + install
     the changed ones. --check is dry-run: hits upstream indexes, writes
     nothing. --uv / --npm also refresh uv.lock (+sync venv) / package-lock.
-    --termux is its own repair pass: it repins only the pool archives the
-    rolling termux-main pool has retired under our pins.
     """
-    if args.termux:
-        ignored = [name for name, given in (("names", args.names), ("--target", args.target),
-                                            ("--uv", args.uv), ("--npm", args.npm)) if given]
-        if ignored:
-            print(f"::warning::--termux repairs the termux pool pins only; ignoring {', '.join(ignored)}")
-        return _termux_pass(check=args.check)
     lockfile = _lockfile()
     names = args.names or [n for n in lockfile.names() if not get_package(n).internal or n == "uv"]
     if args.target and not args.check:
@@ -733,37 +699,6 @@ def cmd_update(args) -> int:
     if args.npm:
         return _refresh_npm_lock()
     return 0
-
-
-def _termux_pass(*, check: bool) -> int:
-    """Repin the pool archives Termux has retired under our pins.
-
-    The bionic lock rows and the runtime-lib table have no shared version axis
-    to resolve (each pins what its own supplier ships), so this is a repair,
-    not an update: only rows whose archive is gone are touched.
-    """
-    table = termux_libs.load_table()
-    lockfile = _lockfile()
-    total = len(termux_libs.pins(table, lockfile))
-    stale = termux_libs.retired(table, lockfile, termux_libs.index())
-    if not stale:
-        print(f"termux pins: {total} rows still served by the pool")
-        return 0
-    unresolved = [entry for entry in stale if entry.replacement is None]
-    width = max(len(entry.pin.name) for entry in stale)
-    for entry in stale:
-        if entry.replacement is None:
-            print(f"{entry.pin.name:<{width}}  {entry.pin.version}: the pool no longer carries it")
-        else:
-            print(f"{entry.pin.name:<{width}}  {entry.pin.version} → {entry.replacement.version}")
-    if check:
-        return 1
-    applied = termux_libs.repair(table, lockfile, stale)
-    if applied:
-        termux_libs.save_table(table)
-        lockfile.save()
-        print(f"✓ {applied} termux pins repinned; restage the bionic payload to pick them up")
-    return 1 if unresolved else 0
 
 
 @reuse_index_responses()
@@ -893,7 +828,7 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
+    # A non-UTF-8 console cannot encode ✓/✗, which pm prints. Never let the
     # status glyphs crash the command reporting them. line_buffering:
     # pm output must stream live in a piped (CI) log, not sit in a block
     # buffer and flush only at exit.
@@ -932,7 +867,7 @@ def main(argv=None) -> int:
                         "EXTRAS is comma-separated; omitted selects [all]")
     p.add_argument(
         "--target",
-        help="stage for a cross target (e.g. linux-arm64-bionic on a glibc "
+        help="stage for a cross target (e.g. linux-arm64-musl on a glibc "
         "CI host); requires explicit package names",
     )
     p.set_defaults(func=cmd_install)
@@ -975,13 +910,10 @@ def main(argv=None) -> int:
                    help="dry-run: print what would change, write nothing (exit 1 if updates exist)")
     p.add_argument("--target", help="resolve for a different target instead of this machine (e.g. win32-arm64)")
     p.add_argument("--skip-target", action="append", default=[], choices=ALL_TARGETS, metavar="TARGET",
-                   help="leave TARGET's pins as they are, e.g. linux-arm64-bionic while the termux "
-                        "pool lags upstream (repeatable)")
+                   help="leave TARGET's pins as they are, e.g. linux-arm64-musl while its "
+                        "upstream lags (repeatable)")
     p.add_argument("--uv", action="store_true", help="also refresh uv.lock + venv (uv update + sync)")
     p.add_argument("--npm", action="store_true", help="also refresh package-lock.json (npm update)")
-    p.add_argument("--termux", action="store_true",
-                   help="repin the termux pool archives the pool has retired (the runtime-lib "
-                        "table + the bionic lock rows); --check reports without writing")
     p.set_defaults(func=cmd_update)
 
     args = parser.parse_args(argv)

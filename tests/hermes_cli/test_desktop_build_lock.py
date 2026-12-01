@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-from hermes_cli import main_desktop as cli_desktop
 from hermes_cli.desktop_build_lock import DesktopBuildLock
 
 
@@ -50,23 +47,6 @@ def _checkout(tmp_path: Path) -> Path:
     desktop_dir.mkdir(parents=True)
     (desktop_dir / "package.json").write_text("{}", encoding="utf-8")
     return root
-
-
-def _args(**overrides) -> argparse.Namespace:
-    base = dict(
-        build_only=False,
-        cwd=None,
-        fake_boot=False,
-        force_build=False,
-        hermes_root=None,
-        ignore_existing=False,
-        local=False,
-        skip_build=False,
-        source=False,
-        setup_tcc_identity=False,
-    )
-    base.update(overrides)
-    return argparse.Namespace(**base)
 
 
 def test_desktop_build_lock_is_exclusive_and_reacquirable(tmp_path):
@@ -133,107 +113,6 @@ def test_desktop_build_lock_is_keyed_by_checkout(tmp_path):
         first.release()
     assert result.returncode == 0
     assert first.path != DesktopBuildLock(other).path
-
-
-def test_gui_reports_missing_source_before_constructing_build_lock(tmp_path, monkeypatch, capsys):
-    root = tmp_path / "broken-hermes-agent"
-    monkeypatch.setattr("hermes_cli.main.PROJECT_ROOT", root, raising=False)
-
-    args = argparse.Namespace()
-    with patch(
-        "hermes_cli.desktop_build_lock.DesktopBuildLock",
-        side_effect=AssertionError("build lock constructed before source validation"),
-    ), pytest.raises(SystemExit) as exc:
-        cli_desktop.cmd_gui(args)
-
-    assert exc.value.code == 1
-    assert capsys.readouterr().out.strip() == (
-        f"Desktop GUI source not found at: {root / 'apps' / 'desktop'}"
-    )
-
-
-def test_gui_refuses_contended_build_before_checking_freshness(tmp_path, monkeypatch):
-    root = _checkout(tmp_path)
-    monkeypatch.setattr("hermes_cli.main.PROJECT_ROOT", root, raising=False)
-
-    holder = DesktopBuildLock(root)
-    assert holder.acquire() is True
-    try:
-        with patch(
-            "hermes_cli.main_desktop._desktop_build_needed",
-            side_effect=AssertionError("freshness check ran without the build lock"),
-        ), pytest.raises(SystemExit) as exc:
-            cli_desktop.cmd_gui(_args())
-    finally:
-        holder.release()
-
-    assert exc.value.code == 2
-
-
-def test_gui_releases_lock_before_packaged_electron_handoff(tmp_path, monkeypatch):
-    root = _checkout(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-
-    if sys.platform == "darwin":
-        executable = desktop_dir / "release" / "mac-arm64" / "Hermes.app" / "Contents" / "MacOS" / "Hermes"
-    elif sys.platform == "win32":
-        executable = desktop_dir / "release" / "win-unpacked" / "Hermes.exe"
-    else:
-        executable = desktop_dir / "release" / "linux-unpacked" / "hermes"
-    executable.parent.mkdir(parents=True)
-    executable.write_text("", encoding="utf-8")
-
-    monkeypatch.setattr("hermes_cli.main.PROJECT_ROOT", root, raising=False)
-    # The lock is checkout-keyed via the profile-common Hermes root; pin it so
-    # the holder and the handoff probe agree regardless of the runner's home.
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
-    # The fake executable has no Electron sandbox helper; the platform launch
-    # fixups are environment-dependent (sudo tty, userns policy), not the test's
-    # subject — a Linux CI runner exits 1 in _packaged_desktop_launch_command.
-    monkeypatch.setattr(cli_desktop, "_desktop_linux_sandbox_fixup", lambda _exe: True, raising=False)
-    monkeypatch.setattr(
-        cli_desktop, "_installed_desktop_launch_target", lambda _dir, exe: exe, raising=False)
-
-    def launch_after_lock_release(*_args, **_kwargs):
-        handoff_probe = DesktopBuildLock(root)
-        assert handoff_probe.acquire() is True, "build lock was not released before the Electron handoff"
-        handoff_probe.release()
-        return subprocess.CompletedProcess([], 0)
-
-    with patch("hermes_cli.main_desktop._desktop_launch_env", return_value=({}, [])), \
-         patch("hermes_cli.main_desktop._register_linux_desktop_entry", return_value=None), \
-         patch("hermes_cli.main_desktop.subprocess.run", side_effect=launch_after_lock_release), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
-         pytest.raises(SystemExit) as exc:
-        cli_desktop.cmd_gui(_args())
-
-    assert exc.value.code == 0
-
-
-def test_gui_releases_lock_after_build_failure(tmp_path, monkeypatch, capsys):
-    """A failed build must not deadlock the next `hermes desktop`."""
-    root = _checkout(tmp_path)
-    monkeypatch.setattr("hermes_cli.main.PROJECT_ROOT", root, raising=False)
-
-    def failing_build(*_args, **_kwargs):
-        raise RuntimeError("tsc missing: ENOTEMPTY node_modules race")
-
-    prepared: list[Path] = []
-    monkeypatch.setattr("hermes_cli.source_build.source_build_env", lambda *_a, **_kw: {"PATH": ""})
-    monkeypatch.setattr("hermes_cli.source_build.prepare_source_dependencies",
-                        lambda project_root, *_a, **_kw: prepared.append(project_root))
-
-    with patch("hermes_cli.main_desktop._desktop_launch_env", return_value=({}, [])), \
-         patch("hermes_cli.main_desktop._desktop_build_needed", return_value=True), \
-         patch("hermes_cli.main_desktop.build_prepared_desktop", side_effect=failing_build), \
-         pytest.raises(SystemExit) as exc:
-        cli_desktop.cmd_gui(_args(build_only=True))
-
-    assert exc.value.code == 1
-    assert prepared == [root], "the build failed before the step the test fails"
-    successor = DesktopBuildLock(root)
-    assert successor.acquire() is True, "build lock was not released after a failed build"
-    successor.release()
 
 
 def test_update_path_waits_for_a_held_lock(tmp_path, monkeypatch, capsys):

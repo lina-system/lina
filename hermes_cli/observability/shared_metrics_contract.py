@@ -549,7 +549,7 @@ UPDATE_STOP_CLASSES = frozenset({
 UPDATE_FAILURE_CLASSES |= UPDATE_STOP_CLASSES
 # ---- end iuf c1 ----
 # ---- iuf c2 ----
-# One fresh-install run of scripts/install.sh / install.ps1, from the local receipt the installer
+# One fresh-install run of scripts/install.sh, from the local receipt the installer
 # leaves (the installer itself never sends); counted by a later Hermes start while collection is on.
 INSTALL_RUN_MARK = INSTALL_RUN_METRIC = "hermes.install.run"
 INSTALL_RUN_INSTALLERS = frozenset({"install_ps1", "install_sh", "other"})

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hermes Agent CLI — interactive terminal interface (``python cli.py --help`` for usage)."""
 
-# Must be the very first import (UTF-8 stdio on Windows). Missing only mid-``hermes update``.
+# Must be the very first import (import-path hardening, PM activation). Missing only mid-``hermes update``.
 try:
     import hermes_bootstrap
 except ModuleNotFoundError as exc:
@@ -191,7 +191,6 @@ from hermes_cli.cli_terminal_input import (
     _strip_leaked_terminal_responses_with_meta,
     _terminal_may_leak_cpr,
     _terminal_supports_extended_enter_keys,
-    _termux_example_image_path,
 )
 from hermes_cli.cli_single_query import (
     _TERMINAL_PROVIDER_REASONS,
@@ -1733,11 +1732,6 @@ def main(
         python cli.py -w                         # Start in isolated git worktree
         python cli.py -w -q "Fix issue #123"     # Single query in worktree
     """
-    # UTF-8 stdio on Windows before any print (Rich box-drawing would UnicodeEncodeError on cp1252).
-    with suppress(Exception):
-        from hermes_cli.stdio import configure_windows_stdio
-        configure_windows_stdio()
-
     os.environ["HERMES_INTERACTIVE"] = "1"  # terminal_tool: interactive sudo prompts with timeout
 
     if gateway:

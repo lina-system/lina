@@ -182,7 +182,6 @@ def build_gateway_parser(
         help="Do nothing when a gateway service is already installed")
     _flag(gateway_install, "--force-unit-path", dest="force_unit_path",
         help="Repoint a service definition that pins another HERMES_HOME at this one")
-    _flag(gateway_install, "--elevated-handoff", dest="elevated_handoff", help=argparse.SUPPRESS)
 
     gateway_uninstall = gateway_subparsers.add_parser("uninstall", help="Uninstall gateway service")
     _add_system_flag(gateway_uninstall)

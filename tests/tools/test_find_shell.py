@@ -81,10 +81,8 @@ class TestFindShellPrefersUserShell:
 
 
 class TestFindBashCollapsedToPmShell:
-    """_find_bash is now a thin wrapper over pm.shell(); the Windows
-    candidate ladder (HERMES_GIT_BASH_PATH → %LOCALAPPDATA%\\hermes\\git →
-    Program Files) and the ASLR diagnostic were deleted — the store is the
-    authority on bundled bash."""
+    """_find_bash is a thin wrapper over pm.shell(), which resolves bash
+    from the provisioned PATH."""
 
     def test_raises_when_pm_shell_finds_nothing(self, monkeypatch):
         """A store with no bash (and no PATH bash) surfaces a clear error

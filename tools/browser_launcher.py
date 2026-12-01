@@ -154,14 +154,13 @@ def _explicit_executable_configured(chromium_executable) -> bool:
 
 def _maybe_autoinstall_chromium() -> bool:
     """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call). Docker
-    supplies the binary, Termux has no PM Chromium, and an explicit executable is the user's choice."""
+    supplies the binary, and an explicit executable is the user's choice."""
     global _autoinstall_attempted
     if _autoinstall_attempted:
         return False
     _autoinstall_attempted = True
     from hermes_cli.browser_runtime import chromium_executable
-    from hermes_constants import is_termux
-    if running_in_docker() or is_termux() or _explicit_executable_configured(chromium_executable):
+    if running_in_docker() or _explicit_executable_configured(chromium_executable):
         return False
     from pm import InstallError, ensure, lazy_installs_allowed
     if not lazy_installs_allowed():

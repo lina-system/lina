@@ -16,7 +16,6 @@ import time
 from typing import Any, NamedTuple
 
 from agent.i18n import t
-from hermes_constants import is_termux as _is_termux_environment
 from rich.markup import escape as _escape
 from utils import base_url_hostname
 
@@ -208,8 +207,8 @@ class CLIInfoMixin:
                 except Exception:
                     logger.debug("banner snapshot save failed", exc_info=True)
 
-        # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
-        # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
+        # Tool discovery is deferred when HERMES_DEFER_AGENT_STARTUP is set (warnings show once
+        # tools init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
         if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
             self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
@@ -290,8 +289,7 @@ class CLIInfoMixin:
         """Display help. Bare /help shows categorized core commands with the skill list collapsed
         to one line; /help skills lists all skill commands; /help <query> filters by substring."""
         from cli import (
-            ChatConsole, _BOLD, _DIM, _RST, _accent_hex, _cprint, _session_skill_commands,
-            _termux_example_image_path, get_skill_bundles)
+            ChatConsole, _BOLD, _DIM, _RST, _accent_hex, _cprint, _session_skill_commands, get_skill_bundles)
         from hermes_cli.commands import COMMAND_REGISTRY, HELP_SESSION_SUBGROUPS
 
         arg = (arg or "").strip()
@@ -414,10 +412,7 @@ class CLIInfoMixin:
         _cprint(f"\n  {_DIM}{t('cli.help.tip_line')}{_RST}")
         _cprint(f"  {_DIM}{t('cli.help.multiline_hint')}{_RST}")
         _cprint(f"  {_DIM}{t('cli.help.draft_editor_hint')}{_RST}")
-        if _is_termux_environment():
-            _cprint(f"  {_DIM}{t('cli.help.attach_image_hint', path=_termux_example_image_path())}{_RST}\n")
-        else:
-            _cprint(f"  {_DIM}{t('cli.help.paste_image_hint')}{_RST}\n")
+        _cprint(f"  {_DIM}{t('cli.help.paste_image_hint')}{_RST}\n")
 
     def show_tools(self):
         """Display available tools with kawaii ASCII art."""

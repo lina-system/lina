@@ -363,8 +363,8 @@ class TestChromiumPostSetup:
         with patch("pm.ensure", side_effect=error), patch(
             "hermes_cli.browser_runtime.chromium_executable", return_value=None
         ), patch("hermes_cli.browser_runtime.BAKED_EXECUTABLE_FILE", tmp_path / "absent"), patch(
-            "hermes_constants.is_termux", return_value=False
-        ), patch("hermes_cli.tools_config_post_setup._print_warning") as warn, patch(
+            "hermes_cli.tools_config_post_setup._print_warning"
+        ) as warn, patch(
             "hermes_cli.tools_config_post_setup._print_info"
         ) as info:
             _run_post_setup("chromium")

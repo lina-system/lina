@@ -92,7 +92,7 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         else:
             locked = version = "9.1.2"
             artifacts = {}
-            expected_targets = [t for t in targets if t != "linux-arm64-bionic"]
+            expected_targets = targets
             payloads["/"] = "\n".join(
                 f'<a href="/download/{osname}/{arch}/{generation}_{version}/ffmpeg.zip">build</a>'
                 for osname in ("linux", "macos") for arch in ("amd64", "arm64")
@@ -159,7 +159,6 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         # Manual re-pinning also needs a short-lived index scope after removing
         # the old process-wide FFmpeg indexes. Pin real bytes into a real lock.
         failures.clear()
-        monkeypatch.setattr(package, "gaps", {**package.gaps, "linux-arm64-bionic": "separate supplier"})
         body = b"advertised ffmpeg artifact"
         for urls in decision.artifact_updates.values():
             RangeHandler.payloads[urlsplit(urls[0]).path] = body
