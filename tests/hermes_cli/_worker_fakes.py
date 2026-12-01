@@ -2,7 +2,8 @@
 
 * The fake CLI reads its prompt on stdin and acts on the ``SCENARIO:<name>`` it finds there: ``done`` writes
   ``out/ok.txt`` and a report with notes, ``nonotes`` a report without notes, ``ask`` a question, ``fail`` a failed
-  sign-in, ``hang`` a stall; any other name writes nothing. Each call is logged to ``$FAKE_CLI_LOG``.
+  sign-in, ``hang`` a stall, ``chat`` a line every second; any other name writes nothing. Each call is logged to
+  ``$FAKE_CLI_LOG``.
 """
 
 from __future__ import annotations
@@ -37,12 +38,18 @@ elif mode == "fail":
     sys.exit(3)
 elif mode == "hang":
     time.sleep(120)
+elif mode == "chat":
+    while True:
+        print("tick", flush=True)
+        time.sleep(1)
 '''
 
 
-def write_config(base: Path, runners_yaml: str, extra: str = "", stall: float = 30) -> None:
+def write_config(base: Path, runners_yaml: str, extra: str = "", stall: float = 30,
+                 hard: float | None = None) -> None:
     base.mkdir(parents=True, exist_ok=True)
     # A test that must place on the local node lifts both floors: the bid refuses a node under min_free_mem_gb too.
+    hard_line = f"hard_timeout_s: {hard}\n          " if hard is not None else ""
     (base / "config.yaml").write_text(textwrap.dedent(f"""\
         devices:
           workers:
@@ -50,7 +57,7 @@ def write_config(base: Path, runners_yaml: str, extra: str = "", stall: float = 
         worker:
           poll_s: 0.05
           stall_grace_s: {stall}
-          answered_grace_s: 0.2
+          {hard_line}answered_grace_s: 0.2
           min_free_gb: 0
           min_free_mem_gb: 0
           runners:

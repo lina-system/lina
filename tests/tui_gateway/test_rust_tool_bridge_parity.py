@@ -115,7 +115,7 @@ def install_terminal_probe() -> None:
 
 
 def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_after_effect=False,
-            record_terminal=False, nonstreaming=False, completion=None):
+            record_terminal=False, nonstreaming=False, completion=None, hold_settlement=False):
     workspace = root / "workspace"
     workspace.mkdir(exist_ok=True)
     (workspace / "a.txt").write_text(("r" * 85 + "\n") * 21 + TAIL + "\n", encoding="utf-8")
@@ -140,6 +140,8 @@ def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_a
         options["PARITY_KILL_AFTER_EFFECT"] = "1"
     if record_terminal:
         options["PARITY_RECORD_TERMINAL"] = "1"
+    if hold_settlement:
+        options["PARITY_HOLD_SETTLEMENT"] = "1"
     try:
         store = PROCESS_STORE.app_dsn()
     except StoreUnavailableError:
@@ -320,6 +322,12 @@ def test_ws_tool_bridge_parity(case, tmp_path, binary, network_guard):
                         failures.append(f"Mismatch at {host} event counts {dict(counts)}")
         if failures:
             pytest.fail("\n".join(failures), pytrace=False)
+
+
+def test_dashboard_stop_during_settlement_leaves_no_host(tmp_path, binary, network_guard):
+    with loopback_model((Reply(calls=script("single_read")), Reply(text=ANSWER))) as model:
+        # The dashboard_ws exit checks fail if any host outlives the dashboard.
+        observe(tmp_path, "python", binary, network_guard, model, hold_settlement=True)
 
 
 @pytest.mark.parametrize("extra", (*WRITE_TOOLS, *EXCLUDED))

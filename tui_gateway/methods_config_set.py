@@ -39,8 +39,20 @@ def _write_display_sections(*, sections=None, drop_sections=(), **display_fields
     _save_cfg(cfg)
 
 
-def _emit_session_info(sid: str, session: dict) -> None:
+def _commit_live_session_policy(session, sid: str) -> None:
+    """Persist and announce reasoning / fast. A native-only session's runtime is the plan."""
+    if not session:
+        return
+    runtime = _session_policy_runtime(session)
+    if runtime is None:
+        return
     agent = session.get("agent")
+    _persist_live_session_runtime(session, runtime=None if agent is not None else runtime)
+    _emit_session_info(sid, session)
+
+
+def _emit_session_info(sid: str, session: dict) -> None:
+    agent = _session_policy_runtime(session)
     if agent is not None:
         info = _session_info(agent, session)
         if session.get("_rust_host_preparing"):
@@ -249,9 +261,7 @@ def _set_fast(rid, params, key, value, session):
         current_overrides = {k: v for k, v in (getattr(agent, "request_overrides", {}) or {}).items()
                              if k not in ("service_tier", "speed")}
         agent.request_overrides = {**current_overrides, **(overrides or {})}
-    if session and session.get("agent") is not None:
-        _persist_live_session_runtime(session)
-        _emit_session_info(params.get("session_id", ""), session)
+    _commit_live_session_policy(session, params.get("session_id", ""))
     return _kv(rid, key, nv)
 
 
@@ -379,9 +389,7 @@ def _set_reasoning(rid, params, key, value, session):
         session["create_reasoning_override"] = parsed
     if (runtime := _session_policy_runtime(session)) is not None:
         runtime.reasoning_config = parsed
-    if session and session.get("agent") is not None:
-        _persist_live_session_runtime(session)
-        _emit_session_info(params.get("session_id", ""), session)
+    _commit_live_session_policy(session, params.get("session_id", ""))
     return _kv(rid, key, arg)
 
 

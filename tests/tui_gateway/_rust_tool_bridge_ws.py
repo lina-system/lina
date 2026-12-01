@@ -76,6 +76,7 @@ def _serve():
     submit = RustHostSupervisor.submit_turn
     execute = AIAgent._execute_tool_calls
     child_env = RustHostSupervisor._child_environment
+    settle = server._on_compute_host_turn_done
 
     def observe_frame(host, frame):
         supervisors.add(host)
@@ -110,6 +111,13 @@ def _serve():
 
         return submit(host, frame, on_complete=terminal)
 
+    def held_settlement(*args, **kwargs):
+        if os.environ.get("PARITY_HOLD_SETTLEMENT"):
+            # The client has its terminal event, but the session stays running
+            # through dashboard shutdown, as when settlement is slow.
+            threading.Event().wait()
+        return settle(*args, **kwargs)
+
     def guarded_environment(host):
         return {**child_env(host), **{key: os.environ[key] for key in ("LD_PRELOAD", "PARITY_CONNECT_LOG")}}
 
@@ -134,13 +142,16 @@ def _serve():
         patch.object(RustHostSupervisor, "submit_turn", observe_submit),
         patch.object(RustHostSupervisor, "_child_environment", guarded_environment),
         patch.object(AIAgent, "_execute_tool_calls", observe_batch),
+        patch.object(server, "_on_compute_host_turn_done", held_settlement),
     ):
         try:
             dashboard.run(sockets=[listener])
         finally:
+            # Session shutdown interrupts running turns, and an interrupt starts
+            # a stopped host again. Stop the hosts last so none outlives us.
+            server._shutdown_sessions()
             for supervisor in supervisors:
                 supervisor.shutdown()
-            server._shutdown_sessions()
 
 
 class Client:
@@ -175,6 +186,18 @@ class Client:
         if not any(map(complete, self.events[after:])):
             self._until(lambda f: f.get("method") == "event" and complete(f["params"]))
         return next(event["payload"] for event in self.events[after:] if complete(event))
+
+
+def _home_processes(home: Path) -> list[str]:
+    marker = f"HERMES_HOME={home}".encode()
+    found = []
+    for proc in Path("/proc").iterdir():
+        try:
+            if marker in (proc / "environ").read_bytes().split(b"\0"):
+                found.append((proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace"))
+        except OSError:
+            continue
+    return found
 
 
 @contextmanager
@@ -225,6 +248,11 @@ def dashboard_ws(home: Path, binary: Path, store_dsn: str, env: dict[str, str]) 
                     raise
             if process.returncode:
                 raise AssertionError(f"Dashboard exited with code {process.returncode}")
+            # A host left behind keeps writing under this home after the caller moves it.
+            if registered := sorted(path.name for path in (home / "state").glob("dashboard-*.json")):
+                raise AssertionError(f"Hosts still registered after the dashboard stopped: {registered}")
+            if leftover := _home_processes(home):
+                raise AssertionError(f"Processes outlived the dashboard: {leftover}")
 
 
 if __name__ == "__main__":
