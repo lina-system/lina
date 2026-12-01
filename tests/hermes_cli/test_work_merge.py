@@ -24,6 +24,7 @@ def run(name, conclusion="success", status="completed", started="2026-11-02T10:0
 
 def finding(level, head, path="hermes_cli/x.py", line=3, title="Guard the empty case"):
     return {"id": 70 + line, "user": CODEX, "path": path, "line": line, "commit_id": head, "original_commit_id": head,
+            "pull_request_review_id": 60 if head == HEAD else 59,
             "body": f"**<sub><sub>![{level} Badge](https://img.shields.io/badge/{level}-x)</sub></sub>  {title}**\n\nmore"}
 
 
@@ -32,7 +33,8 @@ def snapshot(**over) -> dict:
             "delivery_branch": "dev",
             "body": "## Summary\n\nx\n\nCloses #12\n", "labels": [], "required": ["Lint", "tests"],
             "runs": [run("Lint"), run("tests", run_id=2)], "statuses": [],
-            "reviews": [{"user": CODEX, "commit_id": HEAD, "state": "COMMENTED"}], "review_comments": [],
+            "reviews": [{"id": 60, "user": CODEX, "commit_id": HEAD, "state": "COMMENTED",
+                         "submitted_at": "2026-11-02T10:05:00Z"}], "review_comments": [],
             "issue_comments": [], "dev_ok": True, "dev_failed": [], "issues": {12: {"state": "OPEN"}}}
     base.update(over)
     return base

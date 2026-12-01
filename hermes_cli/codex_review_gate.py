@@ -6,9 +6,10 @@ Behavior tests: tests/ci/test_codex_review_gate.py. Workflow: .github/workflows/
 
 - success: ``chatgpt-codex-connector[bot]`` reviewed the head commit (a pull request review on
   it, its review-summary comment marking a finished review of it, or a
-  "no major issues" comment naming it), and none of its review comments on that commit
-  carries a P0 or P1 badge;
-- failure: the bot left P0/P1 findings on the head commit (count and first finding title);
+  "no major issues" comment naming it), and its newest review of that commit carries no P0 or
+  P1 badge. A clean review clears the P0/P1 findings of an earlier review of the same head;
+- failure: the newest pull request review of the head commit left P0/P1 findings (count and
+  first finding title) and no "no major issues" comment naming the head came after it;
 - pending: no review of the head commit yet. A review of an earlier head never counts.
 
 ``Linked issue``:
@@ -113,13 +114,13 @@ def finding_title(body: str) -> str:
     return match.group(1).strip() if match else "(untitled finding)"
 
 
-def head_findings(head_sha: str, review_comments: list[dict[str, Any]]) -> list[Finding]:
-    """Codex findings made on ``head_sha``, oldest first. Replies are not findings."""
+def review_findings(review_id: int, review_comments: list[dict[str, Any]]) -> list[Finding]:
+    """Codex findings of the pull request review ``review_id``, oldest first. Replies are not findings."""
     found = []
     for comment in review_comments:
         if not _is_bot(comment) or comment.get("in_reply_to_id"):
             continue
-        if comment.get("original_commit_id") != head_sha:
+        if comment.get("pull_request_review_id") != review_id:
             continue
         priority = finding_priority(comment.get("body") or "")
         if priority is None:
@@ -150,14 +151,11 @@ def _summary_state(issue_comments: list[dict[str, Any]]) -> dict[str, Any]:
     return {}
 
 
-def _no_major_comment(head_sha: str, issue_comments: list[dict[str, Any]]) -> bool:
-    """A "no major issues" comment that names the head commit. Its time proves nothing: a commit
-    made before the previous head's review finished and pushed after it is older than the comment."""
-    for comment in issue_comments:
-        body = comment.get("body") or ""
-        if _is_bot(comment) and _NO_MAJOR.search(body) and head_sha[:7] in body:
-            return True
-    return False
+def _no_major_comments(head_sha: str, issue_comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Codex's clean reviews of the head: its "no major issues" comments that name the commit. Only the
+    named commit ties one to the head; its time only orders it against reviews of that same head."""
+    return [c for c in issue_comments
+            if _is_bot(c) and _NO_MAJOR.search(c.get("body") or "") and head_sha[:7] in (c.get("body") or "")]
 
 
 def review_status(
@@ -167,16 +165,21 @@ def review_status(
     issue_comments: list[dict[str, Any]],
 ) -> Status:
     short = head_sha[:7]
-    findings = head_findings(head_sha, review_comments)
-    blocking = [f for f in findings if f.priority in BLOCKING]
-    if blocking:
-        return Status("failure", _limit(
-            f"{len(blocking)} P0/P1 finding(s) on {short}; first: {blocking[0].title}"))
+    newest = max((r for r in reviews if _is_bot(r) and r.get("commit_id") == head_sha),
+                 key=lambda r: r["id"], default=None)
+    clean = _no_major_comments(head_sha, issue_comments)
+    findings: list[Finding] = []
+    if newest is not None and not any(c["created_at"] > newest["submitted_at"] for c in clean):
+        findings = review_findings(newest["id"], review_comments)
+        blocking = [f for f in findings if f.priority in BLOCKING]
+        if blocking:
+            return Status("failure", _limit(
+                f"{len(blocking)} P0/P1 finding(s) on {short}; first: {blocking[0].title}"))
     state = _summary_state(issue_comments)
     reviewed = (
-        any(_is_bot(r) and r.get("commit_id") == head_sha for r in reviews)
+        newest is not None
         or (state.get("commit_sha") == head_sha and state.get("status") == "completed")
-        or _no_major_comment(head_sha, issue_comments)
+        or bool(clean)
     )
     if reviewed:
         minor = len(findings)

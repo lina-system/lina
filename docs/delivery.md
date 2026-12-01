@@ -21,7 +21,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | Python tests (Linux) | every test slice passed, or the change cannot reach Python |
    | Python tests (macOS) | macOS tests passed. Runs on `dev` pushes, manual runs, and pull requests that change a macOS-marked test file or a module one imports, or carry `dev-red-fix`; skipped (green) on other pull requests |
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
-   | Codex review | Codex reviewed this head and left no P0/P1 finding on it |
+   | Codex review | Codex's newest review of this head left no P0/P1 finding; a clean second review of the same head (`@codex review`) clears an earlier one's findings |
    | Linked issue | the body closes an open issue of this repository (the branch number among them), or `no-issue` |
    | dev green | the latest `dev` push CI passed; or this is a `dev-red-fix` pull request on whose head at least one check red on `dev` passes (skipped is not passing) and nothing new is red; or the owner approved (step 7) |
 
