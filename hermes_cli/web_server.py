@@ -1,7 +1,7 @@
 """LINA web server: FastAPI app assembly (the app client's contract), auth/host middleware, ``start_server``.
 
 Serves exactly what lina-app uses: ``/api/lina/*``, ``/api/plugins/kanban/work/*``, ``/api/desk``, the
-sign-in routes and the app build at ``/app/``. Route handlers live in ``web_routers/``.
+sign-in routes, the app build at ``/app/`` and the ``/api/ws`` TUI socket. Route handlers live in ``web_routers/``.
 Usage: ``hermes dashboard`` (``lina services start web``).
 """
 
@@ -293,10 +293,11 @@ app.add_middleware(
 
 
 # Router mounting. ORDER IS ROUTE-MATCHING ORDER: literal paths must land before templated siblings.
-from hermes_cli.web_routers import desk as _desk_routes, lina_models as _lina_models_routes
+from hermes_cli.web_routers import chat_ws as _chat_ws_routes, desk as _desk_routes, lina_models as _lina_models_routes
 
 app.include_router(_lina_models_routes.router)  # /api/lina/* and /api/plugins/kanban/work/*
 app.include_router(_desk_routes.router)
+app.include_router(_chat_ws_routes.router)  # /api/ws: the TUI JSON-RPC socket (token, ticket, internal)
 
 # The sign-in routes (/login, /auth/*, /api/auth/*) are always mounted; the gate middleware decides enforcement.
 from hermes_cli.dashboard_auth.routes import router as _dashboard_auth_router

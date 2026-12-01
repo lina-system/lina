@@ -492,6 +492,58 @@ def test_a_login_in_the_second_of_a_native_sign_in_keeps_its_tokens_to_its_cooki
     assert _renew(gated, native_refresh).status_code == 200
 
 
+def _gateway_socket_with(gated, access):
+    """The ``/api/ws`` upgrade from a client holding nothing but *access* (``?token=``): the close
+    code the gate answers with, or None when it lets the socket open."""
+    from urllib.parse import quote
+
+    try:
+        with gated.browser().websocket_connect(f"ws://hermes.lan:9120/api/ws?token={quote(access)}") as ws:
+            return _close_code(ws, 0.5)
+    except WebSocketDisconnect as closed:
+        return closed.code
+
+
+# Sockets on the Webapp's listener that take a provider token as ``?token=``.
+TOKEN_SOCKETS = ("/api/ws",)
+
+
+def _socket_close_code(client, path, token):
+    """The code a dial of *path* presenting ``?token=`` *token* is closed with, or None while it
+    stays open."""
+    joiner = "&" if "?" in path else "?"
+    try:
+        with client.websocket_connect(f"ws://hermes.lan:9120{path}{joiner}token={token}") as ws:
+            return _close_code(ws, 0.5)
+    except WebSocketDisconnect as closed:
+        return closed.code
+
+
+def test_a_logins_access_token_opens_no_socket_on_its_own(gated, monkeypatch):
+    """The upgrade gate takes a provider token on its own on the same terms as the bearer header:
+    on the Webapp only one given to a native app's sign-in, anywhere else any, as on main."""
+    browser = gated.browser()
+    _sign_in_with_password(browser)
+    access, _ = _tokens(browser)
+    native_access, _ = _native_app_sign_in(gated)
+    assert _gateway_socket_with(gated, access) == 4401
+    assert _gateway_socket_with(gated, native_access) is None
+    monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
+    assert _gateway_socket_with(gated, access) is None
+
+
+@pytest.mark.parametrize("path", TOKEN_SOCKETS)
+def test_a_logins_access_token_opens_none_of_the_token_sockets(gated, sign_out, path):
+    """A socket's ``?token=`` follows the bearer header's rule: a browser login's access token,
+    copied out of its cookie, opens no socket on the Webapp's listener, before sign-out or after it."""
+    browser = gated.browser()
+    _sign_in_with_password(browser)
+    access, _refresh = _tokens(browser)
+    assert _socket_close_code(gated.browser(), path, access) == 4401
+    sign_out()
+    assert _socket_close_code(gated.browser(), path, access) == 4401
+
+
 @pytest.mark.platforms("posix")
 def test_the_record_of_native_sign_ins_is_user_only(gated, tmp_path):
     from hermes_cli.webapp_sign_in import RECORD_PATH

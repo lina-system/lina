@@ -1,4 +1,5 @@
 """Already-reserved compute remains able to persist while new work is refused."""
+import json
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -41,6 +42,40 @@ async def test_reserved_worker_persists_while_runtime_drains(tmp_path):
         process.stdin.close()
         process.wait(timeout=5)
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('purpose', ['worker-adoption', 'interactive'])
+@pytest.mark.parametrize('state', ['ready', 'draining'])
+async def test_draining_ws_redeems_only_worker_ticket(tmp_path, monkeypatch, purpose, state):
+    from gateway.run_api import GatewayRuntimeAPI
+    from gateway.runtime_bootstrap import TicketStore
+    from hermes_cli import web_server as web
+    tickets = TicketStore('owner', [str(tmp_path)])
+    ticket = tickets.mint(profile_id=str(tmp_path), subject='human', purpose=purpose)
+    authority = SimpleNamespace(db=SimpleNamespace(db_path=tmp_path / 'state.db'), profile_id=str(tmp_path), runner=None)
+    runner = SimpleNamespace(_draining=True, session_runtime_descriptor={'state': state},
+                             session_authority=authority, session_ticket_store=tickets)
+    seen, sent = [], []
+    async def fallback(*args):
+        pytest.fail('draining native calls must not enter legacy fallback')
+    async def handle(ws, **kwargs):
+        await ws.accept(subprotocol='hermes-gateway-v1')
+        seen.append((await ws.receive_json(), kwargs['auth_identity']['capabilities']))
+    monkeypatch.setattr('tui_gateway.ws.handle_ws', handle)
+    incoming = iter([{'type': 'websocket.connect'}, {'type': 'websocket.receive', 'text': json.dumps({'method': 'worker.persist'})}])
+    async def receive(): return next(incoming)
+    async def send(value): sent.append(value)
+    scope = {'type': 'websocket', 'path': '/api/ws', 'scheme': 'ws', 'query_string': b'',
+        'client': ('127.0.0.1', 1234), 'server': ('127.0.0.1', 9999),
+        'headers': [(b'sec-websocket-protocol', ('hermes-gateway-v1, hermes-gateway-ticket.' + ticket).encode())],
+        'subprotocols': ['hermes-gateway-v1', 'hermes-gateway-ticket.' + ticket]}
+    await GatewayRuntimeAPI(fallback, runner, web.app)(scope, receive, send)
+    if purpose == 'worker-adoption':
+        assert seen == [({'method': 'worker.persist'}, frozenset({'worker:adopt'}))]
+    else:
+        assert not seen
+        assert sent[-1]['type'] == 'websocket.close'
 
 
 @pytest.mark.asyncio

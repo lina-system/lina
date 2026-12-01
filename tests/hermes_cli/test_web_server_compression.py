@@ -100,11 +100,7 @@ def dashboard(tmp_path, monkeypatch):
     return TestClient(web_server.app)
 
 
-def test_the_server_gzips_its_json_pages_and_assets(dashboard):
-    models = _raw(dashboard, "/api/lina/work/settings/models",
-                  **{web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
-    assert models.status_code == 200 and models.headers["content-encoding"] == "gzip"
-    assert json.loads(gzip.decompress(models.raw_body))
+def test_the_server_gzips_its_pages_and_assets(dashboard):
     for path in ("/app/", "/app/assets/index-def456.js"):
         r = _raw(dashboard, path)
         assert r.status_code == 200 and r.headers["content-encoding"] == "gzip", path

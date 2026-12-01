@@ -107,3 +107,40 @@ def test_standalone_dashboard_boot_arms_discovery_without_starting_it(monkeypatc
     # armed, not started: firing on demand runs it exactly once
     mcp_startup.start_deferred_mcp_discovery_now()
     assert calls == ["dashboard-mcp-discovery"]
+
+
+def test_first_gateway_ws_client_starts_the_armed_discovery_once(monkeypatch):
+    import asyncio
+
+    from hermes_cli.web_routers import chat_ws
+    from hermes_cli.web_session_sockets import GATEWAY_SOCKET
+
+    _reset_discovery_state(monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        mcp_startup, "start_background_mcp_discovery", lambda *, logger, thread_name: calls.append(thread_name)
+    )
+    mcp_startup.defer_background_mcp_discovery(
+        logger=logging.getLogger("test"), thread_name="dashboard-mcp-discovery", delay=None
+    )
+    assert calls == []
+
+    def _allowed(ws, *, allow_internal=False, socket=None):
+        assert allow_internal is True
+        assert socket == GATEWAY_SOCKET  # /api/ws accepts only tickets minted for it
+        return True
+
+    async def _handle_ws(ws, **kwargs):
+        return None
+
+    monkeypatch.setattr(chat_ws, "_ws_auth_ok", _allowed)
+    monkeypatch.setattr("tui_gateway.ws.handle_ws", _handle_ws)
+    # The handler reads the app's session authority off the socket, as a real WebSocket carries it.
+    ws = types.SimpleNamespace(
+        app=types.SimpleNamespace(state=types.SimpleNamespace()), client=types.SimpleNamespace(host="127.0.0.1")
+    )
+    asyncio.run(chat_ws.gateway_ws(ws))
+    asyncio.run(chat_ws.gateway_ws(ws))
+
+    assert calls == ["dashboard-mcp-discovery"]
+    assert mcp_startup._mcp_discovery_deferred is None

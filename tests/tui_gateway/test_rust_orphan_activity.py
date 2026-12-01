@@ -17,6 +17,7 @@ import uvicorn
 from websockets.sync.client import ClientConnection, connect
 
 from hermes_constants import get_hermes_home
+from hermes_cli import web_server
 from tests._fixtures.memory_store import PROCESS_STORE
 from tests.tui_gateway._turn_host_parity_support import (
     MODEL,
@@ -39,25 +40,16 @@ _log = logging.getLogger(__name__)
 
 @contextmanager
 def _dashboard_socket() -> Iterator[str]:
-    """Serve ``tui_gateway.ws.handle_ws`` on a private loopback WebSocket."""
-    from fastapi import FastAPI, WebSocket
-
-    app = FastAPI()
-
-    @app.websocket("/api/ws")
-    async def gateway_ws(ws: WebSocket) -> None:
-        from tui_gateway.ws import handle_ws
-        await handle_ws(ws, operator=True)
-
+    """Serve the dashboard app on a private loopback WebSocket."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-        dashboard = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
+        dashboard = uvicorn.Server(uvicorn.Config(web_server.app, lifespan="off", log_level="warning"))
         worker = Thread(target=dashboard.run, kwargs={"sockets": [listener]}, daemon=True)
         worker.start()
         try:
             wait_until(lambda: dashboard.started, what="dashboard listener")
-            yield f"ws://127.0.0.1:{port}/api/ws"
+            yield f"ws://127.0.0.1:{port}/api/ws?token={web_server._SESSION_TOKEN}"
         finally:
             dashboard.should_exit = True
             worker.join(timeout=10)
