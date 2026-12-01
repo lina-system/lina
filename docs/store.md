@@ -548,7 +548,7 @@ are read as `external`.
 ### Gateway notes (`memory.message_parts`)
 
 A note the gateway puts in front of an inbound message (an image reading, a voice, audio, video or document note, a
-reply quote, Discord's triggering-message note, a shared room's sender label and channel context;
+reply quote, a shared room's sender label and channel context;
 `gateway/inbound_notes.py`) is a row of `memory.message_parts`, not text of the owner's message: the user row's
 `content` is the owner's words, and the model's text with the notes stays in `native.api_content`, so a replay sends
 the same bytes. The notes reach the store in the user row's display metadata (`gateway_notes`), which

@@ -8,7 +8,7 @@ profile's own allowlists (fail-closed no-replies) and (b) leak the default
 profile's ``GATEWAY_ALLOW_ALL_USERS`` / allowlists into secondary profiles
 (fail-open admissions).
 
-Covers the scoped env helpers of Telegram / Photon plus the
+Covers the scoped env helper of Telegram plus the
 ``_open_dm_opted_in`` gates built on them. Canonical shape reference:
 ``gateway.platforms._shared.get_scoped_secret``.
 """
@@ -34,7 +34,6 @@ def _scope(secrets):
     "module_path,helper_name,var",
     [
         ("plugins.platforms.telegram.adapter", "_get_scoped_secret", "TELEGRAM_ALLOWED_USERS"),
-        ("plugins.platforms.photon.adapter", "_get_scoped_secret", "PHOTON_ALLOWED_USERS"),
     ],
 )
 def test_helper_reads_profile_scope_first(module_path, helper_name, var, monkeypatch):
@@ -63,7 +62,6 @@ def multiplex_on(monkeypatch):
     "module_path,helper_name",
     [
         ("plugins.platforms.telegram.adapter", "_get_scoped_secret"),
-        ("plugins.platforms.photon.adapter", "_get_scoped_secret"),
     ],
 )
 def test_helper_does_not_leak_default_env_into_scoped_miss(
@@ -76,7 +74,6 @@ def test_helper_does_not_leak_default_env_into_scoped_miss(
     profile's gate.
     """
     monkeypatch.setenv("TELEGRAM_ALLOW_ALL_USERS", "true")
-    monkeypatch.setenv("PHOTON_ALLOW_ALL_USERS", "true")
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "*")
     monkeypatch.setenv("DISCORD_ALLOW_ALL_USERS", "true")
 
@@ -85,7 +82,6 @@ def test_helper_does_not_leak_default_env_into_scoped_miss(
 
     with _scope({}):  # scope installed, keys absent
         assert helper("TELEGRAM_ALLOW_ALL_USERS", "") == ""
-        assert helper("PHOTON_ALLOW_ALL_USERS", "") == ""
         assert helper("DISCORD_ALLOW_ALL_USERS", "") == ""
         # The scoped read must not see an unscoped wildcard:
         assert helper("TELEGRAM_ALLOWED_USERS", "restricted-default") == "restricted-default"
@@ -95,7 +91,6 @@ def test_helper_does_not_leak_default_env_into_scoped_miss(
     "module_path,helper_name,var",
     [
         ("plugins.platforms.telegram.adapter", "_get_scoped_secret", "TELEGRAM_ALLOWED_USERS"),
-        ("plugins.platforms.photon.adapter", "_get_scoped_secret", "PHOTON_ALLOWED_USERS"),
     ],
 )
 def test_helper_falls_back_to_environ_without_scope(module_path, helper_name, var, monkeypatch):

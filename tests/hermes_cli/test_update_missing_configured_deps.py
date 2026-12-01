@@ -64,7 +64,6 @@ def configured_update(source_launch, tmp_path, monkeypatch):
     home = tmp_path / "home"
     config = home / "config.yaml"
     config.write_text(
-        "platforms:\n  bluebubbles:\n    enabled: true\n    extra:\n      server_url: http://localhost:1234\n      password: fixture\n"
         "mcp_servers:\n  fixture:\n    command: must-not-run\n",
         encoding="utf-8",
     )
@@ -83,8 +82,8 @@ def test_update_names_missing_configured_features_from_selected_child(configured
     build()
     out = capfd.readouterr().out
     assert "fail to load them on restart" in out
-    assert "BlueBubbles" in out and "MCP servers" in out
-    assert "aiohttp/httpx missing" in out and "hermes pm" in out
+    assert "MCP servers" in out
+    assert "hermes pm" in out
     target = json.loads(next(line.removeprefix("TARGET=") for line in out.splitlines() if line.startswith("TARGET=")))
     assert Path(target["prefix"]) == selected
     assert Path(target["python"]).parent.parent == selected
@@ -104,8 +103,8 @@ def test_update_names_missing_configured_features_from_selected_child(configured
 def test_unconfigured_or_disabled_features_are_quiet(configured_update, capfd):
     root, _, _, config, build = configured_update
     for body in (
-        "platforms:\n  bluebubbles:\n    enabled: false\n    extra:\n      server_url: http://localhost:1234\n      password: fixture\n",
-        "platforms:\n  bluebubbles:\n    enabled: true\n",
+        "platforms:\n  telegram:\n    enabled: false\n    token: 123:fixture\n",
+        "platforms:\n  telegram:\n    enabled: true\n",
     ):
         config.write_text(body, encoding="utf-8")
         build()
@@ -113,7 +112,7 @@ def test_unconfigured_or_disabled_features_are_quiet(configured_update, capfd):
         assert "TARGET=" in out
         assert "fail to load them on restart" not in out
         assert "MCP servers" not in out
-        assert "BlueBubbles:" not in out
+        assert "Telegram:" not in out
         assert not (root / ".update-incomplete").exists()
 
 
@@ -123,15 +122,15 @@ def test_update_installs_the_extras_configured_features_need(monkeypatch, tmp_pa
 
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\nversion = "0"\n'
-        "[project.optional-dependencies]\ndiscord = []\ngoogle-chat = []\nmcp = []\n", encoding="utf-8")
+        "[project.optional-dependencies]\ntelegram = []\ngoogle-chat = []\nmcp = []\n", encoding="utf-8")
     monkeypatch.setattr(repair, "_configured_features_missing_deps", lambda: [
-        ("Discord", "discord hint", "discord"), ("Google Chat", "chat hint", "google_chat"),
+        ("Telegram", "telegram hint", "telegram"), ("Google Chat", "chat hint", "google_chat"),
         ("IRC", "irc hint", "irc"), ("MCP servers", "mcp hint", "mcp")])
     calls = []
     monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))
     repair._install_configured_features_missing_deps(tmp_path)
-    assert calls == [(["discord", "google-chat", "mcp"],
+    assert calls == [(["google-chat", "mcp", "telegram"],
                       {"explicit": True, "project_root": tmp_path, "evict_incompatible_plugins": True})]
     out = capsys.readouterr().out
     assert "IRC: irc hint" in out
-    assert "Discord" not in out and "MCP servers" not in out
+    assert "Telegram" not in out and "MCP servers" not in out

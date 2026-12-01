@@ -42,8 +42,6 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "korean": "kiwipiepy",
     "messaging": "telegram",
     "telegram": "telegram",
-    "discord": "discord",
-    "slack": "slack_bolt",
     "keychain": "keyring",
     "modal": "modal",
     "daytona": "daytona",

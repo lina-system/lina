@@ -255,8 +255,8 @@ def test_live_adapter_exception_is_bounded() -> None:
     assert len(result["error"]) <= 1024
 
 
-def test_photon_e164_target_is_explicit() -> None:
-    chat_id, thread_id, is_explicit = _parse_target_ref("photon", "+15551234567")
+def test_phone_platform_e164_target_is_explicit() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref("signal", "+15551234567")
 
     assert chat_id == "+15551234567"
     assert thread_id is None
@@ -422,27 +422,6 @@ def test_unresolved_builtin_target_passes_through_when_requested() -> None:
     assert thread_id is None
 
 
-
-
-def test_photon_group_guid_passes_through_when_requested() -> None:
-    """The reported regression case: a photon group GUID matches no parser
-    pattern (only DM GUIDs have an explicit rule) and no directory entry.
-    Photon registers as a parser-less plugin platform, so the pass-through
-    applies once platforms are prepared."""
-    from tools.send_message_tool import (
-        prepare_send_message_platforms,
-        resolve_send_target,
-    )
-
-    prepare_send_message_platforms()
-    with patch("gateway.channel_directory.resolve_channel_name", return_value=None):
-        chat_id, thread_id, error = resolve_send_target(
-            "photon", "iMessage;+;chat527148912345", pass_unresolved_references=True
-        )
-
-    assert error is None
-    assert chat_id == "iMessage;+;chat527148912345"
-    assert thread_id is None
 
 
 def test_parserless_plugin_target_passes_through_when_requested() -> None:

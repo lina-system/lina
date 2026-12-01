@@ -10,7 +10,6 @@ import pytest
 
 from gateway.platforms.helpers import (
     balance_fences_across_chunks,
-    greedy_pack_blocks,
     infer_block_separator,
     merge_streaming_fences,
     split_at_paragraph_boundary,
@@ -126,20 +125,6 @@ def test_balance_closes_and_reopens():
     assert out[0].endswith("\n```")
     assert out[1].startswith("```go\n")
     assert all(not text_has_unclosed_fence(c) for c in out)
-
-
-# ── greedy_pack_blocks ───────────────────────────────────────────────────────
-
-
-def test_greedy_pack_overflow_callback():
-    calls = []
-
-    def overflow(block):
-        calls.append(block)
-        return [block[:50], block[50:]]
-
-    packed = greedy_pack_blocks(["x" * 120], 60, overflow=overflow)
-    assert calls and packed == ["x" * 50, "x" * 70]
 
 
 # ── canonical table-row splitter delegation ──────────────────────────────────
