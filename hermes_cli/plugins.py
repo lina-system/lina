@@ -80,6 +80,7 @@ class PluginToolOverrideError(PermissionError):
 
 
 logger = logging.getLogger(__name__)
+_slack_action_handler_warned = False
 
 # ``HERMES_PLUGINS_DEBUG=1`` tees verbose discovery logs to stderr in addition to agent.log. Read
 # once at import; tests flip it mid-process via ``_install_plugin_debug_handler(force=True)``.
@@ -807,6 +808,16 @@ class PluginContext(PluginCapabilityCtxMixin):
         )
         logger.debug("Plugin %s registered platform: %s", self.manifest.name, name)
         return handle
+
+    def register_slack_action_handler(self, action_id: Any, callback: Callable) -> PluginRegistration:
+        """Deprecated no-op: the Slack adapter was removed (#1275). Kept so a plugin that still calls it
+        loads; the handler is never invoked."""
+        global _slack_action_handler_warned
+        if not _slack_action_handler_warned:
+            _slack_action_handler_warned = True
+            logger.warning("Plugin %s registered a Slack action handler; Slack was removed, so it is ignored",
+                           self.manifest.name)
+        return self._track("slack_action_handler", repr(action_id), lambda: None)
 
     def register_platform_handler(self, platform: str, factory: Callable) -> None:
         """Register ``factory(native, adapter)``, invoked at ``connect()`` before/as the core handlers
