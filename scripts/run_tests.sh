@@ -182,13 +182,9 @@ _pf86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -n1)"
 #     subprocess rebuild the 5GB image from a cold builder cache instead
 #     (~4 min per worker per run, and the rebuilt image lacked the
 #     HERMES_GIT_SHA build-arg the workflow bakes in).
-#   * HERMES_E2E_REQUIRE_TUI turns a missing Ink TUI build into a failure in
-#     tests/e2e/core/terminal instead of a skip (set by the e2e CI job).
-#   * CI / GITHUB_ACTIONS tell suites they run on a disposable runner (e.g.
-#     tests/e2e/core/upgrade runs the real updater unsandboxed only there).
-#   * HERMES_E2E_ARTIFACTS places the transcripts CI uploads.
-#   * HERMES_E2E_STRICT_ACCEPTANCE makes tests/e2e/core/_pending_fixes.py's
-#     known gaps hard failures in an acceptance run (workflow dispatch input).
+#   * CI / GITHUB_ACTIONS tell suites they run on a disposable runner.
+#   * HERMES_E2E_ARTIFACTS places the transcripts CI uploads
+#     (tests/tui_gateway/_rust_host_empty_support.py).
 #   * HERMES_TEST_SSH_HOST / _USER / _PORT / _KEY and HERMES_TEST_DOCKER_IMAGE
 #     arm the real-backend tests (tests/tools/test_ssh_environment.py,
 #     tests/tools/test_docker_backend_real.py); remote-backends.yml points them at
@@ -208,9 +204,8 @@ _pf86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -n1)"
 TEST_ENV=()
 for _test_var in HERMES_TEST_IMAGE HERMES_TEST_WORKERS HERMES_TEST_PATHS \
   HERMES_TEST_FILE_TIMEOUT HERMES_TEST_FILE_RETRIES HERMES_TEST_SLICE \
-  SSL_CERT_FILE SSL_CERT_DIR HERMES_GATEWAY_LOCK_DIR HERMES_E2E_REQUIRE_TUI CI GITHUB_ACTIONS GITHUB_STEP_SUMMARY \
-  HERMES_E2E_ARTIFACTS \
-  HERMES_E2E_STRICT_ACCEPTANCE HERMES_TEST_SSH_HOST HERMES_TEST_SSH_USER HERMES_TEST_SSH_PORT \
+  SSL_CERT_FILE SSL_CERT_DIR HERMES_GATEWAY_LOCK_DIR CI GITHUB_ACTIONS GITHUB_STEP_SUMMARY \
+  HERMES_E2E_ARTIFACTS HERMES_TEST_SSH_HOST HERMES_TEST_SSH_USER HERMES_TEST_SSH_PORT \
   HERMES_TEST_SSH_KEY HERMES_TEST_DOCKER_IMAGE LINA_TEST_PG_DSN \
   LCM_REAL_HERMES_PYTHON LCM_REAL_HERMES_SRC; do
   if [ -n "${!_test_var:-}" ]; then
