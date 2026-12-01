@@ -155,7 +155,7 @@ def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args
     no upstream counterpart.
     """
     # A LINA checkout updates from origin only. Its ``upstream`` remote, when a
-    # maintainer added one (docs/forking.md), is Hermes and is not a user-update source.
+    # maintainer added one, is Hermes and is not a user-update source.
     from hermes_cli.update_cmd_git import _get_origin_url, _is_lina_origin
     if branch == "main" and not _is_lina_origin(_get_origin_url(git_cmd, root)):
         # A local probe (~6 ms) spares non-fork installs a failed network fetch (~0.3-1 s).
