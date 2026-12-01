@@ -252,7 +252,6 @@ class TestProbeApiModelsUserAgent:
     """
 
     def _make_mock_response(self, body: bytes):
-        from unittest.mock import MagicMock
         mock_resp = MagicMock()
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)

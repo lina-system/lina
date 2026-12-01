@@ -7,7 +7,6 @@ Covers:
 
 from __future__ import annotations
 
-from tests.agent.metadata_transport import metadata_transport
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -148,17 +147,24 @@ class TestLocalhostIPv4SiblingSites:
 
         assert client.post.call_args[0][0].startswith("http://127.0.0.1:11434")
 
-    def test_endpoint_metadata_uses_ipv4(self, metadata_transport):
+    def test_endpoint_metadata_uses_ipv4(self, monkeypatch):
         import httpx
         from agent import model_metadata as mm
 
         mm._endpoint_model_metadata_cache.clear()
         mm._endpoint_model_metadata_cache_time.clear()
-        responses, requests = metadata_transport
-        responses.append(httpx.Response(200, json={"data": []}))
+        requests = []
+        real_client = httpx.Client
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, json={"data": []})
+
+        monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+        monkeypatch.setattr(mm, "detect_local_server_type", lambda *a, **kw: None)
         mm.fetch_endpoint_model_metadata("http://localhost:8000/v1", force_refresh=True)
         assert len(requests) == 1
-        assert all(request.url.host == "127.0.0.1" for request in requests)
+        assert requests[0].url.host == "127.0.0.1"
 
 
 class TestContextCacheKeyNormalization:
