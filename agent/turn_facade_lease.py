@@ -294,6 +294,18 @@ def _durable_session_exists(db, session_id: str) -> Optional[bool]:
         return None
 
 
+def _reload_replay_options(db, session_id: str) -> dict[str, bool]:
+    """Recover a bridge session's last tool round on reload. An unreadable row reloads without it."""
+    from agent.replay_cleanup import parent_restart_replay_options
+    try:
+        row = db.get_session(session_id)
+    except Exception:
+        logger.warning("Could not read the session tool pin before reload; reloading without recovery",
+                       exc_info=True)
+        return {}
+    return parent_restart_replay_options(row)
+
+
 def admit_durable_turn_lease(
     agent, *, session_id: str, relay_turn_id: str, task_context: dict[str, Any],
     conversation_history: Optional[list[dict[str, Any]]],
@@ -381,7 +393,8 @@ def admit_durable_turn_lease(
                 agent.session_id = latest_session_id
                 task_context["session_id"] = latest_session_id
             reloaded = db.get_messages_as_conversation(
-                agent.session_id, repair_alternation=True, include_row_ids=True
+                agent.session_id, repair_alternation=True, include_row_ids=True,
+                **_reload_replay_options(db, agent.session_id),
             )
             # Decide on the stored rows alone: an unknown row that reloads nothing keeps the
             # caller's history, which already holds any carried input below.
