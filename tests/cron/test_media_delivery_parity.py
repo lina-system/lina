@@ -8,8 +8,8 @@ credentials.
 
 Three defects, each pinned here:
 
-1. STANDALONE LANE SWALLOWS WARNINGS: platform standalone senders (Slack,
-   Discord, ...) report per-file upload failures in ``result["warnings"]``
+1. STANDALONE LANE SWALLOWS WARNINGS: platform standalone senders (plugins,
+   Telegram, ...) report per-file upload failures in ``result["warnings"]``
    while returning ``success: True``. ``_deliver_result`` only checks
    ``result["error"]`` — an attachment failure vanishes: job marked ok, no
    delivery error, text delivered, file gone.
@@ -42,54 +42,39 @@ def media_file(tmp_path):
 
 
 @pytest.fixture()
-def slack_job():
+def telegram_job():
     return {
         "id": "job-media-1",
         "name": "media-parity",
-        "deliver": "slack:D0123456789",
-        "origin": {"platform": "slack", "chat_id": "D0123456789"},
+        "deliver": "telegram:-1001234567890",
+        "origin": {"platform": "telegram", "chat_id": "-1001234567890"},
     }
 
 
-def _install_fake_slack_sender(monkeypatch, result_factory):
-    """Register a fake slack standalone sender through the platform registry."""
+def _install_fake_telegram_sender(monkeypatch, result_factory):
+    """Replace the Telegram sender that send_message routes to with a recording fake."""
     calls = []
 
-    async def fake_sender(pconfig, chat_id, message, *, thread_id=None,
-                          media_files=None, force_document=False, caption=None):
+    async def fake_sender(token, chat_id, message, *, media_files=None, **_kwargs):
         calls.append({
             "chat_id": chat_id,
             "message": message,
             "media_files": list(media_files or []),
-            "caption": caption,
         })
         return result_factory(calls[-1])
 
-    import gateway.platform_registry as reg_mod
+    import tools.send_message_tool as smt
 
-    entry = reg_mod.platform_registry.get("slack")
-    if entry is None:
-        # Populate the registry the same way tools/send_message_tool does.
-        import hermes_cli.plugins as hp_boot
-
-        hp_boot.discover_plugins()
-        entry = reg_mod.platform_registry.get("slack")
-    if entry is None:
-        pytest.skip("slack platform entry not registered in this environment")
-    monkeypatch.setattr(entry, "standalone_sender_fn", fake_sender)
-    # Keep plugin discovery from replacing our fake mid-test.
-    import hermes_cli.plugins as hp
-
-    monkeypatch.setattr(hp, "discover_plugins", lambda *a, **k: None)
+    monkeypatch.setattr(smt, "_send_telegram", fake_sender)
     return calls
 
 
 @pytest.fixture()
-def slack_platform_config(monkeypatch, tmp_path):
+def telegram_platform_config(monkeypatch, tmp_path):
     home = tmp_path / "hermes-home"
     home.mkdir()
     (home / "config.yaml").write_text(
-        "platforms:\n  slack:\n    enabled: true\n    token: xoxb-test\n"
+        "platforms:\n  telegram:\n    enabled: true\n    token: 123:test\n"
     )
     monkeypatch.setenv("HERMES_HOME", str(home))
     # Config caches are process-global; clear them so the temp HERMES_HOME wins.
@@ -108,22 +93,22 @@ class TestStandaloneWarningsSurfaced:
     """Defect 1: sender warnings must become delivery errors."""
 
     def test_upload_warning_becomes_delivery_error(
-        self, monkeypatch, slack_platform_config, slack_job, media_file
+        self, monkeypatch, telegram_platform_config, telegram_job, media_file
     ):
-        _install_fake_slack_sender(
+        _install_fake_telegram_sender(
             monkeypatch,
             lambda call: {
                 "success": True,
-                "platform": "slack",
+                "platform": "telegram",
                 "chat_id": call["chat_id"],
                 "message_id": "1.2",
                 "warnings": [
-                    f"Failed to send media {media_file}: Slack API error: missing_scope"
+                    f"Failed to send media {media_file}: Telegram API error: missing_scope"
                 ],
             },
         )
         err = _deliver_result(
-            slack_job, f"Report ready.\n\nMEDIA:{media_file}", adapters=None, loop=None
+            telegram_job, f"Report ready.\n\nMEDIA:{media_file}", adapters=None, loop=None
         )
         assert err is not None, (
             "an attachment-upload failure reported via warnings must surface "
@@ -132,19 +117,19 @@ class TestStandaloneWarningsSurfaced:
         assert "missing_scope" in err or "Failed to send media" in err
 
     def test_clean_delivery_still_returns_none(
-        self, monkeypatch, slack_platform_config, slack_job, media_file
+        self, monkeypatch, telegram_platform_config, telegram_job, media_file
     ):
-        _install_fake_slack_sender(
+        _install_fake_telegram_sender(
             monkeypatch,
             lambda call: {
                 "success": True,
-                "platform": "slack",
+                "platform": "telegram",
                 "chat_id": call["chat_id"],
                 "message_id": "1.2",
             },
         )
         err = _deliver_result(
-            slack_job, f"Report ready.\n\nMEDIA:{media_file}", adapters=None, loop=None
+            telegram_job, f"Report ready.\n\nMEDIA:{media_file}", adapters=None, loop=None
         )
         assert err is None
 
@@ -153,7 +138,7 @@ class TestStandaloneWarningsSurfaced:
 class TestLiveAdapterMediaFailuresSurfaced:
     """Defect 2: _send_media_via_adapter must report failures to its caller."""
 
-    def test_failed_media_send_returns_errors(self, media_file, slack_job):
+    def test_failed_media_send_returns_errors(self, media_file, telegram_job):
         import asyncio
 
         class FailingAdapter:
@@ -171,7 +156,7 @@ class TestLiveAdapterMediaFailuresSurfaced:
             t = threading.Thread(target=loop.run_forever, daemon=True)
             t.start()
             errors = _send_media_via_adapter(
-                FailingAdapter(), "D01", [(media_file, False)], None, loop, slack_job
+                FailingAdapter(), "D01", [(media_file, False)], None, loop, telegram_job
             )
             assert errors, (
                 "a failed media send must be returned to the caller, not only logged"
@@ -182,7 +167,7 @@ class TestLiveAdapterMediaFailuresSurfaced:
             t.join(timeout=5)
             loop.close()
 
-    def test_dropped_unsafe_path_is_reported(self, slack_job):
+    def test_dropped_unsafe_path_is_reported(self, telegram_job):
         import asyncio
 
         class NeverCalledAdapter:
@@ -200,7 +185,7 @@ class TestLiveAdapterMediaFailuresSurfaced:
             errors = _send_media_via_adapter(
                 NeverCalledAdapter(), "D01",
                 [("/nonexistent/definitely-missing.pdf", False)],
-                None, loop, slack_job,
+                None, loop, telegram_job,
             )
             assert errors, "a filtered-out MEDIA path must be reported, not silent"
         finally:
@@ -260,7 +245,7 @@ class TestMediaPolicyEnvBridge:
         home.mkdir()
         media_dir = str(Path(media_file).parent)
         (home / "config.yaml").write_text(
-            "platforms:\n  slack:\n    enabled: true\n    token: xoxb-test\n"
+            "platforms:\n  telegram:\n    enabled: true\n    token: 123:test\n"
             "gateway:\n"
             "  strict: true\n"
             f"  media_delivery_allow_dirs: [{media_dir!r}]\n"
@@ -275,15 +260,15 @@ class TestMediaPolicyEnvBridge:
         old = 1_600_000_000
         os.utime(media_file, (old, old))
 
-        calls = _install_fake_slack_sender(
+        calls = _install_fake_telegram_sender(
             monkeypatch,
             lambda call: {"success": True, "chat_id": call["chat_id"], "message_id": "1.2"},
         )
         job = {
             "id": "job-media-3",
             "name": "bridge",
-            "deliver": "slack:D0123456789",
-            "origin": {"platform": "slack", "chat_id": "D0123456789"},
+            "deliver": "telegram:-1001234567890",
+            "origin": {"platform": "telegram", "chat_id": "-1001234567890"},
         }
         _deliver_result(job, f"Report.\n\nMEDIA:{media_file}", adapters=None, loop=None)
         sent_media = [m for c in calls for m in c["media_files"]]

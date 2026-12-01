@@ -7,12 +7,9 @@ import contextlib
 import json
 import logging
 import re
-import threading
 import time
-from pathlib import Path
 from typing import Any, MutableMapping, Optional
 from gateway.platforms.event import MessageEvent
-from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -91,12 +88,6 @@ def hand_over_held_inbound(source: Any, target: Any) -> None:
         adopt(source)
 
 
-# Worker-thread handoff used by the off-loop persist paths.  A module attribute
-# so tests can replace THIS seam instead of patching ``asyncio.to_thread``
-# globally.
-_to_thread = asyncio.to_thread
-
-
 async def cancel_task(task: Optional[asyncio.Task]) -> None:
     """Cancel *task* and wait for it to unwind. ``None``/finished tasks are no-ops; awaiting the
     current task would deadlock, so a self-cancel only requests cancellation. Exceptions the task
@@ -139,7 +130,7 @@ def _keep_link_target(match: re.Match[str]) -> str:
     r"""``[label](https://url)`` -> ``label\nurl``.
 
     The bare URL is the only thing a platform with its own data detection
-    (iMessage) can turn back into a tap target, so dropping it makes the link
+    can turn back into a tap target, so dropping it makes the link
     unreachable rather than merely unformatted. Non-http targets (``mailto:``,
     relative paths) are not auto-linked, so they keep the label-only behaviour.
     """
@@ -150,7 +141,7 @@ def _keep_link_target(match: re.Match[str]) -> str:
 
 
 def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
-    r"""Strip markdown formatting for plain-text platforms (SMS, iMessage, etc.).
+    r"""Strip markdown formatting for plain-text platforms.
 
     ``keep_link_targets`` rewrites ``[label](https://url)`` as ``label\nurl``
     instead of discarding the URL; pass it on platforms that auto-link bare URLs.
@@ -159,114 +150,6 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
         text = pattern.sub(repl, text)
     text = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else r"\1", text)
     return _NEWLINE_SQUEEZE_RE.sub("\n\n", text).strip()
-
-
-class ThreadParticipationTracker:
-    """Persistent set of threads the bot has participated in (``<platform>_threads.json``);
-    ``thread_id in tracker`` checks membership, ``tracker.mark(thread_id)`` persists."""
-
-    _MAX_TRACKED = 500
-
-    def __init__(self, platform_name: str, max_tracked: int = 500):
-        self._platform = platform_name
-        self._max_tracked = max_tracked
-        # ``mark_async`` runs the persist on a worker thread, which removes the
-        # accidental serialization the event loop used to provide.  Two locks,
-        # never nested the other way round:
-        #   ``_lock``    guards ONLY the in-memory set (``_remember``,
-        #                ``__contains__``, ``clear`` and the snapshot in
-        #                ``_save``); held for microseconds, safe on the loop.
-        #   ``_io_lock`` worker-only; serializes snapshot+write in ``_save`` so
-        #                two persists cannot interleave and lose an entry.
-        # ``_save`` must NOT hold ``_lock`` across ``os.replace``: the adapters'
-        # ``thread_id in tracker`` gate runs on the loop thread and would stall
-        # for the whole rename.
-        self._lock = threading.Lock()
-        self._io_lock = threading.Lock()
-        self._threads: dict[str, None] = dict.fromkeys(str(t) for t in self._load())
-
-    def _state_path(self) -> Path:
-        from hermes_constants import get_hermes_home
-        return get_hermes_home() / f"{self._platform}_threads.json"
-
-    def _load(self) -> list[str]:
-        try:
-            data = json.loads(self._state_path().read_text(encoding="utf-8-sig"))
-        except Exception:
-            return []
-        return [str(thread_id) for thread_id in data] if isinstance(data, list) else []
-
-    def _save(self) -> None:
-        with self._io_lock:
-            with self._lock:
-                thread_list = list(self._threads)
-                if len(thread_list) > self._max_tracked:
-                    thread_list = thread_list[-self._max_tracked:]
-                    self._threads = dict.fromkeys(thread_list)
-            atomic_json_write(self._state_path(), thread_list, indent=None)
-
-    def _remember(self, thread_id: str) -> bool:
-        """Record *thread_id* in memory; ``True`` when a persist is still owed.
-
-        The in-memory half stays synchronous even for :meth:`mark_async` so that
-        a ``thread_id in tracker`` check immediately after marking is correct --
-        the mention-gating logic in the adapters depends on that.
-        """
-        with self._lock:
-            if thread_id in self._threads:
-                return False
-            self._threads[thread_id] = None
-            return True
-
-    def mark(self, thread_id: str) -> None:
-        """Mark *thread_id* as participated and persist.
-
-        Blocking: ends in ``atomic_json_write`` -> ``os.replace``.  Coroutines
-        must use :meth:`mark_async` instead.
-        """
-        if self._remember(thread_id):
-            self._save()
-
-    async def mark_async(self, thread_id: str) -> None:
-        """Off-loop form of :meth:`mark`.
-
-        ``_save`` ends in ``atomic_json_write`` -> ``os.replace``, whose
-        duration is unbounded under filesystem pressure.  Every caller of this
-        tracker sits on an inbound-message coroutine in the Discord and Matrix
-        adapters, so the rename must not be paid inline on the event loop -- it
-        stalls every other adapter's polling and every in-flight turn for as
-        long as it runs.
-        """
-        if self._remember(thread_id):
-            await _to_thread(self._save)
-
-    def __contains__(self, thread_id: str) -> bool:
-        with self._lock:
-            return thread_id in self._threads
-
-    def clear(self) -> None:
-        with self._lock:
-            self._threads.clear()
-
-
-async def send_chunks(chunks: list, send_one) -> Any:
-    """Send ``chunks`` in order through ``send_one(chunk) -> SendResult``, stopping at the first failure.
-
-    A failure after earlier chunks landed carries the ``partial_overflow`` contract that
-    ``BasePlatformAdapter._is_partial_delivery`` reads, so no caller (send retry, plain-text
-    fallback, cron standalone fallback) re-sends the head the recipient already has.
-    """
-    from gateway.platforms.base import SendResult
-    result = SendResult(success=False, error="nothing to send")
-    for delivered, chunk in enumerate(chunks):
-        result = await send_one(chunk)
-        if not result.success:
-            if delivered:
-                raw = dict(result.raw_response) if isinstance(result.raw_response, dict) else {}
-                raw.update(partial_overflow=True, delivered_chunks=delivered, total_chunks=len(chunks))
-                result.raw_response = raw
-            break
-    return result
 
 
 def redact_phone(phone: str) -> str:
@@ -349,9 +232,9 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
                              logger_: logging.Logger | None = None) -> list[re.Pattern]:
     """Compile regex wake-word/mention patterns from config or env values.
 
-    * **Config-style** (dingtalk, telegram): pass ``platform_label``. ``raw`` must be a
+    * **Config-style** (telegram): pass ``platform_label``. ``raw`` must be a
       list or string (else warn + ``[]``); non-string entries skipped; info log on load.
-    * **Wakeword-style** (photon, bluebubbles): pass ``defaults``. ``raw`` may be None
+    * **Wakeword-style**: pass ``defaults``. ``raw`` may be None
       (defaults), a string (JSON list or comma/newline separated), a list, or a scalar.
     ``log_prefix`` is interpolated into every log line so per-adapter output stays
     byte-identical to the historical inline implementations.
@@ -398,8 +281,7 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 
 
 # ─── Fence-Aware Markdown Chunking ───────────────────────────────────────────
-# Shared core for gateway/stream_consumer.py (``prefer_paragraphs=False, balance_fences=True``),
-# yuanbao (``prefer_paragraphs=True, balance_fences=False``) and weixin (``greedy_pack_blocks``).
+# Shared core for gateway/stream_consumer.py (``prefer_paragraphs=False, balance_fences=True``).
 
 
 def text_has_unclosed_fence(text: str) -> bool:
@@ -545,31 +427,6 @@ def fence_state_after(text: str, in_code: bool = False, lang: str = "") -> tuple
     return in_code, lang
 
 
-def greedy_pack_blocks(blocks, max_length, len_fn=None, sep="\n\n", overflow=None):
-    """Greedily pack *blocks* (joined with *sep*) into chunks of at most *max_length*; an
-    oversized block goes through *overflow(block)* (-> list of chunks) if given, else as-is."""
-    _len = len_fn or len
-    packed: list[str] = []
-    current = ""
-    for block in blocks:
-        candidate = block if not current else f"{current}{sep}{block}"
-        if _len(candidate) <= max_length:
-            current = candidate
-            continue
-        if current:
-            packed.append(current)
-            current = ""
-        if _len(block) <= max_length:
-            current = block
-        elif overflow is not None:
-            packed.extend(overflow(block))
-        else:
-            packed.append(block)
-    if current:
-        packed.append(current)
-    return packed
-
-
 def split_text_fence_aware(text, limit, len_fn=None, *, prefer_paragraphs=True,
                            balance_fences=False):
     """Split markdown into chunks of at most *limit*, respecting fences.
@@ -659,32 +516,6 @@ def _chunk_newline_preferred(text, limit, len_fn):
     if remaining:
         chunks.append(remaining)
     return chunks
-
-
-# ─── Discord channel obfuscation (Bot API change, mandatory Nov 16 2026) ───────
-# Channels a bot lacks VIEW_CHANNEL on are still dispatched over the Gateway with the
-# name replaced by "___hidden___", sensitive fields nulled and flag 1 << 17 set; over
-# HTTP they are omitted. https://discord.com/developers/docs/change-log (Aug 12, 2026)
-DISCORD_CHANNEL_OBFUSCATED_FLAG = 1 << 17
-DISCORD_OBFUSCATED_CHANNEL_NAME = "___hidden___"
-
-
-def is_discord_channel_obfuscated(channel) -> bool:
-    """True when a discord.py channel object is an obfuscated placeholder.
-
-    Skip these wherever guild channels are enumerated (channel directory, message
-    backfill): history reads and sends always fail with a permission error. Flag
-    first; the sentinel name is the fallback for discord.py builds that don't
-    expose the flag (a visible channel literally named ``___hidden___`` is then
-    also skipped — deliberate bias toward hiding). #90154
-    """
-    try:
-        flag_value = channel.flags.value
-    except AttributeError:
-        flag_value = None
-    if isinstance(flag_value, int) and flag_value & DISCORD_CHANNEL_OBFUSCATED_FLAG:
-        return True
-    return getattr(channel, "name", None) == DISCORD_OBFUSCATED_CHANNEL_NAME
 
 
 def platform_http_client(**kwargs: Any) -> Any:

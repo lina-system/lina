@@ -199,7 +199,7 @@ def test_primary_route_keeps_transport_authorization_scope(multiplex_homes):
     from gateway.run import GatewayRunner
 
     root, profile = multiplex_homes
-    (root / ".env").write_text("DISCORD_ALLOWED_USERS=user-1\n", encoding="utf-8")
+    (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=user-1\n", encoding="utf-8")
     (profile / ".env").write_text("", encoding="utf-8")
     (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
 
@@ -224,7 +224,7 @@ def test_primary_route_keeps_transport_authorization_scope(multiplex_homes):
     event = MessageEvent(
         text="hello from the shared bot",
         source=SessionSource(
-            platform=Platform.DISCORD,
+            platform=Platform.TELEGRAM,
             chat_id="routed-channel",
             user_id="user-1",
             chat_type="group",

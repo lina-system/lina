@@ -126,7 +126,7 @@ the manager's `messages` and its init context show.
 ## Gateway notes
 
 The gateway puts notes in front of what a person wrote (`gateway/inbound_notes.py`): an image reading, a voice,
-audio, video or document note, a reply quote, Discord's triggering-message note, a shared room's sender label and
+audio, video or document note, a reply quote, a shared room's sender label and
 channel context. Each step of `_prepare_inbound_message_text` reports the exact bytes it added and their kind; when
 every byte of the model's text is a recorded note or the person's words, the user row stores the words alone and the
 notes become its parts (`memory.message_parts`, speaker `gateway`, with whose words each quotes), and the model still

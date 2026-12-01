@@ -1,8 +1,7 @@
-"""Local index of what we've sent (and, for WhatsApp, received) keyed by ``(chat_id, message_id)``.
+"""Local index of what we've sent keyed by ``(chat_id, message_id)``.
 
 Telegram does NOT echo a rich message's content back in ``reply_to_message`` (``.text``/``.caption``
-empty, ``.api_kwargs`` None), and WhatsApp quotes carry only the quoted message's id (Cloud API) or a
-thumbnail stub (Baileys) — never the original bytes. So a reply to something we sent arrives with no
+empty, ``.api_kwargs`` None) — never the original bytes. So a reply to something we sent arrives with no
 quotable text and no way to re-fetch a quoted attachment. We remember ``message_id -> text`` and
 ``message_id -> [(local_path, mime)]`` at send/receive time and look them up by ``reply_to_id`` on
 inbound. Best-effort and dependency-free: every operation swallows errors and degrades to a no-op /
@@ -23,7 +22,7 @@ _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
 # ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
 # ``record_async`` runs ``_update`` on worker threads, so two concurrent callers
-# (two inbound WhatsApp-Cloud messages, a Telegram send racing an edit) would
+# (two concurrent sends, a Telegram send racing an edit) would
 # otherwise each load the same pre-state and the later ``os.replace`` drops the
 # other key.
 _LOCK = threading.Lock()

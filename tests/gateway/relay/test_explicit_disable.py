@@ -97,21 +97,22 @@ def test_url_only_activation_is_unchanged(profile, monkeypatch):
 def test_predicate_agrees_with_loader_and_keeps_native_adapters(profile, monkeypatch, spelling):
     """The standalone predicate and ``load_gateway_config()`` are two readers of one rule, and an
     opted-out relay does not own the profile's native connections."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "native-telegram-test-token")
     write_disable(profile, spelling, monkeypatch)
     config = load_gateway_config()
 
     assert relay.relay_explicitly_disabled() is True
     assert config.platforms[Platform.RELAY].enabled is False
     # Without the veto GATEWAY_RELAY_URL disables every directly-connected platform.
-    assert config.platforms[Platform.SLACK].enabled is True
+    assert config.platforms[Platform.TELEGRAM].enabled is True
 
     from cron.scheduler_delivery import _resolve_target_transport
 
     resolved, error = _resolve_target_transport(
-        {"id": "job"}, Platform.SLACK, "slack", {"chat_id": "channel"}, {}, config,
+        {"id": "job"}, Platform.TELEGRAM, "telegram", {"chat_id": "channel"}, {}, config,
     )
     assert error is None
-    assert resolved[1] is config.platforms[Platform.SLACK]
+    assert resolved[1] is config.platforms[Platform.TELEGRAM]
 
 
 def test_legacy_json_disable_is_advisory_like_other_platforms(profile, monkeypatch):

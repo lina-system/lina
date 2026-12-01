@@ -52,37 +52,16 @@ _RELAY_MEDIA_PREFIX = "relay_media_"
 _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 
 
-def discord_triggering_note(message_id: Any) -> str:
-    """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
-    return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
-    )
-
-
 def _note(event: Any, kind: str, before: str, after: str, **quoted: Any) -> str:
     """*after*, recorded as a gateway note of *kind* when this event's notes are being kept."""
     notes = inbound_notes.of(event)
     return notes.step(kind, before, after, **quoted) if notes is not None else after
 
 
-def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
-    """Authored text for the durable user row: peel off exactly the note
-    ``_prepend_inbound_reply_context`` added for THIS event, if present. The note is a
-    model instruction, not something the user wrote — persisted as ``content`` it renders
-    verbatim in every transcript surface and pollutes FTS/memory (#71304, #114719). It
-    keeps riding ``message_text`` (and the replay-only ``api_content`` sidecar)."""
-    message_id = getattr(event, "message_id", None)
-    if not message_id or not isinstance(message_text, str):
-        return message_text
-    prefix = f"{discord_triggering_note(message_id)}\n\n"
-    return message_text.removeprefix(prefix)
-
-
 def persisted_text(event: Any, message_text: Any) -> Any:
     """The text the user row stores for *event*: the owner's words when the gateway's notes are kept as parts
-    (lina#324), else the composed text without Discord's triggering-message note."""
-    return strip_discord_triggering_note(event, inbound_notes.persist_text(event, message_text))
+    (lina#324), else the composed text."""
+    return inbound_notes.persist_text(event, message_text)
 
 
 class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin):
@@ -1593,7 +1572,7 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
 
     @staticmethod
     def _prepend_inbound_reply_context(event: MessageEvent, source: SessionSource, message_text: str) -> str:
-        """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
+        """Prepend the reply-to pointer."""
         if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer even when the quoted text is already in history:
             # it's disambiguation (*which* prior message), not deduplication.
@@ -1605,20 +1584,6 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
             message_text = _note(event, "reply_quote", message_text, f'[Replying to{_who}: "{reply_text}"]\n\n{message_text}',
                                  quoted_speaker="agent" if _own else "unknown",
                                  quoted_ref=str(event.reply_to_message_id))
-
-        # Discord: the triggering message id goes on the per-turn user message, never the cached
-        # system prompt — it changes every turn and would bust the agent-cache signature. It is
-        # the OUTERMOST prefix so strip_discord_triggering_note can peel exactly it off the
-        # persisted transcript row without touching the reply pointer.
-        if (
-            source is not None
-            and getattr(source, "platform", None) == Platform.DISCORD
-            and getattr(event, "message_id", None)
-        ):
-            from gateway.session import _discord_tools_loaded as _disc_tools_loaded
-            if _disc_tools_loaded():
-                message_text = _note(event, "trigger_note", message_text,
-                                     f"{discord_triggering_note(event.message_id)}\n\n{message_text}")
         return message_text
 
     async def _inbound_model_context_length(self, source: SessionSource, session_key: str) -> int:

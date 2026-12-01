@@ -1627,7 +1627,7 @@ def _print_multiplex_standalone_reason() -> None:
 
 def _print_served_ingress_urls(profile: str | None = None) -> None:
     """Callback URLs of inbound-port platforms the live multiplexer serves for secondary profiles
-    (the value to paste into the Twilio / LINE / Teams / BlueBubbles console)."""
+    (the value to paste into the webhook sender's console)."""
     try:
         from hermes_cli.gateway_multiplex_served import format_ingress_url_lines, served_profile_ingress_urls
         urls = served_profile_ingress_urls(profile)
@@ -1643,8 +1643,8 @@ def _print_served_ingress_urls(profile: str | None = None) -> None:
 
 
 def _print_unserved_shared_ingress(profile: str | None) -> None:
-    """Shared-ingress platforms (WhatsApp/Relay) this served profile enabled that the multiplexer runs
-    only on the default profile — the ``whatsapp: not served under multiplex`` line."""
+    """Shared-ingress platforms (Relay) this served profile enabled that the multiplexer runs
+    only on the default profile — the ``relay: not served under multiplex`` line."""
     try:
         from hermes_cli.gateway_multiplex_served import served_profile_unserved_platforms
         unserved = served_profile_unserved_platforms(profile or "")
@@ -4657,7 +4657,6 @@ from hermes_cli.gateway_setup_wizard import (
     _UNAUTHORIZED_ACCESS_CHOICES,
     _prompt_unauthorized_access,
     _telegram_auto_setup,
-    _clean_discord_ids,
     _prompt_allowlist_var,
     _setup_standard_platform,
     _builtin_setup_fn,
@@ -4749,9 +4748,6 @@ def _print_info_lines(*lines: str) -> None:
     for line in lines:
         print_info(line)
 
-
-
-# WhatsApp/DingTalk/WeCom/Feishu setup flows live in their plugins' adapter.py::interactive_setup.
 
 
 def _running_under_s6() -> bool:

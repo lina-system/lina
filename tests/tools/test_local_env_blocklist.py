@@ -97,7 +97,7 @@ def test_terminal_child_observes_declared_policy(child_env, monkeypatch):
 # app secrets), declared in the gateway env-override table, a plugin manifest, or the policy's
 # own short list, none of them among the hand-written OPTIONAL_ENV_VARS entries.
 ADAPTER_SECRETS = """
-TELEGRAM_WEBHOOK_SECRET PHOTON_SIDECAR_TOKEN
+TELEGRAM_WEBHOOK_SECRET
 MSGRAPH_WEBHOOK_CLIENT_STATE MSGRAPH_CLIENT_SECRET
 """.split()
 # The user's own credentials that merely start with a platform name. Hermes never reads them, so

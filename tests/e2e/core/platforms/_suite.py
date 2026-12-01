@@ -48,7 +48,7 @@ SCENARIOS: dict[str, tuple[str, Callable[..., None]]] = {
 
 
 # platform -> the SDK distribution its adapter imports (all from the `messaging` extra)
-_SDK = {"telegram": "python-telegram-bot", "discord": "discord.py", "slack": "slack-bolt"}
+_SDK = {"telegram": "python-telegram-bot"}
 
 
 def scenario_params(skip: Optional[dict[str, str]] = None) -> list[Any]:

@@ -82,8 +82,6 @@
   "logging.backup_count",
   "logging.level",
   "logging.max_size_mb",
-  "mattermost.free_response_channels",
-  "mattermost.require_mention",
   "max_live_sessions",
   "mcp.auto_reload_on_config_change",
   "mcp_discovery_timeout",

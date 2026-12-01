@@ -2,7 +2,7 @@
 
 import queue
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,7 +10,6 @@ from gateway.config import PlatformConfig
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 from gateway.run_turn_runner import TurnRunner
-from plugins.platforms.slack.adapter import SlackAdapter
 
 
 class CardTransport:
@@ -25,17 +24,7 @@ class CardTransport:
         return {"success": True, "message_id": "900.1"}
 
 
-def make_adapter(kind, monkeypatch, *, error="relay outbound timed out"):
-    if kind == "native":
-        adapter = SlackAdapter(PlatformConfig(extra={"reply_in_thread": False}))
-        client = SimpleNamespace(
-            api_call=AsyncMock(side_effect=lambda *a, **kw: {"ts": "900.1"}),
-            chat_postMessage=AsyncMock(return_value={"ts": "900.2"}),
-            chat_update=AsyncMock(return_value={"ts": "900.2"}),
-        )
-        monkeypatch.setattr(adapter, "_get_client", Mock(return_value=client))
-        adapter._app = None
-        return adapter, client
+def make_adapter(*, error="relay outbound timed out"):
     descriptor = CapabilityDescriptor(
         contract_version=CONTRACT_VERSION, platform="slack", label="Slack",
         max_message_length=39000, supports_draft_streaming=True, supports_edit=True,
@@ -71,21 +60,17 @@ async def run_progress(adapter, metadata, reply_to, after_first=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind,metadata,reply_to,eligible", [
-    ("native", {}, None, False),
-    ("native", {"thread_id": "100.1"}, "100.1", False),
-    ("native", {"thread_id": "100.1"}, "100.2", True),
-    ("native", {"thread_ts": "100.1"}, None, True),
-    ("relay", {}, None, False),
-    ("relay", {"message_id": "100.2", "reply_to_message_id": "100.2"}, None, False),
-    ("relay", {"thread_id": "100.1"}, "100.2", True),
-    ("relay", {"thread_ts": "100.1"}, None, True),
-    ("relay", {}, "100.1", True),
+@pytest.mark.parametrize("metadata,reply_to,eligible", [
+    ({}, None, False),
+    ({"message_id": "100.2", "reply_to_message_id": "100.2"}, None, False),
+    ({"thread_id": "100.1"}, "100.2", True),
+    ({"thread_ts": "100.1"}, None, True),
+    ({}, "100.1", True),
 ])
 async def test_destination_preflight_survives_transport_recovery(
-    monkeypatch, kind, metadata, reply_to, eligible,
+    monkeypatch, metadata, reply_to, eligible,
 ):
-    adapter, io = make_adapter(kind, monkeypatch)
+    adapter, io = make_adapter()
     original_metadata = dict(metadata)
     stop = AsyncMock(wraps=adapter.stop_native_task_card_progress)
     monkeypatch.setattr(adapter, "stop_native_task_card_progress", stop)
@@ -94,34 +79,22 @@ async def test_destination_preflight_survives_transport_recovery(
 
     stop.assert_awaited_once_with("D1", reply_to=reply_to, metadata=metadata)
     assert metadata == original_metadata
-    if kind == "native":
-        assert bool(io.chat_postMessage.await_count) is eligible
-        assert bool(io.chat_update.await_count) is eligible
-        io.api_call.assert_not_awaited()  # Disconnected first attempt stays on fallback.
-    else:
-        ops = [frame["op"] for frame in io.frames]
-        assert ops == (["task_card", "send", "edit", "edit", "task_card_stop"]
-                       if eligible else ["task_card_stop"])
-        if eligible:
-            card = io.frames[0]
-            anchor = card["metadata"].get("thread_id") or card["metadata"].get("thread_ts")
-            assert anchor == (metadata.get("thread_id") or metadata.get("thread_ts") or reply_to)
+    ops = [frame["op"] for frame in io.frames]
+    assert ops == (["task_card", "send", "edit", "edit", "task_card_stop"]
+                   if eligible else ["task_card_stop"])
+    if eligible:
+        card = io.frames[0]
+        anchor = card["metadata"].get("thread_id") or card["metadata"].get("thread_ts")
+        assert anchor == (metadata.get("thread_id") or metadata.get("thread_ts") or reply_to)
 
     # Suppression belongs to this turn, not the adapter: the same chat can host
     # a later real thread, which still gets native publication and finalization.
     if not eligible:
-        if kind == "relay":
-            io.frames.clear()
+        io.frames.clear()
         await run_progress(adapter, {"thread_id": "200.1"}, "200.2")
-        if kind == "native":
-            methods = [call.args[0] for call in io.api_call.await_args_list]
-            assert methods == ["chat.startStream", "chat.appendStream", "chat.appendStream",
-                               "chat.appendStream", "chat.stopStream"]
-            assert not adapter._native_task_card_streams
-        else:
-            assert [frame["op"] for frame in io.frames] == [
-                "task_card", "send", "edit", "edit", "task_card_stop",
-            ]
+        assert [frame["op"] for frame in io.frames] == [
+            "task_card", "send", "edit", "edit", "task_card_stop",
+        ]
 
 
 @pytest.mark.asyncio
@@ -132,9 +105,9 @@ async def test_destination_preflight_survives_transport_recovery(
     ("thread target temporarily unavailable", False),
 ])
 async def test_only_explicit_destination_refusals_suppress_threaded_fallback(
-    monkeypatch, error, suppressed,
+    error, suppressed,
 ):
-    adapter, io = make_adapter("relay", monkeypatch, error=error)
+    adapter, io = make_adapter(error=error)
     await run_progress(adapter, {"thread_id": "100.1"}, "100.2")
     assert [frame["op"] for frame in io.frames] == (
         ["task_card", "task_card_stop"] if suppressed

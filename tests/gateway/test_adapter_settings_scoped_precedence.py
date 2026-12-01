@@ -1,10 +1,9 @@
 """Per-profile adapter settings resolve explicit scoped env → the profile's own YAML → default.
 
 Invariants from the #108440 post-merge review: a multiplexed secondary constructed under the real
-``_profile_runtime_scope`` reads its own YAML lists/flags (Matrix authz lists, Telegram proxy,
-Discord mentions), never inherits the launch process's env on a scoped miss, and the central
-``allow_bots`` gate agrees with the adapter; an explicit env value still beats YAML for the owning
-profile (single-profile contract). Real loader, real constructors; only transport is substituted.
+``_profile_runtime_scope`` reads its own YAML lists/flags (Telegram proxy), never inherits the launch
+process's env on a scoped miss; an explicit env value still beats YAML for the owning profile
+(single-profile contract). Real loader, real constructors; only transport is substituted.
 """
 
 from __future__ import annotations
@@ -24,20 +23,6 @@ from hermes_cli.plugins import discover_plugins
 @pytest.fixture(autouse=True)
 def _plugins():
     discover_plugins()
-
-
-class _Mentions:
-    """``discord.AllowedMentions`` stand-in exposing the four flags (the suite stubs ``discord``)."""
-
-    def __init__(self, *, everyone, roles, users, replied_user):
-        self.everyone, self.roles, self.users, self.replied_user = everyone, roles, users, replied_user
-
-
-def _allowed_mentions(extra):
-    from plugins.platforms.discord import adapter as discord_adapter
-    with patch.object(discord_adapter, "DISCORD_AVAILABLE", True), \
-            patch.object(discord_adapter, "discord", types.SimpleNamespace(AllowedMentions=_Mentions), create=True):
-        return discord_adapter._build_allowed_mentions(extra)
 
 
 @pytest.fixture
@@ -66,29 +51,16 @@ def _secondary_scope(home):
 def test_secondary_reads_own_yaml_and_never_the_launch_env(homes, monkeypatch):
     launch, secondary = homes
     (launch / "config.yaml").write_text(
-        "matrix:\n  process_notices: true\n  session_scope: room\n"
-        "discord:\n  reactions: false\n  allow_mentions:\n    everyone: true\n"
-        "slack:\n  reactions: false\n  ignored_channels: [C_LAUNCH]\n"
         "telegram:\n  reactions: true\n", encoding="utf-8")
     load_gateway_config()  # launch profile bridges its YAML into os.environ (single-profile contract)
     (secondary / "config.yaml").write_text(
-        "matrix:\n  enabled: true\n  user_id: '@bot:example.org'\n"
-        "  allowed_users: ['@owner:example.org']\n  ignore_user_patterns: ['^@ignored:']\n"
-        "discord:\n  enabled: true\nslack:\n  enabled: true\n"
         "telegram:\n  enabled: true\n  proxy_url: http://127.0.0.1:18080\n", encoding="utf-8")
-    from plugins.platforms.discord.adapter import DiscordAdapter
-    from plugins.platforms.slack.adapter import SlackAdapter
     from plugins.platforms.telegram import adapter as tg
     with _secondary_scope(secondary):
         cfg = load_gateway_config()
-        d = DiscordAdapter(cfg.platforms[Platform.DISCORD])
-        s = SlackAdapter(cfg.platforms[Platform.SLACK])
         t = tg.TelegramAdapter(cfg.platforms[Platform.TELEGRAM])
         # Omitted keys resolve to the DEFAULT, not the launch profile's bridged env.
-        assert d._reactions_enabled() and s._reactions_enabled() and s._slack_ignored_channels() == set()
         assert not t._reactions_enabled()
-        assert _allowed_mentions(d.config.extra).everyone is False
-        # The seeded YAML lists reach the Matrix authz consumers.
         # The secondary's YAML proxy reaches request construction without an env bridge.
         monkeypatch.setenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "true")
         built: list = []
@@ -99,34 +71,13 @@ def test_secondary_reads_own_yaml_and_never_the_launch_env(homes, monkeypatch):
 
 
 def test_explicit_env_beats_yaml_for_the_owning_profile(homes, monkeypatch):
-    """Single-profile / owning-profile contract: DISCORD_ALLOW_MENTION_EVERYONE=false beats
-    ``everyone: true`` and TELEGRAM_REACTIONS=true beats the stock ``reactions: false`` (#109032)."""
+    """Single-profile / owning-profile contract: TELEGRAM_REACTIONS=true beats the stock
+    ``reactions: false`` (#109032)."""
     launch, _ = homes
     (launch / "config.yaml").write_text(
-        "discord:\n  allow_mentions:\n    everyone: true\ntelegram:\n  reactions: false\n", encoding="utf-8")
-    monkeypatch.setenv("DISCORD_ALLOW_MENTION_EVERYONE", "false")
+        "telegram:\n  reactions: false\n", encoding="utf-8")
     monkeypatch.setenv("TELEGRAM_REACTIONS", "true")
     from plugins.platforms.telegram.adapter import TelegramAdapter
     cfg = load_gateway_config()
-    assert _allowed_mentions(cfg.platforms[Platform.DISCORD].extra).everyone is False
     assert TelegramAdapter(cfg.platforms[Platform.TELEGRAM])._reactions_enabled() is True
 
-
-def test_central_allow_bots_gate_honours_a_secondary_yaml_policy(homes):
-    from gateway.run import GatewayRunner
-    from gateway.session import SessionSource
-    from plugins.platforms.discord.adapter import DiscordAdapter
-    from plugins.platforms.slack.adapter import SlackAdapter
-    _, secondary = homes
-    (secondary / "config.yaml").write_text(
-        "discord:\n  enabled: true\n  allow_bots: all\nslack:\n  enabled: true\n  allow_bots: all\n", encoding="utf-8")
-    with _secondary_scope(secondary):
-        cfg = load_gateway_config()
-        d, s = DiscordAdapter(cfg.platforms[Platform.DISCORD]), SlackAdapter(cfg.platforms[Platform.SLACK])
-        runner = object.__new__(GatewayRunner)
-        runner.config, runner._primary_profile_name, runner.adapters = cfg, "default", {}
-        runner._profile_adapters = {"b2": {Platform.DISCORD: d, Platform.SLACK: s}}
-        for platform, user_id in ((Platform.DISCORD, "123"), (Platform.SLACK, None)):
-            src = SessionSource(platform=platform, chat_id="C_TEST", chat_type="group", user_id=user_id,
-                                is_bot=True, profile="b2")
-            assert runner._is_user_authorized(src), platform

@@ -73,7 +73,7 @@ TRACEBACK = "Traceback (most recent call last)"
 _OPTIONAL_IMPORTS = {
     "acp": "agent-client-protocol", "aiohttp": "aiohttp", "anthropic": "anthropic",
     "azure": "azure-identity", "boto3": "boto3", "botocore": "boto3",
-    "brotlicffi": "brotlicffi", "daytona": "daytona", "discord": "discord.py", "edge_tts": "edge-tts",
+    "brotlicffi": "brotlicffi", "daytona": "daytona", "edge_tts": "edge-tts",
     "elevenlabs": "elevenlabs", "exa_py": "exa-py",
     "faster_whisper": "faster-whisper", "firecrawl": "firecrawl-py", "google": "google-auth",
     "google_auth_oauthlib": "google-auth-oauthlib", "googleapiclient": "google-api-python-client",
@@ -81,7 +81,7 @@ _OPTIONAL_IMPORTS = {
     "modal": "modal", "numpy": "numpy", "pyopen_wakeword": "pyopen-wakeword",
     "opentelemetry": "opentelemetry-sdk", "parallel": "parallel-web", "pvporcupine": "pvporcupine",
     "pyasn1": "pyasn1", "qrcode": "qrcode", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
-    "slack_bolt": "slack-bolt", "slack_sdk": "slack-sdk", "sounddevice": "sounddevice",
+    "sounddevice": "sounddevice",
     "telegram": "python-telegram-bot", "uvloop": "uvloop",
     "vercel": "vercel", "youtube_transcript_api": "youtube-transcript-api",
     # Windows-only core requirements (their markers exclude Linux).

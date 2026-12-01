@@ -8,7 +8,7 @@ Under ``gateway.multiplex_profiles`` those reads leak the default profile's
 credential into secondary profiles' adapters.
 
 Each migrated module now carries a module-level ``_get_scoped_secret`` helper
-mirroring ``gateway/platforms/whatsapp_common.py::_get_wsecret``:
+with these semantics:
 
 - scope installed → scope is authoritative; scoped miss returns the default
   (NO borrow from ``os.environ``)
@@ -28,7 +28,6 @@ from agent import secret_scope as ss
 
 # (module path, representative credential env var owned by that adapter)
 MIGRATED_ADAPTER_MODULES = [
-    ("plugins.platforms.bluebubbles.adapter", "BLUEBUBBLES_PASSWORD"),
     ("gateway.platforms.api_server", "API_SERVER_KEY"),
 ]
 
@@ -48,7 +47,7 @@ def _helper(module_name):
     helper = getattr(mod, "_get_scoped_secret", None)
     assert helper is not None, (
         f"{module_name} must define the module-level _get_scoped_secret helper "
-        "(Slack pattern #59739 / whatsapp_common._get_wsecret)"
+        "(Slack pattern #59739)"
     )
     return helper
 

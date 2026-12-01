@@ -1,6 +1,6 @@
 """Connect-failure classification + reconnect-queue escalation (OOF-156).
 
-Retained platforms (telegram, discord, photon) used to funnel every
+Retained platforms (telegram) used to funnel every
 startup failure into an indefinitely-retried state — including permanent
 failures like revoked tokens, missing privileged intents, and sidecar deps
 that can never install on an immutable image. Fleet triage found agents that
@@ -79,56 +79,6 @@ class TestTelegramAuthClassification:
         # Guard against text matching creeping back in: an exception whose
         # MESSAGE mentions auth but whose type is generic must stay retryable.
         assert _telegram_classifier()(RuntimeError("InvalidToken Forbidden")) is False
-
-
-# ── Discord: connect exception classification ──────────────────────────
-
-
-class LoginFailure(Exception):
-    """Name-matched stand-in for discord.LoginFailure."""
-
-
-class PrivilegedIntentsRequired(Exception):
-    """Name-matched stand-in for discord.PrivilegedIntentsRequired."""
-
-
-def _discord_classifier():
-    from plugins.platforms.discord.adapter import DiscordAdapter
-
-    # Instance-bound (the intents branch reads the adapter's allowlists to
-    # tailor its guidance); a bare instance with empty allowlists suffices.
-    adapter = object.__new__(DiscordAdapter)
-    adapter._allowed_user_ids = set()
-    adapter._allowed_role_ids = set()
-    return adapter._classify_connect_exception
-
-
-class TestDiscordConnectClassification:
-    def test_login_failure_is_terminal(self):
-        code, _message, retryable = _discord_classifier()(LoginFailure("Improper token"))
-        assert code == "discord_auth_error"
-        assert retryable is False
-
-    def test_privileged_intents_is_terminal(self):
-        code, _message, retryable = _discord_classifier()(
-            PrivilegedIntentsRequired("shard 0 requested privileged intents")
-        )
-        assert code == "discord_intents_required"
-        assert retryable is False
-
-    def test_unknown_exception_is_retryable_with_explicit_code(self):
-        # The old behavior set NO fatal code at all, which the gateway read
-        # as "probably transient". Every failure must now carry a code.
-        code, _message, retryable = _discord_classifier()(OSError("connection reset"))
-        assert code == "discord_connect_error"
-        assert retryable is True
-
-    def test_auth_message_text_does_not_classify(self):
-        code, _message, retryable = _discord_classifier()(
-            RuntimeError("LoginFailure: PrivilegedIntentsRequired")
-        )
-        assert code == "discord_connect_error"
-        assert retryable is True
 
 
 # ── Gateway: needs_attention escalation ────────────────────────────────

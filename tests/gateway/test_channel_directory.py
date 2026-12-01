@@ -4,18 +4,15 @@ import asyncio
 import json
 import os
 import threading
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 from gateway.config import Platform
 from gateway.channel_directory import (
     build_channel_directory,
-    lookup_channel_type,
     resolve_channel_name,
     format_directory_for_display,
     load_directory,
     _build_from_sessions,
-    _build_slack,
 )
 
 
@@ -94,20 +91,20 @@ class TestBuildChannelDirectoryWrites:
 
 
 class TestBuildChannelDirectoryOffload:
-    def test_discord_builder_runs_off_event_loop_thread(self, tmp_path):
+    def test_session_builder_runs_off_event_loop_thread(self, tmp_path):
         from gateway.config import Platform
 
         cache_file = tmp_path / "channel_directory.json"
         loop_thread = threading.get_ident()
         builder_threads = []
 
-        def fake_build_discord(_adapter):
+        def fake_build_from_sessions(_platform_name):
             builder_threads.append(threading.get_ident())
             return []
 
-        with patch("gateway.channel_directory._build_discord", side_effect=fake_build_discord), \
+        with patch("gateway.channel_directory._build_from_sessions", side_effect=fake_build_from_sessions), \
              patch("gateway.channel_directory.DIRECTORY_PATH", cache_file):
-            asyncio.run(build_channel_directory({Platform.DISCORD: object()}))
+            asyncio.run(build_channel_directory({Platform.TELEGRAM: object()}))
 
         assert builder_threads
         assert all(tid != loop_thread for tid in builder_threads)
@@ -126,9 +123,9 @@ class TestBuildChannelDirectoryOffload:
             write_threads.append(threading.get_ident())
 
         with patch("gateway.channel_directory.atomic_json_write", side_effect=fake_write), \
-             patch("gateway.channel_directory._build_discord", return_value=[]), \
+             patch("gateway.channel_directory._build_from_sessions", return_value=[]), \
              patch("gateway.channel_directory.DIRECTORY_PATH", cache_file):
-            asyncio.run(build_channel_directory({Platform.DISCORD: object()}))
+            asyncio.run(build_channel_directory({Platform.TELEGRAM: object()}))
 
         assert write_threads
         assert all(tid != loop_thread for tid in write_threads)
@@ -239,122 +236,6 @@ class TestFormatDirectoryForDisplay:
                 {"irc": [{"id": "#chan", "name": "#chan", "type": "channel"}]}
             )
         assert "irc:#chan" in result
-
-
-class TestLookupChannelType:
-    def _setup(self, tmp_path, platforms):
-        cache_file = _write_directory(tmp_path, platforms)
-        return patch("gateway.channel_directory.DIRECTORY_PATH", cache_file)
-
-    def test_forum_channel(self, tmp_path):
-        platforms = {
-            "discord": [
-                {"id": "100", "name": "ideas", "guild": "Server1", "type": "forum"},
-            ]
-        }
-        with self._setup(tmp_path, platforms):
-            assert lookup_channel_type("discord", "100") == "forum"
-
-
-    def test_unknown_chat_id_returns_none(self, tmp_path):
-        platforms = {
-            "discord": [
-                {"id": "200", "name": "general", "guild": "Server1", "type": "channel"},
-            ]
-        }
-        with self._setup(tmp_path, platforms):
-            assert lookup_channel_type("discord", "999") is None
-
-
-def _make_slack_adapter(team_clients):
-    """Build a stand-in for SlackAdapter exposing only ``_team_clients``."""
-    return SimpleNamespace(_team_clients=team_clients)
-
-
-def _make_slack_client(pages):
-    """Build an AsyncWebClient mock whose ``users_conversations`` returns pages."""
-    client = MagicMock()
-    client.users_conversations = AsyncMock(side_effect=pages)
-    return client
-
-
-class TestBuildSlack:
-    """_build_slack actually calls users.conversations on each workspace client."""
-
-    def test_no_team_clients_falls_back_to_sessions(self, tmp_path):
-        sessions_path = tmp_path / "sessions" / "sessions.json"
-        sessions_path.parent.mkdir(parents=True)
-        sessions_path.write_text(json.dumps({
-            "s1": {"origin": {"platform": "slack", "chat_id": "D123", "chat_name": "Alice"}},
-        }))
-
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            entries = asyncio.run(_build_slack(_make_slack_adapter({})))
-
-        assert len(entries) == 1
-        assert entries[0]["id"] == "D123"
-
-    def test_lists_channels_from_users_conversations(self, tmp_path):
-        client = _make_slack_client([
-            {
-                "ok": True,
-                "channels": [
-                    {"id": "C0B0QV5434G", "name": "engineering", "is_private": False},
-                    {"id": "G123ABCDEF", "name": "secret-chat", "is_private": True},
-                ],
-                "response_metadata": {},
-            },
-        ])
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
-
-        ids = {e["id"] for e in entries}
-        assert ids == {"C0B0QV5434G", "G123ABCDEF"}
-        types = {e["id"]: e["type"] for e in entries}
-        assert types["C0B0QV5434G"] == "channel"
-        assert types["G123ABCDEF"] == "private"
-        client.users_conversations.assert_awaited_once()
-
-    def test_paginates_via_response_metadata_cursor(self, tmp_path):
-        client = _make_slack_client([
-            {
-                "ok": True,
-                "channels": [{"id": "C001", "name": "first", "is_private": False}],
-                "response_metadata": {"next_cursor": "cur1"},
-            },
-            {
-                "ok": True,
-                "channels": [{"id": "C002", "name": "second", "is_private": False}],
-                "response_metadata": {"next_cursor": ""},
-            },
-        ])
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
-
-        assert {e["id"] for e in entries} == {"C001", "C002"}
-        assert client.users_conversations.await_count == 2
-
-    def test_thread_ids_use_base_conversation_and_dedupe_info_calls(self, tmp_path, monkeypatch):
-        client = _make_slack_client([{"ok": True, "channels": [], "response_metadata": {}}])
-        client.conversations_info = AsyncMock(side_effect=[
-            {"ok": True, "channel": {"name": "engineering"}},
-            {"ok": True, "channel": {"name": "support"}},
-        ])
-        monkeypatch.setattr(
-            "gateway.channel_directory._build_from_sessions",
-            lambda platform: [
-                {"id": "C001:111", "name": "C001:111", "type": "channel"},
-                {"id": "C001:222", "name": "C001:222", "type": "channel"},
-                {"id": "C002:333", "name": "C002:333", "type": "channel"},
-            ],
-        )
-
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
-
-        assert {entry["name"] for entry in entries} == {"engineering", "support"}
-        assert client.conversations_info.await_count == 2
-        assert [call.kwargs["channel"] for call in client.conversations_info.await_args_list] == ["C001", "C002"]
 
 
 class TestChannelAliases:

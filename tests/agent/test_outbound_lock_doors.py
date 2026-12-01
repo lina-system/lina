@@ -48,7 +48,7 @@ def _fake_telegram():
             self.calls.append(("edit", chat_id, content))
             return SendResult(success=True, message_id=message_id)
 
-        # Inherits send_exec_approval, which renders through this hook (Telegram, Slack, Discord, Relay).
+        # Inherits send_exec_approval, which renders through this hook (Telegram, Relay).
         async def _send_exec_approval_prompt(self, prompt):
             self.calls.append(("approval", prompt.chat_id, prompt.text))
             return SendResult(success=True, message_id="a1")
@@ -159,41 +159,6 @@ def test_an_adapter_without_its_own_clarify_still_has_no_separate_text_fallback(
     if coro is not None:
         coro.close()
     assert coro is None  # guarding the inherited send_clarify must keep it the base method
-
-
-def _slack(reply_in_thread: bool):
-    from gateway.config import PlatformConfig
-    from plugins.platforms.slack.adapter import SlackAdapter
-
-    adapter = SlackAdapter(PlatformConfig(enabled=True, extra={"reply_in_thread": reply_in_thread}))
-    posted = []
-
-    async def post(**kwargs):
-        posted.append(kwargs)
-        return {"ok": True, "ts": "1700.2"}
-
-    client = AsyncMock()
-    client.chat_postMessage.side_effect = post
-    adapter._app = SimpleNamespace(client=client)
-    return adapter, posted
-
-
-@pytest.mark.parametrize("reply_in_thread, calls", [(True, 1), (False, 0)])
-def test_slack_thread_entry_is_checked_on_the_thread_the_adapter_posts_to(reply_in_thread, calls):
-    _allow("slack:C12345678:123.456")
-    adapter, posted = _slack(reply_in_thread)
-    # reply_in_thread=false drops a thread equal to reply_to: the reply would land at channel level.
-    asyncio.run(adapter.send("C12345678", "hi", reply_to="123.456", metadata={"thread_id": "123.456"}))
-    assert len(posted) == calls
-    assert [p.get("thread_ts") for p in posted] == ["123.456"] * calls
-
-
-@pytest.mark.parametrize("parent, calls", [("C12345678", 1), ("C99999999", 0)])
-def test_slack_handoff_thread_seed(parent, calls):
-    _allow("slack:C12345678")
-    adapter, posted = _slack(True)
-    thread = asyncio.run(adapter.create_handoff_thread(parent, "handoff"))
-    assert len(posted) == calls and (thread is not None) is bool(calls)
 
 
 @pytest.fixture

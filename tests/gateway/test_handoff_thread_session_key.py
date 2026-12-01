@@ -151,17 +151,6 @@ def test_slack_channel_handoff_key_matches_the_thread_reply_key():
     assert dest.source.chat_id == "C0CHANNEL01"
 
 
-def test_slack_handoff_without_stored_scope_uses_the_sole_workspace_on_a_cold_channel_map():
-    """An env/legacy home has no scope_id and the adapter's channel→team map is empty right after
-    boot; a single authenticated workspace still identifies the team the reply key will carry."""
-    from plugins.platforms.slack.adapter import SlackAdapter
-
-    adapter = SlackAdapter.__new__(SlackAdapter)
-    adapter._channel_team, adapter._channel_teams, adapter._team_clients = {}, {}, {"T0C2HL96FH6": object()}
-    _dest, handoff = _handoff_destination(Platform.SLACK, "D0C1HFBMQAX", "1789474088.089709", None, adapter)
-    assert handoff == _organic_slack_reply_key("D0C1HFBMQAX", "1789474088.089709", "T0C2HL96FH6", "dm")
-
-
 def test_telegram_forum_handoff_key_matches_the_topic_reply_key():
     """The Telegram adapter keys forum-topic replies ``group:<chat>:<topic>``; the handoff must
     bind the same slot, not ``thread``."""

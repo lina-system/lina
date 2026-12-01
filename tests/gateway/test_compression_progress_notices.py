@@ -97,7 +97,7 @@ def test_compaction_completion_notice_respects_progress_notices_gate(
 def test_enabled_gate_does_not_leak_to_raw_platforms(progress_notices_enabled):
     """Programmatic surfaces keep raw text regardless of the gate."""
     message = ROUTINE_COMPRESSION_STATUS_SAMPLES[0]
-    for platform in ("local", "api_server", "webhook", "msgraph_webhook"):
+    for platform in ("local", "api_server", "webhook"):
         assert (
             _prepare_gateway_status_message(platform, "lifecycle", message) == message
         )

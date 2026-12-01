@@ -35,7 +35,7 @@ AUTO_MIGRATION_OPTED_OUT_REASON = (
 
 #: ``gateway.standalone: true`` is a TEMPORARY backwards-compatibility shim, not a supported topology.
 #: It exists so fleets that lost per-profile gateways in the multiplex-only switch keep working while
-#: the remaining multiplexing gaps (per-profile stop/restart, WhatsApp bridge/relay on secondaries,
+#: the remaining multiplexing gaps (per-profile stop/restart, relay on secondaries,
 #: dashboard scoping) are closed; it is removed once they are. Every surface that names the key
 #: prints this so nobody builds on it.
 STANDALONE_DEPRECATION_NOTICE = (

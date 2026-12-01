@@ -495,26 +495,6 @@ def read_json_or_empty(path: str | Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def warn_if_credential_file_broadly_readable(path: str | Path, *, label: str = "", log: logging.Logger | None = None) -> bool:
-    """Warn when a credential file is group/world-readable; True when a warning was emitted.
-
-    Hand-made secret files (or ones older Hermes wrote without an explicit mode) commonly end up
-    0o644 under the default umask; call this before loading any token/credential file. No-op on
-    non-POSIX (Windows ACLs don't map onto group/other bits; st_mode there is synthesized), when
-    the file is missing, or when permissions are already tight.
-    """
-    p = Path(path)
-    try:
-        file_mode = p.stat().st_mode
-    except OSError:
-        return False
-    if os.name != "posix" or not (file_mode & (stat.S_IRGRP | stat.S_IROTH)):
-        return False
-    (log or logger).warning("%s%s is group/world-readable (mode 0%o) and contains secrets. Run: chmod 600 %s",
-                            f"{label} " if label else "", p.name, stat.S_IMODE(file_mode), p)
-    return True
-
-
 def atomic_yaml_write(path: str | Path, data: Any, *, default_flow_style: bool = False, sort_keys: bool = False,
                       extra_content: str | None = None, create_mode: int | None = None) -> None:
     """Write YAML to *path* atomically (temp file + fsync + replace)."""

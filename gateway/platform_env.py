@@ -32,26 +32,8 @@ def csv_list(value: str) -> list:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
-def int_or(default: int) -> Callable[[str], int]:
-    """``int(raw.strip(), 10)`` with *default* on malformed/blank input."""
-    def parse(raw: str) -> int:
-        try:
-            return int(str(raw).strip(), 10)
-        except (TypeError, ValueError):
-            return default
-    return parse
-
-
-def strip_slash(value: str) -> str:
-    return value.rstrip("/")
-
-
 def strip_lower(value: str) -> str:
     return value.strip().lower()
-
-
-def truthy_token(value: str) -> bool:
-    return value.lower() in {"true", "1", "yes", "on"}
 
 
 def mention_patterns(value: str) -> Any:
@@ -181,7 +163,7 @@ class EnvCred:
 # --- bundled rows without the plugin -------------------------------------------
 
 # Entries a bundled plugin registers under a name other than its directory, with the export prefix.
-_BUNDLED_ENV_SIBLINGS = {"wecom_callback": ("wecom", "CALLBACK_")}
+_BUNDLED_ENV_SIBLINGS: dict[str, tuple[str, str]] = {}
 
 
 @functools.cache

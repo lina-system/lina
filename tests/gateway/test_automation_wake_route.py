@@ -9,7 +9,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from gateway.session_identity import replace_source
 from hermes_state_runtime import RuntimeStoreError, get_session_admission, list_session_admissions
-from tests.gateway.test_automation_compression_media import _admit_human, _discord_owner
+from tests.gateway.test_automation_compression_media import _admit_human, _telegram_owner
 from tests.gateway.test_automation_notification_category import _SOURCE, _authority, _native_owner
 
 
@@ -51,7 +51,7 @@ async def test_wake_refuses_another_user_on_a_per_user_route(tmp_path, monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize('compressed', [False, True])
 async def test_subagent_process_notice_enters_its_parent_route_but_not_after_reset(tmp_path, monkeypatch, compressed):
-    runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
+    runner, _, authority, source = await _telegram_owner(tmp_path, monkeypatch)
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))).ref.session_id
     key = runner.session_store._generate_session_key(source)
     worker, nested = root + '-worker', root + '-nested'
@@ -80,7 +80,7 @@ async def test_subagent_process_notice_enters_its_parent_route_but_not_after_res
 
 @pytest.mark.asyncio
 async def test_subagent_row_without_delegate_provenance_owns_no_route(tmp_path, monkeypatch):
-    runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
+    runner, _, authority, source = await _telegram_owner(tmp_path, monkeypatch)
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))).ref.session_id
     authority.db.create_session(root + '-orphan', source='subagent', parent_session_id=root)
     event = {'type': 'completion', 'session_id': 'proc-orphan', 'started_at': 1,
@@ -92,7 +92,7 @@ async def test_subagent_row_without_delegate_provenance_owns_no_route(tmp_path, 
 
 @pytest.mark.asyncio
 async def test_subagent_notice_is_dropped_after_its_resumed_child_was_switched_away(tmp_path, monkeypatch):
-    runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
+    runner, _, authority, source = await _telegram_owner(tmp_path, monkeypatch)
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))).ref.session_id
     key = runner.session_store._generate_session_key(source)
     worker = root + '-worker'
@@ -107,7 +107,7 @@ async def test_subagent_notice_is_dropped_after_its_resumed_child_was_switched_a
 
 
 async def _resumed_delegate_route(tmp_path, monkeypatch):
-    runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
+    runner, _, authority, source = await _telegram_owner(tmp_path, monkeypatch)
     root = (await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='h1'))).ref.session_id
     key = runner.session_store._generate_session_key(source)
     child = root + '-worker'

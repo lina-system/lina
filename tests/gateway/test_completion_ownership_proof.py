@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from tests.gateway.test_automation_compression_media import _admit_human, _discord_owner
+from tests.gateway.test_automation_compression_media import _admit_human, _telegram_owner
 
 
 @pytest.mark.asyncio
@@ -15,7 +15,7 @@ async def test_admitted_completion_survives_a_transient_owner_read_after_compres
     from hermes_state_runtime import list_session_admissions
     from tests.gateway.test_completion_admission import pending
 
-    runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
+    runner, _, authority, source = await _telegram_owner(tmp_path, monkeypatch)
     receipt = await _admit_human(runner, authority, MessageEvent(text='human', source=source, message_id='human'))
     key = runner.session_store._generate_session_key(source)
     sid = receipt.ref.session_id
