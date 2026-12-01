@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use eventsource_stream::{EventStreamError, Eventsource as _};
 use futures_util::StreamExt as _;
 use reqwest::Response;
@@ -6,7 +8,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::Sender;
 
 use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
-use super::{Completion, ModelError};
+use super::{Call, Completion, ModelError};
 
 const THINK_TAGS: [(&str, &str); 9] = [
     ("<think>", "</think>"),
@@ -37,10 +39,26 @@ struct Choice {
 #[derive(Deserialize)]
 struct Delta {
     content: Option<String>,
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+/// A fragment of a streamed tool call; `index` names the call it continues.
+#[derive(Deserialize)]
+struct CallDelta {
+    index: usize,
+    id: Option<String>,
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 /// Reads magpie's server-sent events, sending the visible, redacted text on `channel` as it comes.
-/// Whether any text was sent decides if a failure may be retried.
+/// Tool call fragments are not text: they are gathered into the completion's calls.
+/// Whether any text was sent decides if a failure may be retried; a reply of tool calls alone is an answer.
 pub(super) async fn read(
     response: Response,
     channel: &Sender<String>,
@@ -48,7 +66,11 @@ pub(super) async fn read(
 ) -> Result<Completion, ModelError> {
     let mut sent = String::new();
     match events(response, channel, key, &mut sent).await {
-        Ok(usage) if !sent.is_empty() => Ok(Completion { text: sent, usage }),
+        Ok((usage, calls)) if !sent.is_empty() || !calls.is_empty() => Ok(Completion {
+            text: sent,
+            usage,
+            calls,
+        }),
         Ok(_) => Err(ModelError::Retry {
             after: None,
             message: "the model answered with no text".into(),
@@ -66,11 +88,13 @@ async fn events(
     channel: &Sender<String>,
     key: &str,
     sent: &mut String,
-) -> Result<Option<Value>, String> {
+) -> Result<(Option<Value>, Vec<Call>), String> {
     let mut events = response.bytes_stream().eventsource();
     let mut redactor = Redactor::default();
     let mut scrubber = VisibleText::default();
     let mut usage = None;
+    // Keyed by the provider's index, which is untrusted: a map, not a Vec sized by it.
+    let mut calls: BTreeMap<usize, Call> = BTreeMap::new();
     let mut finished = false;
     while let Some(event) = events.next().await {
         let event = event.map_err(|error| match error {
@@ -93,7 +117,29 @@ async fn events(
             continue;
         };
         finished |= choice.finish_reason.is_some();
-        if let Some(content) = choice.delta.and_then(|delta| delta.content) {
+        let Some(delta) = choice.delta else {
+            continue;
+        };
+        for fragment in delta.tool_calls.into_iter().flatten() {
+            let call = calls.entry(fragment.index).or_insert_with(|| Call {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+            });
+            if let Some(id) = fragment.id {
+                call.id = id;
+            }
+            let Some(function) = fragment.function else {
+                continue;
+            };
+            if let Some(name) = function.name {
+                call.name = name;
+            }
+            if let Some(arguments) = function.arguments {
+                call.arguments.push_str(&arguments);
+            }
+        }
+        if let Some(content) = delta.content {
             let visible = scrubber.push(&redactor.push(&content, key));
             emit(channel, sent, visible).await?;
         }
@@ -104,7 +150,7 @@ async fn events(
     let mut visible = scrubber.push(&redactor.pending);
     visible.push_str(&scrubber.finish());
     emit(channel, sent, visible).await?;
-    Ok(usage)
+    Ok((usage, calls.into_values().collect()))
 }
 
 async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), String> {
