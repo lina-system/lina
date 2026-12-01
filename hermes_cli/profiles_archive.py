@@ -105,7 +105,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "auth.json", ".env", "auth/google_oauth.json",
     ".op.env",                      # 1Password service-account token (env_loader)
     "npmrc",                        # npm registry auth (source_build)
-    ".anthropic_oauth.json",        # Anthropic OAuth tokens (credential_sources)
+    ".anthropic_oauth.json",        # Anthropic OAuth tokens
     "google_token.json", "google_oauth_pending.json", "google_client_secret.json",
     "google_chat_user_tokens", "google_chat_user_client_secret.json", "google_chat_user_oauth_pending.json",
     "google_chat_user_token.json", "google_chat_user_oauth_pending",  # legacy single-user layouts

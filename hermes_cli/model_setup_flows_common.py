@@ -60,11 +60,11 @@ def _ensure_flow_api_key(provider_id: str, pconfig, *, missing_hint=()) -> tuple
     Returns ``(existing_key, resolved_key, abort)``.
     """
     from hermes_cli.main_provider_setup import _prompt_api_key
-    existing_key, existing_source = _existing_api_key_for_model_flow(provider_id, pconfig)
+    existing_key, _source = _existing_api_key_for_model_flow(provider_id, pconfig)
     if not existing_key:
         for line in missing_hint:
             print(line)
-    resolved, abort = _prompt_api_key(pconfig, existing_key, provider_id=provider_id, existing_source=existing_source)
+    resolved, abort = _prompt_api_key(pconfig, existing_key, provider_id=provider_id)
     return existing_key, resolved, abort
 
 
@@ -231,43 +231,6 @@ def _models_dev_merged(provider_id: str, curated) -> list:
 def _show_curated(model_list) -> None:
     if model_list:
         print(f'  Showing {len(model_list)} curated models — use "Enter custom model name" for others.')
-
-
-def _prune_replaced_custom_model_config_credentials(base_url: str, *, provider_name: str = "") -> None:
-    """Drop stale ``model_config`` ("the credential under ``model.api_key``") entries from inactive
-    custom pools: after an explicit custom-endpoint switch an old pool still carrying that source
-    points at the previous endpoint and could be selected before the fresh config."""
-    try:
-        from agent.credential_pool import CUSTOM_POOL_PREFIX, custom_provider_pool_key_candidates
-        from hermes_cli.auth import read_credential_pool, write_credential_pool
-
-        # A keyed ``providers.<key>`` endpoint stores under the durable slug while
-        # legacy pools keep ``custom:<display-name>``; every identity the active
-        # endpoint may occupy must be skipped or its own legacy pool gets pruned.
-        # See #100413.
-        active_pool_keys = {
-            str(key).strip().lower()
-            for key in custom_provider_pool_key_candidates(base_url, provider_name=provider_name or None)}
-        if not active_pool_keys:
-            return
-        pools = read_credential_pool(None)
-        if not isinstance(pools, dict):
-            return
-        for pool_key, entries in pools.items():
-            if (
-                not isinstance(pool_key, str)
-                or not pool_key.startswith(CUSTOM_POOL_PREFIX)
-                or pool_key in active_pool_keys
-                or not isinstance(entries, list)):
-                continue
-            retained = [e for e in entries if not (isinstance(e, dict) and e.get("source") == "model_config")]
-            if len(retained) != len(entries):
-                removed_ids = [
-                    str(e["id"]) for e in entries
-                    if isinstance(e, dict) and e.get("source") == "model_config" and e.get("id")]
-                write_credential_pool(pool_key, retained, removed_ids=removed_ids)
-    except Exception:
-        return
 
 
 def _curses_choice(title: str, rows: list, default_idx: int):

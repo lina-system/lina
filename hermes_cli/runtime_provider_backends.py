@@ -2,7 +2,7 @@
 bare-custom fallback resolver. Origin-internal
 collaborators are resolved on the origin module at call time via :func:`_rp` so test patches on
 ``hermes_cli.runtime_provider.*`` (``_get_model_config``, ``load_config``, ``has_usable_secret``,
-``_try_resolve_from_custom_pool``, …) still apply."""
+…) still apply."""
 
 from __future__ import annotations
 
@@ -69,10 +69,9 @@ def _resolve_openrouter_runtime(
     from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _owning_entry_credential
     declared, entry_key = _owning_entry_credential(rp, base_url) if requested_norm == "custom" else (False, "")
     if is_openrouter_context:
-        # Same read order as the credential pool and _resolve_api_key_provider_secret
-        # (.env, then scope-aware os.environ, raw op:// references yielding to the resolved
-        # scoped value). get_secret_str sees os.environ only, so a key living solely in
-        # ~/.hermes/.env was lost once the pool entry went exhausted/benched (#117667).
+        # Same read order as _resolve_api_key_provider_secret (.env, then scope-aware os.environ,
+        # raw op:// references yielding to the resolved scoped value): get_secret_str sees
+        # os.environ only, so a key living solely in ~/.hermes/.env would be lost (#117667).
         # OPENAI_API_KEY is a legacy home for an OpenRouter key. When OPENAI_BASE_URL binds it, it
         # goes only to that origin: another scheme or port on the same host is another endpoint.
         # Unbound, openrouter.ai gets it only when it is OpenRouter-shaped (sk-or-), so a real OpenAI
@@ -101,11 +100,6 @@ def _resolve_openrouter_runtime(
     if requested_norm != "custom":
         return rp._runtime("openrouter", cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
                            api_key, source=source)
-    # An explicit launch key is the operator's credential for this route and wins over the pool (R2-M1).
-    if base_url and not rp.has_usable_secret(explicit_api_key):
-        pool_result = rp._try_resolve_from_custom_pool(base_url, "custom", cfg_api_mode, provider_name=None)
-        if pool_result:
-            return pool_result
     # Local no-auth servers get a placeholder key — the OpenAI SDK requires a non-empty string.
     if not api_key and not is_openrouter_url:
         api_key = "no-key-required"

@@ -696,7 +696,7 @@ def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[st
     return list(VALID_REASONING_EFFORTS)
 
 
-def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_source: str = "") -> tuple:
+def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "") -> tuple:
     """API-key entry for ``hermes setup`` / ``hermes model``: first-time entry, or [K]eep / [R]eplace /
     [C]lear when a key exists (a malformed paste is recoverable without editing ``.env``).
     Returns ``(resolved_key, abort)``; ``abort=True`` means the caller must ``return`` at once."""
@@ -737,8 +737,7 @@ def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_
         # Nothing we can rewrite; just acknowledge and move on.
         print()
         return existing_key, False
-    pool_backed = existing_source.startswith("credential_pool:")
-    menu = "  [K]eep / [R]eplace (default K): " if pool_backed else "  [K]eep / [R]eplace / [C]lear (default K): "
+    menu = "  [K]eep / [R]eplace / [C]lear (default K): "
     choice = _ask(menu, raw=True, cancel_msg="", on_cancel="k").lower()
 
     if choice.startswith("r"):
@@ -749,7 +748,7 @@ def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_
         save_env_value(key_env, new_key)
         _say("  API key updated.", "")
         return new_key, False
-    if choice.startswith("c") and not pool_backed:
+    if choice.startswith("c"):
         save_env_value(key_env, "")
         print(f"  API key cleared.  Re-run `hermes setup` to configure {pconfig.name} again.")
         return "", True

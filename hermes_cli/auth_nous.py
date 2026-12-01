@@ -22,7 +22,7 @@ from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
     DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, NOUS_AUTH_PATH_INVOKE_JWT, NOUS_BILLING_MANAGE_SCOPE,
-    NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE, NOUS_INVOKE_JWT_MIN_TTL_SECONDS,
+    NOUS_INFERENCE_INVOKE_SCOPE, NOUS_INVOKE_JWT_MIN_TTL_SECONDS,
     WELCOME_CLAIM_FLAG, _nous_err, httpx)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 
@@ -39,8 +39,8 @@ def _unusable_invoke_jwt_error(reason: str, *, no_refresh_token: bool = False) -
     """Shared ``relogin=True`` error for an access token that is not a usable inference JWT.
 
     With no refresh token the failure is a state-shape one (nothing to redeem), so it carries the
-    terminal ``nous_auth_missing_refresh_token`` code the pool recognises instead of the JWT
-    ``reason``, which would bench the row as a transient outage (#113718).
+    terminal ``nous_auth_missing_refresh_token`` code instead of the JWT ``reason``, which would
+    read as a transient outage (#113718).
     """
     detail = " and no refresh token is available" if no_refresh_token else ""
     return _nous_err(
@@ -594,29 +594,6 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     invalidate_nous_auth_status_cache()
 
 
-def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list[Any]]:
-    """``auth_store["credential_pool"][provider_id]`` when it is a list, else None."""
-    pool = auth_store.get("credential_pool")
-    entries = pool.get(provider_id) if isinstance(pool, dict) else None
-    return entries if isinstance(entries, list) else None
-
-
-def _quarantine_nous_pool_entries(
-    auth_store: dict[str, Any], error: AuthError, *, reason: str) -> bool:
-    """Remove singleton-seeded Nous pool entries that contain dead OAuth state."""
-    entries = _pool_entries(auth_store, "nous")
-    if entries is None:
-        return False
-    singleton_sources = {NOUS_DEVICE_CODE_SOURCE, f"manual:{NOUS_DEVICE_CODE_SOURCE}"}
-    retained = [
-        e for e in entries if not (isinstance(e, dict) and e.get("source") in singleton_sources)]
-    removed = len(retained) != len(entries)
-    if removed:
-        auth_store["credential_pool"]["nous"] = retained
-        _oauth_trace("nous_pool_device_code_quarantined", reason=reason, error_code=error.code)
-    return removed
-
-
 def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[dict[str, Any]]:
     """Rehydrate Nous OAuth state from the shared store via a forced refresh.
 
@@ -718,7 +695,7 @@ def _refresh_nous_or_quarantine(
     *, client: httpx.Client, auth_store: dict[str, Any], state: dict[str, Any],
     portal_base_url: str, client_id: str, refresh_token: str, reason: str,
     persist: Callable[[], None]) -> dict[str, Any]:
-    """Redeem the refresh token; on terminal failure quarantine state + pool, persist, re-raise."""
+    """Redeem the refresh token; on terminal failure quarantine the state, persist, re-raise."""
     from hermes_cli.auth import _refresh_access_token, _is_terminal_nous_refresh_error
     try:
         return _refresh_access_token(
@@ -727,7 +704,6 @@ def _refresh_nous_or_quarantine(
     except AuthError as exc:
         if _is_terminal_nous_refresh_error(exc):
             _quarantine_nous_oauth_state(state, exc, reason=reason)
-            _quarantine_nous_pool_entries(auth_store, exc, reason=reason)
             persist()
         raise
 
@@ -887,33 +863,13 @@ def refresh_nous_oauth_from_state(
     return state
 
 
-def persist_nous_credentials(creds: dict[str, Any], *, label: Optional[str] = None):
-    """Persist Nous OAuth credentials as the singleton provider state.
-
-    Nous credentials are read from ``providers.nous`` (401 recovery, pool seeding) AND
-    ``credential_pool.nous`` (runtime ``pool.select()``); a pool-only write broke expiry recovery.
-    So: write the singleton, mirror to the shared store, then ``load_pool("nous")`` upserts the
-    canonical ``device_code`` entry in place. ``label`` rides in the singleton so re-seeding keeps
-    it.
-    """
+def persist_nous_credentials(creds: dict[str, Any]) -> None:
+    """Persist Nous OAuth credentials as the singleton provider state (``providers.nous``) and
+    mirror them to the shared store."""
     from hermes_cli.auth import _save_active_provider_state, _write_shared_nous_state
-    from agent.credential_pool import load_pool
     state = dict(creds)
-    if label and str(label).strip():
-        state["label"] = str(label).strip()
     _save_active_provider_state("nous", state)
     _write_shared_nous_state(state, renewal=False)
-    pool = load_pool("nous")
-    return next((e for e in pool.entries() if e.source == NOUS_DEVICE_CODE_SOURCE), None)
-
-
-def _sync_nous_pool_from_auth_store() -> None:
-    """Best-effort pool reseed after providers.nous changes; never fail login."""
-    try:
-        from agent.credential_pool import load_pool
-        load_pool("nous")
-    except Exception as exc:
-        logger.debug("Failed to sync Nous credential pool from auth store: %s", exc)
 
 
 def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -969,7 +925,6 @@ class _NousRuntimeResolve:
         self.timeout_seconds = timeout_seconds
         self.sequence_id = uuid.uuid4().hex[:12]
         self._persisted_state = dict(state)
-        self.persisted_any = False
         self.access_token = state.get("access_token")
         self.refresh_token = state.get("refresh_token")
         self._reload_routing()
@@ -997,7 +952,6 @@ class _NousRuntimeResolve:
             refresh_token_fp=_token_fingerprint(state.get("refresh_token")),
             access_token_fp=_token_fingerprint(state.get("access_token")))
         self._persisted_state = dict(state)
-        self.persisted_any = True
         _write_shared_nous_state(state, renewal=True)
 
     def shared_lock(self):
@@ -1135,8 +1089,7 @@ def _resolve_nous_runtime_credentials(
     """
     from hermes_cli.auth import (
         _assert_nous_inference_jwt_usable, _auth_file_path, _provider_state_transaction,
-        _resolve_verify, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
-        _tls_state_from_verify)
+        _resolve_verify, _select_nous_invoke_jwt, _tls_state_from_verify)
     with _provider_state_transaction("nous") as (auth_store, state, state_source_path):
         if not state:
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing", relogin=True)
@@ -1164,8 +1117,6 @@ def _resolve_nous_runtime_credentials(
                 inference_base_url=run.stored_inference_base_url,
                 tls=_tls_state_from_verify(verify))
         run.persist("resolve_nous_runtime_credentials_final")
-    if run.persisted_any:
-        _sync_nous_pool_from_auth_store()
     api_key = state.get("agent_key")
     if not isinstance(api_key, str) or not api_key:
         raise _nous_err("Failed to resolve a Nous inference API key", "server_error")
@@ -1186,48 +1137,6 @@ def _empty_nous_auth_status() -> dict[str, Any]:
         "logged_in": False, "portal_base_url": None, "inference_base_url": None,
         "access_expires_at": None, "agent_key_expires_at": None, "has_refresh_token": False,
         "inference_credential_present": False, "credential_source": None}
-
-
-def _snapshot_nous_pool_status() -> dict[str, Any]:
-    """Best-effort status from the credential pool.
-
-    Fallback only: the auth-store provider state is the runtime source of truth because it is what
-    ``resolve_nous_runtime_credentials()`` refreshes.
-    """
-    from hermes_cli.auth import _parse_iso_timestamp
-    try:
-        from agent.credential_pool import load_pool
-        pool = load_pool("nous")
-        # A guest's row is not a Portal login: without its trial stamp in auth.json it runs nothing.
-        entries = [e for e in pool.entries() if getattr(e, "auth_method", None) != "anonymous"] if (
-            pool and pool.has_credentials()) else []
-        if not entries:
-            return _empty_nous_auth_status()
-        entry = max(entries, key=lambda e: (
-            _parse_iso_timestamp(getattr(e, "agent_key_expires_at", None)) or 0.0,
-            _parse_iso_timestamp(getattr(e, "expires_at", None)) or 0.0,
-            -int(getattr(e, "priority", 0) or 0)))
-        attr = lambda name, default=None: getattr(entry, name, default)
-        if not attr("runtime_api_key"):
-            return _empty_nous_auth_status()
-        access_token, refresh_token = attr("access_token"), attr("refresh_token")
-        auth_type = str(attr("auth_type", "") or "").strip().lower()
-        is_portal_oauth = bool(access_token) and (
-            auth_type.startswith("oauth") or bool(refresh_token))
-        label = attr("label", "unknown")
-        return {
-            "logged_in": is_portal_oauth,
-            "portal_base_url": (
-                (attr("portal_base_url") or DEFAULT_NOUS_PORTAL_URL) if is_portal_oauth else None),
-            "inference_base_url": (
-                attr("inference_base_url") or attr("runtime_base_url") or attr("base_url")),
-            "access_token": access_token if is_portal_oauth else None,
-            "access_expires_at": attr("expires_at"),
-            "agent_key_expires_at": attr("agent_key_expires_at"),
-            "has_refresh_token": bool(refresh_token), "inference_credential_present": True,
-            "credential_source": f"pool:{label}", "source": f"pool:{label}"}
-    except Exception:
-        return _empty_nous_auth_status()
 
 
 def _nous_status_from_state(
@@ -1255,7 +1164,7 @@ def _compute_nous_auth_status() -> dict[str, Any]:
     from hermes_cli.auth import get_provider_auth_state, resolve_nous_runtime_credentials
     state = get_provider_auth_state("nous")
     if not state or guest_without_free_tier(state):
-        return _snapshot_nous_pool_status()
+        return _empty_nous_auth_status()
     base_status = _nous_status_from_state(
         state, logged_in=bool(state.get("access_token")), source="auth_store")
     try:
@@ -1314,7 +1223,7 @@ def get_nous_auth_status_local() -> dict[str, Any]:
     except Exception:
         state = None
     if not state or guest_without_free_tier(state):
-        return _snapshot_nous_pool_status()
+        return _empty_nous_auth_status()
     jwt_reason = _state_invoke_jwt_status(state, state.get("access_token"))
     last_err = _terminal_quarantine_marker(state)
     logged_in = (jwt_reason is None) or (bool(state.get("refresh_token")) and last_err is None)
@@ -1439,12 +1348,10 @@ def _nous_device_code_login(
 
 
 def _mirror_nous_state_best_effort(auth_state: dict[str, Any]) -> None:
-    """Mirror to the shared store + reseed the pool, swallowing all errors (same as _login_nous)."""
-    from hermes_cli.auth import _sync_nous_pool_from_auth_store, _write_shared_nous_state
+    """Mirror to the shared store, swallowing all errors (same as _login_nous)."""
+    from hermes_cli.auth import _write_shared_nous_state
     with suppress(Exception):
         _write_shared_nous_state(auth_state, renewal=False)
-    with suppress(Exception):
-        _sync_nous_pool_from_auth_store()
 
 
 def step_up_nous_billing_scope(
@@ -1614,7 +1521,7 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
     """Nous Portal device authorization flow."""
     from hermes_cli.auth import (
         _auth_store_lock, _load_auth_store, _nous_device_code_login, _save_active_provider_state,
-        _save_model_choice, _sync_nous_pool_from_auth_store, _update_config_for_provider,
+        _save_model_choice, _update_config_for_provider,
         _write_shared_nous_state, format_auth_error)
     timeout_seconds = getattr(args, "timeout", None) or 15.0
     ca_bundle = (
@@ -1640,7 +1547,6 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         # Mirror to the shared store so other profiles can one-tap import (best-effort inside).
         _write_shared_nous_state(auth_state, renewal=False)
         handoff = drain()  # a replaced free tier hands its apps over once both saves land
-        _sync_nous_pool_from_auth_store()
         from hermes_cli.anon_auth import settle_after_upgrade
         settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
         print()

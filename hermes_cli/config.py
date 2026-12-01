@@ -746,7 +746,7 @@ def clear_model_endpoint_credentials(
     clear_base_url: bool = False) -> dict[str, Any]:
     """Remove stale inline endpoint credentials from a model config.
     ``model.api_key`` is valid only for explicit custom endpoints; built-in providers resolve
-    credentials from env/auth.json/the pool. Leftovers keep secrets in config.yaml and can
+    credentials from env/auth.json. Leftovers keep secrets in config.yaml and can
     contaminate later custom resolution paths."""
     if not isinstance(model_cfg, dict):
         return model_cfg
@@ -2650,7 +2650,7 @@ def _env_write_blocked(key: str, action: str) -> bool:
 def require_env_writable(key: str, action: str) -> None:
     """Raise ``ValueError`` with the refusal when the ``.env`` write lock forbids ``key``.
     ``save_env_value`` / ``remove_env_value`` refuse by returning, which their caller cannot tell
-    from success, so a writer that also touches config.yaml or the credential pool must ask first."""
+    from success, so a writer that also touches config.yaml or auth.json must ask first."""
     refusal = env_write_refusal(key, action)
     if refusal:
         raise ValueError(refusal)
@@ -2783,8 +2783,7 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
 
     An unresolved ``op://`` reference left in .env yields to the already-resolved value from the
     active secret scope (set by the 1Password secret source) — otherwise a provider auth attempt
-    would receive a URL instead of a key. Same carve-out as
-    ``agent.credential_pool.get_env_prefer_dotenv``."""
+    would receive a URL instead of a key."""
     raw = load_env().get(key) or ""
     if str(raw).lstrip().startswith("op://"):
         scoped = _scoped_environ_get(key)
@@ -2884,7 +2883,7 @@ def _default_value_for_key(dotted_key: str):
 # Top-level keys that accept arbitrary user-supplied child keys (schema declares the dict, the
 # user populates it): any path below is accepted without deep checking.
 _OPEN_DICT_TOP_LEVEL_KEYS = frozenset({
-    "providers", "credential_pool_strategies", "mcp_servers", "hooks", "quick_commands",
+    "providers", "mcp_servers", "hooks", "quick_commands",
     "personalities", "command_allowlist", "model_catalog", "channel_prompts", "server_actions",
     "secrets", "goals", "loops"})
 
@@ -3458,8 +3457,8 @@ def unset_config_value(key: str):
     _exit_if_key_managed(key, "unset")
 
     if _is_env_config_key(key):
-        # Unified lifecycle: also prunes env-seeded credential_pool entries and model-cache rows so
-        # the provider is fully removed instead of left resurrectable (#51071).
+        # Unified lifecycle: also drops model-cache rows and suppresses the env source so the
+        # provider is fully removed instead of left resurrectable (#51071).
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 
         try:

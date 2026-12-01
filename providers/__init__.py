@@ -390,7 +390,7 @@ def list_providers() -> list[ProviderProfile]:
 
 def unlisted_provider_names() -> set[str]:
     """Registered profiles that discovery surfaces (provider pickers, setup lists, the accounts tab)
-    must not offer: pre-release ones the user has not opted into.
+    must not offer: pre-release (``hidden``) ones.
 
     Resolution never consults this: an unlisted profile still resolves, authenticates and serves
     turns by name. A raising ``listed()`` counts as unlisted, because a broken gate must never

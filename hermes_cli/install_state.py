@@ -417,20 +417,13 @@ def _provider_key(home: _Root) -> bool:
 
 
 def _provider_login(home: _Root) -> bool:
-    """A login, an active provider or a guest (only a connector action or a trial claim makes one),
-    or a credential the user added by hand. Pool rows Hermes seeds on its own (shell env keys, other
-    tools' CLI logins) prove nothing."""
+    """A login, an active provider or a guest (only a connector action or a trial claim makes one)."""
     for store in home.auth_stores:
         providers = store.get("providers")
         if store.get("active_provider") or (isinstance(providers, dict) and any(providers.values())):
             return True
         if store.get("auth_method") or store.get("anon_token") or store.get("refresh_token"):
             return True  # nous_auth.json holds one provider state at its top level
-        pool = store.get("credential_pool")
-        rows = (row for rows in (pool.values() if isinstance(pool, dict) else ()) if isinstance(rows, list)
-                for row in rows if isinstance(row, dict))
-        if any(str(row.get("source", "")).split(":", 1)[0] == "manual" for row in rows):
-            return True
     return False
 
 
