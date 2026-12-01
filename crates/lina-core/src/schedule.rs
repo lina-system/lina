@@ -1,0 +1,45 @@
+//! The schedule time rule: the next instant a five-field cron expression matches a zone's wall clock.
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use croner::parser::{CronParser, FixedTimeRule, Seconds, Year};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleError {
+    #[error("bad cron expression {0:?}: {1}")]
+    Cron(String, String),
+    #[error("unknown time zone {0:?}")]
+    Zone(String),
+}
+
+/// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
+/// croner owns the DST rule. A job whose minute and hour hold no `*` and no step runs once in
+/// a repeated hour, at the first pass, and at the end of a skipped hour. Any other job matches
+/// both passes of a repeated hour and nothing inside a skipped one.
+pub fn next_slot(
+    cron: &str,
+    zone: &str,
+    after: DateTime<Utc>,
+) -> Result<DateTime<Utc>, ScheduleError> {
+    let bad = |why: String| ScheduleError::Cron(cron.to_owned(), why);
+    // croner expands an @nickname to five fields before it counts the fields.
+    if cron.contains('@') {
+        return Err(bad("a nickname is not a five-field expression".to_owned()));
+    }
+    let pattern = CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .year(Year::Disallowed)
+        // The default counts `30 1,13 * * *` as an interval job, so it would run twice at 01:30
+        // on a fall-back day. Vixie cron runs it once.
+        .fixed_time_rule(FixedTimeRule::NoWildcard)
+        .build()
+        .parse(cron)
+        .map_err(|e| bad(e.to_string()))?;
+    let tz: Tz = zone
+        .parse()
+        .map_err(|_| ScheduleError::Zone(zone.to_owned()))?;
+    pattern
+        .find_next_occurrence(&after.with_timezone(&tz), false)
+        .map(|slot| slot.with_timezone(&Utc))
+        .map_err(|e| bad(e.to_string()))
+}
