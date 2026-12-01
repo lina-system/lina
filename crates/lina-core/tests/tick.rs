@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::schedule;
+use lina_core::schedule::{self, ScheduleError};
 use lina_core::store::{AgentId, Store};
 use lina_core::tick::tick;
 use lina_core::work::{ScheduleChange, ScheduleId};
@@ -297,6 +297,38 @@ async fn a_schedule_created_off_never_fires_and_a_pause_is_one_change() {
     assert_eq!(schedule_events(&store, cursor).await.0, [nightly.0]);
     assert_eq!(tick(&store, far).await.len(), 0);
     assert_eq!(fires(&store).await, fired);
+}
+
+#[tokio::test]
+async fn a_refused_set_leaves_no_conversation() {
+    let database = alpha("tick_refused");
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let bad = new("0 0 * *", "UTC");
+    let refused = schedule::set(
+        &store,
+        &alpha,
+        "nightly",
+        bad,
+        instant("2030-01-01T00:00:00Z"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(refused, Err(ScheduleError::Cron(..))),
+        "{refused:?}"
+    );
+    // A conversation keeps the system prompt it was made with, so a refused set must not make one.
+    let conversations: i64 = store
+        .scoped(&alpha, async |transaction| {
+            Ok(transaction
+                .query_one("SELECT count(*) FROM memory.conversations", &[])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(conversations, 0);
 }
 
 /// A schedule of alpha that is due when the core starts, with earlier due slots it missed. A yearly slot, so no new
