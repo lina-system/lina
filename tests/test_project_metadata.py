@@ -91,8 +91,8 @@ def test_lazy_installable_extras_excluded_from_all():
         "voice",  # faster-whisper / sounddevice / numpy (composes stt-whisper + audio-io)
         "stt-whisper",
         "modal", "daytona", "vercel",
-        "messaging", "slack",
-        "telegram", "discord",
+        "messaging",
+        "telegram",
         "wake", "wake-openwakeword", "wake-sherpa", "wake-porcupine",
         "keychain",  # keyring — vault key in the OS keychain, installed by `hermes vault key migrate`
         "mistral",  # mistralai — Voxtral STT/TTS, lazy-installed (stt.mistral / tts.mistral)

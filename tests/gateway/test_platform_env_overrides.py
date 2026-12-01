@@ -6,7 +6,7 @@ from gateway.config import Platform
 from gateway.platform_registry import platform_registry
 
 # Core-only platforms keep their env rows in gateway/config_env.py.
-_CORE_ONLY = {"local", "api_server", "webhook", "msgraph_webhook", "relay"}
+_CORE_ONLY = {"local", "api_server", "webhook", "relay"}
 
 
 def _entries():

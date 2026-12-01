@@ -231,16 +231,6 @@ def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
     return False
 
 
-def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
-    """Observe a pending approval without replacing its existing settle hook."""
-    with _lock:
-        for entry in _gateway_queues.get(session_key, []):
-            if entry.data.get("request_id") == request_id:
-                entry.observers.append(observer)
-                return True
-    return False
-
-
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
     """Record that a client received a particular pending approval request."""
     with _lock:
@@ -815,7 +805,7 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     if human_present:
         return None, True
     return {
-        # Unattended programmatic platforms (webhook/msgraph_webhook/ api_server): respect unattended_mode
+        # Unattended programmatic platforms (webhook/api_server): respect unattended_mode
         # config. Resolves instantly — never a pending approval nobody can answer (#37284, #87509).
         "approved": False,
         "message": (f"BLOCKED by smart approval: {description}. The command was assessed as genuinely "
@@ -966,9 +956,9 @@ def _presence(approval_callback=None) -> tuple:
     pending approval. Unattended *platforms* keep ``is_ask`` only while a client on the session
     could actually answer: ``/v1/runs`` and streaming chat completions bridge an approval
     notifier (``approval.request`` → ``POST /v1/runs/{id}/approval``), so on api_server a
-    registered notifier is the discriminator. webhook/msgraph_webhook turns run through the
-    generic TurnRunner lane, which registers a notifier for *every* turn — but those adapters
-    render no approval surface and the inbound lane has no reader, so there ``is_ask`` drops
+    registered notifier is the discriminator. webhook turns run through the
+    generic TurnRunner lane, which registers a notifier for *every* turn — but that adapter
+    renders no approval surface and the inbound lane has no reader, so there ``is_ask`` drops
     regardless and the unattended branch resolves from ``approvals.unattended_mode`` instead of
     parking an unanswerable card (#100532)."""
     approval_callback = _resolve_cli_approval_callback(approval_callback)
@@ -983,7 +973,7 @@ def _presence(approval_callback=None) -> tuple:
         # inside that gateway still reads as "ask" here even though _is_gateway_approval_context()
         # already excluded the platform. /v1/runs and streaming chat register their notify
         # callback before the turn runs; a session with none has no surface that can resolve an
-        # approval. webhook/msgraph_webhook are notifier-blind: the generic TurnRunner lane
+        # approval. webhook is notifier-blind: the generic TurnRunner lane
         # registers one for every turn while the adapter has no ``send_exec_approval`` and the
         # POST -> 202 lane has no reader, so a registered callback there answers nothing either
         # — resolve from approvals.unattended_mode, never a pending no one can answer.

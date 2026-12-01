@@ -349,8 +349,6 @@ from hermes_cli.subcommands.gateway import build_gateway_parser
 from hermes_cli.subcommands.profile import build_profile_parser
 from hermes_cli.subcommands.model import build_model_parser
 from hermes_cli.subcommands.setup import build_setup_parser
-from hermes_cli.subcommands.whatsapp import build_whatsapp_parser
-from hermes_cli.subcommands.slack import build_slack_parser
 from hermes_cli.subcommands.login import build_login_parser
 from hermes_cli.subcommands.logout import build_logout_parser
 from hermes_cli.subcommands.auth import build_auth_parser
@@ -795,10 +793,6 @@ from hermes_cli.main_agent_cmds import (
     cmd_monitoring,
     cmd_skills,
     cmd_tools,
-)
-from hermes_cli.main_platform_setup import (
-    cmd_slack,
-    cmd_whatsapp,
 )
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli.main_dashboard import (
@@ -2372,7 +2366,7 @@ def _coalesce_session_name_args(argv: list) -> list:
     are collected until the next flag (``-*``) or known top-level subcommand.
     """
     _SUBCOMMANDS = {
-        "chat", "model", "gateway", "setup", "whatsapp", "login", "logout",
+        "chat", "model", "gateway", "setup", "login", "logout",
         "auth", "status", "cron", "doctor", "config", "pairing", "skills", "tools", "mcp",
         "sessions", "insights", "update", "uninstall", "profile", "dashboard", "serve", "webapp",
         "desktop", "gui", "honcho", "claw", "plugins", "security", "webhook", "peer",
@@ -2700,9 +2694,9 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "prompt-size",
         "resume",
         "messages", "send", "sessions", "setup",
-        "skin", "skills", "slack", "sources", "status", "tools", "uninstall", "update",
+        "skin", "skills", "sources", "status", "tools", "uninstall", "update",
         "usage", "vault", "store", "services", "models", "worker", "work",
-        "webhook", "whatsapp", "worktree", "chat", "secrets", "security",
+        "webhook", "worktree", "chat", "secrets", "security",
         "browser",
         "verify",
         # Plugin commands missing from top-level --help is an accepted trade-off.
@@ -2739,12 +2733,12 @@ def _resolve_deferred_platform_cli_command(command_name: str | None) -> None:
 
     Bundled platforms are *deferred* entries (no gateway SDK imports at
     startup), so a platform's ``register_cli_command`` side effect only runs
-    on import; ``discover_plugins()`` alone leaves ``hermes photon`` failing
+    on import; ``discover_plugins()`` alone leaves ``hermes <platform>`` failing
     with ``invalid choice``. Importing just the matching platform keeps
     startup cheap.
 
     On the unknown-top-level-command slow path, ``discover_plugins()`` records the deferred loader but does
-    not import it, so the CLI registration never happens and ``hermes photon`` fails with argparse ``invalid
+    not import it, so the CLI registration never happens and ``hermes <platform>`` fails with argparse ``invalid
     choice`` (issue #54678).
     """
     if not command_name:
@@ -3245,8 +3239,6 @@ def _build_cli_parser():
         logger.debug("LSP CLI registration failed: %s", _lsp_err)
 
     build_setup_parser(subparsers, cmd_setup=cmd_setup)
-    build_whatsapp_parser(subparsers, cmd_whatsapp=cmd_whatsapp)
-    build_slack_parser(subparsers, cmd_slack=cmd_slack)
 
     from hermes_cli.send_cmd import register_send_subparser
     register_send_subparser(subparsers)

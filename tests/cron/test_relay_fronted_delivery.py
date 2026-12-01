@@ -54,27 +54,11 @@ class TestConfigHomeChannelFallback:
                    return_value=_gateway_config_with_home()):
             assert _get_home_target_chat_id("discord") == "1517373704248758474"
 
-    def test_env_mirror_still_wins_over_config(self, monkeypatch):
-        """Operator env override keeps precedence over the config block."""
-        monkeypatch.setenv("DISCORD_HOME_CHANNEL", "999")
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config_with_home()):
-            assert _get_home_target_chat_id("discord") == "999"
-
     def test_thread_id_falls_back_to_config_home_channel(self, monkeypatch):
         _clear_home_env(monkeypatch)
         with patch("gateway.config.load_gateway_config",
                    return_value=_gateway_config_with_home(thread_id="777")):
             assert _get_home_target_thread_id("discord") == "777"
-
-    def test_config_thread_not_used_when_chat_came_from_env(self, monkeypatch):
-        """Thread affinity: a config thread_id must not be grafted onto an
-        env-provided chat id (they may point at different conversations)."""
-        monkeypatch.setenv("DISCORD_HOME_CHANNEL", "999")
-        monkeypatch.delenv("DISCORD_HOME_CHANNEL_THREAD_ID", raising=False)
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config_with_home(thread_id="777")):
-            assert _get_home_target_thread_id("discord") is None
 
     def test_no_source_returns_empty(self, monkeypatch):
         _clear_home_env(monkeypatch)
@@ -89,22 +73,6 @@ class TestConfigHomeChannelFallback:
         with patch("gateway.config.load_gateway_config",
                    side_effect=RuntimeError("boom")):
             assert _get_home_target_chat_id("discord") == ""
-
-    def test_deliver_discord_resolves_via_config_home(self, monkeypatch):
-        """End to end: deliver='discord' on a job with no origin resolves a
-        concrete target from the config.yaml home_channel alone."""
-        _clear_home_env(monkeypatch)
-        job = {"id": "j1", "deliver": "discord"}
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config_with_home()):
-            targets = _resolve_delivery_targets(job)
-        assert targets == [{
-            "platform": "discord",
-            "chat_id": "1517373704248758474",
-            "thread_id": None,
-            "_resolved_from": "home",
-        }]
-
 
 # ---------------------------------------------------------------------------
 # Delivery: relay transport must bypass the native enabled gate

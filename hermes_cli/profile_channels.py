@@ -30,12 +30,9 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 logger = logging.getLogger(__name__)
 
 # Historical env prefixes that do not match a platform's config id. They SUPPLEMENT the canonical
-# ``<PLATFORM>_`` prefix (``WECOM_DM_POLICY`` and ``SMS_WEBHOOK_PORT`` are wecom / sms keys too).
+# ``<PLATFORM>_`` prefix.
 _PLATFORM_ENV_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
-    "email": ("EMAIL_",),
-    "qqbot": ("QQ_",),
     "relay": ("GATEWAY_RELAY_",),
-    "sms": ("TWILIO_",),
 }
 
 # Pseudo-platform for gateway-wide channel policy: not an adapter, but a clone that inherits the
@@ -216,7 +213,7 @@ _CREDENTIAL_SUFFIXES = (
 def credential_env_keys() -> dict[str, str]:
     """``{ENV_KEY: platform_id}`` for the keys that make an adapter CONNECT AS a bot (token / app id /
     client id / secret — the shape ``GatewayRunner._adapter_credential_fingerprint`` hashes). Enable
-    flags, URLs and hosts are excluded: two profiles pointing at one Mattermost server collide only
+    flags, URLs and hosts are excluded: two profiles pointing at one server collide only
     when they also share the token."""
     keys: dict[str, str] = {}
     for feature in _left_core_platforms():
@@ -320,7 +317,7 @@ class ChannelKeyIndex:
         self._prefixes: list[tuple[str, str]] = sorted(
             ((prefix, pid) for pid in self.platforms
              for prefix in dict.fromkeys((*platform_env_prefixes(pid), *self.shared.get(pid, ())))),
-            key=lambda item: -len(item[0]),  # longest prefix wins: WECOM_CALLBACK_ before WECOM_
+            key=lambda item: -len(item[0]),  # longest prefix wins
         )
 
     def platform_for(self, key: str) -> Optional[str]:

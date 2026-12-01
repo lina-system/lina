@@ -6,10 +6,18 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
 
+use lina_core::model::Magpie;
+use lina_core::store::{CoreLock, Store, StoreError};
+use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
 
 const USAGE: &str = "usage: lina-core migrate
-       lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]";
+       lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
+                               [--display-name <text>] [--specialty <text>] [--timezone <zone>]
+       lina-core serve --listen <addr>";
+
+const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
+const POOL_SIZE: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -21,8 +29,16 @@ enum Error {
     Connect,
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
+    #[error("{0} must be set")]
+    Unset(&'static str),
+    #[error("{0}")]
+    Model(String),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 async fn owner_client() -> Result<Client, Error> {
@@ -37,6 +53,30 @@ async fn owner_client() -> Result<Client, Error> {
     Ok(client)
 }
 
+fn required(name: &'static str) -> Result<String, Error> {
+    env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or(Error::Unset(name))
+}
+
+async fn serve(address: &str) -> Result<(), Error> {
+    let dsn = required("LINA_STORE_DSN")?;
+    let token = required("LINA_APP_TOKEN")?;
+    let key = required("MAGPIE_API_KEY")?;
+    let base_url =
+        env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
+    let model = Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.message))?;
+    let lock = CoreLock::take(&dsn).await?;
+    let store = Store::connect(&dsn, POOL_SIZE).await?;
+    let listener = TcpListener::bind(address).await?;
+    println!("lina-core: listening on {}", listener.local_addr()?);
+    tokio::select! {
+        served = lina_core::serve::serve(listener, store, model, token) => Ok(served?),
+        lost = lock.lost() => Err(lost.into()),
+    }
+}
+
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["migrate"] => Ok(migrate::run(&mut owner_client().await?).await?),
@@ -44,6 +84,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
         }
+        ["serve", "--listen", address] => serve(address).await,
         _ => Err(Error::Usage),
     }
 }
