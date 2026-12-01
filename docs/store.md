@@ -152,9 +152,9 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 
 ## Agents, conversations and turns (`lina-core`)
 
-`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql` and
-`0038_agent_workdir.sql` add what the core stores. No Python code reads or writes these columns and tables, except
-that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
+`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`,
+`0038_agent_workdir.sql` and `0040_core_tool_calls.sql` add what the core stores. No Python code reads or writes
+these columns and tables, except that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
@@ -162,6 +162,7 @@ that two Python paths read `memory.messages.turn_id` to leave the rows of a core
 | `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app` (the owner's conversation with the agent), `goal` (the conversation of one goal) or `part` (an agent's conversation in a goal it does not own). The partial unique index `conversations_one_app` allows one `app` conversation for each agent |
 | `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
 | `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
+| `memory.tool_calls` | one tool call of a round, by conversation and call id, with its turn and state: `staged`, `done` or `unknown`. Its result is the call's tool row in `memory.messages` |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
 [--display-name <text>] [--specialty <text>] [--workdir <absolute path>]` writes or updates one agent row with the
@@ -269,14 +270,23 @@ when the turn fails, so the next request carries it. A reply splits into message
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
 
-Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round.
-One transaction stores its messages as assistant rows, with the calls in the last one's `tool_calls` (an empty row
-carries them when the reply said nothing); this call row is stored before any tool runs. Each call then runs in
-order, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
-result's JSON as content. The next request is read from the store again, so it carries both. The final answer, a
-reply with no calls, completes the turn as above, and the turn's usage is that of its last call. A turn that fails
-or is interrupted mid-round keeps its rows, but no later request carries them; the history shows the owner's
-messages and the assistant rows with text of complete turns, never a tool row.
+Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round. A
+reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
+again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
+an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
+One transaction then stores the reply's messages as assistant rows, with the kept calls in the last one's `tool_calls`
+(an empty row carries them when the reply said nothing), and stages each call in `memory.tool_calls`; this happens
+before any tool runs. A call id the conversation already has is not run again: one that is `done` gets its stored
+result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
+touches, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
+result's JSON as content, in the order of the reply, and sets each staged call `done`. The next request is read from the
+store again, so it carries both. A result over its tool's budget, or the largest results of a round over 200,000
+characters, are saved under `LINA_HOME/tool-results` and the model reads a preview with the saved path. When the same
+call, same tool and arguments, fails or gives the same result five times in a row, the turn ends with a plain reply that
+says so, stored and streamed as its final answer. The final answer, a reply with no calls, completes the turn as above,
+and the turn's usage is that of its last call. A turn that fails or is interrupted mid-round keeps its rows, but no
+later request carries them, and its staged calls become `unknown`; the history shows the owner's messages and the
+assistant rows with text of complete turns, never a tool row.
 
 `read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
 with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
@@ -288,8 +298,9 @@ A private key block is masked on every line it touches, whichever part of it a p
 At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
 of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
 that connection ends, the core exits too. A core that holds the lock then calls `memory.recover_turns()` (migration
-`0036_core_recovery.sql`), which ends every turn left `queued` or `running` as `interrupted`: those turns belong to a
-core that died, and their replies died with it. An interrupted turn keeps the owner's message and has no assistant
+`0036_core_recovery.sql`, replaced in `0040_core_tool_calls.sql`), which ends every turn left `queued` or `running` as
+`interrupted` and sets every tool call left `staged` to `unknown`: those belong to a core that died, and their replies
+died with it. An interrupted turn keeps the owner's message and has no assistant
 row, so the next request carries that message. The function runs with the rights of the role that ran `migrate`,
 which must bypass row-level security to see every agent's turns, as the store's superuser does.
 
