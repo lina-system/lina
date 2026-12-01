@@ -111,6 +111,10 @@ def test_hermes_webapp_opens_the_webapps_public_url_to_sign_in(own_url):
     assert own_url["api_origin"].startswith("http://127.0.0.1:")
 
 
+def test_the_webapp_trusts_only_its_own_public_host(own_url):
+    assert own_url["state"]["trusted_public_hosts"] == ["webapp.example.net"]
+
+
 def test_sign_in_callbacks_are_built_on_the_webapps_public_url(own_url):
     assert own_url["redirect_uri_for_probe_host"] == f"{WEBAPP_URL}/auth/callback"
 

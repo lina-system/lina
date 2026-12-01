@@ -301,3 +301,53 @@ async def test_restart_wait_cuts_sockets_opened_before_it(tmp_path, monkeypatch,
         assert received == [("text", frame), ("disconnect", 1000)], received
     else:
         assert received == [("disconnect", 1013)], received
+
+
+@pytest.mark.asyncio
+async def test_restart_wait_admits_a_browser_ticket_only_where_its_gate_redeems_it(tmp_path, monkeypatch):
+    """Off the Webapp the loopback dashboard gate takes the legacy ``?token=`` and never redeems a
+    ticket, so a ticket-shaped subprotocol beside it is still closed 1013 during the wait."""
+    from pathlib import Path
+
+    from gateway.run_api import GatewayRuntimeAPI
+    from hermes_cli import web_server
+
+    # The loopback Webapp of the removed ``serve_webapp`` helper, without its host terminal.
+    _TOKEN = "a" * 43
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(web_server.app.state, "bound_host", "localhost", raising=False)
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server, "_SESSION_TOKEN", _TOKEN)
+    web = web_server
+    monkeypatch.delattr(web.app.state, "ui_surface")  # the gateway's own listener, as on main
+    runner = SimpleNamespace(_draining=True, _running=True, session_authority=None,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    reached = []
+
+    async def handle(ws, **kwargs):
+        reached.append(kwargs)
+
+    monkeypatch.setattr("tui_gateway.ws.handle_ws", handle)
+    sent = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message)
+
+    protocols = ["hermes-gateway-v1", "hermes-gateway-ticket.not-a-ticket"]
+    scope = {"type": "websocket", "path": "/api/ws", "scheme": "ws", "query_string": f"token={_TOKEN}".encode(),
+             "client": ("127.0.0.1", 1234), "server": ("localhost", 80),
+             "headers": [(b"host", b"localhost"), (b"origin", b"http://localhost"),
+                         (b"sec-websocket-protocol", ", ".join(protocols).encode())],
+             "subprotocols": protocols}
+    await GatewayRuntimeAPI(web.app, runner, web.app)(scope, receive, send)
+    assert [(message["type"], message.get("code")) for message in sent] == [("websocket.close", 1013)], sent
+    assert reached == []

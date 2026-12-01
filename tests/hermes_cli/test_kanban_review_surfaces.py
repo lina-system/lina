@@ -93,6 +93,7 @@ def test_review_tools_redact_handoff_and_route_changes(
 def test_review_tools_are_gated_and_visible_to_kanban_workers(
     review_worker: str,
 ) -> None:
+    import tools.kanban_tools
     from tools.registry import invalidate_check_fn_cache, registry
     from toolsets import resolve_toolset
 
@@ -365,3 +366,38 @@ def test_goal_loop_stops_after_reviewer_requests_changes(
     )
     assert result["outcome"] == "changes_requested_by_reviewer"
     assert result["turns_used"] == 1
+
+
+def test_cli_and_dashboard_receive_graph_aware_deadlock_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+
+    with kbc.connect() as conn:
+        parent_id = kb.create_task(conn, title="Implementation", assignee="builder")
+        kb.create_task(
+            conn,
+            title="Review",
+            assignee="reviewer",
+            parents=[parent_id],
+        )
+        parent = kb.claim_task(conn, parent_id, claimer="builder:1")
+        assert parent is not None
+        assert kb.block_task(
+            conn,
+            parent_id,
+            reason="review-required: ready",
+            expected_run_id=parent.current_run_id,
+        )
+
+    payload = json.loads(kc.run_slash(f"diagnostics --task {parent_id} --json"))
+    assert any(
+        item["kind"] == "review_dependency_deadlock"
+        for item in payload[0]["diagnostics"]
+    )

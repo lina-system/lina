@@ -492,6 +492,15 @@ def test_a_login_in_the_second_of_a_native_sign_in_keeps_its_tokens_to_its_cooki
     assert _renew(gated, native_refresh).status_code == 200
 
 
+def test_off_the_webapp_any_provider_token_works_on_its_own_as_on_main(gated, monkeypatch):
+    monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
+    browser = gated.browser()
+    _sign_in_with_password(browser)
+    access, refresh = _tokens(browser)
+    assert gated.browser().get("/api/auth/me", headers=_bearer(access)).status_code == 200
+    assert _renew(gated, refresh).status_code == 200
+
+
 def _gateway_socket_with(gated, access):
     """The ``/api/ws`` upgrade from a client holding nothing but *access* (``?token=``): the close
     code the gate answers with, or None when it lets the socket open."""

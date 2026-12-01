@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
 
 _repo = str(Path(__file__).resolve().parents[1])
 if _repo not in sys.path:
@@ -134,3 +135,104 @@ class TestHostHeaderMiddleware:
         resp = client.get("/app/")
         # Should get through to the status endpoint, not a 400
         assert resp.status_code != 400
+
+
+class TestWebSocketHostOriginGuard:
+    """WebSocket upgrades must enforce the same dashboard boundary as HTTP."""
+
+    def test_rebinding_websocket_host_is_rejected(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
+
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
+        monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
+
+        client = TestClient(ws.app)
+        url = f"/api/ws?token={ws._SESSION_TOKEN}"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect(
+                url,
+                headers={
+                    "Host": "evil.example",
+                    "Origin": "http://evil.example",
+                },
+            ):
+                pass
+
+        assert exc.value.code == 4403
+
+
+    def test_loopback_websocket_host_and_origin_are_accepted(self, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
+        monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
+
+        client = TestClient(ws.app)
+        url = f"/api/ws?token={ws._SESSION_TOKEN}"
+        with client.websocket_connect(
+            url,
+            headers={
+                "Host": "localhost:9119",
+                "Origin": "http://localhost:9119",
+            },
+        ):
+            pass
+
+    def test_trusted_public_websocket_host_and_origin_are_accepted(self, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
+        monkeypatch.setattr(
+            ws.app.state,
+            "trusted_public_hosts",
+            frozenset({"dashboard.example.test"}),
+            raising=False,
+        )
+        monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
+
+        client = TestClient(ws.app)
+        url = f"/api/ws?token={ws._SESSION_TOKEN}"
+        with client.websocket_connect(
+            url,
+            headers={
+                "Host": "dashboard.example.test:9443",
+                "Origin": "https://dashboard.example.test:9443",
+            },
+        ):
+            pass
+
+    def test_trusted_public_websocket_rejects_cross_site_origin(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
+
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
+        monkeypatch.setattr(
+            ws.app.state,
+            "trusted_public_hosts",
+            frozenset({"dashboard.example.test"}),
+            raising=False,
+        )
+        monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
+
+        client = TestClient(ws.app)
+        url = f"/api/ws?token={ws._SESSION_TOKEN}"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect(
+                url,
+                headers={
+                    "Host": "dashboard.example.test:9443",
+                    "Origin": "https://evil.test",
+                },
+            ):
+                pass
+
+        assert exc.value.code == 4403

@@ -68,6 +68,59 @@ def _fresh_process(home, text, *, keep_last_known_good=False):
     os.replace(tmp, home / "config.yaml")
 
 
+def _save_loaded():
+    cfg = load_config()
+    cfg["display"]["skin"] = "ares"
+    save_config(cfg)
+
+
+def _save_raw():  # the shape every migration step and ``write_platform_config_field(raw=True)`` use
+    cfg = read_raw_config()
+    cfg.setdefault("display", {})["skin"] = "ares"
+    save_config(cfg)
+
+
+def _tui_config_set():
+    from tui_gateway import server
+    reply = server._methods["config.set"](1, {"key": "skin", "value": "ares"})
+    if "error" in reply:
+        raise RuntimeError(reply["error"]["message"])
+
+
+@pytest.mark.parametrize("last_known_good", ["none", "stale"])
+@pytest.mark.parametrize("write", [_save_loaded, _save_raw, _tui_config_set],
+                         ids=["load_config", "read_raw_config", "tui-config.set"])
+def test_no_single_transient_read_error_reaches_the_file(write, last_known_good, home, monkeypatch):
+    """Fail each config read the write performs, one at a time: the write either lands exactly as
+    it would have, or is refused with the file byte-identical, and the retry is not poisoned."""
+    path = home / "config.yaml"
+    before = _CONFIG + "timezone: Europe/Paris\n"
+    faults = _ReadFaults(monkeypatch, path)
+
+    def run(k):
+        _fresh_process(home, before)
+        if last_known_good == "stale":  # loaded earlier in this process, edited elsewhere since
+            _fresh_process(home, _CONFIG)
+            load_config()
+            _fresh_process(home, before, keep_last_known_good=True)
+        faults.arm(k)
+        try:
+            write()
+        except RuntimeError:
+            return "refused"
+        return "ok"
+
+    assert run(0) == "ok"
+    good_after, reads = path.read_bytes(), faults.count
+    assert b"skin: ares" in good_after and reads >= 1
+    for k in range(1, reads + 1):
+        if run(k) == "refused":
+            assert path.read_text(encoding="utf-8") == before, f"read {k}/{reads} failed, file changed"
+            faults.arm()
+            write()  # the retry is not poisoned by a cached fallback
+        assert path.read_bytes() == good_after, f"read {k}/{reads} failed, the saved file differs"
+
+
 @pytest.mark.parametrize("read", [load_config, read_raw_config], ids=["load_config", "read_raw_config"])
 def test_transient_read_error_is_not_recorded_as_a_corrupt_config(read, home, monkeypatch, capsys):
     """One EMFILE on an intact file must not leave the process treating config.yaml as corrupt: the

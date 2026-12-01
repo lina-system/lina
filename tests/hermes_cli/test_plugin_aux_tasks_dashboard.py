@@ -20,9 +20,11 @@ import pytest
 from fastapi import HTTPException
 
 import hermes_cli.plugins as plugins_mod
+from agent.auxiliary_client import _get_auxiliary_task_config
 from hermes_cli.plugins import PluginManager
 from hermes_cli.web_server_config import (
-    _apply_aux_assignment_sync, _stale_aux_pins,
+    _AUX_TASK_SLOTS, _apply_aux_assignment_sync, _apply_model_assignment_sync, _aux_task_slots,
+    _stale_aux_pins,
 )
 from hermes_cli.web_server_profiles import _profile_scope
 
@@ -68,6 +70,29 @@ def two_profile_homes(tmp_path, monkeypatch):
     plugins_mod._reset_plugin_managers_for_tests()
 
 
+def _resolved_model(profile):
+    with _profile_scope(profile):
+        return _get_auxiliary_task_config("side_task").get("model")
+
+
+def test_pin_persists_per_profile_and_is_honored_by_resolution(two_profile_homes):
+    home_a, _home_b = two_profile_homes
+    with _profile_scope("b"):
+        _apply_model_assignment_sync("auxiliary", "nous", "hermes-4", "side_task", "", "")
+    assert "side_task" not in (home_a / "config.yaml").read_text()
+    assert (_resolved_model("b"), _resolved_model(None)) == ("hermes-4", "vendor/model-a")
+
+    # "auto" on an inheriting slot (Desktop's "Follow <base>") goes back to the base.
+    with _profile_scope("b"):
+        _apply_model_assignment_sync("auxiliary", "auto", "", "side_task", "", "")
+    assert _resolved_model("b") == "vendor/model-b"
+
+    # A base-slot change in B reaches B's plugin slot, never A's.
+    with _profile_scope("b"):
+        _apply_model_assignment_sync("auxiliary", "openrouter", "vendor/model-b2", "compression", "", "")
+    assert (_resolved_model("b"), _resolved_model(None)) == ("vendor/model-b2", "vendor/model-a")
+
+
 def test_assignment_reset_and_stale_pins_cover_plugin_tasks(two_profile_homes, monkeypatch):
     saved: dict = {}
     monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved.update(cfg))
@@ -94,3 +119,12 @@ def test_assignment_reset_and_stale_pins_cover_plugin_tasks(two_profile_homes, m
         with pytest.raises(HTTPException) as exc:
             _apply_aux_assignment_sync({"auxiliary": {}}, "openrouter", "m", "alpha_task", "", "")
     assert exc.value.status_code == 400 and "unknown auxiliary task" in exc.value.detail
+
+
+def test_plugin_discovery_failure_leaves_builtins_working(two_profile_homes, monkeypatch):
+    def _boom():
+        raise RuntimeError("plugin scan exploded")
+
+    # Patch where production reads: the resolver imports the name from hermes_cli.plugins at call time.
+    monkeypatch.setattr(plugins_mod, "get_plugin_auxiliary_tasks", _boom)
+    assert _aux_task_slots() == _AUX_TASK_SLOTS
