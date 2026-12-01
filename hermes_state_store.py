@@ -619,7 +619,8 @@ class MessageStore:
         state.db still references), that Honcho does not hold, and that nobody wrote or re-used for *older_than_days* (at least
         MIN_COLLECT_DAYS): a snapshot or backup taken within that window restores with its text. Only agent turns
         (``source = 'agent'``, what ``put_text`` writes) are collected: state.db holds only the rows it wrote, and
-        other sources (external messages, ...) have no transcript placement and keep their own lifecycle.
+        other sources (external messages, ...) have no transcript placement and keep their own lifecycle. A row of a
+        core turn (``turn_id``) is placed by its turn, not by a state.db, and is never collected here.
         Explicitly forgotten rows (``forgotten_at``) are left to the forget path. Returns the rows deleted."""
         if self._in_write():
             raise RuntimeError("collect_unreferenced runs outside a write transaction")
@@ -628,7 +629,7 @@ class MessageStore:
         while True:
             with self._cursor() as cur:
                 cur.execute("SELECT message_id, uid FROM memory.messages WHERE message_id > %s AND source = %s"
-                            " AND NOT memory.honcho_holds_message(message_id)"
+                            " AND turn_id IS NULL AND NOT memory.honcho_holds_message(message_id)"
                             " AND forgotten_at IS NULL AND observed_at < now() - make_interval(secs => %s)"
                             " ORDER BY message_id LIMIT 1000", (after, SOURCE_AGENT, seconds))
                 page = cur.fetchall()
@@ -642,7 +643,7 @@ class MessageStore:
                 # its lock until it commits), so the row stays.
                 with self._cursor() as cur:
                     cur.execute("DELETE FROM memory.messages WHERE uid = ANY(%s) AND source = %s AND forgotten_at IS NULL"
-                                " AND NOT memory.honcho_holds_message(message_id)"
+                                " AND turn_id IS NULL AND NOT memory.honcho_holds_message(message_id)"
                                 " AND observed_at < now() - make_interval(secs => %s) RETURNING uid",
                                 (doomed, SOURCE_AGENT, seconds))
                     gone = [row[0] for row in cur.fetchall()]
@@ -1591,7 +1592,8 @@ def move_agent_rows(old_agent: str, new_agent: str) -> MovedRows:
     uid already holds the same text stays where it is (its copy is there); one held by other text fails the move.
     A moved row the old agent said (``speaker_ref`` ``agent:<old>``) is said by the new one. The gateway's notes, the
     embedded text and the vectors of the moved rows move with them (``_follow_text_owner``), and so do the agent's
-    LCM-X records (``_follow_lcm_owner``) unless *new_agent* has its own. Returns the new uids, so
+    LCM-X records (``_follow_lcm_owner``) unless *new_agent* has its own. The rows of a core turn (``turn_id``) are
+    not the profile's transcript but the turn's, and stay with the agent row the turn names. Returns the new uids, so
     ``return_agent_rows`` can undo exactly this move."""
     import psycopg
     conn = _owner_connection()
@@ -1603,7 +1605,7 @@ def move_agent_rows(old_agent: str, new_agent: str) -> MovedRows:
                 cur.execute(
                     "UPDATE memory.messages o SET agent_id = %s, uid = %s || substr(o.uid, %s),"
                     " speaker_ref = CASE WHEN o.speaker_ref = %s THEN %s ELSE o.speaker_ref END"
-                    " WHERE o.agent_id = %s AND starts_with(o.uid, %s) AND NOT EXISTS (SELECT 1 FROM memory.messages n"
+                    " WHERE o.agent_id = %s AND starts_with(o.uid, %s) AND o.turn_id IS NULL AND NOT EXISTS (SELECT 1 FROM memory.messages n"
                     " WHERE n.uid = %s || substr(o.uid, %s) AND n.native->>'payload_sha256' = o.native->>'payload_sha256')"
                     " RETURNING o.uid",
                     (new_agent, new_prefix, len(old_prefix) + 1, _agent_ref(old_agent), _agent_ref(new_agent), old_agent,
