@@ -17,12 +17,18 @@ pub struct Core {
 
 impl Core {
     pub fn start(database: &Database, magpie: &Magpie) -> Self {
+        Self::start_with(database, magpie, &[])
+    }
+
+    /// A core with these variables set on top of the test's own environment.
+    pub fn start_with(database: &Database, magpie: &Magpie, vars: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(["serve", "--listen", "127.0.0.1:0"])
             .env("LINA_STORE_DSN", database.app_dsn())
             .env("LINA_APP_TOKEN", TOKEN)
             .env("MAGPIE_API_KEY", KEY)
             .env("MAGPIE_BASE_URL", magpie.base_url())
+            .envs(vars.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
