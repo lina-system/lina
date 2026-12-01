@@ -1,29 +1,23 @@
 # Worker run lifecycle and capacity
 
-An omo task owns commands in its whole task directory, including additional
-worktrees. Process ancestry and session terminal records establish ownership;
-sharing a working directory alone does not. Linux reads process records from
-`/proc`. The portable collector reads `ps` and `lsof` output. Monitor process
-groups come from the session terminal manifest, so watcher identification on
-macOS does not depend on reading another process's environment.
+Each worker run executes its configured `command` or `acp` runner (default: the
+built-in `claude` command runner) inside the task's `work/` directory in its own
+process group. A command runner (such as `claude -p`) ends `done` on exit 0 and
+`failed` on non-zero exit; nothing written to stdout, stderr, `report.md` or
+`out/` for `worker.stall_grace_s` (default 600 s) ends `stalled`. An ACP runner
+completes on `end_turn`, cancels on `cancelled`, fails on refusal or exhausted
+limits, and uses the same `worker.stall_grace_s` idle limit.
 
-Watcher shells and waiting utilities are not work when they belong to a command
-monitor. A Python, Node, test or build command inside the same monitor still is
-work. Live work keeps a run open even if the engine reports a completed turn.
+A runner that needs a person writes `question.md` in `work/` and ends its turn:
+the run moves to `waiting_human` and waits up to `worker.human_max_s` (default
+10,800 seconds). Answering with `lina worker send` continues the run (with
+`follow_up_argv` for a command runner, or into the same session for an ACP
+runner).
 
-A final assistant answer, a report written during this run and only monitor or
-delivery receipts may finish after `worker.answered_grace_s`. A tool result,
-failed answer, old report, open question, running child or real background job
-does not qualify. Actual dialogs and person questions wait for
-`worker.human_max_s` (default 10,800 seconds), independently of notification
-activity. Synthetic `question:<run>` receipts do not count as open questions.
-
-Cancel aborts the turn, reaps task-owned commands, unloads the session and
-removes persistent command monitors from its terminal record. The original
-record is backed up in the task folder; cleanup receipts record killed and
-remaining processes. File/RPC watchers and unrelated terminal data are retained.
-The shared daemon and unrelated processes are not signalled. Locally imposed
-timeouts and stalls also clean up before freeing the run.
+Cancel terminates the run's process group (and cancels an active ACP turn first)
+before publishing the ending and freeing the slot. Locally imposed timeouts
+(`worker.hard_timeout_s`, default 43,200 s) and stalls also clean up the process
+group before freeing the run.
 
 Runs launch in a separate systemd unit or process session. Restarting the worker
 service does not stop them. Finished runs remove their PID record, including
@@ -78,7 +72,7 @@ and comments start with it, for example `run.completed (done) · …`, followed 
 the usual words. Their last line is `delivery <id>`.
 
 The delivery id is `<task>:<run>:<event>`. A question adds `:<question key>`
-(the omo runner's question ids, else a hash of the question). An outage's id is
+(a hash of the question words, else `-`). An outage's id is
 `<node>:host.unavailable:<outage start>`. A run's end moves through three
 states on its job, each saved under the job's lock and never undone. It is
 **held** (`deliveries_pending`: its kind, run and time), then **staged** (the

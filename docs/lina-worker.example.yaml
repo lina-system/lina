@@ -9,7 +9,7 @@ devices:
     here: {host: local, cap: 1, last: true}           # this machine, only when the others are full
     lab: {host: lab, cap: 1, auto: false}             # only when named with --host
     files: {host: files, kind: file, role: files,     # a file node over ssh, no LINA on it (docs/file-node.md)
-            omo: "~/.bun/bin/omo", deny: [/volume1/backup, "#recycle", "#snapshot", "@*"], volumes: [/volume1]}
+            deny: [/volume1/backup, "#recycle", "#snapshot", "@*"], volumes: [/volume1]}
     phone: {host: phone, role: person}                # role person: never takes work
 
 worker:
@@ -22,7 +22,7 @@ worker:
                                              # CLI by absolute path (a bare `hermes` is LINA's own alias)
   todo_link: {kind: hermes, command: [my-todo]}  # runs `link|evidence|note <to-do> ...` for --todo; unset = none
   hub_rules: "- This machine is the hub: never open secrets or the owner's private records."  # host: local runs
-  default_runner: omo
+  default_runner: claude
   # Requested access defaults to workspace-write. An agent needs an explicit full ceiling for full access.
   access: {reviewer: read-only, builder: workspace-write}
   models:
@@ -49,7 +49,8 @@ worker:
     # (codex-acp, grok, ...) starts $LINA_HOME/bin/runners/<name> once that shim is an executable file (after
     # `lina runners install <name>`), and the name on PATH before that. A path (anything with a separator) or a
     # name LINA does not pin (opencode here, lina-dsh-acp) is run as written.
-    omo: {type: omo}                         # built in: LINA's pinned omo (lina#34)
+    # Built in when worker.runners has no `claude` entry: Claude Code via `claude -p` (read-only and
+    # workspace-write). The entry below overrides it with the ACP adapter.
     claude:
       type: acp
       flavor: claude
