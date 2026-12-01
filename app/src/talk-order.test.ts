@@ -6,8 +6,9 @@ import { withTurns, type Sent, type ThreadLine } from "./screens/talk";
 
 const line = (key: string, mine: boolean, text: string, id?: string): ThreadLine => ({ key, mine, text, at: null, state: "kept", ...(id ? { id } : {}) });
 
-function turn(key: string, message: string, over: Partial<Sent>): Sent {
-  return { key, message, reply: "", state: "done", id: null, after: null, prior: null, base: null, from: null, at: 100, replyAt: 101, told: false, ...over };
+function turn(key: string, message: string, over: Partial<Sent> & { reply?: string }): Sent {
+  const { reply = "", ...rest } = over;
+  return { key, message, bubbles: [{ id: null, text: reply, open: false }], state: "done", id: null, after: null, prior: null, base: null, from: null, at: 100, replyAt: 101, told: false, ...rest };
 }
 
 const earlier = [line("a", true, "어디까지 왔어요?", "m_u1"), line("b", false, "변경 목록을 모으는 중이에요.", "m_a1")];

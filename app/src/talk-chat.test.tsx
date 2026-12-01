@@ -197,8 +197,8 @@ test("the agent's reply draws its markdown; the owner's message stays plain text
     override async agentTalkHistory(agent: string) {
       const result = await super.agentTalkHistory(agent);
       if (result.kind === "data") result.data.messages = [
-        { role: "user", content: "[LINA app]\n\n**그대로** `둠`", timestamp: noon() },
-        { role: "assistant", content: "**굵게** 와 `agents`\n\n- 하나\n- 둘", timestamp: noon() + 10 },
+        { id: "marked-user", role: "user", content: "[LINA app]\n\n**그대로** `둠`", timestamp: noon() },
+        { id: "marked-reply", role: "assistant", content: "**굵게** 와 `agents`\n\n- 하나\n- 둘", timestamp: noon() + 10 },
       ];
       return result;
     }
@@ -227,7 +227,7 @@ function talkingAs(agents: readonly string[], gates: readonly Promise<void>[] = 
       const gate = gates[index];
       async function* events() {
         if (gate) await gate;
-        yield { event: "talk.started" as const, data: { item: { id, title: "" }, agent, session_id: `app-${agent}` } };
+        yield { event: "talk.started" as const, data: { item: { id, title: "" }, agent, session_id: `app-${agent}`, message_id: `user-${index}` } };
         yield { event: "assistant.completed" as const, data: { session_id: `app-${agent}`, run_id: `r${index}`, seq: 1, ts: 1, message_id: `m${index}`, content: `답 ${index + 1}` } };
         yield { event: "done" as const, data: { session_id: `app-${agent}`, run_id: `r${index}`, seq: 2, ts: 1 } };
       }

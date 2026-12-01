@@ -1438,7 +1438,7 @@ describe("agent talk", () => {
       override async agentTalkHistory(agent: string) {
         const result = await super.agentTalkHistory(agent);
         if (agent !== "ag-3" || result.kind !== "data") return result;
-        return { ...result, data: { ...result.data, messages: [{ role: "user" as const, content: "[LINA app] web\n배포 전에 확인\n둘째 줄", timestamp: 1 }] } };
+        return { ...result, data: { ...result.data, messages: [{ id: "ag3-user", role: "user" as const, content: "[LINA app] web\n배포 전에 확인\n둘째 줄", timestamp: 1 }] } };
       }
     }
     for (const wide of [true, false]) {
@@ -1909,7 +1909,7 @@ describe("agent talk", () => {
             }
             // Once the reply is kept the history holds the turn already: a later read (the stream's talk event) gets it once.
             if (result.data.messages.some((message) => message.content === "[LINA app]\n오늘 어디까지 했어요?")) return result;
-            const messages = [...result.data.messages, { role: "user" as const, content: "[LINA app]\n오늘 어디까지 했어요?", timestamp: null }, { role: "assistant" as const, content: reply, timestamp: null }];
+            const messages = [...result.data.messages, { id: "overlap-user", role: "user" as const, content: "[LINA app]\n오늘 어디까지 했어요?", timestamp: null }, { id: "overlap-reply", role: "assistant" as const, content: reply, timestamp: null }];
             return { ...result, data: { ...result.data, messages } };
           }
         }
@@ -2289,7 +2289,7 @@ describe("agent talk", () => {
           if (result.kind === "data") {
             const now = Date.now() / 1000;
             result.data.messages.forEach((message, index) => (message.timestamp = now - 60 + index));
-            if (this.took) result.data.messages.push({ role: "user", content: `${APP_FIRST_LINE}\n${this.took}`, timestamp: now });
+            if (this.took) result.data.messages.push({ id: `user-${agent}-${now}`, role: "user", content: `${APP_FIRST_LINE}\n${this.took}`, timestamp: now });
           }
           await new Promise((resolve) => setTimeout(resolve, 30_000));
           return result;

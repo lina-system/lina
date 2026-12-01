@@ -947,7 +947,7 @@ export function syntheticTalkFrames(item: { id: string; title: string }, agent: 
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { item: { id: item.id, title: item.title }, agent, session_id: session } },
+    { event: "talk.started", data: { item: { id: item.id, title: item.title }, agent, session_id: session, message_id: `user-${item.id}-${ts}` } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...TALK_REPLY_DELTAS.map((delta): TalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -972,7 +972,7 @@ export function syntheticAgentTalkFrames(agent: string, message: string, ts: num
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { agent, session_id: session } },
+    { event: "talk.started", data: { agent, session_id: session, message_id: `user-${agent}-${ts}` } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...AGENT_REPLY_DELTAS.map((delta): AgentTalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -1453,7 +1453,7 @@ export class SyntheticSource implements Source {
       try {
         for (const frame of frames) {
           await wait(TALK_FRAME_MS, signal);
-          if (frame.event === "assistant.completed") kept.push({ role: "user", content: `${APP_FIRST_LINE}\n${message}`, timestamp: at }, { role: "assistant", content: frame.data.content, timestamp: nowSeconds() });
+          if (frame.event === "assistant.completed") kept.push({ id: `user-${agent}-${at}`, role: "user", content: `${APP_FIRST_LINE}\n${message}`, timestamp: at }, { id: frame.data.message_id, role: "assistant", content: frame.data.content, timestamp: nowSeconds() });
           yield frame;
         }
       } finally {
@@ -1476,7 +1476,7 @@ export class SyntheticSource implements Source {
     const agent = this.scene.items.agents[0]?.id;
     if (!agent) return;
     const at = nowSeconds();
-    this.agentHistory(agent).push({ role: "user", content: `${APP_FIRST_LINE}\n${OTHER_DEVICE_MESSAGE}`, timestamp: at }, { role: "assistant", content: AGENT_REPLY_DELTAS.join(""), timestamp: at });
+    this.agentHistory(agent).push({ id: `user-${agent}-${at}`, role: "user", content: `${APP_FIRST_LINE}\n${OTHER_DEVICE_MESSAGE}`, timestamp: at }, { id: `msg-${agent}-${at}`, role: "assistant", content: AGENT_REPLY_DELTAS.join(""), timestamp: at });
     this.talked(agent);
   }
 
@@ -1494,8 +1494,8 @@ export class SyntheticSource implements Source {
       kept =
         agent === this.scene.items.agents[0]?.id
           ? [
-              { role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
-              { role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
+              { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
+              { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
               ...(this.reportsDemo ? reportMessages(day + 120) : []),
             ]
           : [];

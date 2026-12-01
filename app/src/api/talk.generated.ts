@@ -10,7 +10,7 @@ export interface paths {
             header?: never;
             path: {
                 /**
-                 * @description One of the record's agents (`work.agents`), by profile name.
+                 * @description The agent's id.
                  * @example alpha
                  */
                 agent: string;
@@ -49,15 +49,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description One frame of the owner's window on an agent, as {event, data}. */
+        /** @description One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message. */
         AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
             messages: {
                 /** @description As stored; the owner's turns start with the app's first line. */
                 content: string;
-                /** @description The message's id, the same on every read: worked out from its role, its content and how many earlier messages of the conversation have the same role and content, so the same words twice have two ids and a turn a compaction archived keeps its id. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. */
-                id?: string;
+                /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. */
+                id: string;
                 /** @enum {string} */
                 role: "user" | "assistant";
                 timestamp: number | null;
@@ -68,8 +68,8 @@ export interface components {
         AgentTalkStartedEvent: {
             data: {
                 agent: string;
-                message_id?: components["schemas"]["SentMessageId"];
-                /** @description The agent's app conversation on its gateway. */
+                message_id: components["schemas"]["SentMessageId"];
+                /** @description The agent's app conversation (the core's conversation id, the relay's gateway session). */
                 session_id: string;
             };
             /** @enum {string} */
@@ -77,7 +77,7 @@ export interface components {
         };
         AssistantCompletedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /** @description The whole reply. */
+                /** @description The whole message. */
                 content: string;
                 message_id: string;
             };
@@ -135,6 +135,7 @@ export interface components {
         };
         RunEndedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
+                /** @description The turn's last message. */
                 message_id: string;
                 usage?: Record<string, unknown>;
             };
@@ -152,7 +153,7 @@ export interface components {
             /** @enum {string} */
             event: "run.started";
         };
-        /** @description The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once the gateway stores it (the same id for a to-do's turn, which runs in the same app conversation). Sent once the gateway took the turn; a turn whose message never shows with this id in the history was not stored (it failed before the agent ran). */
+        /** @description The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once it is stored (on the relay, the same id for a to-do's turn, which runs in the same app conversation). Sent once the turn was taken: the core has stored the message by then, the relay sends it once the gateway took the turn. A turn whose message never shows with this id in the history was not stored (it failed before the agent ran). */
         SentMessageId: string;
         TalkCarriedEvent: {
             /** @description Sent right after assistant.completed once the exchange waits for the agent's next DM turn. */
@@ -177,6 +178,7 @@ export interface components {
                     id: string;
                     title: string;
                 };
+                message_id: components["schemas"]["SentMessageId"];
                 /** @description The agent's app conversation on its gateway. */
                 session_id: string;
             };
@@ -185,7 +187,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the key for <agent>"); the key itself is never in the body. */
+        /** @description The relay only. The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the key for <agent>: the web server's LINA_GATEWAY_KEY_<AGENT> does not match the API_SERVER_KEY in <agent>'s profile .env (lina doctor names the mismatch)"); the key itself is never in the body. */
         RefusedKey: {
             headers: {
                 [name: string]: unknown;
@@ -208,7 +210,7 @@ export interface operations {
             header?: never;
             path: {
                 /**
-                 * @description One of the record's agents (`work.agents`), by profile name.
+                 * @description The agent's id.
                  * @example alpha
                  */
                 agent: string;
@@ -217,7 +219,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The owner's and the agent's messages, every page of the gateway's and the turns a compaction archived included; none (and no session) before the first turn. */
+            /** @description The owner's and the agent's messages in the order they were said; none (and no session) before the first turn. The core answers the stored rows of the conversation's turns; the relay answers every page of the gateway's, the turns a compaction archived included. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -236,7 +238,7 @@ export interface operations {
                 };
             };
             502: components["responses"]["RefusedKey"];
-            /** @description The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
+            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -251,7 +253,7 @@ export interface operations {
             header?: never;
             path: {
                 /**
-                 * @description One of the record's agents (`work.agents`), by profile name.
+                 * @description The agent's id.
                  * @example alpha
                  */
                 agent: string;
@@ -264,7 +266,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -300,7 +302,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The agent's gateway is busy; its own response body, as it answered. */
+            /** @description From the core: a turn of this conversation is still running (`busy`, in the Error shape). From the relay: the agent's gateway is busy; its own response body, as it answered. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -308,7 +310,7 @@ export interface operations {
                 content?: never;
             };
             502: components["responses"]["RefusedKey"];
-            /** @description The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
+            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
             503: {
                 headers: {
                     [name: string]: unknown;
