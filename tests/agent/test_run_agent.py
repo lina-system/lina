@@ -4690,10 +4690,9 @@ class TestHookPayloadSanitizesSimpleNamespace:
     importing it, so sanitizing any hook payload that contained one raised
     ``NameError: name 'SimpleNamespace' is not defined``.
 
-    The non-OpenAI providers (Bedrock, the auxiliary client, and the
-    chat-completion stream stub) build their response / message / tool_call
-    objects as ``types.SimpleNamespace`` — see ``agent/bedrock_adapter.py``
-    and ``agent/auxiliary_client.py``. Those raw objects are handed straight to
+    The non-OpenAI paths (the auxiliary client and the chat-completion stream
+    stub) build their response / message / tool_call objects as
+    ``types.SimpleNamespace`` — see ``agent/auxiliary_client.py``. Those raw objects are handed straight to
     ``_api_response_payload_for_hook`` for the ``post_api_request`` hook, so the
     crash silently killed observability hooks for every one of those providers
     (the call sites swallow the exception with ``except Exception: pass``).
@@ -4705,8 +4704,7 @@ class TestHookPayloadSanitizesSimpleNamespace:
         assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
 
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
-        # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response —
-        # raw SDK objects are SimpleNamespace.
+        # Raw SDK-shaped objects are SimpleNamespace.
         tool_call = SimpleNamespace(
             id="call_1",
             type="function",

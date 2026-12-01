@@ -36,7 +36,6 @@ def _config(max_attempts=None) -> dict:
         "compression": compression,
         "prompt_caching": {"cache_ttl": "5m"},
         "sessions": {},
-        "bedrock": {},
     }
 
 

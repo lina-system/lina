@@ -1,9 +1,5 @@
 """Shape readers for auxiliary-call errors: where an SDK error carries its HTTP status, and the
 status-less failures (HTTP-200 malformed answers, SSE ``error`` events) that still end a route.
-
-botocore's ``ClientError`` keeps its status in ``response["ResponseMetadata"]`` rather than on an
-attribute; the Bedrock client makes one attempt per call, so the auxiliary recovery ladder has to
-read it there to retry a 503 or treat a ``ThrottlingException`` as a rate limit.
 """
 
 from __future__ import annotations
@@ -11,20 +7,9 @@ from __future__ import annotations
 from typing import Any
 
 
-def _botocore_error(exc: Exception) -> tuple[Any, Any]:
-    """``(HTTP status, error code)`` of a botocore ``ClientError``, whose ``response`` is the parsed
-    dict; ``(None, None)`` for any other exception. The Bedrock client makes one attempt per call,
-    so these classifiers own its retries the way they own the OpenAI SDK's (``max_retries=0``)."""
-    response = getattr(exc, "response", None)
-    if not isinstance(response, dict):
-        return None, None
-    return response.get("ResponseMetadata", {}).get("HTTPStatusCode"), response.get("Error", {}).get("Code")
-
-
 def _exc_http_status(exc: Exception) -> Any:
-    """HTTP status on the exception itself, its ``response``, or a botocore error's response metadata."""
-    return (getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-            or _botocore_error(exc)[0])
+    """HTTP status on the exception itself or its ``response``."""
+    return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
 
 
 def _is_invalid_aux_response_error(exc: Exception) -> bool:

@@ -81,7 +81,6 @@ class TestNativeAnthropic:
         ) is False
 
 
-
 class TestOpenRouter:
     def test_claude_on_openrouter_caches_with_envelope_layout(self):
         agent = _make_agent(
@@ -115,7 +114,6 @@ class TestKimiMoonshotOnOpenRouter:
             model="moonshotai/kimi-k2.6",
         )
         assert agent._anthropic_prompt_cache_policy() == (True, False)
-
 
 
     def test_kimi_bare_release_slug_on_openrouter_caches(self):
@@ -363,11 +361,6 @@ class TestCustomProviderOpenAIWireCapability:
 
         assert agent._anthropic_prompt_cache_policy() == (False, False)
 
-    @pytest.mark.parametrize("api_mode", ["bedrock_converse"])
-    def test_explicit_true_does_not_cross_into_other_wire_protocols(self, api_mode):
-        agent = self._configured_agent(enabled=True, api_mode=api_mode)
-
-        assert agent._anthropic_prompt_cache_policy() == (False, False)
 
     def test_gate_matches_declaration_despite_url_spelling_drift(self):
         """The pre-gate must use the same URL identity semantics as the
@@ -586,7 +579,6 @@ class TestMiniMaxAnthropicWire:
         assert agent._anthropic_prompt_cache_policy() == (True, True)
 
 
-
 class TestOpenAIWireFormatOnCustomProvider:
     """A custom provider using chat_completions (OpenAI wire) should NOT get caching."""
 
@@ -634,9 +626,6 @@ class TestQwenAlibabaFamily:
             model="qwen3-coder-plus",
         )
         assert agent._anthropic_prompt_cache_policy() == (True, False)
-
-
-
 
 
     def test_qwen_on_nous_portal_caches_with_envelope_layout(self):
@@ -838,18 +827,6 @@ class TestLiteLLMOpenAIWire:
         )
         assert agent._anthropic_prompt_cache_policy() == (True, False)
 
-    @pytest.mark.parametrize("api_mode", ["bedrock_converse"])
-    def test_litellm_claude_on_other_transports_does_not_cache(self, api_mode):
-        # The grant is scoped to chat_completions. Other transports carry
-        # their own marker handling and must not be swept in by a blanket
-        # "not anthropic_messages" gate.
-        agent = _make_agent(
-            provider="custom:litellm",
-            base_url="https://litellm.internal.example.com/v1",
-            api_mode=api_mode,
-            model="claude-opus-4.8",
-        )
-        assert agent._anthropic_prompt_cache_policy() == (False, False)
 
     def test_operator_capability_declaration_overrides_litellm_inference(self):
         # The LiteLLM grant is inferred from the provider/host name, so an

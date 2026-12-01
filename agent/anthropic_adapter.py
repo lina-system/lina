@@ -227,7 +227,7 @@ def _supports_fast_mode(model: str) -> bool:
 # Beta headers safe on ordinary/native Anthropic requests. GA on Claude 4.6+ (harmless no-op
 # there) but older Claude and compatible endpoints still gate on them. Do NOT add
 # ``context-1m-2025-08-07``: accounts without the long-context beta get HTTP 400, breaking short
-# auxiliary calls. Bedrock/Azure still need it for 1M context and opt in on their own paths.
+# auxiliary calls. Azure still needs it for 1M context and opts in on its own path.
 # MiniMax's Anthropic-compatible endpoints fail tool-use requests when the tool-streaming beta is
 # present. ``_FAST_MODE_BETA`` enables the ``speed: "fast"`` request parameter.
 _TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14"
@@ -351,8 +351,8 @@ def _common_betas_for_base_url(base_url: str | None, *, drop_context_1m_beta: bo
     """Beta headers safe for the configured endpoint. MiniMax (Bearer-auth) rejects both the
     fine-grained-tool-streaming beta (every tool-use message errors) and the 1M-context beta.
     Azure AI Foundry also uses Bearer auth but keeps both — it needs the 1M beta for 1M context,
-    which native Anthropic does not get by default (some subscriptions reject it; Bedrock opts in
-    via its own client helper). ``drop_context_1m_beta`` strips the 1M beta after a
+    which native Anthropic does not get by default (some subscriptions reject it).
+    ``drop_context_1m_beta`` strips the 1M beta after a
     subscription/endpoint rejected it."""
     betas = list(_COMMON_BETAS)
     if _base_url_needs_context_1m_beta(base_url) and not drop_context_1m_beta:
@@ -397,23 +397,47 @@ def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
     return normalized, kwargs
 
 
+_AUTH_HEADERS = ("Authorization", "authorization", "Api-Key", "api-key", "X-Api-Key", "x-api-key")
+
+
+def _bearer_http_client(token_provider, *, sends_as_api_key=None, **httpx_kwargs: Any):
+    """``httpx.Client`` whose request hook mints a fresh token per request (the SDK fixes
+    ``Authorization`` at construction). An empty mint strips every auth header (incl. the placeholder
+    sentinel) so upstream answers a clean 401 and the sentinel never leaks. ``sends_as_api_key(token)``
+    True puts the token in ``x-api-key`` (a ``key_cmd`` printing a Console key)."""
+    import httpx
+
+    def _inject_auth(request: httpx.Request) -> None:
+        token = token_provider()
+        for header_name in _AUTH_HEADERS:
+            request.headers.pop(header_name, None)
+        if not isinstance(token, str) or not token:
+            logger.warning("Bearer hook: token provider returned an empty value; sending no auth header.")
+            return
+        if sends_as_api_key is not None and sends_as_api_key(token):
+            request.headers["x-api-key"] = token
+        else:
+            request.headers["Authorization"] = f"Bearer {token}"
+
+    return httpx.Client(event_hooks={"request": [_inject_auth]}, **httpx_kwargs)
+
+
 def _build_anthropic_client_with_bearer_hook(
     token_provider, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False
 ):
-    """Anthropic-on-Foundry Entra ID variant of :func:`build_anthropic_client`. The SDK stores
-    ``api_key``/``auth_token`` as static strings, so per-request bearer refresh (Microsoft's
-    documented Foundry pattern) uses a custom ``httpx.Client`` whose request hook mints a fresh JWT
-    and rewrites ``Authorization``; the SDK skips its own auth when ``http_client`` is given. The
-    placeholder ``auth_token`` is still required at construction and makes any leak diagnosable."""
-    sdk = _require_sdk("Azure Foundry Anthropic-style endpoints with Entra ID auth", verb="Install with")
+    """Callable-token variant of :func:`build_anthropic_client` (``key_cmd``, MiniMax OAuth). The SDK
+    stores ``api_key``/``auth_token`` as static strings, so per-request refresh uses a custom
+    ``httpx.Client`` whose request hook mints a fresh token and rewrites ``Authorization``; the SDK
+    skips its own auth when ``http_client`` is given. The placeholder ``auth_token`` is still required
+    at construction and makes any leak diagnosable."""
+    sdk = _require_sdk("callable-token Anthropic-style endpoints", verb="Install with")
     normalize_proxy_env_vars()
-    from agent.azure_identity_adapter import build_bearer_http_client
     normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
     # A key_cmd on the native host can print a Console API key, which (as in the static path's
-    # _auth_style) belongs in x-api-key; OAuth tokens and Azure/third-party routes keep Bearer. The
+    # _auth_style) belongs in x-api-key; OAuth tokens and third-party routes keep Bearer. The
     # auth header follows each mint, the OAuth identity below the first one: a key_cmd switching
     # between OAuth and a Console key mid-session needs a client rebuild.
-    kwargs["http_client"] = build_bearer_http_client(
+    kwargs["http_client"] = _bearer_http_client(
         token_provider, timeout=kwargs["timeout"],
         sends_as_api_key=(lambda token: not _is_oauth_token(token)) if is_native_anthropic_host(base_url) else None,
     )
@@ -489,7 +513,7 @@ def _auth_style(api_key, base_url, normalized_base_url) -> str:
 
 def build_anthropic_client(api_key, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False):
     """Create an Anthropic client, auto-detecting setup-tokens vs API keys. ``api_key`` is a static
-    ``str`` or a ``Callable[[], str]`` Entra ID bearer provider (routed through
+    ``str`` or a ``Callable[[], str]`` token provider (routed through
     :func:`_build_anthropic_client_with_bearer_hook`). ``timeout`` overrides the 900s read timeout
     (connect stays 10s). ``drop_context_1m_beta`` strips ``context-1m-2025-08-07`` from the
     client-level beta header — the reactive OAuth retry in run_agent uses it after a subscription
@@ -518,30 +542,6 @@ def build_anthropic_client(api_key, base_url: str | None = None, timeout: float 
         for k, v in _attribution_headers().items():
             headers.setdefault(k, v)
     return _new_sdk_client(sdk, kwargs, headers, route=base_url)
-
-
-def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
-    """AnthropicBedrock client for Bedrock Claude models (boto3 default credential chain). The
-    SDK's native Bedrock adapter gives full Claude feature parity (prompt caching, thinking
-    budgets, adaptive thinking, fast mode) that Converse lacks. The common betas plus
-    ``context-1m-2025-08-07`` are attached: without the latter Bedrock caps Opus 4.6/4.7 at 200K.
-    A configured ``bedrock.guardrail`` rides as InvokeModel headers so every client built here
-    (primary, auxiliary, per-request rebuild) enforces it. ``timeout`` is the resolved
-    ``providers.bedrock`` request timeout; None keeps the 900s read / 10s connect default."""
-    from agent.bedrock_adapter import bedrock_guardrail_headers, scoped_aws_session_kwargs
-    sdk = _require_sdk("the Bedrock provider")
-    if not hasattr(sdk, "AnthropicBedrock"):
-        raise ImportError("anthropic.AnthropicBedrock not available. Run: hermes pm repair")
-    # Routed multiplex profile: its own AWS_* from the secret scope (the SDK would otherwise read the
-    # launch profile's process env); unscoped passes nothing and keeps the default chain.
-    scoped = scoped_aws_session_kwargs()
-    aws_kwargs = {"aws_access_key": scoped.get("aws_access_key_id"), "aws_secret_key": scoped.get("aws_secret_access_key"),
-                  "aws_session_token": scoped.get("aws_session_token"), "aws_profile": scoped.get("profile_name")}
-    return sdk.AnthropicBedrock(
-        aws_region=region, timeout=_client_timeout(timeout), **{k: v for k, v in aws_kwargs.items() if v},
-        max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
-        default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
-    )
 
 
 def _normalize_to_mcp_wire(name: str) -> str:
@@ -805,10 +805,7 @@ def _is_stream_unavailable_error(exc: Exception) -> bool:
         return True
     if "unexpected event order" in err_lower:
         return True
-    if "invokemodelwithresponsestream" not in err_lower:
-        return False
-    from agent.bedrock_adapter import is_streaming_access_denied_error
-    return is_streaming_access_denied_error(exc)
+    return False
 
 
 def _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on_response):
@@ -864,7 +861,7 @@ def create_anthropic_message(
     gateways are SSE-only and answer ``create()`` with ``text/event-stream``, which the SDK surfaces
     as raw text (callers then crash on ``.content``), so prefer ``messages.stream()`` like the main
     turn path and fall back to ``create()`` only for providers that explicitly don't support
-    streaming (restricted Bedrock roles). Both callbacks are best-effort and fire only on the
+    streaming. Both callbacks are best-effort and fire only on the
     streaming path: ``on_stream_event(event)`` lets liveness watchdogs see forward progress;
     ``on_response(httpx_response)`` exposes headers the parsed Message drops (Nous Portal's
     ``x-nous-credits-*`` balance family)."""

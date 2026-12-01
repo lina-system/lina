@@ -1,7 +1,6 @@
-"""Same-credential backoff for an auxiliary call refused by a rate limit (429, Bedrock throttle).
+"""Same-credential backoff for an auxiliary call refused by a rate limit (429).
 
-Auxiliary clients make one attempt per call (OpenAI SDK ``max_retries=0``, botocore
-``total_max_attempts: 1``), so the recovery ladder owns the wait. An immediate re-send lands in the
+Auxiliary clients make one attempt per call (OpenAI SDK ``max_retries=0``), so the recovery ladder owns the wait. An immediate re-send lands in the
 same throttle window and spends the retry, then credential rotation and the provider fallback chain
 see a provider that would have answered a moment later. The ladder yields a ``wait`` step; the sync
 and async ladder drivers sleep it, so both caller kinds share one schedule.
@@ -27,12 +26,8 @@ RATE_LIMIT_RETRY_AFTER_CAP = 5.0
 
 
 def rate_limit_retry_after(exc: Exception) -> Optional[float]:
-    """Provider-declared cooldown in seconds: ``Retry-After`` / a ``retry_after`` body field, or the
-    ``retry-after`` header botocore keeps in ``ResponseMetadata.HTTPHeaders``; None when absent."""
+    """Provider-declared cooldown in seconds: ``Retry-After`` / a ``retry_after`` body field; None when absent."""
     value = retry_utils.provider_retry_after_seconds(exc)
-    response = getattr(exc, "response", None)
-    if value is None and isinstance(response, dict):  # botocore ClientError: the parsed response dict
-        value = retry_utils.parse_retry_after_seconds(response.get("ResponseMetadata", {}).get("HTTPHeaders"))
     return value if value is not None and value > 0 else None
 
 

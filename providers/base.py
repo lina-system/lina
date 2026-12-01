@@ -162,7 +162,7 @@ class ProviderProfile:
     env_vars: tuple = ()
     base_url: str = ""
     models_url: str = ""  # explicit models endpoint; falls back to {base_url}/models
-    auth_type: str = "api_key"   # api_key|oauth_device_code|oauth_external|external_process|aws_sdk|plugin-defined
+    auth_type: str = "api_key"   # api_key|oauth_device_code|oauth_external|external_process|plugin-defined
     # None preserves transport defaults (external-process clients default to non-streaming).
     # True opts a streaming-capable process client in; False disables streaming for this provider.
     supports_streaming: bool | None = field(default=None, kw_only=True)

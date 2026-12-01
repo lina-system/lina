@@ -1451,7 +1451,7 @@ def build_api_messages(
             base_url=agent.base_url, provider=agent.provider,
         )
         # 'reasoning_details' is shaped by the replay policy above on chat_completions and
-        # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
+        # left intact for the native adapters (anthropic rebuilds signed blocks from it).
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained

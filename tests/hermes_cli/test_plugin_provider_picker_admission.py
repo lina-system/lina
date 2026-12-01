@@ -34,9 +34,9 @@ def test_plugin_profiles_are_admitted_by_slug_not_auth_type(auth_type):
     from hermes_cli.models_catalog_static import CANONICAL_PROVIDERS, _plugin_provider_enters_picker
 
     assert _plugin_provider_enters_picker(ProviderProfile(name="acme-plugin", auth_type=auth_type)) is True
-    # A plugin re-declaring a built-in slug is deduped, never doubled (bedrock is aws_sdk in-tree).
-    assert _plugin_provider_enters_picker(ProviderProfile(name="bedrock", auth_type="aws_sdk")) is False
-    assert [p.slug for p in CANONICAL_PROVIDERS].count("bedrock") == 1
+    # A plugin re-declaring a built-in slug is deduped, never doubled.
+    assert _plugin_provider_enters_picker(ProviderProfile(name="deepseek", auth_type="api_key")) is False
+    assert [p.slug for p in CANONICAL_PROVIDERS].count("deepseek") == 1
 
 
 def test_external_process_plugin_authenticated_flag_tracks_binary_and_catalog_uses_fallback(

@@ -117,8 +117,8 @@ def _repair_transport_credentials(agent: Any) -> bool:
 
     Non-ASCII in the key makes httpx fail encoding the Authorization header — the usual
     persistent cause of UnicodeEncodeError that survives message/tool sanitization (#6843,
-    e.g. ʋ instead of v from a bad copy-paste). Entra ID bearer providers are callables
-    minting ASCII JWTs; skip them (``_strip_non_ascii`` would crash). Returns True when
+    e.g. ʋ instead of v from a bad copy-paste). Callable token providers (key_cmd) mint
+    per request; skip them (``_strip_non_ascii`` would crash). Returns True when
     either the headers or the key were repaired.
     """
     _client_kwargs = getattr(agent, "_client_kwargs", None)
@@ -240,8 +240,7 @@ def recover_before_classification(
     provider image-content rejection (record the (provider, model);
     build_api_request strips images from that model's requests only), an unknown-field
     rejection naming a replayed reasoning key (recorded per (provider, host, model),
-    stripped on the retry), and the Bedrock
-    AnthropicBedrock SDK streaming fallback. Returns ``(retry_now, active_system_prompt)``;
+    stripped on the retry). Returns ``(retry_now, active_system_prompt)``;
     the prompt may be ASCII-sanitized in place."""
     if isinstance(api_error, UnicodeEncodeError) and getattr(agent, '_unicode_sanitization_passes', 0) < 2:
         _recovered, active_system_prompt = _recover_unicode_encode_error(
@@ -304,23 +303,6 @@ def recover_before_classification(
     if _status_ok and (_new := record_reasoning_field_rejection(agent, _err_body, _sent or api_messages)):
         _vlines(agent, f"⚠️  {agent.model} rejected replayed {', '.join(sorted(_new))} — retrying without it for this model.")
         return True, active_system_prompt
-
-    # AnthropicBedrock SDK raises "Unexpected event order" when Bedrock errors before
-    # message_start; fall back to native Converse for this session.
-    if (
-        isinstance(api_error, RuntimeError)
-        and "unexpected event order" in str(api_error).lower()
-        and getattr(agent, "provider", "") == "bedrock"
-        and agent.api_mode == "anthropic_messages"
-        and not getattr(agent, "_bedrock_converse_fallback_attempted", False)
-    ):
-        agent._bedrock_converse_fallback_attempted = True
-        agent.api_mode = "bedrock_converse"
-        agent._bedrock_region = getattr(agent, "_bedrock_region", None) or "us-east-1"
-        agent.client = None  # Drop the AnthropicBedrock client
-        agent._client_kwargs = {}
-        _vlines(agent, "⚠️  AnthropicBedrock SDK streaming failed — falling back to native Converse API for this session.")
-        return True, active_system_prompt
     return False, active_system_prompt
 
 
@@ -364,18 +346,11 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
 def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
     """Anthropic 401 that survived a credential refresh: show auth method + fixes."""
     from agent.anthropic_credentials import _is_oauth_token
-    from agent.azure_identity_adapter import is_token_provider
     from hermes_constants import display_hermes_home
     _plines(agent, "🔐 Anthropic 401 — authentication failed.")
-    if is_token_provider(key):
-        # Azure Foundry Entra ID: JWT minted per-request by an httpx hook; 401 = Azure
-        # rejected it (RBAC, az login, IMDS).
-        _plines(
-            agent,
-            "   Auth method: Microsoft Entra ID (httpx event hook)",
-            "   Run `hermes doctor` for credential-chain diagnostics, or",
-            "   `az login` if your developer session expired.",
-        )
+    if callable(key) and not isinstance(key, str):
+        # key_cmd token provider: minted per request by an httpx hook, so there is no prefix to show.
+        _plines(agent, "   Auth method: token provider (key_cmd, minted per request)")
     else:
         auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
         _plines(
@@ -400,7 +375,7 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """Per-provider one-shot credential refresh on 401 (xai-oauth, vertex, nous, a profile's
+    """Per-provider one-shot credential refresh on 401 (xai-oauth, nous, a profile's
     ``refresh_runtime_credentials``, anthropic), printing user-facing diagnostics when the
     nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
@@ -411,11 +386,6 @@ def _refresh_credentials_after_401(
         _retry.xai_oauth_auth_retry_attempted = True
         if agent._try_refresh_xai_oauth_client_credentials(force=True):
             agent._buffer_vprint("🔐 xAI OAuth auth refreshed after 401. Retrying request...")
-            return True
-    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not _retry.vertex_auth_retry_attempted:
-        _retry.vertex_auth_retry_attempted = True
-        if agent._try_refresh_vertex_client_credentials():
-            agent._buffer_vprint("🔐 Vertex AI token refreshed after 401. Retrying request...")
             return True
     if (
         agent.api_mode in ("chat_completions", "anthropic_messages")
@@ -1482,8 +1452,6 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
         return True, ["response is None"]
     if agent.api_mode == "anthropic_messages":
         detail = "response.content invalid (not a non-empty list)"
-    elif agent.api_mode == "bedrock_converse":
-        detail = "Bedrock response invalid (no output or choices)"
     elif not hasattr(response, 'choices'):
         detail = "response has no 'choices' attribute"
     elif response.choices is None:

@@ -3166,8 +3166,6 @@ cli:
     title: "(^_^) Konfiguráció"
     loaded: "(betöltve)"
     not_found: "(nem található)"
-    microsoft_entra_id: "Microsoft Entra ID"
-    google_vertex_oauth: "Google OAuth (Vertex AI)"
     key_cmd_token: "key_cmd token (command)"
     minimax_oauth: "MiniMax OAuth"
     token_provider: "Token provider"

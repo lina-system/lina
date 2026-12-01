@@ -60,8 +60,6 @@ ENDPOINT_OF_DIALECT = {"chat": "/chat/completions", "anthropic": "/v1/messages"}
 # The ONLY reasons a discovered provider may leave the matrix: auth types whose transport cannot
 # be pointed at a loopback HTTP fake by config/env alone, and named keyless providers.
 UNREDIRECTABLE_AUTH = {
-    "aws_sdk": "AWS SigV4 via boto3 default chain; no HTTP fake for bedrock-runtime in this lane",
-    "vertex": "Google ADC/OAuth2 token minting is required before any request",
     "external_process": "speaks ACP to a local vendor CLI subprocess, not HTTP",
     "copilot": "the GitHub token exchange URL is hardcoded (api.github.com/copilot_internal/v2/token)",
     "oauth_device_code": "login + refresh covered by test_catalog_oauth.py",

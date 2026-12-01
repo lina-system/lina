@@ -677,9 +677,8 @@ class TestValidateCustomUnreachableFallback:
         assert (result["accepted"], result["persist"], result["recognized"]) == (True, True, False)
         assert "accepted without verification" in result["message"]
 
-    @pytest.mark.parametrize("api_mode", [None, "bedrock_converse"])
-    def test_unreachable_catalog_still_rejects_other_api_modes(self, api_mode):
-        result = self._validate("my-proxy-model", "custom", models=None, api_mode=api_mode)
+    def test_unreachable_catalog_still_rejects_other_api_modes(self):
+        result = self._validate("my-proxy-model", "custom", models=None, api_mode=None)
         assert result["accepted"] is False
         assert "was not saved" in result["message"]
         # A reachable catalog keeps authoritative validation regardless of mode.

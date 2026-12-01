@@ -276,16 +276,6 @@ MINIMUM_CONTEXT_LENGTH = 64_000
 # startup resolves the same model several times (banner, /model, compressor). Never persisted.
 _LOCAL_CTX_PROBE_TTL_SECONDS = 30.0
 _LOCAL_CTX_PROBE_CACHE: dict[tuple, tuple] = {}
-# In-process (model, region) -> monotonic_ts memo of a FAILED Bedrock context probe. That probe pads
-# prompts of 1.3M/2.2M tokens and attempts up to two converse calls (agent/bedrock_adapter.py
-# _BEDROCK_PROBE_TIERS; the second tier is sent only when the first yields no parseable limit, i.e. on
-# the failure path), and its failures are deliberately never persisted, so without a negative memo a
-# model whose probe keeps failing (un-enabled model, opaque InternalServerException, unparseable length
-# error) would re-send them on every resolution. Negative only, in memory only, and bounded — same
-# reasoning as _ENDPOINT_PROBE_FAILURE_TTL_SECONDS: a failure is usually transient (expired SSO
-# session, offline box), so it must expire rather than stick.
-_BEDROCK_PROBE_FAILURE_TTL_SECONDS = 300.0
-_BEDROCK_PROBE_FAILURE_CACHE: dict[tuple, float] = {}
 # Family-pattern fallbacks, used only when provider-aware sources all miss.
 # Lookups are longest-key-first substring matches, so dict order is cosmetic
 # and a specific key must be STRICTLY longer than its catch-all.
@@ -1088,7 +1078,7 @@ def _get_context_cache_path() -> Path:
 
 
 def _load_context_cache_document() -> dict:
-    """Read scalar lengths and their provenance from the same atomic document."""
+    """Read the cache document (scalar lengths under ``context_lengths``)."""
     path = _get_context_cache_path()
     if not path.exists():
         return {}
@@ -1097,9 +1087,8 @@ def _load_context_cache_document() -> dict:
             data = yaml.safe_load(f)
             if not isinstance(data, dict):
                 return {}
-            for section in ("context_lengths", "bedrock_confirmed_v1"):
-                if not isinstance(data.get(section), dict):
-                    data[section] = {}
+            if not isinstance(data.get("context_lengths"), dict):
+                data["context_lengths"] = {}
             return data
         return data.get("context_lengths") or {}
     except Exception as e:
@@ -1118,7 +1107,7 @@ def _context_cache_key(model: str, base_url: str) -> str:
 
 
 @locked_context_cache
-def save_context_length(model: str, base_url: str, length: int, *, source: str = "") -> None:
+def save_context_length(model: str, base_url: str, length: int) -> None:
     """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits)."""
     # 0/negative is always a bug and would make get_model_context_length() return 0 (`0 is not None`).
     if length <= 0:
@@ -1127,34 +1116,17 @@ def save_context_length(model: str, base_url: str, length: int, *, source: str =
     key = _context_cache_key(model, base_url)
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
-    confirmed = document.get("bedrock_confirmed_v1") or {}
-    confirmed = confirmed if isinstance(confirmed, dict) else {}
-    old_confirmed = confirmed.copy()
-    # Generic writes revoke provenance even for the same number. The marker
-    # binds to the value, so an older writer cannot leave mismatched evidence.
-    for alias in (key, f"{model}@{base_url}", f"{key}/"):
-        confirmed.pop(alias, None)
-    if source == "bedrock-confirmed-v1":
-        confirmed[key] = length
-    if cache.get(key) == length and confirmed == old_confirmed:
+    if cache.get(key) == length:
         return  # already stored
     cache[key] = length
     try:
-        _write_context_cache(cache, confirmed)
+        _write_context_cache(cache)
         logger.info("Cached context length %s -> %s tokens", key, f"{length:,}")
     except Exception as e:
         logger.debug("Failed to save context length cache: %s", e)
 
 
-def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
-    """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
-    if _is_bedrock_context(base_url, provider):
-        save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
-    else:
-        save_context_length(model, base_url, length)
-
-
-def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
+def get_cached_context_length(model: str, base_url: str) -> Optional[int]:
     """Look up a previously discovered context length for model+provider."""
     key = _context_cache_key(model, base_url)
     document = _load_context_cache_document()
@@ -1166,20 +1138,13 @@ def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: b
     length = cache.get(matched_key)
     if type(length) is not int:
         return None
-    if bedrock_confirmed:
-        confirmed = document.get("bedrock_confirmed_v1")
-        marker = confirmed.get(matched_key) if isinstance(confirmed, dict) else None
-        if type(marker) is not int or marker != length:
-            return None
     return length
 
 
 def _invalidate_cached_context_length(model: str, base_url: str) -> None:
     """Drop a stale entry and its probe cooldown using the persisted cache URL.
 
-    Bedrock callers without a runtime endpoint must pass ``bedrock://``, as
-    the resolver does; a blank URL addresses the distinct generic cache key.
-    In-process caches are dropped unconditionally; only the file update takes the cache lock.
+    A blank URL addresses the distinct generic cache key. In-process caches are dropped unconditionally; only the file update takes the cache lock.
     """
     from agent.model_metadata_cache import drop_context_cache_rows
     key = _context_cache_key(model, base_url)
@@ -1187,12 +1152,6 @@ def _invalidate_cached_context_length(model: str, base_url: str) -> None:
     bare, stripped = _strip_provider_prefix(model), (base_url or "").rstrip("/")
     _LOCAL_CTX_PROBE_CACHE.pop((bare, stripped), None)
     _LOCAL_CTX_PROBE_CACHE.pop(("ollama_show", bare, stripped), None)
-    # Same for a memoised Bedrock probe failure (keyed by region, which the caller does not know):
-    # the entry being dropped is the reason to ask the probe again, not to wait out its TTL.
-    from hermes_constants import hermes_home_key
-    for memo_key in list(_BEDROCK_PROBE_FAILURE_CACHE):  # snapshot: another thread may be memoising
-        if memo_key[:2] == (hermes_home_key(), stripped) and memo_key[2] in (model, bare):
-            _BEDROCK_PROBE_FAILURE_CACHE.pop(memo_key, None)
     # Every key shape get_cached_context_length consults.
     drop_context_cache_rows({key, f"{model}@{base_url}", f"{key}/"}, key)
 
@@ -1708,59 +1667,6 @@ def _validate_cached_context_length(model: str, base_url: str, cached: int, *, a
     return cached
 
 
-def _bedrock_probe_failed_recently(key: tuple) -> bool:
-    """Prune expired failures and check this home/endpoint/model/region's cooldown."""
-    now = time.monotonic()
-    for memo_key, failed_at in list(_BEDROCK_PROBE_FAILURE_CACHE.items()):
-        if now - failed_at >= _BEDROCK_PROBE_FAILURE_TTL_SECONDS:
-            _BEDROCK_PROBE_FAILURE_CACHE.pop(memo_key, None)
-    return key in _BEDROCK_PROBE_FAILURE_CACHE
-
-
-def _is_bedrock_context(base_url: str, provider: str = "") -> bool:
-    return provider == "bedrock" or bool(
-        base_url and base_url_hostname(base_url).startswith("bedrock-runtime.")
-        and base_url_host_matches(base_url, "amazonaws.com")
-    )
-
-
-def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
-    """Step 1b: Bedrock static table + one cached live probe (Bedrock exposes no context window via
-    metadata APIs); None when boto3 is absent. Only provider-confirmed windows from a probe
-    or runtime error are reused. The table answers a call, never the cache. Keys use base_url,
-    or synthetic bedrock:// when absent, consistently with provider-error writers."""
-    try:
-        from agent.bedrock_adapter import get_bedrock_context_length, probe_bedrock_context_length, resolve_bedrock_region
-    except ImportError:
-        return None  # boto3 not installed — fall through to generic resolution
-    cache_key_url = base_url or "bedrock://"
-    cached = get_cached_context_length(model, cache_key_url, bedrock_confirmed=True)
-    if cached is not None and cached > 0:
-        return cached
-    # Legacy scalars have no trustworthy source. Ignore them until a successful
-    # probe replaces them; deleting here could erase a concurrent confirmed write
-    # or reset the failure cooldown repeatedly when the cache is read-only.
-    # Region from the base_url host first, then the standard AWS chain. An empty region disables probing (table only).
-    _m = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url) if base_url else None
-    region = _m.group(1) if _m else ""
-    if not region:
-        with contextlib.suppress(Exception):
-            region = resolve_bedrock_region()
-    from hermes_constants import hermes_home_key
-    memo_key = (hermes_home_key(), cache_key_url.rstrip('/'), model, region)
-    if region and not _bedrock_probe_failed_recently(memo_key):
-        probed = probe_bedrock_context_length(model, region)
-        if probed:
-            # The probe is the only authoritative source, so it is the only thing worth persisting:
-            # a table fallback written here would be served forever (this branch runs before it),
-            # and the probe would never be consulted for the model again.
-            save_provider_context_length(model, cache_key_url, probed, provider="bedrock")
-            _BEDROCK_PROBE_FAILURE_CACHE.pop(memo_key, None)  # success ends the failure window
-            return probed
-        _BEDROCK_PROBE_FAILURE_CACHE[memo_key] = time.monotonic()
-    return get_bedrock_context_length(model, probe=False)  # static table / default: answers this call only
-
-
 def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Steps 2-3 for a truly custom endpoint: /models, local probes, Ollama /api/show, catalog, default."""
     context_length = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
@@ -1903,7 +1809,7 @@ def get_model_context_length(
 ) -> int:
     """Context length for a model. Resolution order: 0 config override / MoA aggregator /
     model_overrides / custom_providers / endpoint-scoped; 1 persistent cache (Nous, LM
-    Studio bypass it) and Bedrock; 2-3 custom endpoints (/models, local
+    Studio bypass it); 2-3 custom endpoints (/models, local
     probe, Ollama); 4 Anthropic /v1/models (API keys only); 5 provider-aware (profile live
     catalog, Nous, GMI, Ollama, OpenRouter live, models.dev); 6 OpenRouter for
     unknown providers; 7 local server; 8 hardcoded defaults; 9 256K fallback."""
@@ -1950,17 +1856,11 @@ def get_model_context_length(
     context = profile.get_model_context_length(model) if profile else None
     if type(context) is int and context > 0:
         return context
-    is_bedrock_context = _is_bedrock_context(base_url, provider)
     # 1. Persistent cache (LM Studio excluded — see _skip_persistent_context_cache).
-    cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not _skip_persistent_context_cache(base_url, provider) else None
+    cached = get_cached_context_length(model, base_url) if base_url and not _skip_persistent_context_cache(base_url, provider) else None
     validated = _validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
-    # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in
-    # _URL_TO_PROVIDER and would fail the /models probe into the default.
-    ctx = _resolve_bedrock_context_length(model, base_url) if is_bedrock_context else None
-    if ctx is not None:
-        return ctx
     if provider == "novita" or (base_url and base_url_host_matches(base_url, "api.novita.ai")):
         ctx = _resolve_endpoint_context_length(model, base_url or "https://api.novita.ai/openai/v1", api_key=api_key)
         if ctx is not None:

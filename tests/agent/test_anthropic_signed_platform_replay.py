@@ -1,7 +1,7 @@
 """Signed thinking reaches the wire wherever the upstream can verify it, and only there.
 
-Anthropic documents ``signature`` values as valid across the Claude API, Bedrock and Google Cloud;
-Foundry serves the same Claude; MiniMax's Anthropic API asks for its own thinking blocks back
+Anthropic documents ``signature`` values as portable across Claude platforms; Foundry serves the
+same Claude; MiniMax's Anthropic API asks for its own thinking blocks back
 unchanged. Unknown relays cannot verify them and keep stripping; DeepSeek and Kimi keep their own
 contracts. Within the in-flight tool loop every model gets its thinking back (required by the API);
 earlier turns only where the model keeps prior thinking.
@@ -18,8 +18,6 @@ from agent.anthropic_thinking_replay import tracks_rejected_thinking
 from agent.message_sanitization import stale_thinking_reaches_wire
 from agent.transports.anthropic import AnthropicTransport
 
-BEDROCK = "https://bedrock-runtime.us-east-1.amazonaws.com"
-VERTEX = "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models"
 FOUNDRY = "https://my-res.services.ai.azure.com/anthropic"
 MINIMAX = "https://api.minimax.io/anthropic"
 MINIMAX_CN = "https://api.minimaxi.com/anthropic"
@@ -28,10 +26,6 @@ ALL, LOOP, NONE = ["sig_prior", "sig_loop1", "sig_loop2"], ["sig_loop1", "sig_lo
 
 _CASES = {
     # Claude platforms: preserving models replay every turn, last-turn-only models the whole tool loop.
-    "bedrock_opus": (BEDROCK, "us.anthropic.claude-opus-4-8-v1:0", ALL, True),
-    "bedrock_sonnet45": (BEDROCK, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", LOOP, True),
-    "bedrock_fips": ("https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com", "anthropic.claude-opus-4-8", ALL, True),
-    "vertex": (VERTEX, "claude-opus-4-8", ALL, True),
     "foundry": (FOUNDRY, "claude-opus-4-8", ALL, True),
     "minimax": (MINIMAX, "MiniMax-M2.7", ALL, True),
     "minimax_cn": (MINIMAX_CN, "MiniMax-M3", ALL, True),
@@ -42,10 +36,7 @@ _CASES = {
     "native_opus48": (None, "claude-opus-4-8", ALL, True),
     # Unchanged contracts.
     "unknown_relay": (RELAY, "claude-opus-4-8", NONE, False),
-    "bedrock_lookalike_host": ("https://bedrock-runtime.us-east-1.amazonaws.com.evil.test", "claude-opus-4-8", NONE, False),
-    "bedrock_lookalike_path": ("https://evil.test/bedrock-runtime.us-east-1.amazonaws.com", "claude-opus-4-8", NONE, False),
     "deepseek": ("https://api.deepseek.com/anthropic", "deepseek-v4-pro", NONE, False),
-    "deepseek_on_bedrock_host": (BEDROCK, "deepseek-v4-pro", NONE, False),
     "kimi": ("https://api.kimi.com/coding", "kimi-k2.5", ALL, False),
 }
 

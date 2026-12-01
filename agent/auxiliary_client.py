@@ -33,7 +33,7 @@ from agent.error_classifier import (
     is_reasoning_required_rejection,
 )
 from agent.auxiliary_error_shapes import (
-    _botocore_error, _exc_http_status, _is_invalid_aux_response_error, _is_statusless_structured_provider_error,
+    _exc_http_status, _is_invalid_aux_response_error, _is_statusless_structured_provider_error,
 )
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -1273,65 +1273,6 @@ class AsyncAnthropicAuxiliaryClient(_AsyncAuxiliaryClientBase):
     pass
 
 
-class _BedrockCompletionsAdapter:
-    """Translates ``chat.completions.create(**kwargs)`` into Bedrock Converse."""
-
-    def __init__(self, region: str, model: str):
-        self._region = region
-        self._model = model
-
-    def create(self, **kwargs) -> Any:
-        from agent.bedrock_adapter import call_converse
-        model = kwargs.get("model", self._model)
-        max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-        # OpenAI accepts ``stop`` as str or list; Converse requires a list.
-        stop = kwargs.get("stop")
-        if isinstance(stop, str):
-            stop = [stop]
-        if kwargs.get("tool_choice") is not None:
-            # Converse toolChoice isn't wired through call_converse(); surface the drop.
-            logger.debug(
-                "BedrockAuxiliaryClient: tool_choice=%r not supported by the "
-                "Converse shim — ignored.", kwargs.get("tool_choice"),
-            )
-        if kwargs.get("stream"):
-            # Converse streaming isn't wired here; call_llm's streaming consumer
-            # detects a final object and downgrades to non-live output.
-            logger.debug(
-                "BedrockAuxiliaryClient: stream=True requested for %s — returning a complete response "
-                "(Converse shim does not stream); caller downgrades to non-streaming.", model,
-            )
-        response = call_converse(
-            region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
-            # Converse specifically defaults to the model maximum when omitted.
-            # Truthiness mirrors the Anthropic shim: explicit 0 means omit.
-            max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
-            top_p=kwargs.get("top_p"), stop_sequences=stop,
-        )
-        # Converse is complete-response here: mark provider progress only after
-        # return so TTFP reflects real Bedrock latency, not dispatch/setup.
-        _notify_aux_provider_response()
-        return response
-
-
-class BedrockAuxiliaryClient:
-    """OpenAI-client-compatible wrapper over AWS Bedrock Converse API."""
-
-    def __init__(self, region: str, model: str):
-        self._region = region
-        self._model = model
-        self.chat = _ChatShim(_BedrockCompletionsAdapter(region, model))
-        self.api_key = "aws-sdk"
-        self.base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
-
-    def close(self):
-        pass
-
-
-class AsyncBedrockAuxiliaryClient(_AsyncAuxiliaryClientBase):
-    pass
-
-
 def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
     """True if ``base_url`` speaks Anthropic Messages, not OpenAI chat.completions.
 
@@ -1356,12 +1297,12 @@ def _maybe_wrap_anthropic(
     ``client_obj`` unchanged for probe stubs/specialized adapters, OpenAI-wire, explicit non-Anthropic
     ``api_mode``, or missing ``anthropic`` SDK.
     """
-    # Anthropic/Bedrock wrappers, plus any client declaring HERMES_SKIP_TRANSPORT_WRAP
+    # Anthropic wrappers, plus any client declaring HERMES_SKIP_TRANSPORT_WRAP
     # (native/ACP shims, in-tree or plugin), must never be re-dispatched through a wire adapter —
     # a class-attribute declaration rather than isinstance so this hot path never imports them.
     if (
         isinstance(client_obj, _AuxProbeClientStub)
-        or _safe_isinstance(client_obj, (AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
+        or _safe_isinstance(client_obj, AnthropicAuxiliaryClient)
         or _client_declares(client_obj, "HERMES_SKIP_TRANSPORT_WRAP")
     ):
         return client_obj
@@ -2351,61 +2292,6 @@ def _build_xai_oauth_aux_client(model: str) -> tuple[Optional[Any], Optional[str
     return client, model
 
 
-def _try_azure_foundry(
-    *, model: Optional[str] = None, explicit_api_key: Optional[str] = None,
-    explicit_base_url: Optional[str] = None, api_mode: Optional[str] = None,
-) -> tuple[Optional[Any], Optional[str]]:
-    """Azure Foundry aux client via the main agent's ``_resolve_azure_foundry_runtime`` (api_key vs Entra
-    callable bearer, per-model api_mode, base_url overrides). Returns ``(client, model)`` or ``(None, None)``."""
-    try:
-        from hermes_cli.runtime_provider import _resolve_azure_foundry_runtime
-        from hermes_cli.auth import AuthError
-        from hermes_cli.config import load_config_readonly
-    except ImportError:
-        return None, None
-    try:
-        cfg = load_config_readonly()
-        model_cfg = cfg.get("model") if isinstance(cfg, dict) else {}
-        if not isinstance(model_cfg, dict):
-            model_cfg = {}
-    except Exception:
-        model_cfg = {}
-    try:
-        runtime = _resolve_azure_foundry_runtime(
-            requested_provider="azure-foundry", model_cfg=model_cfg,
-            explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
-            target_model=model,
-        )
-    except AuthError as exc:
-        logger.debug("Auxiliary azure-foundry: %s", exc)
-        return None, None
-    except Exception as exc:
-        logger.debug("Auxiliary azure-foundry runtime error: %s", exc)
-        return None, None
-    api_key = runtime.get("api_key")
-    base_url = str(runtime.get("base_url", "") or "")
-    runtime_api_mode = api_mode or runtime.get("api_mode") or "chat_completions"
-    # api_key may be a callable token provider; bail only on None/"".
-    if not (callable(api_key) or api_key) or not base_url:
-        return None, None
-    final_model = _normalize_resolved_model(model or str(model_cfg.get("default") or ""), "azure-foundry")
-    if not final_model:
-        # No fallback aux model for Azure (needs a deployment name): let the auto chain fall through instead of 404ing.
-        logger.debug(
-            "Auxiliary azure-foundry: no model resolved (model=%r, default=%r)",
-            model, model_cfg.get("default"),
-        )
-        return None, None
-    # The SDK drops api-version query params from the base URL; pass via default_query.
-    _clean_base, _dq = _extract_url_query_params(base_url)
-    extra: dict[str, Any] = {"default_query": _dq} if _dq else {}
-    client = _create_openai_client(api_key=api_key, base_url=_clean_base, **extra)
-    if runtime_api_mode == "anthropic_messages":
-        # api_key forwarded verbatim (string or Entra callable; build_anthropic_client installs the bearer hook).
-        return _maybe_wrap_anthropic(client, final_model, api_key, base_url, runtime_api_mode), final_model
-    return client, final_model
-
-
 def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
                    explicit_base_url: Optional[str] = None) -> tuple[Optional[Any], Optional[str]]:
     try:
@@ -2473,7 +2359,7 @@ _MAIN_RUNTIME_CONTEXT_FIELDS = _MAIN_RUNTIME_FIELDS + (
 def _normalize_main_runtime(main_runtime: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Return a sanitized copy of a live main-runtime override.
 
-    ``api_key`` may be a zero-arg callable (Entra ID token provider, accepted by the OpenAI SDK)
+    ``api_key`` may be a zero-arg callable (key_cmd token provider, accepted by the OpenAI SDK)
     — preserved as-is so aux clients share main-agent auth.
     """
     if main_runtime is None:
@@ -2654,7 +2540,7 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     billing keywords counts as a rate limit.
     """
     # (PR #8023 pattern)
-    if type(exc).__name__ == "RateLimitError" or _botocore_error(exc)[1] == "ThrottlingException":
+    if type(exc).__name__ == "RateLimitError":
         return True
     if _exc_http_status(exc) != 429:
         return False
@@ -3177,18 +3063,10 @@ def _refresh_xai_oauth_credentials() -> bool:
     return _creds_have_api_key(resolve_xai_oauth_runtime_credentials(force_refresh=True))
 
 
-def _refresh_vertex_credentials() -> bool:
-    """Mirrors run_agent's Vertex refresh; the cache key ignores the rotating bearer, so
-    without the eviction that follows, a ~1h-expired aux Vertex client 401s forever."""
-    from agent.vertex_adapter import get_vertex_config
-    token, base_url = get_vertex_config()
-    return bool(isinstance(token, str) and token.strip() and isinstance(base_url, str) and base_url.strip())
-
-
 # Each refresher returns True when a usable credential exists; the caller then evicts cached clients.
 _CREDENTIAL_REFRESHERS: dict[str, Callable[..., bool]] = {
     "nous": _refresh_nous_credentials, "anthropic": _refresh_anthropic_credentials,
-    "xai-oauth": _refresh_xai_oauth_credentials, "vertex": _refresh_vertex_credentials,
+    "xai-oauth": _refresh_xai_oauth_credentials,
 }
 
 
@@ -4024,8 +3902,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
         return sync_client, model
     if isinstance(sync_client, AnthropicAuxiliaryClient):
         return AsyncAnthropicAuxiliaryClient(sync_client), model
-    if isinstance(sync_client, BedrockAuxiliaryClient):
-        return AsyncBedrockAuxiliaryClient(sync_client), model
     with contextlib.suppress(ImportError):
         from agent.gemini_native_adapter import GeminiNativeClient, AsyncGeminiNativeClient
         if isinstance(sync_client, GeminiNativeClient):
@@ -4034,7 +3910,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     if _client_declares(sync_client, "HERMES_SKIP_ASYNC_WRAP"):
         return sync_client, model
     sync_base_url = str(sync_client.base_url)
-    # A key_cmd/Entra client keeps its credential in the SDK's per-request provider slot, not in
+    # A key_cmd client keeps its credential in the SDK's per-request provider slot, not in
     # ``.api_key`` (which stays ""); rebuilding from the snapshot alone ships NO Authorization
     # header. Configured default_headers (a named entry's extra_headers) are likewise carried over,
     # merged last exactly as the SDK merges them on the sync client. See #109595.
@@ -4103,79 +3979,6 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
     return custom_key or "no-key-required"
 
 
-def _build_bedrock_client(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
-    """AWS Bedrock: Claude → Anthropic Bedrock SDK (prompt caching, thinking); bare in-Region OpenAI IDs
-    → Mantle Responses; everything else, incl. OpenAI ``us.``/``global.`` profiles, → Converse API."""
-    try:
-        from agent.bedrock_adapter import (
-            has_aws_credentials, is_anthropic_bedrock_model, resolve_bedrock_runtime_region,
-            bedrock_openai_uses_mantle, bedrock_openai_base_url, resolve_bedrock_bearer_token,
-            configure_bedrock_openai_client_kwargs,
-        )
-        from agent.anthropic_adapter import build_anthropic_bedrock_client
-    except ImportError:
-        logger.warning("resolve_provider_client: bedrock requested but boto3, httpx/openai, or anthropic SDK not installed")
-        return None, None
-    if not has_aws_credentials():
-        logger.debug("resolve_provider_client: bedrock requested but no AWS credentials found")
-        return None, None
-    # Region must match the main runtime's resolution (bedrock.region in config first, then
-    # env/profile) so aux calls never leave the primary runtime's configured region.
-    # See #53880, #65076.
-    region = resolve_bedrock_runtime_region()
-    default_model = "anthropic.claude-haiku-4-5-20251001-v1:0"
-    final_model = _normalize_resolved_model(model or default_model, provider) or default_model
-    if bedrock_openai_uses_mantle(final_model):
-        # Module-level lazy ``OpenAI`` proxy on purpose so tests can patch("agent.auxiliary_client.OpenAI").
-        client_kwargs: dict[str, Any] = {
-            "api_key": resolve_bedrock_bearer_token() or "aws-sdk",
-            "base_url": bedrock_openai_base_url(region),
-        }
-        configure_bedrock_openai_client_kwargs(client_kwargs)
-        client = OpenAI(**client_kwargs)
-        logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
-        return client, final_model
-    base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
-    if is_anthropic_bedrock_model(final_model):
-        try:
-            real_client = build_anthropic_bedrock_client(region)
-        except ImportError as exc:
-            logger.warning("resolve_provider_client: cannot create Bedrock client: %s", exc)
-            return None, None
-        client = AnthropicAuxiliaryClient(real_client, final_model, api_key="aws-sdk", base_url=base_url)
-        logger.debug("resolve_provider_client: bedrock anthropic (%s, %s)", final_model, region)
-    else:
-        client = BedrockAuxiliaryClient(region, final_model)
-        logger.debug("resolve_provider_client: bedrock converse (%s, %s)", final_model, region)
-    return client, final_model
-
-
-def _build_vertex_client(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
-    """Google Vertex AI: Gemini via the OpenAI-compatible endpoint with an OAuth2 bearer (standard OpenAI client)."""
-    try:
-        from agent.vertex_adapter import get_vertex_config, has_vertex_credentials
-    except ImportError:
-        logger.warning("resolve_provider_client: vertex requested but google-auth not installed")
-        return None, None
-    if not has_vertex_credentials():
-        logger.debug("resolve_provider_client: vertex requested but no GCP credentials found")
-        return None, None
-    token, base_url = get_vertex_config()
-    if not token or not base_url:
-        logger.warning("resolve_provider_client: vertex requested but could not mint token / resolve project")
-        return None, None
-    final_model = _normalize_resolved_model(model or "google/gemini-3-flash-preview", provider)
-    try:
-        # Aliased import: a bare `from openai import OpenAI` would shadow the module-level lazy proxy.
-        from openai import OpenAI as _VertexOpenAI
-        client = _VertexOpenAI(api_key=token, base_url=base_url)
-    except Exception as exc:
-        logger.warning("resolve_provider_client: cannot create Vertex client: %s", exc)
-        return None, None
-    logger.debug("resolve_provider_client: vertex (%s)", final_model)
-    return client, final_model
-
-
 class _ResolveRequest(NamedTuple):
     """Normalized resolve_provider_client() arguments shared by the per-provider branch helpers."""
     provider: str
@@ -4194,7 +3997,7 @@ _ResolveResult = tuple[Optional[Any], Optional[str]]
 
 
 def _normalize_api_key(raw: Any) -> str | Callable[[], str]:
-    """A key_cmd/Entra callable passes through uncalled; strings are stripped; anything else is ''."""
+    """A key_cmd callable passes through uncalled; strings are stripped; anything else is ''."""
     if callable(raw) and not isinstance(raw, str):
         return raw
     return raw.strip() if isinstance(raw, str) else ""
@@ -4390,7 +4193,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         client, default = try_fn()
         if client is not None:
             final_model = _normalize_resolved_model(model or default, provider)
-            # ``client.api_key`` may be a callable (Azure Entra bearer provider);
+            # ``client.api_key`` may be a callable (key_cmd token provider);
             # wrapping decisions only need base_url + api_mode.
             _raw_ckey = getattr(client, "api_key", "")
             _ckey = "" if (callable(_raw_ckey) and not isinstance(_raw_ckey, str)) else str(_raw_ckey or "")
@@ -4487,16 +4290,6 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
     client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
     client = _wrap_transport(req, client, final_model, custom_base, custom_key)
     return _route_client(req, client, final_model)
-
-
-def _resolve_azure_foundry_branch(req: _ResolveRequest) -> _ResolveResult:
-    """Azure Foundry via the runtime resolver: the generic PROVIDER_REGISTRY path only knows the static
-    AZURE_FOUNDRY_API_KEY env var, missing ``auth_mode: entra_id`` (callable bearer) and config base_url overrides."""
-    client, default_model = _try_azure_foundry(model=req.model, explicit_api_key=req.explicit_api_key,
-                                               explicit_base_url=req.explicit_base_url, api_mode=req.api_mode)
-    return _route_or_warn(req, client, default_model,
-                          "resolve_provider_client: azure-foundry requested but "
-                          "runtime resolution failed (run: hermes doctor for diagnostics)")
 
 
 def _api_key_profile_supplied_client(provider: str, **client_kwargs: Any) -> Any | None:
@@ -4648,7 +4441,7 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
 
 
 # Explicit providers with a dedicated branch; anything else falls through to named custom
-# providers → azure-foundry → PROVIDER_REGISTRY (order preserved from the original if-chain).
+# providers → PROVIDER_REGISTRY (order preserved from the original if-chain).
 _EXPLICIT_PROVIDER_BRANCHES: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {
     "auto": _resolve_auto_branch,
     "openrouter": _resolve_openrouter_branch,
@@ -4740,8 +4533,6 @@ def resolve_provider_client(
             return result
     if branch is not None:
         return branch(req)
-    if provider == "azure-foundry":
-        return _resolve_azure_foundry_branch(req)
     return _resolve_registry_branch(req)
 
 
@@ -5840,7 +5631,7 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
 
 
 def _dedupe_tool_names(tools: list, provider: str, model: str) -> list:
-    """Drop duplicate tool names (Vertex/Azure/Bedrock 400 on them) with a warning."""
+    """Drop duplicate tool names (strict providers 400 on them) with a warning."""
     seen: set = set()
     deduped: list = []
     for tool in tools:
@@ -6238,9 +6029,9 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
 
 
 def _client_streams_internally(client: Any) -> bool:
-    """Adapters that stream inside .create() tick the hook themselves (Anthropic) or
-    cannot stream (Bedrock); none accept ``stream=True`` from us."""
-    return isinstance(client, (AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
+    """Adapters that stream inside .create() tick the hook themselves (Anthropic); none
+    accept ``stream=True`` from us."""
+    return isinstance(client, AnthropicAuxiliaryClient)
 
 
 def _provider_requires_stream(provider: str, base_url: Optional[str]) -> bool:
@@ -6571,7 +6362,7 @@ async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Option
 
 def _async_client_streams_internally(client: Any) -> bool:
     """Async twin of :func:`_client_streams_internally` (the async adapters are separate classes)."""
-    return isinstance(client, (AsyncAnthropicAuxiliaryClient, AsyncBedrockAuxiliaryClient))
+    return isinstance(client, AsyncAnthropicAuxiliaryClient)
 
 
 async def _acreate_with_progress(

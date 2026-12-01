@@ -115,12 +115,11 @@ def test_null_usage_stream_is_normalized_before_sdk_accumulation():
     assert final.content[0].text == "hi" and final.stop_reason == "end_turn"
 
 
-@pytest.mark.parametrize("provider,disabled", [("custom", True), ("bedrock", False)])
-def test_main_turn_event_order_error_disables_streaming(provider, disabled):
+def test_main_turn_event_order_error_disables_streaming():
     # #72833 main turn: a custom anthropic_messages provider's out-of-order SSE must switch the
-    # retry to non-streaming; Bedrock keeps turn_recovery's Converse fallback instead.
+    # retry to non-streaming.
     err = RuntimeError('Unexpected event order, got content_block_delta before "message_start"')
-    agent = _anthropic_agent(lambda: _BrokenStream(err), provider=provider)
+    agent = _anthropic_agent(lambda: _BrokenStream(err), provider="custom")
     with pytest.raises(RuntimeError, match="Unexpected event order"):
         agent._interruptible_streaming_api_call({"model": "MiniMax-M2", "messages": [], "max_tokens": 8})
-    assert bool(getattr(agent, "_disable_streaming", False)) is disabled
+    assert getattr(agent, "_disable_streaming", False) is True

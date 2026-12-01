@@ -445,8 +445,7 @@ def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
 
     Runs on the per-call ``api_messages`` copy in Hermes's own message format, BEFORE the
     provider-specific conversion: the part types this stripper knows are that format's, and a
-    converted payload (Bedrock Converse ``{"image": ...}`` blocks carry no ``type``) would slip
-    past it. History is never touched. Keyed on each rejecting (provider, model), so a model
+    converted payload (provider-native image blocks may carry no ``type``) would slip past it. History is never touched. Keyed on each rejecting (provider, model), so a model
     that accepts images gets them again.
     """
     if _provider_model_key(agent) not in agent._image_rejecting_models:

@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-from pm import install_hint
 import errno
 import json
 import logging
@@ -222,13 +221,7 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
      "TOKENHUB_BASE_URL"),
     ("tencent-tokenplan", "Tencent TokenPlan", "https://api.lkeap.cloud.tencent.com/plan/anthropic",
      ("TOKENPLAN_API_KEY",), "TOKENPLAN_BASE_URL"),
-    ("ollama-cloud", "Ollama Cloud", DEFAULT_OLLAMA_CLOUD_BASE_URL, ("OLLAMA_API_KEY",), "OLLAMA_BASE_URL"),
-    ("bedrock", "AWS Bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com", (), "BEDROCK_BASE_URL",
-     "aws_sdk"),
-    # No static inference_base_url: Vertex's endpoint is computed per request from project_id +
-    # region (agent/vertex_adapter.py build_vertex_base_url), not a fixed host.
-    ("vertex", "Google Vertex AI", "", (), "", "vertex"),
-    ("azure-foundry", "Azure Foundry", "", ("AZURE_FOUNDRY_API_KEY",), "AZURE_FOUNDRY_BASE_URL"))
+    ("ollama-cloud", "Ollama Cloud", DEFAULT_OLLAMA_CLOUD_BASE_URL, ("OLLAMA_API_KEY",), "OLLAMA_BASE_URL"))
 from hermes_cli.auth_plugin_providers import HomeScopedRegistry  # mirrored rows are read per home
 PROVIDER_REGISTRY: dict[str, ProviderConfig] = HomeScopedRegistry(
     (p.id, p) for p in (r if isinstance(r, ProviderConfig) else _api_key_provider(*r) for r in _REGISTRY_ROWS))
@@ -1251,7 +1244,6 @@ def _explicit_pool_entry_present(normalized: str) -> bool:
 # Set by Claude Code itself, not by the user explicitly configuring anthropic in Hermes.
 _IMPLICIT_ENV_VARS = frozenset({"CLAUDE_CODE_OAUTH_TOKEN"})
 _EXPLICIT_POOL_SOURCES = frozenset({"device_code", "loopback_pkce", "hermes_pkce", "manual"})
-_VERTEX_PROVIDER_IDS = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
 
 
 def _env_secret(name: str) -> bool:
@@ -1274,8 +1266,7 @@ def _explicit_env_credentials_present(normalized: str) -> bool:
     """True when the user has pasted an explicit credential env var for *normalized*.
 
     Falls back to the models.dev ``ProviderDef`` (same shape) for non-registry providers such as
-    openrouter. AWS SDK providers are checked via explicit env vars only — NOT boto3's chain, so
-    ambient EC2 IMDS / SSO profiles never auto-surface."""
+    openrouter."""
     pconfig = PROVIDER_REGISTRY.get(normalized)
     if pconfig is None:
         from hermes_cli.providers import get_provider
@@ -1284,9 +1275,6 @@ def _explicit_env_credentials_present(normalized: str) -> bool:
             return False
     if pconfig.auth_type == "api_key":
         return any(_env_secret(v) for v in pconfig.api_key_env_vars if v not in _IMPLICIT_ENV_VARS)
-    if pconfig.auth_type == "aws_sdk":
-        return _env_secret("AWS_BEARER_TOKEN_BEDROCK") or (
-            _env_secret("AWS_ACCESS_KEY_ID") and _env_secret("AWS_SECRET_ACCESS_KEY"))
     return False
 
 
@@ -1304,30 +1292,12 @@ def _pool_entry_is_explicit(entry: Any) -> bool:
     return bool(source) and (source in _EXPLICIT_POOL_SOURCES or source.startswith("manual:"))
 
 
-def _keyless_provider_has_explicit_config(normalized: str) -> bool:
-    """Vertex / Bedrock count as explicit when Hermes-scoped routing config is present.
-
-    Uses has_explicit_vertex_config(), NOT has_vertex_credentials(): the latter also counts an
-    ambient GOOGLE_APPLICATION_CREDENTIALS path (commonly set for unrelated GCP work). Only
-    Hermes-scoped signals (VERTEX_PROJECT_ID / vertex.project_id / VERTEX_CREDENTIALS_PATH) count
-    here."""
-    if normalized in _VERTEX_PROVIDER_IDS:
-        from agent.vertex_adapter import has_explicit_vertex_config
-        return bool(has_explicit_vertex_config())
-    if normalized == "bedrock":
-        from hermes_cli.config import load_config
-        bedrock_cfg = load_config().get("bedrock")
-        return isinstance(bedrock_cfg, dict) and bool(str(bedrock_cfg.get("region") or "").strip())
-    return False
-
-
 # Ordered explicit-configuration checks: ``(check, best_effort)``. Best-effort checks treat an
 # exception as "no"; the env-var check is NOT best-effort — a failure there must surface rather
 # than let a later, weaker signal decide.
 _EXPLICIT_CONFIG_CHECKS: tuple[tuple[Callable[[str], bool], bool], ...] = (
     (_active_provider_is, True), (_config_selects_provider, True),
-    (_explicit_env_credentials_present, False), (_explicit_pool_entry_present, True),
-    (_keyless_provider_has_explicit_config, True))
+    (_explicit_env_credentials_present, False), (_explicit_pool_entry_present, True))
 
 
 def is_provider_explicitly_configured(provider_id: str) -> bool:
@@ -1431,7 +1401,6 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "tencent": "tencent-tokenhub", "tokenhub": "tencent-tokenhub",
     "tencent-cloud": "tencent-tokenhub", "tencentmaas": "tencent-tokenhub",
     "tokenplan": "tencent-tokenplan", "tencent-lkeap": "tencent-tokenplan",
-    "aws": "bedrock", "aws-bedrock": "bedrock", "amazon-bedrock": "bedrock", "amazon": "bedrock",
     "go": "opencode-go", "opencode-go-sub": "opencode-go",
     "kilo": "kilocode", "kilo-code": "kilocode", "kilo-gateway": "kilocode",
     "lmstudio": "lmstudio", "lm-studio": "lmstudio", "lm_studio": "lmstudio",
@@ -1608,7 +1577,7 @@ def resolve_provider(
     "openrouter"; 2. config.yaml ``model.provider``; 3. OPENROUTER_API_KEY (or an sk-or- key in
     OPENAI_API_KEY) -> "openrouter"; 4. OpenRouter pool; 5. provider env keys; 6. auth.json ``active_provider``;
     7. Nous free tier when a claimed guest exists on the desktop's local backend (never created here);
-    8. AWS Bedrock chain; 9. AuthError(no_provider_configured).
+    8. AuthError(no_provider_configured).
 
     ``skip_free_tier`` hides rungs 6-for-a-free-tier-identity and 7: the boot bootstrap asks
     "what would carry inference if the free tier did not exist?" to decide whether a fresh identity
@@ -1662,10 +1631,7 @@ def resolve_provider(
         return _oauth_active
 
     # Nous free tier, when this guest claimed the welcome trial and this is the desktop's local
-    # backend (``anon_auth.free_inference_active``). This rung sits ABOVE the Bedrock
-    # chain on purpose: every rung above this line is explicit user intent (CLI creds, config, env
-    # keys, a sign-in); the boto chain below is implicit host state, and a leftover ~/.aws profile
-    # used to win the first turn of a fresh install (NS-829). The rung never CREATES the identity:
+    # backend (``anon_auth.free_inference_active``). The rung never CREATES the identity:
     # only the desktop's trial claim does (welcome_trial), so provider resolution stays free of network.
     if not skip_free_tier:
         try:
@@ -1674,15 +1640,6 @@ def resolve_provider(
                 return "nous"
         except Exception as exc:
             logger.debug("free tier check during provider resolution skipped: %s", exc)
-    # AWS Bedrock via the boto3 credential chain (IAM roles, SSO, env vars): implicit host state,
-    # below explicit keys and below the free tier.
-    try:
-        from agent.bedrock_adapter import has_aws_credentials
-        from hermes_cli.anon_auth import on_local_desktop_backend  # a laptop: no EC2 metadata lookup
-        if has_aws_credentials(instance_metadata=not on_local_desktop_backend()):
-            return "bedrock"
-    except ImportError:
-        pass  # boto3 not installed
     from hermes_constants import display_hermes_home
     raise AuthError(
         "Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, type `/login` in chat, "
@@ -2067,18 +2024,8 @@ def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
         "logged_in": available, "auth_verified": auth_verified, "auth_source": auth_source}
 
 
-def _get_aws_sdk_auth_status(target: str) -> dict[str, Any]:
-    """AWS SDK providers (Bedrock) — check via boto3 credential chain."""
-    try:
-        from agent.bedrock_adapter import has_aws_credentials
-        return {"logged_in": has_aws_credentials(), "provider": target}
-    except ImportError:
-        return {"logged_in": False, "provider": target, "error": "boto3 not installed"}
-
-
 def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
-    """Generic auth status dispatcher: bespoke builders (``OAUTH_PROVIDER_FLOWS`` plus Azure
-    Foundry) first, then the registry ``auth_type`` so a whole provider class (e.g. every
+    """Generic auth status dispatcher: bespoke builders (``OAUTH_PROVIDER_FLOWS``) first, then the registry ``auth_type`` so a whole provider class (e.g. every
     external-process ACP backend) gets a real status. Builders are looked up by NAME at call time so
     tests that patch ``hermes_cli.auth.get_*_auth_status`` still apply."""
     target = (provider_id or get_active_provider() or "").strip().lower()
@@ -2096,64 +2043,13 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
 # Bespoke status builders (name -> looked up in this module at call time) win over the
 # auth_type-keyed fallbacks below.
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
-    **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()},
-    "azure-foundry": "_get_azure_foundry_auth_status"}
+    **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()}}
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {
     "external_process": "get_external_process_provider_status",
     "api_key": "get_api_key_provider_status",
-    "aws_sdk": "_get_aws_sdk_auth_status",
     # OAuth-shaped plugin providers (their login lives in the plugin's auth_handler, tokens in the pool).
     "oauth_device_code": "get_plugin_oauth_auth_status",
     "oauth_external": "get_plugin_oauth_auth_status"}
-
-
-def _get_azure_foundry_auth_status() -> dict[str, Any]:
-    """Structural auth status for Azure Foundry.
-
-    ``entra_id``: ``azure-identity`` importable — never invokes the Entra credential chain (keeps
-    CLI startup flat; ``hermes doctor`` runs the live probe). ``api_key`` (default): usable
-    ``AZURE_FOUNDRY_API_KEY``."""
-    info: dict[str, Any] = {"provider": "azure-foundry"}
-    try:
-        from hermes_cli.config import load_config, get_env_value_prefer_dotenv
-        cfg = load_config()
-    except Exception:
-        cfg = {}
-    model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
-    if not isinstance(model_cfg, dict):
-        model_cfg = {}
-    auth_mode = str(model_cfg.get("auth_mode") or "api_key").strip().lower() or "api_key"
-    info["auth_mode"] = auth_mode
-    info["base_url"] = str(model_cfg.get("base_url") or "").strip()
-
-    if auth_mode == "entra_id":
-        try:
-            from agent.azure_identity_adapter import (
-                EntraIdentityConfig, SCOPE_AI_AZURE_DEFAULT, has_azure_identity_installed)
-            installed = has_azure_identity_installed()
-            entra_cfg = model_cfg["entra"] if isinstance(model_cfg.get("entra"), dict) else {}
-            identity_config = EntraIdentityConfig.from_dict(entra_cfg, default_scope=SCOPE_AI_AZURE_DEFAULT)
-            info.update(
-                azure_identity_installed=installed, scope=identity_config.scope, credential_probe="not_run",
-                credential_verified=False, logged_in=bool(installed),
-                hint=(
-                    "azure-identity is installed; live credential validation "
-                    "is skipped here. Run `hermes doctor` to verify token acquisition."
-                ) if installed else (
-                    "azure-identity not installed. From the Hermes environment, run: "
-                    f"{install_hint('azure-identity')}. "
-                    "Then restart Hermes."))
-        except Exception as exc:
-            info["logged_in"] = False
-            info["error"] = f"azure-identity check failed: {exc}"
-        return info
-
-    try:
-        api_key = get_env_value_prefer_dotenv("AZURE_FOUNDRY_API_KEY") or ""
-    except Exception:
-        api_key = os.getenv("AZURE_FOUNDRY_API_KEY", "")
-    info["logged_in"] = has_usable_secret(api_key)
-    return info
 
 
 def _default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:

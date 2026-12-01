@@ -32,7 +32,7 @@ async def readiness(authority, actor, params, *, runtime):
         with _profile_runtime_scope(Path(authority.profile_id)):
             try:
                 if runtime:
-                    return check_runtime_readiness(params.get('provider') or None, strict_profile_scope=True)
+                    return check_runtime_readiness(params.get('provider') or None)
                 return {'provider_configured': bool(_has_any_provider_configured(strict_profile_scope=True))}
             except Exception as exc:  # a readiness probe reports, never raises
                 logger.debug('readiness probe failed', exc_info=True)

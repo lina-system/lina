@@ -26,7 +26,7 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
 
-_CONTINUABLE_MODES = {"chat_completions", "bedrock_converse", "anthropic_messages"}
+_CONTINUABLE_MODES = {"chat_completions", "anthropic_messages"}
 _THINK_TAG_RE = re.compile(r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>', re.IGNORECASE)
 _TRUNCATED_FINAL = site_copy("truncated")
 _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
@@ -598,8 +598,8 @@ def handle_content_policy_refusal(
 
     agent._flush_status_buffer()
     _refusal_log = _refusal_text[:500] + "..." if len(_refusal_text) > 500 else _refusal_text
-    # native_stop_reason tells an Anthropic classifier refusal (``refusal``) from a Bedrock guardrail
-    # block (``end_turn``); both arrive here as content_filter.
+    # native_stop_reason tells an Anthropic classifier refusal (``refusal``) apart from other
+    # content_filter verdicts.
     logger.warning(
         "%sModel declined to respond (finish_reason=content_filter). model=%s provider=%s "
         "native_stop_reason=%s stop_details=%s refusal=%s",

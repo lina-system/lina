@@ -333,7 +333,7 @@ _REQUEST_VALIDATION_PATTERNS = (
 # A rejection from any other host means the provider's gateway injected the
 # field itself: a server-side flake, not our request shape.
 _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
-    "prompt_cache_retention": ("meta", "muse", "msl", "model-api", "bedrock", "mantle"),
+    "prompt_cache_retention": ("meta", "muse", "msl", "model-api"),
 }
 _PARAM_REJECTION_WORDS = ("not supported", "unsupported", "unknown", "unrecognized")
 
@@ -695,7 +695,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
 # code from another backend stays ``unknown`` (#70414). Provider aliases collapse
 # to the family key before lookup.
 _PROVIDER_CODE_FAMILIES = {"google": "gemini", "google-gemini": "gemini",
-                           "google-ai-studio": "gemini", "vertex": "gemini", "google-vertex": "gemini"}
+                           "google-ai-studio": "gemini"}
 _PROVIDER_CODE_VERDICTS: dict[str, dict[str, Verdict]] = {
     "openai": {"server_error": _V_SERVER_ERROR},
     "gemini": {"unavailable": _V_OVERLOADED, "deadline_exceeded": _V_TIMEOUT, "internal": _V_SERVER_ERROR},

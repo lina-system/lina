@@ -19,7 +19,6 @@ _THINKING_TYPES = frozenset(("thinking", "redacted_thinking"))
 _CACHEABLE_TYPES = frozenset(("text", "tool_use"))
 _EMPTY_TEXT_PLACEHOLDER = "(empty)"
 _EMPTY_SCHEMA = {"type": "object", "properties": {}}
-_BEDROCK_REGION_PREFIXES = ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af.")
 
 
 def _block_type(b: Any) -> Any:
@@ -93,20 +92,14 @@ def _split_blank_text_blocks(blocks: list[Any]) -> tuple[list[Any], Any, list[in
     return kept, relocated[-1] if relocated else None, dropped
 
 
-def _is_bedrock_model_id(model: str) -> bool:
-    """Bedrock ids (``anthropic.claude-opus-4-7``, ``us.anthropic.claude-*``) use dots as namespace
-    separators that must be preserved verbatim."""
-    return model.lower().startswith(_BEDROCK_REGION_PREFIXES + ("anthropic.",))
-
-
 def normalize_model_name(model: str, preserve_dots: bool = False) -> str:
     """Strip the ``anthropic/`` prefix (case-insensitive) and, unless ``preserve_dots`` (DashScope:
     ``qwen3.5-plus``), convert version dots to hyphens for Claude models only (``claude-opus-4.6``
-    -> ``claude-opus-4-6``). Bedrock ids keep their namespace dots; non-Anthropic names
+    -> ``claude-opus-4-6``). Non-Anthropic names
     (``gpt-5.4``) keep dots as part of their canonical form."""
     if model.lower().startswith("anthropic/"):
         model = model[len("anthropic/"):]
-    if not preserve_dots and not _is_bedrock_model_id(model) and model.lower().startswith(("claude-", "anthropic/")):
+    if not preserve_dots and model.lower().startswith(("claude-", "anthropic/")):
         # Only convert dots to hyphens for Anthropic/Claude models. See issue #17171.
         model = model.replace(".", "-")
     return model
@@ -240,15 +233,9 @@ def _to_plain_data(value: Any, *, _depth: int = 0, _path: Optional[set] = None) 
 
 
 def _extract_preserved_thinking_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """Deep-copied thinking/redacted_thinking blocks from ``reasoning_details``; none from a turn a non-Claude
-    Bedrock Converse model stamped (a GPT -> Claude switch or fallback): Claude rejects another family's
-    sealed blobs (``Invalid `data` in `redacted_thinking` block``), and no Anthropic route signed them."""
+    """Deep-copied thinking/redacted_thinking blocks from ``reasoning_details``."""
     raw_details = message.get("reasoning_details")
     if not isinstance(raw_details, list):
-        return []
-    from agent.bedrock_adapter import reasoning_minted_outside_claude
-
-    if reasoning_minted_outside_claude(message):
         return []
     return [
         copy.deepcopy(d)
@@ -282,7 +269,7 @@ def _content_parts_to_anthropic_blocks(parts: Any) -> list[dict[str, Any]]:
 def _safe_text(text: Any) -> str:
     """``text`` if non-whitespace, else the placeholder. A blank text block stored in history (e.g.
     by compression) is replayed on every turn and wedges the session with HTTP 400; the placeholder
-    is self-healing. Mirrors ``bedrock_adapter._safe_text`` (kept separate on purpose)."""
+    is self-healing."""
     text = "" if text is None else str(text)
     return text if text.strip() else _EMPTY_TEXT_PLACEHOLDER
 
@@ -594,8 +581,8 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
     """Strip or preserve thinking blocks per endpoint. Mutates ``result`` in place.
 
     Anthropic signs thinking blocks against the full turn; any upstream mutation invalidates them
-    (400 "Invalid signature in thinking block"). Signed routes (Anthropic, Nous Portal, Bedrock,
-    Vertex, Foundry; MiniMax for its own blocks) keep valid signed blocks on every assistant turn
+    (400 "Invalid signature in thinking block"). Signed routes (Anthropic, Nous Portal, Foundry;
+    MiniMax for its own blocks) keep valid signed blocks on every assistant turn
     when the model keeps prior thinking, else on every turn of the in-flight tool loop (the API
     requires those back and strips older turns itself; cutting at the latest assistant message
     broke the loop's earlier steps). Unknown relays cannot verify signatures and strip all; Kimi

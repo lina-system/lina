@@ -74,7 +74,7 @@ _STREAM_DROP_FRAGMENTS = (
 # in our dispatcher = gateway layer): every SDK family our adapters raise from
 # plus raw transports.
 _API_EXC_MODULE_PREFIXES = (
-    "openai", "httpx", "httpcore", "anthropic", "botocore", "boto3", "google",
+    "openai", "httpx", "httpcore", "anthropic", "google",
     "grpc", "requests", "aiohttp", "ssl", "socket", "urllib",
 )
 

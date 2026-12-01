@@ -15,7 +15,7 @@ from agent.transports.types import (
 
 _REGISTRY: dict = {}
 _discovered: bool = False
-_TRANSPORT_MODULES = ("anthropic", "chat_completions", "bedrock")
+_TRANSPORT_MODULES = ("anthropic", "chat_completions")
 
 
 def register_transport(api_mode: str, transport_cls: type) -> None:

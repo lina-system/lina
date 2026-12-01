@@ -601,7 +601,7 @@ def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[l
 
 def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     """Generic live /v1/models probe. Returns None when the API was unreachable (the caller then
-    tries Bedrock discovery / the curated catalog). A profile that owns its catalog is validated
+    tries the curated catalog). A profile that owns its catalog is validated
     against that catalog (``provider_model_ids`` — the picker's list) before the generic listing."""
     from hermes_cli import models as _m
 
@@ -655,27 +655,6 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
         return _accept_with_note(f"Note: `{req.requested}` was not found in the live /v1/models listing "
                                  "but is a current Nous Portal recommendation — accepted.")
     return _reject(f"Model `{req.requested}` was not found in this provider's model listing.{match.suggestion_text}")
-
-
-def _validate_bedrock(req: _Request) -> Optional[dict[str, Any]]:
-    """Bedrock's runtime URL has no /models; discovery goes through the AWS control plane
-    (ListFoundationModels + ListInferenceProfiles). Any failure falls through (None)."""
-    try:
-        from agent.bedrock_adapter import discover_bedrock_models, resolve_bedrock_runtime_region
-
-        region = resolve_bedrock_runtime_region()
-        discovered_ids = {m["id"] for m in discover_bedrock_models(region)}
-        match = _match_in_catalog(req.requested, list(discovered_ids), suggest_cutoff=0.4)
-        if match.exact:
-            return _accept()
-        # Still accept (custom inference profiles / cross-account access), but warn.
-        return _soft_accept(
-            f"Note: `{req.requested}` was not found in Bedrock model discovery for {region}. "
-            f"It may still work with custom inference profiles or cross-account access."
-            f"{match.suggestion_text}"
-        )
-    except Exception:
-        return None
 
 
 def _validate_external_process(req: _Request) -> Optional[dict[str, Any]]:
@@ -739,7 +718,7 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
 # base_url) → OpenRouter preset parse → LM Studio → Ollama native → custom →
 # xai static → MiniMax → managed local (staged library) → Anthropic native →
-# Anthropic Messages → external process → live listing → Bedrock → curated-catalog fallback (always decides).
+# Anthropic Messages → external process → live listing → curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
@@ -755,7 +734,6 @@ _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[d
     (lambda req: True, _validate_external_process),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.
-    (_for("bedrock"), _validate_bedrock),
     (lambda req: True, _validate_catalog_fallback),
 )
 

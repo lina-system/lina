@@ -110,7 +110,6 @@ class TestResolveTaskProviderModel:
         assert api_mode is None
 
 
-
     def test_explicit_provider_adopts_configured_task_endpoint(self):
         """Explicit provider matching the configured one must not bypass
         auxiliary.<task>.base_url/api_key (#58515)."""
@@ -132,10 +131,6 @@ class TestResolveTaskProviderModel:
         assert api_key == "nvapi-secret"
         assert model == "meta/llama-3.2-11b-vision-instruct"
         assert api_mode is None
-
-
-
-
 
 
     def test_explicit_provider_moa_unwraps_to_aggregator(self, monkeypatch):
@@ -306,10 +301,6 @@ class TestMoaAggregatorSharedResolution:
         assert api_key is None
 
 
-
-
-
-
     def test_main_agent_fallback_uses_aggregator_for_moa_main(self, tmp_path, monkeypatch):
         """_try_main_agent_model_fallback with a moa main resolves the
         aggregator instead of asking for a literal "moa" client."""
@@ -398,8 +389,6 @@ class TestBuildCallKwargsMaxTokens:
             task="moa_reference",
         )
         assert kwargs[expected_key] == 800
-
-
 
 
     def test_moa_task_exact_match(self):
@@ -675,7 +664,6 @@ class TestExplicitProviderRouting:
             assert client is not None
             adapter = client.chat.completions
             assert adapter._is_oauth is False
-
 
 
     def test_try_openrouter_pool_exhausted_falls_back_to_env(self, monkeypatch):
@@ -956,9 +944,6 @@ class TestAuxiliaryPoolAwareness:
         assert mock_openai.call_args.kwargs["base_url"] == "https://inference.pool.example/v1"
 
 
-
-
-
     def test_call_llm_retries_nous_after_401(self):
         class _Auth401(Exception):
             status_code = 401
@@ -986,8 +971,6 @@ class TestAuxiliaryPoolAwareness:
         assert result == {"ok": True}
         assert stale_client.chat.completions.create.call_count == 1
         assert fresh_client.chat.completions.create.call_count == 1
-
-
 
 
     def test_cached_gmi_client_keeps_explicit_slash_model_override(self):
@@ -1042,8 +1025,6 @@ class TestIsPaymentError:
         assert _is_payment_error(exc) is True
 
 
-
-
     @pytest.mark.parametrize("spelling", ["RESOURCE_EXHAUSTED", "ResourceExhausted", "resource-exhausted"])
     @pytest.mark.parametrize("status", [None, 429])
     def test_resource_exhausted_separator_variants_are_payment(self, spelling, status):
@@ -1069,9 +1050,6 @@ class TestIsPaymentError:
         assert _is_payment_error(exc) is False
 
 
-
-
-
     # ── Daily / monthly quota exhaustion (#26803) ────────────────────────────
 
 
@@ -1088,8 +1066,6 @@ class TestIsModelNotFoundError:
         )
         exc.status_code = 404
         assert _is_model_not_found_error(exc) is True
-
-
 
 
     def test_billing_404_is_not_model_not_found(self):
@@ -1127,7 +1103,6 @@ class TestIsModelIncompatibleError:
         assert _is_model_incompatible_error(exc) is True
 
 
-
     def test_not_found_is_not_incompatible(self):
         """A model-does-not-exist 400 belongs to _is_model_not_found_error —
         the two predicates must not overlap."""
@@ -1147,7 +1122,6 @@ class TestIsModelIncompatibleError:
 
 class TestRefreshNousRecommendedModel:
     """_refresh_nous_recommended_model picks a fresh model after a stale 404."""
-
 
 
     def test_falls_back_to_default_when_portal_unavailable(self, monkeypatch):
@@ -1178,12 +1152,6 @@ class TestIsRateLimitError:
         exc = Exception("Rate limit exceeded, try again in 2 seconds")
         exc.status_code = 429
         assert _is_rate_limit_error(exc) is True
-
-
-
-
-
-
 
 
     def test_openai_ratelimiterror_classname(self):
@@ -1223,7 +1191,6 @@ class TestTryPaymentFallback:
         assert client is mock_client
         assert model == "nous-model"
         assert label == "nous"
-
 
 
 class TestCallLlmPaymentFallback:
@@ -1599,12 +1566,6 @@ class TestAuxiliaryFallbackLayering:
         return exc
 
 
-
-
-
-
-
-
     def test_explicit_provider_rate_limit_triggers_fallback(self, monkeypatch):
         """429 rate-limit on an explicit provider must trigger fallback (not be ignored).
 
@@ -1840,7 +1801,6 @@ class TestTransientTransportRetry:
                 side_effect=lambda resp, _task, **_kw: resp,
             ),
         )
-
 
 
     def test_does_not_retry_non_transient_400(self):
@@ -2111,7 +2071,6 @@ class TestIsConnectionError:
         assert _is_connection_error(err) is True
 
 
-
     def test_normal_api_error_not_connection(self):
         from agent.auxiliary_client import _is_connection_error
         err = Exception("Bad Request: invalid model")
@@ -2126,8 +2085,6 @@ class TestKimiTemperatureOmitted:
     active mode (thinking → 1.0, non-thinking → 0.6).  Sending any temperature
     value conflicts with gateway-managed defaults.
     """
-
-
 
 
     @pytest.mark.asyncio
@@ -2387,10 +2344,6 @@ class TestAuxiliaryTaskExtraBody:
         assert kwargs["extra_body"]["enable_thinking"] is True
 
 
-
-
-
-
     @pytest.mark.parametrize("moa_task", ["moa_reference", "moa_aggregator"])
     def test_moa_tasks_reject_task_level_reasoning_effort(self, moa_task, caplog):
         """MoA reasoning is per-slot in the preset — the auxiliary-task
@@ -2470,10 +2423,6 @@ class TestAuxiliaryTaskExtraBody:
         }
 
 
-
-
-
-
     def test_bare_custom_auth_error_does_not_fall_back_to_env_base_url(self, monkeypatch):
         """Bare 'custom' with nothing configured: the main resolver raises AuthError; aux must
         return no endpoint rather than route to a stale env OPENAI_BASE_URL with a placeholder key."""
@@ -2492,7 +2441,6 @@ class TestAuxiliaryTaskExtraBody:
 
 class TestAnthropicCompatImageConversion:
     """Tests for _is_anthropic_compat_endpoint and _convert_openai_images_to_anthropic."""
-
 
 
     def test_url_based_detection(self):
@@ -2515,9 +2463,6 @@ class TestAnthropicCompatImageConversion:
         assert img_block["type"] == "image"
         assert img_block["source"]["type"] == "url"
         assert img_block["source"]["url"] == "https://example.com/img.jpg"
-
-
-
 
 
     def test_url_video_converted_to_video_block(self):
@@ -2585,10 +2530,6 @@ class TestAuxiliaryAuthRefreshRetry:
         mock_refresh.assert_called_once_with("xai-oauth")
 
 
-
-
-
-
     def test_refresh_provider_credentials_force_refreshes_anthropic_oauth_and_evicts_cache(self, monkeypatch):
         stale_client = MagicMock()
         from agent.auxiliary_client import _client_cache_key
@@ -2625,52 +2566,6 @@ class TestAuxiliaryAuthRefreshRetry:
         mock_write.assert_called_once_with(
             "fresh-token", "refresh-token-2", 9999999999999, spent_refresh_token="refresh-token")
         stale_client.close.assert_not_called()
-
-    def test_refresh_provider_credentials_remints_vertex_token_and_evicts_cache(self):
-        """Vertex tokens live ~1h; on a long-running gateway the cached
-        auxiliary client's bearer token expires mid-session and 401s.
-        _refresh_provider_credentials("vertex") must re-mint the token via
-        the adapter (which refreshes in place when near expiry) and evict
-        the stale cached client so the next call rebuilds with a fresh one —
-        previously there was no "vertex" branch here at all, so this fell
-        through to the final `return False` and the stale client (and its
-        dead token) stayed cached until process restart."""
-        stale_client = MagicMock()
-        from agent.auxiliary_client import _client_cache_key
-        cache_key = _client_cache_key("vertex", async_mode=False)
-
-        with (
-            patch("agent.auxiliary_client._client_cache", {cache_key: (stale_client, "google/gemini-3-flash-preview", None)}),
-            patch(
-                "agent.vertex_adapter.get_vertex_config",
-                return_value=("ya29.FRESH", "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"),
-            ) as mock_get_config,
-        ):
-            from agent.auxiliary_client import _refresh_provider_credentials
-
-            assert _refresh_provider_credentials("vertex") is True
-            import agent.auxiliary_client as aux
-            assert cache_key not in aux._client_cache  # evicted, not closed (in-flight users)
-
-        mock_get_config.assert_called_once()
-        stale_client.close.assert_not_called()
-
-    def test_refresh_provider_credentials_vertex_returns_false_when_unminted(self):
-        """No usable token/base_url (e.g. ADC and the service-account file
-        both failed) — refresh must report failure, not silently evict and
-        pretend the client is fixed."""
-        with patch("agent.vertex_adapter.get_vertex_config", return_value=(None, None)):
-            from agent.auxiliary_client import _refresh_provider_credentials
-
-            assert _refresh_provider_credentials("vertex") is False
-
-
-    def test_resolve_provider_client_vertex_none_when_no_credentials(self):
-        with patch("agent.vertex_adapter.has_vertex_credentials", return_value=False):
-            client, model = resolve_provider_client("vertex", "google/gemini-3-flash-preview")
-
-        assert client is None
-        assert model is None
 
 
 class TestAuxiliaryPoolRotationRetry:
@@ -2942,8 +2837,6 @@ class TestAuxiliaryClientPoisonedCacheEviction:
     """
 
 
-
-
     def test_evict_cached_client_instance_walks_async_wrapper(self):
         """async_mode is part of the cache key so sync and async share the same
         underlying OpenAI client across two distinct cache entries. A single
@@ -3034,7 +2927,7 @@ class TestAuxiliaryClientPoisonedCacheEviction:
 class TestBuildCallKwargsToolDedup:
     """_build_call_kwargs must deduplicate tool names before passing to API.
 
-    Providers like Google Vertex, Azure, and Bedrock reject requests with
+    Strict providers reject requests with
     duplicate tool names (HTTP 400).  This guard converts a hard failure into
     a warning log so agent turns succeed even if an upstream injection path
     regresses.  See: https://github.com/NousResearch/hermes-agent/issues/18478
@@ -3171,7 +3064,6 @@ class TestAnthropicExplicitApiKey:
     """
 
 
-
     def test_resolve_provider_client_passes_explicit_api_key_to_anthropic(self):
         """resolve_provider_client(provider='anthropic', explicit_api_key=...) must propagate the key."""
         with patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="env-key"), \
@@ -3222,8 +3114,6 @@ class TestAuxUnhealthyCache:
         # Lazy eviction: first lookup after expiry returns False AND removes the entry.
         assert _is_provider_unhealthy("openrouter") is False
         assert "openrouter" not in _aux_unhealthy_until
-
-
 
 
     def test_payment_fallback_skips_unhealthy(self):
@@ -3390,7 +3280,6 @@ class TestAuxiliaryMaxTokensParam:
     ``max_tokens`` and 400-ing on ``unsupported_parameter``."""
 
 
-
     def test_openrouter_api_key_present_keeps_max_tokens_without_model_hint(self, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test")
         with (
@@ -3401,8 +3290,6 @@ class TestAuxiliaryMaxTokensParam:
             assert auxiliary_max_tokens_param(4096) == {"max_tokens": 4096}
 
     # Model-name fallback — this is the regression guard.
-
-
 
 
     def test_empty_model_falls_back_to_url_only(self):

@@ -9568,24 +9568,6 @@ def test_setup_runtime_check_allows_no_key_custom_runtime(monkeypatch):
     assert resp["result"]["provider"] == "custom"
 
 
-def test_setup_runtime_check_rejects_implicit_bedrock_when_unconfigured(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: False)
-    monkeypatch.setattr(server, "_load_cfg", dict)
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "bedrock",
-            "api_key": "aws-sdk",
-            "source": "iam-role",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    assert resp["result"]["ok"] is False
-    assert resp["result"]["provider"] == "bedrock"
-
-
 def test_setup_runtime_check_honors_requested_provider(monkeypatch):
     """Onboarding must be able to validate the provider the user just connected."""
     monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
@@ -18774,8 +18756,6 @@ def test_sniff_image_ext_magic_and_filename():
     assert server._sniff_image_ext(b"unknown") == ".png"  # fallback
     # filename hint wins over magic bytes
     assert server._sniff_image_ext(b"\x89PNG", "photo.jpeg") == ".jpeg"
-
-
 
 
 def test_close_session_by_id_is_idempotent_and_full(monkeypatch):

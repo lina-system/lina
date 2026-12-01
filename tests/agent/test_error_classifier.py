@@ -52,7 +52,6 @@ class ServerDisconnectedError(MockTransportError):
 # ── Test: FailoverReason enum ──────────────────────────────────────────
 
 
-
 # ── Test: ClassifiedError ──────────────────────────────────────────────
 
 class TestClassifiedError:
@@ -65,7 +64,6 @@ class TestClassifiedError:
 
         e3 = ClassifiedError(reason=FailoverReason.billing)
         assert e3.is_auth is False
-
 
 
 # ── Test: Status code extraction ───────────────────────────────────────
@@ -82,8 +80,6 @@ class TestExtractStatusCode:
         outer = Exception("outer")
         outer.__cause__ = inner
         assert _extract_status_code(outer) == 401
-
-
 
 
 # ── Test: Error body extraction ────────────────────────────────────────
@@ -145,8 +141,6 @@ class TestClassify402:
         assert result.reason == FailoverReason.rate_limit
 
 
-
-
 # ── Test: Full classification pipeline ─────────────────────────────────
 
 class TestClassifyApiError:
@@ -181,9 +175,6 @@ class TestClassifyApiError:
         assert result.should_rotate_credential is False
 
 
-
-
-
     # ── Billing ──
 
     def test_402_plain_billing(self):
@@ -191,8 +182,6 @@ class TestClassifyApiError:
         result = classify_api_error(e)
         assert result.reason == FailoverReason.billing
         assert result.retryable is False
-
-
 
 
     def test_404_free_tier_model_block_is_billing(self):
@@ -593,8 +582,6 @@ class TestClassifyApiError:
     # loop hammers the identical bad request into a flood.
 
 
-
-
     def test_non_json_stream_validation_error_is_non_retryable(self):
         e = MockAPIError(
             "Provider stream returned non-JSON SSE data",
@@ -639,8 +626,6 @@ class TestClassifyApiError:
     # status instead of the standard 400/413. These must route into the
     # compression-and-retry path, not the blind server_error/overloaded retry
     # that exhausts and drops the turn.
-
-
 
 
     # ── Model not found ──
@@ -697,8 +682,6 @@ class TestClassifyApiError:
         assert result.retryable is True
 
     # ── Provider policy-block (OpenRouter privacy/guardrail) ──
-
-
 
 
     # ── Provider content-policy block (per-prompt safety filter) ──
@@ -758,10 +741,6 @@ class TestClassifyApiError:
         assert result.should_compress is False
 
 
-
-
-
-
     # ── Payload too large ──
 
     def test_413_payload_too_large(self):
@@ -771,11 +750,6 @@ class TestClassifyApiError:
         assert result.should_compress is True
 
     # ── Context overflow ──
-
-
-
-
-
 
 
     # ── Local-inference memory ceiling (oMLX/MLX prefill guard, #52261) ──
@@ -822,16 +796,7 @@ class TestClassifyApiError:
     # ── Server disconnect + large session ──
 
 
-
-
     # ── Provider-specific: Anthropic thinking signature ──
-
-
-
-
-
-
-
 
 
     @pytest.mark.parametrize("error_code", ["Invalid_Encrypted_Content", "INVALID_ENCRYPTED_CONTENT"])
@@ -1073,8 +1038,6 @@ class TestClassifyApiError:
     # ── Provider-specific: Anthropic OAuth 1M-context beta forbidden ──
 
 
-
-
     # ── Transport errors ──
 
     def test_read_timeout(self):
@@ -1099,18 +1062,10 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.timeout
 
 
-
-
     # ── Error code classification ──
 
 
-
-
-
     # ── Message-only patterns (no status code) ──
-
-
-
 
 
     def test_message_account_id_token_extraction_failure_is_auth(self):
@@ -1127,22 +1082,10 @@ class TestClassifyApiError:
     # ── Message-only usage limit disambiguation (no status code) ──
 
 
-
-
-
     # ── Unknown / fallback ──
 
 
     # ── Format error ──
-
-
-
-
-
-
-
-
-
 
 
     def test_400_litellm_invalid_request_body_shape(self, caplog):
@@ -1225,10 +1168,6 @@ class TestClassifyApiError:
     # ── vLLM / local inference server error messages ──
 
 
-
-
-
-
     # ── Result metadata ──
 
 
@@ -1260,7 +1199,6 @@ class TestAdversarialEdgeCases:
             body = "just a string"
         result = classify_api_error(StringBodyError("bad"))
         assert result.reason == FailoverReason.format_error
-
 
 
     def test_three_level_cause_chain(self):
@@ -1370,20 +1308,10 @@ class TestAdversarialEdgeCases:
         assert result.reason == FailoverReason.billing
 
 
-
-
-
-
-
     # ── Regression: dict-typed message field (Issue #11233) ──
 
 
-
-
     # Broader non-string type guards — defense against other provider quirks.
-
-
-
 
 
 # ── Test: SSL/TLS transient errors ─────────────────────────────────────
@@ -1407,10 +1335,6 @@ class TestSSLTransientPatterns:
         assert result.should_compress is False
 
 
-
-
-
-
     def test_plain_disconnect_on_large_session_still_compresses(self):
         """Regression guard: the context-overflow-via-disconnect path
         (non-SSL disconnects on large sessions) must still trigger
@@ -1425,7 +1349,6 @@ class TestSSLTransientPatterns:
         )
         assert result.reason == FailoverReason.context_overflow
         assert result.should_compress is True
-
 
 
 # ── Test: SSL certificate verification failures (fail fast) ────────────
@@ -1453,9 +1376,6 @@ class TestSSLCertVerificationFailFast:
         assert result.should_compress is False
 
 
-
-
-
     def test_transient_ssl_alert_still_retries(self):
         """Regression guard: genuine transient alerts keep retrying."""
         e = Exception("[SSL: BAD_RECORD_MAC] sslv3 alert bad record mac")
@@ -1473,7 +1393,6 @@ class TestProviderCodeOnlyErrors:
     @pytest.mark.parametrize("provider, code, reason", [
         ("gemini", "UNAVAILABLE", FailoverReason.overloaded),
         ("google", "DEADLINE_EXCEEDED", FailoverReason.timeout),
-        ("vertex", "INTERNAL", FailoverReason.server_error),
         ("anthropic", "API_ERROR", FailoverReason.server_error),
         ("openai", "SERVER_ERROR", FailoverReason.server_error),
     ])
@@ -1536,7 +1455,6 @@ class TestRateLimitErrorWithoutStatusCode:
         assert result.reason != FailoverReason.rate_limit
 
 
-
 # ── Test: multimodal_tool_content_unsupported pattern ───────────────────
 
 class TestMultimodalToolContentUnsupported:
@@ -1554,9 +1472,6 @@ class TestMultimodalToolContentUnsupported:
         result = classify_api_error(e, provider="xiaomi", model="mimo-v2.5")
         assert result.reason == FailoverReason.multimodal_tool_content_unsupported
         assert result.retryable is True
-
-
-
 
 
     def test_unrelated_400_is_not_misclassified(self):
@@ -1656,9 +1571,6 @@ class TestCommandCodeUpstreamUnavailable:
         assert result.should_rotate_credential is True
 
 
-
-
-
 # ── HTTP 408 request timeout ────────────────────────────────────────────
 
 class Test408RequestTimeout:
@@ -1695,8 +1607,6 @@ class Test408RequestTimeout:
         assert result.reason == FailoverReason.timeout
         assert result.retryable is True
         assert result.should_compress is False
-
-
 
 
     def test_stale_breaker_runtime_error_triggers_fallback_not_retry(self):
@@ -1950,7 +1860,7 @@ class TestServerInjectedParameterRejection:
         assert result.retryable is False
 
     def test_retention_rejection_from_meta_host_stays_non_retryable(self):
-        """Boundary: on api.meta.ai / Bedrock Mantle Hermes DOES send
+        """Boundary: on api.meta.ai Hermes DOES send
         ``prompt_cache_retention`` deliberately, so a rejection there is a
         real client-side request error and must not be retried blindly."""
         e = MockAPIError(
@@ -1993,8 +1903,6 @@ class TestServerInjectedParameterRejection:
         result = classify_api_error(e, provider="custom", model="m")
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
-
-
 
 
 # ── Test: Nous welcome tier (free tier) refusals ───────────────────────

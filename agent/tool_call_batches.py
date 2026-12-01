@@ -55,11 +55,9 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     # Native providers replay ordered blocks instead of rebuilding them from
     # tool_calls. Replace the matching tool block in place, preserving signed
     # thinking/text blocks and their order exactly.
-    if provider_data and replacements:
-        for key, replace in (("anthropic_content_blocks", _anthropic_children),
-                             ("bedrock_content_blocks", _bedrock_children)):
-            if blocks := provider_data.get(key):
-                provider_data[key] = [child for block in blocks for child in replace(block, replacements)]
+    if provider_data and replacements and (blocks := provider_data.get("anthropic_content_blocks")):
+        provider_data["anthropic_content_blocks"] = [
+            child for block in blocks for child in _anthropic_children(block, replacements)]
     return expanded
 
 
@@ -69,12 +67,3 @@ def _anthropic_children(block, replacements):
         return [block]
     return [{**block, "id": coalesce_tool_call_id(child),
              "input": json.loads(child.function.arguments)} for child in children]
-
-
-def _bedrock_children(block, replacements):
-    tool = block.get("toolUse")
-    children = replacements.get(tool.get("toolUseId")) if isinstance(tool, dict) else None
-    if children is None:
-        return [block]
-    return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child),
-                                 "input": json.loads(child.function.arguments)}} for child in children]

@@ -3149,8 +3149,6 @@ cli:
     title: "(^_^) Cumraíocht"
     loaded: "(lódáilte)"
     not_found: "(gan aimsiú)"
-    microsoft_entra_id: "Microsoft Entra ID"
-    google_vertex_oauth: "Google OAuth (Vertex AI)"
     key_cmd_token: "key_cmd token (command)"
     minimax_oauth: "MiniMax OAuth"
     token_provider: "Token provider"

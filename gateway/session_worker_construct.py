@@ -194,7 +194,7 @@ def worker_route(policy, construct):
     as the in-process turn resolves its route (``route_runtime`` with the launch key, if one was bound),
     from this process's profile home (its HERMES_HOME and ``.env``). The frozen ``model.base_url`` alone
     is not the route: a per-model api_mode (opencode-go Responses models) and a resolved endpoint
-    (Bedrock's regional URL) come only from resolution. A fallback entry's route belongs to another
+    come only from resolution. A fallback entry's route belongs to another
     provider and model, so the primary never carries it; the agent's own fallback chain switches them
     together (#139155).
 

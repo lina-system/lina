@@ -8,7 +8,7 @@ later exchanged for short-lived JWTs (``POST /api/anonymous/token``). The result
 singleton ``providers.nous``. Only a guest stamped with the trial claim carries inference
 (:func:`free_inference_active`), on every surface of the install once the desktop claimed it: chats,
 cron, side agents, workers, the CLI. Every other guest serves connectors and managed tools. In the resolver ladder (``resolve_provider``) a guest that
-carries inference sits directly above the implicit AWS Bedrock chain (NS-829): any explicit provider
+carries inference is the last rung (NS-829): any explicit provider
 (env key, ``model.provider``, OpenRouter pool, a logged-in ``active_provider``) beats it, and the
 ladder never creates one.
 

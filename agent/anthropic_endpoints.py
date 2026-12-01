@@ -2,7 +2,7 @@
 
 A dozen services speak the Anthropic Messages API but differ in auth style, accepted beta
 headers, and request quirks (MiniMax, Kimi/Moonshot, DeepSeek, OpenCode, Azure AI Foundry, Nous
-Portal, Bedrock). Every such difference is decided from the configured base URL, so the
+Portal). Every such difference is decided from the configured base URL, so the
 predicates live together here as pure functions (no I/O, SDK or credentials) that both
 ``agent/anthropic_adapter.py`` and ``agent/anthropic_message_convert.py`` can import without a
 cycle.
@@ -159,27 +159,8 @@ def _is_azure_anthropic_endpoint(base_url: str | None) -> bool:
     return is_azure_host and "/anthropic" in (parsed.path or "").lower()
 
 
-def _is_bedrock_runtime_endpoint(base_url: str | None) -> bool:
-    """Amazon Bedrock's runtime host (``bedrock-runtime[-fips].<region>.amazonaws.com[.cn]``, and VPC
-    endpoint names carrying the same label), which the AnthropicBedrock SDK path binds as its base URL."""
-    host = base_url_hostname(base_url or "")
-    return any(label.startswith("bedrock-runtime") for label in host.split(".")) and (
-        base_url_host_matches(host, "amazonaws.com") or base_url_host_matches(host, "amazonaws.com.cn")
-    )
-
-
-def _is_vertex_ai_endpoint(base_url: str | None) -> bool:
-    """Vertex AI hosts: global ``aiplatform.googleapis.com`` and regional ``<region>-aiplatform.googleapis.com``."""
-    host = base_url_hostname(base_url or "")
-    return host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com")
-
-
 def _is_claude_platform_endpoint(base_url: str | None) -> bool:
-    """Cloud platforms serving Claude under Anthropic's own thinking signatures: Bedrock, Vertex AI and
-    Azure AI Foundry ``/anthropic``. Anthropic documents ``signature`` values as compatible across the
-    Claude API, Bedrock and Google Cloud, so these replay signed thinking like the direct API."""
-    return (
-        _is_bedrock_runtime_endpoint(base_url)
-        or _is_vertex_ai_endpoint(base_url)
-        or _is_azure_anthropic_endpoint(base_url)
-    )
+    """Cloud platforms serving Claude under Anthropic's own thinking signatures (Azure AI Foundry
+    ``/anthropic``); Anthropic documents ``signature`` values as portable, so these replay signed
+    thinking like the direct API."""
+    return _is_azure_anthropic_endpoint(base_url)

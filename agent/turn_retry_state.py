@@ -27,7 +27,6 @@ class TurnRetryState:
     # separate one for a non-auth error the profile reads as a stale credential.
     provider_auth_refresh_attempted: bool = False
     provider_stale_refresh_attempted: bool = False
-    vertex_auth_retry_attempted: bool = False
 
     # Format / payload recovery guards
     thinking_sig_retry_attempted: bool = False

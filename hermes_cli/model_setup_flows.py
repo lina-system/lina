@@ -2,8 +2,8 @@
 
 main / config / auth / models helpers are imported lazily inside bodies: avoids the main.py import
 cycle and lets tests patch ``hermes_cli.config.load_config`` etc. at call time. The shared skeleton
-lives in :mod:`hermes_cli.model_setup_flows_common`; the custom / Azure / Bedrock flows live in their
-own ``model_setup_flows_*`` modules.
+lives in :mod:`hermes_cli.model_setup_flows_common`; the custom flows live in their own
+``model_setup_flows_*`` module.
 """
 
 from __future__ import annotations
@@ -15,13 +15,11 @@ import os
 from hermes_cli.config import clear_model_endpoint_credentials
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _activate_provider_model, _ask, _commit_model_config, _curses_choice,
-    _ensure_dict_section, _ensure_flow_api_key, _finish_model,
+    _ensure_flow_api_key, _finish_model,
     _load_config_model_section, _models_dev_merged, _oauth_gate, _persist_model, _pick_model_or_prompt,
     _print_numbered, _prompt_auth_credentials_choice,
     _note_setup_failure, _run_login, _say, _show_curated)
 from hermes_cli.model_setup_flows_custom import _model_flow_custom, _model_flow_named_custom
-from hermes_cli.model_setup_flows_azure import _model_flow_azure_foundry
-from hermes_cli.model_setup_flows_bedrock import _model_flow_bedrock
 
 
 def _env_base_url(base_url_env: str) -> str:
@@ -533,60 +531,6 @@ def _model_flow_stepfun(config, current_model=""):
         # settings. Without this, the wizard overwrites model.provider/base_url with the stale values from
         # its own config dict (#4172).
         config["model"] = dict(model)
-
-
-def _model_flow_vertex(config, current_model=""):
-    """Google Vertex AI (Gemini via the OpenAI-compatible endpoint). Auth is OAuth2 (service-account
-    JSON or ADC): the credential *path* lives in .env (VERTEX_CREDENTIALS_PATH /
-    GOOGLE_APPLICATION_CREDENTIALS); project ID and region are non-secret, saved under ``vertex:``."""
-    from hermes_cli.auth import _prompt_model_selection
-    from hermes_cli.config import load_config, get_env_value
-    from hermes_cli.models import _PROVIDER_MODELS
-
-    # 1. Credential source detection (fast, no network / no google-auth import).
-    sa_path = (get_env_value("VERTEX_CREDENTIALS_PATH") or get_env_value("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
-    if sa_path:
-        print(f"  Vertex credentials: service account JSON ({sa_path}) ✓")
-    else:
-        _say("  Vertex credentials: Application Default Credentials (ADC)",
-             "    Vertex uses OAuth2, not a static API key. Either:",
-             "      • run 'gcloud auth application-default login', or",
-             "      • set VERTEX_CREDENTIALS_PATH in ~/.hermes/.env to a service account JSON")
-    print()
-
-    vertex_cfg = load_config().get("vertex")
-    if not isinstance(vertex_cfg, dict):
-        vertex_cfg = {}
-
-    # 2. Project ID (optional — falls back to the project embedded in creds).
-    current_project = str(vertex_cfg.get("project_id") or "").strip()
-    project_input = _ask(f"  GCP project ID [{current_project or 'from credentials'}]: ", cancel_msg="")
-    if project_input is None:
-        return
-    project_id = project_input or current_project
-
-    # 3. Region (default global — required for the Gemini 3.x previews).
-    current_region = str(vertex_cfg.get("region") or "global").strip() or "global"
-    region_input = _ask(f"  Vertex region [{current_region}]: ", cancel_msg="")
-    if region_input is None:
-        return
-    region = region_input or current_region
-
-    # 4. Model selection (curated list — Vertex has no /models listing route).
-    model_list = _PROVIDER_MODELS.get("vertex", []) or ["google/gemini-3-pro-preview", "google/gemini-3-flash-preview"]
-    host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
-    base_url_preview = f"https://{host}/v1beta1/projects/<project>/locations/{region}/endpoints/openapi"
-    selected = _prompt_model_selection(model_list, current_model=current_model, confirm_provider="vertex", confirm_base_url=base_url_preview)
-
-    def _finish(cfg, _model):
-        vcfg = _ensure_dict_section(cfg, "vertex")
-        vcfg["project_id"] = project_id
-        vcfg["region"] = region
-
-    # base_url is computed at runtime from project+region; do not pin it.
-    # api_mode is dropped: chat_completions is the profile default.
-    _finish_model(selected, "vertex", f"  Default model set to: {selected} (via Google Vertex AI, {region})", no_change="  No change.",
-                  drop_base_url=True, drop_api_mode=True, finish=_finish)
 
 
 def _select_zai_endpoint(current_base: str) -> str:

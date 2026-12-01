@@ -35,7 +35,9 @@ _STRIP_MSG_KEYS = (
     "codex_reasoning_items", "codex_message_items", "tool_name", "effect_disposition", "timestamp",
     # ``platform_message_id`` is persisted as-is and comes back from replay as ``message_id``
     # (JSONL transcript compat); both are delivery bookkeeping, never model input.
-    "platform_message_id", "message_id", "api_content", "anthropic_content_blocks", "bedrock_content_blocks",
+    "platform_message_id", "message_id", "api_content", "anthropic_content_blocks",
+    # Persisted by the retired Bedrock Converse route; old rows still carry it.
+    "bedrock_content_blocks",
     MESSAGE_UID, DATA_USE,
 )
 _STRIP_TC_KEYS = ("call_id", "response_item_id")
@@ -264,7 +266,7 @@ def _is_openai_api_base_url(base_url: Any) -> bool:
 
 
 _GEMINI_SIGNATURE_HOSTS = ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")
-_GEMINI_SIGNATURE_PROVIDERS = frozenset({"gemini", "vertex"})
+_GEMINI_SIGNATURE_PROVIDERS = frozenset({"gemini"})
 
 
 def _profile_replays_tool_call_signatures(provider: Any) -> bool:

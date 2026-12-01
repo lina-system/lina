@@ -156,8 +156,8 @@ def test_user_provider_plugin_name_and_model_never_leave(direct_runtime, tmp_pat
 
 
 def test_network_address_model_ids_and_raw_injected_marks_never_reach_counters(direct_runtime, tmp_path):
-    """A ``host:port``/IP/localhost model id on a public provider reads ``custom`` (Bedrock's
-    ``-v1:0`` and OpenRouter's ``:free`` stay), and the subscriber re-runs the catalog on a mark's
+    """A ``host:port``/IP/localhost model id on a public provider reads ``custom`` (OpenRouter's
+    ``:free`` stays), and the subscriber re-runs the catalog on a mark's
     provider/model so a raw mark that skipped the producer's pass stores nothing."""
     from hermes_cli.observability import shared_metrics_contract as contract
     from hermes_cli.observability.shared_metrics_model import model_route
@@ -168,9 +168,7 @@ def test_network_address_model_ids_and_raw_injected_marks_never_reach_counters(d
     for provider, model in (("bedrock", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x"),
                             ("lm-studio", "my-model-x"), ("lm_studio", "my-model-x")):
         assert model_route(provider, model)["model"] == "custom", (provider, model)
-    for provider, model in (("bedrock", "anthropic.claude-3-5-sonnet-20241022-v2:0"),
-                            ("openrouter", "openai/gpt-4o:free")):
-        assert model_route(provider, model)["model"] == model
+    assert model_route("openrouter", "openai/gpt-4o:free")["model"] == "openai/gpt-4o:free"
 
     runtime = relay_shared_metrics._get_runtime(retry_failed=True)
     for provider, model in (("openrouter", "127.0.0.1:8080/x"), ("openrouter", "http://127.0.0.1:8080/v1"),

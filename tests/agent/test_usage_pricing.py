@@ -94,8 +94,6 @@ def test_normalize_usage_reads_deepseek_native_cache_hit_tokens():
     assert normalized.output_tokens == 400
 
 
-
-
 def test_normalize_usage_openai_reads_top_level_anthropic_cache_fields():
     """Some OpenAI-compatible proxies (OpenRouter, Vercel AI Gateway, Cline) expose
     Anthropic-style cache token counts at the top level of the usage object when
@@ -123,22 +121,6 @@ def test_normalize_usage_openai_reads_top_level_anthropic_cache_fields():
     # input_tokens = prompt_total - cache_read - cache_write = 1000 - 500 - 300 = 200
     assert normalized.input_tokens == 200
     assert normalized.output_tokens == 200
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_bundled_pricing_skips_endpoint_metadata(monkeypatch):
@@ -183,8 +165,6 @@ def test_unknown_model_falls_back_to_endpoint_metadata(monkeypatch):
     assert entry.output_cost_per_million == Decimal(2)
 
 
-
-
 def test_deepseek_deprecated_aliases_price_as_flash():
     """Invariant: deepseek-v4-flash / deepseek-chat / deepseek-reasoner are retired aliases
     served by the current Flash model — they must bill at identical rates to the
@@ -199,115 +179,6 @@ def test_deepseek_deprecated_aliases_price_as_flash():
         assert (
             entry.cache_read_cost_per_million == flash.cache_read_cost_per_million
         ), alias
-
-
-
-
-def test_bedrock_claude_rows_all_carry_cache_pricing():
-    """Invariant: every Bedrock Claude pricing row must carry cache-read AND
-    cache-write rates, otherwise a cached session prices as ``unknown``.
-
-    Bedrock Claude routes through the AnthropicBedrock SDK and injects
-    cache_control, so cached tokens are always reported — the pricing layer
-    must be able to value them.  See #50295.
-    """
-    from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
-
-    claude_rows = [
-        (prov, model)
-        for (prov, model) in _OFFICIAL_DOCS_PRICING
-        if prov == "bedrock" and "claude" in model
-    ]
-    assert claude_rows, "expected at least one bedrock Claude pricing row"
-    for key in claude_rows:
-        entry = _OFFICIAL_DOCS_PRICING[key]
-        assert entry.input_cost_per_million is not None, key
-        assert entry.cache_read_cost_per_million is not None, key
-        assert entry.cache_write_cost_per_million is not None, key
-        # Cache reads are cheaper than fresh input; cache writes cost more.
-        assert entry.cache_read_cost_per_million < entry.input_cost_per_million, key
-        assert entry.cache_write_cost_per_million > entry.input_cost_per_million, key
-
-
-
-
-
-
-def test_bedrock_versioned_inference_profile_resolves_to_bare_pricing():
-    """Bedrock profile IDs may include the provider's dated version suffix.
-
-    The pricing table intentionally uses shorter model-family IDs, so the
-    lookup needs a longest-prefix fallback after stripping the region scope.
-    """
-    bare = get_pricing_entry("anthropic.claude-sonnet-4-6", provider="bedrock")
-    assert bare is not None
-
-    for model in (
-        "us.anthropic.claude-sonnet-4-6-20250514-v1:0",
-        "global.anthropic.claude-sonnet-4-6-20250514-v1:0",
-    ):
-        scoped = get_pricing_entry(model, provider="bedrock")
-        assert scoped is not None, model
-        assert scoped.input_cost_per_million == bare.input_cost_per_million
-        assert scoped.output_cost_per_million == bare.output_cost_per_million
-        assert scoped.cache_read_cost_per_million == bare.cache_read_cost_per_million
-        assert scoped.cache_write_cost_per_million == bare.cache_write_cost_per_million
-
-
-
-
-
-
-def test_bedrock_claude_cached_session_estimates_cost_not_unknown():
-    """A Bedrock Claude session with cache hits must produce a dollar estimate,
-    not ``unknown`` — the user-visible symptom in #50295.
-    """
-    bedrock_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
-    usage = SimpleNamespace(
-        input_tokens=55,
-        output_tokens=7113,
-        cache_read_input_tokens=1369379,
-        cache_creation_input_tokens=42135,
-    )
-    canonical = normalize_usage(usage, provider="bedrock", api_mode="anthropic_messages")
-    assert canonical.cache_read_tokens == 1369379
-    assert canonical.cache_write_tokens == 42135
-
-    result = estimate_usage_cost(
-        "us.anthropic.claude-opus-4-6",
-        canonical,
-        provider="bedrock",
-        base_url=bedrock_url,
-    )
-    assert result.status == "estimated"
-    assert result.amount_usd is not None
-
-
-@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5"])
-@pytest.mark.parametrize("scope", ["", "us.", "global."])
-def test_bedrock_claude_opus_5_prices_like_direct_anthropic(bare, scope):
-    """Regression for #100848: Bedrock bills Claude at Anthropic's per-token
-    rates, so a Bedrock Opus 5 / 5.5 session must price from the snapshot at
-    the direct-Anthropic rates instead of falling through to ``unknown``."""
-    direct = get_pricing_entry(bare, provider="anthropic")
-    scoped = get_pricing_entry(f"{scope}anthropic.{bare}", provider="bedrock")
-    assert direct is not None and scoped is not None
-    assert scoped.source == "official_docs_snapshot"
-    for field in ("input", "output", "cache_read", "cache_write"):
-        attr = f"{field}_cost_per_million"
-        assert getattr(scoped, attr) == getattr(direct, attr), attr
-
-
-def test_static_bedrock_catalog_claude_models_price_from_snapshot():
-    """Every Claude id Hermes offers in the offline Bedrock picker must price
-    from the official snapshot; a missing row records $0 / ``unknown``."""
-    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-
-    claude_ids = [m for m in _PROVIDER_MODELS["bedrock"] if "anthropic.claude" in m]
-    assert claude_ids
-    for model in claude_ids:
-        entry = get_pricing_entry(model, provider="bedrock")
-        assert entry is not None and entry.source == "official_docs_snapshot", model
 
 
 def test_fireworks_router_fast_tier_prices_distinctly():
@@ -329,23 +200,12 @@ def test_fireworks_router_fast_tier_prices_distinctly():
     assert fast.output_cost_per_million > standard.output_cost_per_million
 
 
-
-
-
-
-
-
-
-
-
-
 def test_google_and_vertex_routes_share_official_pricing_snapshot():
-    """Direct Gemini, Vertex, and Vertex's OpenAI-compatible hostname must
-    all normalize to the Google official-pricing route.
+    """Direct Gemini and Vertex's OpenAI-compatible hostname must both
+    normalize to the Google official-pricing route.
     """
     routes = (
         resolve_billing_route("model", provider="gemini"),
-        resolve_billing_route("google/model", provider="vertex"),
         resolve_billing_route(
             "google/model",
             provider="custom",
@@ -360,7 +220,7 @@ def test_google_and_vertex_routes_share_official_pricing_snapshot():
 def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypatch):
     """Every ``google/gemini-*-flash`` model curated for the OpenRouter and Nous
     pickers must also bill through the Google official-docs snapshot on the
-    direct Gemini and Vertex routes — a model pickable via the aggregators but
+    direct Gemini route — a model pickable via the aggregators but
     ``unknown`` to Google-route accounting is a catalog/pricing drift.
     """
     from hermes_cli.models_catalog_static import OPENROUTER_MODELS, _PROVIDER_MODELS
@@ -376,17 +236,10 @@ def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypat
     for model in flash:
         bare = model.split("/", 1)[1]
         gemini = estimate_usage_cost(bare, usage, provider="gemini")
-        vertex = estimate_usage_cost(model, usage, provider="vertex")
         assert gemini.status == "estimated", (model, gemini.status)
         assert gemini.source == "official_docs_snapshot", model
-        assert vertex.amount_usd == gemini.amount_usd, model
         # Direct-route models the picker offers must also be pickable directly.
         assert bare in _PROVIDER_MODELS["gemini"], model
-        assert model in _PROVIDER_MODELS["vertex"], model
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +266,6 @@ class TestFormatCostLabel:
 
     def test_normal_cost_renders_2dp(self):
         assert format_cost_label(Decimal("1.23")) == "~$1.23"
-
 
 
     def test_below_4dp_floor_never_reads_zero(self):

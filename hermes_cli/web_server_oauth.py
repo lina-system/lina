@@ -20,7 +20,7 @@ _LOGGED_OUT: dict[str, Any] = {"logged_in": False, "source": None}
 
 def _truncate_token(value: Optional[str], visible: int = 6) -> str:
     """``…XXXXXX`` (last N chars) for UI display. JWTs show only the tail of the signature
-    segment. A callable (Azure Foundry Entra-ID bearer provider) is NEVER invoked — it yields
+    segment. A callable (key_cmd bearer provider) is NEVER invoked — it yields
     the ``<entra-id-bearer>`` placeholder."""
     if not value:
         return ""

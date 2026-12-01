@@ -126,8 +126,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     profile = get_provider_profile(provider)
     if (_to_openai_base_url(state.base_url) != state.base_url.rstrip("/")
             or (host_profile is not None and host_profile is not profile) or state._is_openrouter_url()
-            or state._is_qwen_portal() or is_native_gemini_base_url(state.base_url)
-            or "bedrock-mantle." in state.base_url):
+            or state._is_qwen_portal() or is_native_gemini_base_url(state.base_url)):
         return False
     profile = profile or _profile_for_base_url(state.base_url)
     if profile is not None and (

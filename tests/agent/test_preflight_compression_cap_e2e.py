@@ -39,7 +39,6 @@ def _config(max_attempts) -> dict:
         },
         "prompt_caching": {"cache_ttl": "5m"},
         "sessions": {},
-        "bedrock": {},
     }
 
 

@@ -3,8 +3,7 @@
 Regression coverage for the silent api_mode vocabulary break: earlier
 releases accepted ``api_mode: openai`` on custom provider entries. The
 canonical set consumed by ``agent_init`` is now {chat_completions,
-anthropic_messages, bedrock_converse},
-and an unrecognized value was silently ignored at BOTH consumption sites:
+anthropic_messages}, and an unrecognized value was silently ignored at BOTH consumption sites:
 
 * ``hermes_cli.config._normalize_custom_provider_entry`` passed the raw
   string through, so ``agent_init``'s accepted-set check dropped it and
@@ -42,7 +41,6 @@ class TestCanonicalApiMode:
             ("chat-completions", "chat_completions"),
             ("anthropic", "anthropic_messages"),
             ("messages", "anthropic_messages"),
-            ("bedrock", "bedrock_converse"),
         ],
     )
     def test_alias_maps_to_canonical(self, alias, canonical):

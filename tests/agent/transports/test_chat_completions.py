@@ -116,9 +116,8 @@ class TestChatCompletionsBasic:
     def test_convert_messages_strips_provider_replay_sidecars(self, transport):
         """Native-provider replay channels must not cross a provider boundary.
 
-        ``bedrock_content_blocks`` intentionally remains in durable history so
-        Bedrock can restore signed/reasoning blocks in their original order.
-        Chat Completions providers do not recognize it, though, and strict
+        ``bedrock_content_blocks`` (the retired Bedrock route's carrier) remains in
+        durable history on old rows. Chat Completions providers do not recognize it, though, and strict
         endpoints reject unknown keys in ``messages`` with HTTP 400/422.
         """
         msgs = [
@@ -152,7 +151,7 @@ class TestChatCompletionsBasic:
         assert "anthropic_content_blocks" not in result[1]
         assert "bedrock_content_blocks" not in result[1]
         assert result[1]["tool_calls"] == msgs[1]["tool_calls"]
-        # Durable history remains available if this conversation returns to Bedrock.
+        # Durable history is never mutated.
         assert "anthropic_content_blocks" in msgs[1]
         assert "bedrock_content_blocks" in msgs[1]
 

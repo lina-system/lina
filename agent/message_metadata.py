@@ -124,6 +124,7 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
 
 # Replay carriers the preflight estimate prices at 0, exactly as the compaction tail walk does (opaque signatures,
 # duplicate reasoning copies, ordered sidecars); a mismatch between the two estimates loops compaction.
+# ``bedrock_content_blocks``: the retired Bedrock route's carrier, still present on old rows.
 _UNPRICED_CORE_FIELDS = frozenset({"_anthropic_content_blocks", "reasoning_details", "extra_content",
                                    "bedrock_content_blocks", DATA_USE})
 

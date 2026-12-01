@@ -49,19 +49,11 @@ REPRO_ACK = "I will start by running a health check command on the server to see
 # ── mode resolution ────────────────────────────────────────────────────────
 
 
-
-
 def test_true_is_all_api_modes():
-    for am in ("chat_completions", "anthropic_messages", "bedrock_converse"):
+    for am in ("chat_completions", "anthropic_messages"):
         assert intent_ack_continuation_mode(_agent(True, am)) == "all"
     for s in ("true", "always", "yes", "on", "ON"):
         assert intent_ack_continuation_mode(_agent(s, "chat_completions")) == "all"
-
-
-
-
-
-
 
 
 def test_missing_attr_defaults_to_auto():
@@ -69,8 +61,6 @@ def test_missing_attr_defaults_to_auto():
     assert intent_ack_continuation_mode(bare) == "off"
 
 # ── detector: workspace requirement ─────────────────────────────────────────
-
-
 
 
 def test_all_path_drops_workspace_requirement():
@@ -202,10 +192,5 @@ def test_pronounless_action_guardrails_reject_questions_and_finals():
 
 
 # ── detector: guardrails that hold regardless of workspace ───────────────────
-
-
-
-
-
 
 

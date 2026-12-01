@@ -1,7 +1,7 @@
 """Shared runtime provider resolution for CLI, gateway, cron, and helpers: the resolution ORDER
 (:func:`resolve_runtime_provider`), api_mode / base_url helpers and the pool / OAuth / explicit paths.
-Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; Azure Foundry,
-OpenRouter/bare-custom, Bedrock and external-process builders in
+Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; OpenRouter/bare-custom
+and external-process builders in
 :mod:`hermes_cli.runtime_provider_backends` — both re-exported here so
 ``hermes_cli.runtime_provider.<name>`` imports and test patches keep working."""
 
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -56,21 +55,6 @@ def frozen_runtime_config(config: dict[str, Any]):
         yield
     finally:
         _FROZEN_RUNTIME_CONFIG.reset(token)
-
-
-_DEFER_TOKEN_MINT: ContextVar[bool] = ContextVar("_DEFER_TOKEN_MINT", default=False)
-
-
-@contextmanager
-def deferred_token_mint():
-    """Resolve the route without exchanging short-lived OAuth tokens up front (Vertex today): the
-    resolved ``api_key`` is a callable that mints on first use. For the gateway-backed classic
-    CLI, whose gateway session mints its own token for every turn it runs."""
-    token = _DEFER_TOKEN_MINT.set(True)
-    try:
-        yield
-    finally:
-        _DEFER_TOKEN_MINT.reset(token)
 
 
 # Late-bound delegates, deliberately NOT module-level from-imports: this module is often imported
@@ -126,7 +110,7 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 # so the runtime resolver stays in lockstep: api.anthropic.com — native Messages.
 _HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions", "api.anthropic.com": "anthropic_messages"}
 
-_VALID_API_MODES = {"chat_completions", "anthropic_messages", "bedrock_converse"}
+_VALID_API_MODES = {"chat_completions", "anthropic_messages"}
 
 
 def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
@@ -161,7 +145,7 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
 
 def _parse_api_mode(raw: Any) -> Optional[str]:
     """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
-    ``anthropic``, ``bedrock``, …) are canonicalized first so old configs keep their transport
+    ``anthropic``, …) are canonicalized first so old configs keep their transport
     instead of silently falling through to hostname-based detection. A mode with a registered
     transport (a provider plugin's own dialect) is valid too."""
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
@@ -511,8 +495,7 @@ from hermes_cli.runtime_provider_custom import (
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
 from hermes_cli.runtime_provider_backends import (
-    _is_external_process_provider, _resolve_azure_foundry_runtime, _resolve_bedrock_runtime,
-    _resolve_external_process_runtime, _resolve_openrouter_runtime,
+    _is_external_process_provider, _resolve_external_process_runtime, _resolve_openrouter_runtime,
 )
 
 
@@ -552,12 +535,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
         api_mode = _profile_runtime_api_mode(provider, model_cfg, getattr(entry, "runtime_api_key", ""),
                                              target_model=effective_model)
         return api_mode, base_url or PROVIDER_REGISTRY[provider].inference_base_url
-    if provider == "azure-foundry":
-        api_mode = "chat_completions"
-        if _cfg_provider(model_cfg) == "azure-foundry":
-            base_url = _config_base_url_for_provider(model_cfg, "azure-foundry") or base_url
-            api_mode = _parse_api_mode(model_cfg.get("api_mode")) or api_mode
-        return api_mode, (re.sub(r"/v1/?$", "", base_url) if api_mode == "anthropic_messages" else base_url)
     # Missing and registry-default endpoints may use this provider's configured URL.
     # An explicit per-credential endpoint remains authoritative.
     pconfig = PROVIDER_REGISTRY.get(provider)
@@ -718,8 +695,6 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
 # registry ``api_key`` path (or None when the provider takes no explicit creds).
 _EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
     "anthropic": _explicit_anthropic, "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
-    "azure-foundry": lambda rq, mc, key, url, tm: _resolve_azure_foundry_runtime(requested_provider=rq, model_cfg=mc,
-                                                                                 explicit_api_key=key, explicit_base_url=url),
 }
 
 
@@ -842,7 +817,6 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
 
-_VERTEX_NAMES = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
 _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 
 
@@ -888,25 +862,6 @@ def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_bas
     )
 
 
-def _resolve_vertex_runtime(requested_provider: str) -> dict[str, Any]:
-    """Vertex AI (OAuth2). The credential *path* (GOOGLE_APPLICATION_CREDENTIALS) must never be
-    treated as a static API key; a short-lived token is minted per call, and mid-session expiry is
-    recovered on 401 by run_agent._try_refresh_vertex_client_credentials(). Under
-    :func:`deferred_token_mint` the credentials are loaded (same failure copy) but the token is a
-    callable minted on first use, so a process that only routes never exchanges a JWT."""
-    from agent.vertex_adapter import get_vertex_base_url, get_vertex_config, vertex_access_token
-    if _DEFER_TOKEN_MINT.get():
-        token, base_url = vertex_access_token, get_vertex_base_url()
-    else:
-        token, base_url = get_vertex_config()
-    if not token or not base_url:
-        raise AuthError("Vertex AI credentials could not be resolved. Vertex uses OAuth2 (not a static API key): provide a "
-                        "service-account JSON via GOOGLE_APPLICATION_CREDENTIALS (or VERTEX_CREDENTIALS_PATH) in ~/.hermes/.env, "
-                        "or run 'gcloud auth application-default login' for ADC. Set the GCP project/region under vertex: in "
-                        "config.yaml if they aren't embedded in the credentials. Run `hermes setup` to install Vertex support.")
-    return _runtime("vertex", "chat_completions", base_url.rstrip("/"), token, source="vertex-oauth", requested_provider=requested_provider)
-
-
 def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Providers decided on the REQUESTED name alone, before custom / pool / generic paths."""
     if requested_provider == "moa":
@@ -919,14 +874,6 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
         return _runtime("anthropic", "anthropic_messages", eff_base.rstrip("/"),
                         (explicit_api_key or "").strip() or _azure_anthropic_env_key({}), source="azure-explicit",
                         requested_provider=requested_provider)
-    # Azure Foundry resolves before the custom-runtime / pool / generic paths so its config is
-    # always picked up from model.base_url + model.api_mode, with or without explicit_* args.
-    if requested_provider == "azure-foundry":
-        return _resolve_azure_foundry_runtime(requested_provider=requested_provider, model_cfg=_get_model_config(),
-                                              explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
-                                              target_model=target_model)
-    if requested_provider in _VERTEX_NAMES:
-        return _resolve_vertex_runtime(requested_provider)
     return None
 
 
@@ -966,14 +913,14 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
     rung returns or raises, else falls to the next):
       1. disabled-provider guard (``providers.<name>.enabled: false``)
-      2. requested-name shortcuts: moa, anthropic@azure, azure-foundry, vertex
+      2. requested-name shortcuts: moa, anthropic@azure
       3. named custom provider / llamacpp alias / bare-custom direct alias
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
       7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → minimax-oauth
-         → external-process → anthropic env → bedrock → registry api_key providers
+         → external-process → anthropic env → registry api_key providers
       8. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
@@ -1044,8 +991,6 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
         yield _resolve_external_process_runtime(provider, requested_provider)
     if provider == "anthropic":
         yield _anthropic_env_runtime(requested_provider, model_cfg, target_model)
-    if provider == "bedrock":
-        yield _resolve_bedrock_runtime(requested_provider, model_cfg, target_model)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)

@@ -22,18 +22,6 @@ _LOGGED_MINIMAX_ABSENT_KEYS: set = set()
 _LOGGED_MINIMAX_UNEXPECTED_KEYS: set = set()
 
 
-def _resolve_vertex_arm(req: _ResolveRequest) -> _ResolveResult:
-    from agent.auxiliary_client import _build_vertex_client, _route_client
-    client, final_model = _build_vertex_client(req.provider, req.model)
-    return _route_client(req, client, final_model) if client is not None else (None, None)
-
-
-def _resolve_bedrock_arm(req: _ResolveRequest) -> _ResolveResult:
-    from agent.auxiliary_client import _build_bedrock_client, _route_client
-    client, final_model = _build_bedrock_client(req.provider, req.model)
-    return _route_client(req, client, final_model) if client is not None else (None, None)
-
-
 def _log_once_debug(seen: set, key: str, msg: str, *args: object) -> None:
     if key not in seen:
         seen.add(key)
@@ -125,8 +113,6 @@ def _resolve_plugin_oauth_arm(req: _ResolveRequest) -> _ResolveResult:
 # resolvers); the table maps the auth types whose arms are build-and-route one-liners
 # or live here as topical arms.
 REGISTRY_AUTHTYPE_ARMS: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {
-    "vertex": _resolve_vertex_arm,
-    "aws_sdk": _resolve_bedrock_arm,
     "oauth_minimax": _resolve_minimax_oauth_arm,
     # Plugin OAuth: nous / xai-oauth returned from their explicit branches.
     "oauth_device_code": _resolve_plugin_oauth_arm,

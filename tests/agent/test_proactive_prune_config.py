@@ -31,7 +31,6 @@ def _config(**prune_keys) -> dict:
         "compression": compression,
         "prompt_caching": {"cache_ttl": "5m"},
         "sessions": {},
-        "bedrock": {},
     }
 
 

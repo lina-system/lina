@@ -109,27 +109,6 @@ def test_bound_launch_key_wins_over_the_route_key(tmp_path, monkeypatch):
     assert built['api_key'] == launch
 
 
-@pytest.mark.parametrize('model, block, env, expected', [
-    # Bedrock stores no base_url: the runtime builds the regional endpoint (#143073).
-    ('eu.amazon.nova-pro-v1:0', {'provider': 'bedrock'}, {'AWS_REGION': 'eu-west-1'},
-     {'api_mode': 'bedrock_converse', 'base_url': 'https://bedrock-runtime.eu-west-1.amazonaws.com'}),
-])
-@pytest.mark.parametrize('api_key', [None, 'fake-launch-key'])
-def test_worker_builds_on_the_routes_resolved_api_mode_and_endpoint(tmp_path, monkeypatch, model, block, env, expected,
-                                                                    api_key):
-    """KB-11: the worker's agent gets the api_mode and endpoint the in-process turn's resolution
-    gives it, not the frozen ``model.base_url`` with no api_mode (chat_completions, us-east-1), with
-    or without a bound launch key."""
-    frame, _ = assignment(tmp_path, monkeypatch)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    config = {**json.loads(frame['policy']['config_json']), 'model': {'default': model, **block}}
-    request = {k: v for k, v in json.loads(frame['policy']['request_json']).items() if k not in ('provider', 'base_url')}
-    policy = {**frame['policy'], 'model': model, 'config_json': json.dumps(config), 'request_json': json.dumps(request)}
-    built = _execute({**frame, 'policy': policy, 'api_key': api_key}, monkeypatch)
-    assert {key: built.get(key) for key in expected} == expected
-
-
 def _routed_frame(tmp_path, monkeypatch, model, block, launch_url=None, api_key=None):
     frame, _ = assignment(tmp_path, monkeypatch)
     config = {**json.loads(frame['policy']['config_json']), 'model': {'default': model, **block}}
