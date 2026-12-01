@@ -2,6 +2,7 @@ mod agent;
 mod migrate;
 
 use std::error::Error as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
@@ -14,6 +15,7 @@ use tokio_postgres::{Client, Config, NoTls};
 const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
+                               [--workdir <absolute path>]
        lina-core serve --listen <addr>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -67,12 +69,17 @@ async fn serve(address: &str) -> Result<(), Error> {
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
     let model = Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
+    let home = env::var_os("LINA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".lina")))
+        .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
     let listener = TcpListener::bind(address).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     tokio::select! {
-        served = lina_core::serve::serve(listener, store, model, token) => Ok(served?),
+        served = lina_core::serve::serve(listener, store, model, token, home) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
     }
 }
