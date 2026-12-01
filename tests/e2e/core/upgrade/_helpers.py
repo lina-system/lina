@@ -50,12 +50,8 @@ def _home_resetting_profile_scripts() -> tuple[Path, ...]:
 # (host_path, sandbox_path) masks for login-shell probes: /dev/null over each HOME-resetting script.
 LOGIN_SHELL_RO_BINDS = tuple((Path("/dev/null"), s) for s in _home_resetting_profile_scripts())
 
-# The installed command every suite drives. ``hermes`` and ``lina`` are two names for one entry
-# point today; the Rust command-line entry (#1155) is judged by running the same journeys as ``lina``.
-COMMAND_SETTING = "LINA_E2E_COMMAND"
-COMMAND = os.environ.get(COMMAND_SETTING) or "hermes"
-if COMMAND not in ("lina", "hermes"):
-    raise ValueError(f"{COMMAND_SETTING}={COMMAND!r}: expected 'lina' or 'hermes'")
+# The installed command every suite drives. Running the journeys under either name is #1258.
+COMMAND = "hermes"
 
 # LINA release tags: v<major>.<minor>.<patch>-<channel>.<YYYYMMDD>.<n> (v0.0.1-alpha.20261102.1).
 # Upstream Hermes' CalVer tags (v2026.9.14) have no '-' and never match.
