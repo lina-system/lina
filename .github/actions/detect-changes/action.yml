@@ -78,6 +78,9 @@ outputs:
   macos:
     description: Run LINA's macOS-marked tests (a macOS-specific path, a macOS-not-Linux test file, or the dev-red-fix label).
     value: ${{ steps.classify.outputs.macos }}
+  head_diff:
+    description: The changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
+    value: ${{ steps.classify.outputs.head_diff }}
 
 runs:
   using: composite
