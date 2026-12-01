@@ -875,23 +875,23 @@ mod tests {
 
     #[test]
     fn an_enabled_secret_source_hands_off() {
-        for secrets in [
+        for yaml in [
             "secrets:\n  command:\n    enabled: true\n",
             "secrets:\n  bitwarden:\n    enabled: yes\n  command:\n    enabled: false\n",
             "secrets:\n  command:\n    enabled: \"false\"\n",
             "secrets: [command]\n",
         ] {
-            assert_eq!(config(secrets), Err(Unreadable), "{secrets:?}");
+            assert_eq!(config(yaml), Err(Unreadable), "{yaml:?}");
         }
-        for secrets in [
+        for yaml in [
             "secrets:\n  command:\n    enabled: false\n",
             "secrets:\n  command:\n    command: helper\n",
             "secrets:\n  note: text\n",
             "secrets: {}\n",
             "secrets:\n",
         ] {
-            let text = format!("{secrets}cli:\n  impl: rust\n");
-            assert_eq!(config(&text), Ok(selector(RUST, &[])), "{secrets:?}");
+            let text = format!("{yaml}cli:\n  impl: rust\n");
+            assert_eq!(config(&text), Ok(selector(RUST, &[])), "{yaml:?}");
         }
     }
 
