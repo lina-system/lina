@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,10 @@ pub enum Reply {
     Stream(Vec<String>, Option<Value>),
     /// Each chunk streamed as its own delta, then the reply stays open with no end.
     Hold(Vec<String>),
+    /// Each chunk streamed as its own delta, then nothing until the test sends on (or drops) the
+    /// gate's sender, then the reply ends as `Stream` with no usage does. The mock answers no other
+    /// request while it waits.
+    Gated(Vec<String>, Receiver<()>),
 }
 
 #[derive(Clone, Debug)]
@@ -129,21 +134,28 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             }
             return Ok(Some(socket));
         }
-        Reply::Status(status, body) => (status, "application/json", vec![body]),
-        Reply::Stream(chunks, usage) => {
-            let mut events: Vec<Value> = chunks
-                .iter()
-                .map(|chunk| json!({"choices": [{"index": 0, "delta": {"content": chunk}}]}))
-                .collect();
-            events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}));
-            events.extend(usage.map(|usage| json!({"choices": [], "usage": usage})));
-            let mut parts: Vec<String> = events
-                .iter()
-                .map(|event| format!("data: {event}\n\n"))
-                .collect();
-            parts.push("data: [DONE]\n\n".into());
-            (200, "text/event-stream", parts)
+        Reply::Gated(chunks, gate) => {
+            // No length, so the body ends when the socket is dropped after `[DONE]`.
+            write!(
+                socket,
+                "HTTP/1.1 200 Mock\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )?;
+            let parts = stream(&chunks, None);
+            let (deltas, end) = parts.split_at(chunks.len());
+            for part in deltas {
+                socket.write_all(part.as_bytes())?;
+                socket.flush()?;
+            }
+            // A dropped sender opens the gate too.
+            let _ = gate.recv();
+            for part in end {
+                socket.write_all(part.as_bytes())?;
+                socket.flush()?;
+            }
+            return Ok(None);
         }
+        Reply::Status(status, body) => (status, "application/json", vec![body]),
+        Reply::Stream(chunks, usage) => (200, "text/event-stream", stream(&chunks, usage)),
     };
     let length: usize = parts.iter().map(String::len).sum();
     write!(
@@ -155,4 +167,21 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         socket.flush()?;
     }
     Ok(None)
+}
+
+/// The parts of a streamed reply: one delta per chunk, the finish, the usage event when there is
+/// one, then `[DONE]`.
+fn stream(chunks: &[String], usage: Option<Value>) -> Vec<String> {
+    let mut events: Vec<Value> = chunks
+        .iter()
+        .map(|chunk| json!({"choices": [{"index": 0, "delta": {"content": chunk}}]}))
+        .collect();
+    events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}));
+    events.extend(usage.map(|usage| json!({"choices": [], "usage": usage})));
+    let mut parts: Vec<String> = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    parts.push("data: [DONE]\n\n".into());
+    parts
 }

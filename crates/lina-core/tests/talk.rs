@@ -6,7 +6,7 @@ mod support;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
 
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
@@ -82,6 +82,11 @@ fn client() -> reqwest::Client {
 
 /// Posts a message and reads the whole response: its frames, each valid against the contract and numbered in turn.
 async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
+    frames(&send(core, agent, message).await.text().await.unwrap())
+}
+
+/// Posts a message and returns its accepted stream, unread.
+async fn send(core: &Core, agent: &str, message: &str) -> reqwest::Response {
     let response = client()
         .post(format!("{}/{agent}/talk", core.agents))
         .header("x-hermes-session-token", TOKEN)
@@ -91,7 +96,21 @@ async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
         .unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["content-type"], "text/event-stream");
-    let body = response.text().await.unwrap();
+    response
+}
+
+/// Reads more of a streamed response into `body`: until it holds `until`, or to its end.
+async fn read(response: &mut reqwest::Response, body: &mut String, until: Option<&str>) {
+    while until.is_none_or(|until| !body.contains(until)) {
+        let Some(chunk) = response.chunk().await.unwrap() else {
+            break;
+        };
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
+/// The frames of a whole response body, each valid against the contract and numbered in turn.
+fn frames(body: &str) -> Vec<Frame> {
     let frames: Vec<Frame> = body
         .split("\n\n")
         .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
@@ -466,6 +485,83 @@ async fn a_second_agent_is_a_row() {
     let contents: Vec<Value> = said(&alpha).into_iter().map(|said| said.2).collect();
     assert_eq!(contents.len(), 2);
     assert_eq!(contents[1], "Alpha here.");
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_turn_runs_waits_and_runs_next() {
+    let database = support::database("talk_queue");
+    alpha(&database);
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Gated(vec!["First ".into(), "answer.".into()], gate),
+        Reply::Stream(vec!["Second answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "First.").await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
+
+    let mut second = send(&core, "alpha", "Second.").await;
+    let mut second_body = String::new();
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+    assert_eq!(magpie.requests().len(), 1);
+
+    release.send(()).unwrap();
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let (first, second) = (frames(&first_body), frames(&second_body));
+    let turn = [
+        "talk.started",
+        "run.started",
+        "message.started",
+        "assistant.delta",
+        "assistant.completed",
+        "run.completed",
+        "done",
+    ];
+    assert_eq!(events(&first), turn);
+    assert_eq!(events(&second), turn);
+
+    let owner = |frames: &[Frame]| frames[1].data["user_message"]["content"].clone();
+    let answer = |frames: &[Frame]| data(frames, "assistant.completed")[0].clone();
+    let history = history(&core, "alpha").await;
+    assert_eq!(
+        said(&history),
+        [
+            (
+                first[0].data["message_id"].clone(),
+                json!("user"),
+                owner(&first)
+            ),
+            (
+                answer(&first)["message_id"].clone(),
+                json!("assistant"),
+                json!("First answer.")
+            ),
+            (
+                second[0].data["message_id"].clone(),
+                json!("user"),
+                owner(&second)
+            ),
+            (
+                answer(&second)["message_id"].clone(),
+                json!("assistant"),
+                json!("Second answer.")
+            ),
+        ]
+    );
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let messages = sent[1].body["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(
+        messages[1..],
+        [
+            json!({"role": "user", "content": owner(&first)}),
+            json!({"role": "assistant", "content": "First answer."}),
+            json!({"role": "user", "content": owner(&second)}),
+        ]
+    );
 }
 
 #[tokio::test]
