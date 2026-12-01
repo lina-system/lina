@@ -1,6 +1,6 @@
 """Bind a provider route onto a live agent in place, and put the primary route back.
 
-``bind_route_entry`` is the fallback chain's swap (client, pool, compressor, reasoning,
+``bind_route_entry`` is the fallback chain's swap (client, compressor, reasoning,
 extra_body) shared with per-turn routes such as the voice-chat model; ``reinstall_primary_runtime``
 is the inverse that ``restore_primary_runtime`` runs once its gates pass.
 """
@@ -21,8 +21,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap."""
     from agent.auxiliary_client import resolve_provider_client
     from agent.chat_completion_helpers import (
-        _fallback_api_mode_hint, _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
-        _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
+        _fallback_api_mode_hint, _fallback_api_mode_resolved, _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
     )
     from hermes_cli.fallback_config import resolve_entry_api_key
     # Pass the entry's base_url/api_key so custom endpoints (Ollama Cloud) resolve instead
@@ -70,16 +69,12 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         agent._transport_cache.clear()
     agent._fallback_activated = True
 
-    _rebind_fallback_credential_pool(agent, provider, model)
     if provider == "moa":
         from agent.moa_loop import bind_moa_runtime
         bind_moa_runtime(agent, model)
     else:
         from agent.client_lifecycle import _swap_fallback_clients
         _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
-
-    from agent.agent_runtime_helpers import sync_credential_pool_entry_id
-    sync_credential_pool_entry_id(agent)
 
     agent._use_prompt_caching = agent._anthropic_prompt_cache_policy(
         provider=provider, base_url=base_url, api_mode=api_mode, model=model)
@@ -92,8 +87,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     """Put ``agent`` on the runtime recorded in ``rt`` (a ``_primary_runtime``-shaped snapshot):
-    identity, client, caching flags, compressor, reasoning and prompt identity. Credential pool
-    and fallback bookkeeping are the caller's. Raises on failure."""
+    identity, client, caching flags, compressor, reasoning and prompt identity. Fallback
+    bookkeeping is the caller's. Raises on failure."""
     from agent.agent_runtime_helpers import (
         _apply_primary_runtime_fields, _rebuild_primary_client, _restore_runtime_capabilities,
     )
@@ -125,16 +120,9 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     rewrite_prompt_model_identity(agent, rt["model"], rt["provider"])
 
 
-def reinstall_primary_runtime(
-    agent: Any, rt: dict[str, Any], primary_provider: str, primary_model: str, matches_primary,
-    load_primary_pool, prefetched_pool=None, prefetched: bool = False,
-) -> None:
+def reinstall_primary_runtime(agent: Any, rt: dict[str, Any]) -> None:
     """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
-    from agent.agent_runtime_helpers import _rebind_primary_credential_pool
     reinstall_runtime_snapshot(agent, rt)
-    _rebind_primary_credential_pool(
-        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
-    )
     agent._fallback_activated = False
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0

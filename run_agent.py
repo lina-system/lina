@@ -183,16 +183,6 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
 
 
-def _pool_may_recover_from_rate_limit(pool) -> bool:
-    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
-
-    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
-
-    See issues #11314 and #13636.
-    """
-    return pool is not None and pool.has_available() and len(pool.entries()) > 1
-
-
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
@@ -252,7 +242,7 @@ class AIAgent(
         skip_memory: bool = False, skip_background_review: bool = False,
         session_db=None, parent_session_id: str | None = None,
         iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-        fallback_model: dict[str, Any] | None = None, credential_pool=None,
+        fallback_model: dict[str, Any] | None = None,
         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
         pass_session_id: bool = False, requested_provider: str | None = None,

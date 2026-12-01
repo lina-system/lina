@@ -169,7 +169,6 @@ class ClientLifecycleMixin:
     _create_openai_client = _forward("agent.agent_runtime_helpers", "create_openai_client")
     _force_close_tcp_sockets = _forward_static("agent.agent_runtime_helpers", "force_close_tcp_sockets")
     _cleanup_dead_connections = _forward("agent.agent_runtime_helpers_dead_connections", "cleanup_dead_connections")
-    _recover_with_credential_pool = _forward("agent.agent_runtime_helpers", "recover_with_credential_pool")
 
     def _close_openai_client(self, client: Any, *, reason: str, shared: bool) -> None:
         if client is None:
@@ -508,12 +507,11 @@ class ClientLifecycleMixin:
         is re-read under the auth-store lock: the keepalive thread normally holds a fresh key already
         (adopt, no POST), otherwise ONE refresh runs and every peer adopts its result. Before this,
         every agent in a process learned about the hourly expiry from its own 401, all in the same
-        minute (620 in one 200-subagent run), and the pool benched the sole credential for all of
-        them. Returns True when a new key was adopted.
+        minute (620 in one 200-subagent run). Returns True when a new key was adopted.
 
         Identity guard: the replacement must belong to the SAME account (``sub`` claim) as the key
         in hand. The store holds the logged-in singleton; an agent running on an explicitly supplied
-        or pool-selected key for a different account must never be silently moved onto it (that
+        key for a different account must never be silently moved onto it (that
         changes who is billed). When either side lacks a ``sub`` nothing is adopted here; the
         reactive 401 path is unchanged.
         """
@@ -540,18 +538,18 @@ class ClientLifecycleMixin:
         Covers registry api-key providers and named custom providers with ``key_env``.
         """
         try:
-            from agent.credential_pool import get_env_prefer_dotenv
+            from hermes_cli.config import get_env_value_prefer_dotenv
             from hermes_cli.auth import PROVIDER_REGISTRY
         except ImportError:
             return None
         pconfig = PROVIDER_REGISTRY.get(self.provider)
         if pconfig and getattr(pconfig, "auth_type", "") == "api_key" and getattr(pconfig, "api_key_env_vars", ()):
             # First non-empty env var wins (lazy: later vars are not read).
-            api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
+            api_key = next((k for k in ((get_env_value_prefer_dotenv(v) or "").strip() for v in pconfig.api_key_env_vars) if k), "")
             if not api_key:
                 return None
             url_var = pconfig.base_url_env_var
-            env_url = get_env_prefer_dotenv(url_var).strip().rstrip("/") if url_var else ""
+            env_url = (get_env_value_prefer_dotenv(url_var) or "").strip().rstrip("/") if url_var else ""
             default_base = (pconfig.inference_base_url or "").strip().rstrip("/")
             base_url = env_url or default_base
             if self.provider == "actual":
@@ -571,7 +569,7 @@ class ClientLifecycleMixin:
                 return None
             custom_provider = _get_named_custom_provider(getattr(self, "requested_provider", "") or "")
             key_env = str((custom_provider or {}).get("key_env") or "").strip()
-            api_key = get_env_prefer_dotenv(key_env).strip() if key_env else ""
+            api_key = (get_env_value_prefer_dotenv(key_env) or "").strip() if key_env else ""
             if not custom_provider or not api_key:
                 return None
             # Custom providers pin base_url in config, so only key edits are adopted here.
@@ -584,18 +582,13 @@ class ClientLifecycleMixin:
 
     def _should_adopt_env_credentials(self, api_key: str, base_url: str, default_base: str) -> bool:
         """Adopt only env *edits* (resolved value changed since last look), never drift from ``self.*``:
-        pool rotation/failover and a config ``model.base_url`` legitimately move the session."""
+        failover and a config ``model.base_url`` legitimately move the session."""
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key
         if prev is None:
-            # First look: adopt only the boot-default case (anything else is unattributable on turn one), and
-            # never stomp a pool-rotated key.
-            pool_rotated = (
-                api_key != self.api_key and getattr(self, "_credential_pool", None) is not None
-                and getattr(self, "_credential_pool_entry_id", None)
-            )
-            return current_base == default_base and not unchanged and not pool_rotated
+            # First look: adopt only the boot-default case (anything else is unattributable on turn one).
+            return current_base == default_base and not unchanged
         # Adopt only while the session still runs on the registry default or the previously-seen env value.
         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
 
@@ -630,12 +623,6 @@ class ClientLifecycleMixin:
             self._client_kwargs.clear()
             self._client_kwargs.update(prior_client_kwargs)
             return False
-        # Rebind the pool entry id to the adopted key, or the next 429 quarantines the wrong credential.
-        try:
-            from agent.agent_runtime_helpers import sync_credential_pool_entry_id
-            sync_credential_pool_entry_id(self)
-        except Exception:
-            logger.debug("sync_credential_pool_entry_id after env refresh failed", exc_info=True)
         self._env_creds_seen = (base_url, api_key)
         logger.info("Applied updated .env credentials for %s: endpoint %s", self.provider, self.base_url)
         return True
@@ -696,38 +683,6 @@ class ClientLifecycleMixin:
         merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
         if merged:
             self._client_kwargs["default_headers"] = merged
-
-    def _swap_credential(self, entry) -> bool:
-        """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's
-        route cannot serve this conversation's model (a conversation's model is never rewritten by a
-        rotation; the caller treats a refused swap as "no entry")."""
-        runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-        runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
-        from hermes_cli.providers import is_actual_route
-        actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)
-        if actual_route:
-            from hermes_cli.auth import normalize_actual_base_url
-            runtime_base = normalize_actual_base_url(runtime_base)
-        stripped_base = runtime_base.rstrip("/") if isinstance(runtime_base, str) else runtime_base
-        # Refuse BEFORE any state changes below: a refused swap must leave the agent exactly as it was.
-        from hermes_cli.anon_auth import route_can_serve_model
-        if not route_can_serve_model(getattr(self, "provider", None), stripped_base, getattr(self, "model", None)):
-            logger.info("Credential %s skipped: its route cannot serve model %s", getattr(entry, "id", "?"), self.model)
-            return False
-        if actual_route:
-            self.api_mode = "chat_completions"
-            if hasattr(self, "_transport_cache"):
-                self._transport_cache.clear()
-        self._credential_pool_entry_id = getattr(entry, "id", None)
-        from hermes_cli.route_identity import normalize_route_base_url
-        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
-        self.api_key, self.base_url = runtime_key, stripped_base
-        # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
-        self._client_kwargs["api_key"] = self.api_key
-        self._client_kwargs["base_url"] = self.base_url
-        self._reapply_route_client_config(route_changed=route_changed)
-        self._replace_primary_openai_client(reason="credential_rotation")
-        return True
 
     def _reapply_route_client_config(self, *, route_changed: bool) -> None:
         """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.

@@ -18,7 +18,7 @@ from __future__ import annotations
 import threading
 import time
 from contextvars import copy_context
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import TYPE_CHECKING, Iterable, Optional
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -62,21 +62,6 @@ def has_account_usage(provider: str) -> bool:
         return True
     profile = get_provider_profile(slug) if slug else None
     return profile is not None and type(profile).fetch_account_usage is not ProviderProfile.fetch_account_usage
-
-
-def _identity_id_for(provider: str, entry: Any) -> str:
-    """Stable non-secret account id of one pool entry, for slot keys and wire ``accounts[].id``.
-
-    The entry's token fingerprint stands in for the account — same token ⇒ same account, and a
-    replaced token never reuses the old quota. A metadata-only row (no token) falls back to the
-    entry id: nothing better is knowable.
-    """
-    token = str(getattr(entry, "runtime_api_key", "") or "").strip()
-    if not token:
-        return f"entry:{getattr(entry, 'id', '')}"
-    import hashlib
-
-    return f"fp:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
 
 
 def remember_account_usage(
@@ -183,41 +168,3 @@ def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
         _release_refresh(key)
 
 
-def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[threading.Thread]:
-    """Background-refresh per-credential usage slots. *requests* entries are
-    ``{"provider", "identity_id", "base_url", "api_key"}`` — the live credentials to read.
-
-    One worker thread fetches all due entries serially (no thread storm for a 10-credential
-    pool). Throttled per account slot, failures included."""
-    due: list[dict] = []
-    now = time.monotonic()
-    for request in requests:
-        provider = str(request.get("provider") or "").strip().lower()
-        identity_id = str(request.get("identity_id") or "").strip()
-        if not provider or not identity_id or not str(request.get("api_key") or "").strip():
-            continue
-        if not _claim_refresh(_key(provider, identity_id), now):
-            continue
-        due.append(request)
-    if not due:
-        return []
-    thread = threading.Thread(
-        target=copy_context().run, args=(_refresh_entries, list(due)),
-        name="hermes-account-usage-refresh", daemon=True)
-    thread.start()
-    return [thread]
-
-
-def _refresh_entries(requests: list[dict]) -> None:
-    from agent.account_usage import fetch_account_usage
-
-    for request in requests:
-        provider = request["provider"]
-        key = _key(provider, request["identity_id"])
-        try:
-            fetch_account_usage(
-                provider, base_url=request.get("base_url"), api_key=request.get("api_key"),
-                identity_id=request["identity_id"],
-            )
-        finally:
-            _release_refresh(key)

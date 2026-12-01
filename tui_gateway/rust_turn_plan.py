@@ -153,7 +153,7 @@ def _agent_refusal(agent) -> AdmissionReason | None:
         if "setup_beat" in agent.valid_tool_names:
             return AdmissionReason.BOT_MODE
         return AdmissionReason.UNSUPPORTED_TOOL
-    if getattr(agent, "_persist_disabled", False) or getattr(agent, "credential_pool", None):
+    if getattr(agent, "_persist_disabled", False):
         return AdmissionReason.UNSUPPORTED_RUNTIME
     if getattr(agent, "_fallback_chain", None):
         return AdmissionReason.FALLBACK_CHAIN

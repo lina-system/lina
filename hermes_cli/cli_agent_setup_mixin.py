@@ -37,8 +37,7 @@ def _current_runtime(cli) -> dict:
         "base_url": cli.base_url,
         "provider": cli.provider,
         "requested_provider": getattr(cli, "requested_provider", cli.provider),
-        "api_mode": cli.api_mode,
-        "credential_pool": getattr(cli, "_credential_pool", None)}
+        "api_mode": cli.api_mode}
 
 
 def _route_signature(model, runtime: dict) -> tuple:
@@ -46,44 +45,6 @@ def _route_signature(model, runtime: dict) -> tuple:
     return (
         model, runtime.get("provider"), runtime.get("requested_provider"), runtime.get("base_url"),
         runtime.get("api_mode"))
-
-
-def _cooldown_cause(entry) -> str:
-    """Why a benched (exhausted) row is cooling down, from what the pool recorded: a rate-limit or
-    quota response, a failed token refresh, or another HTTP failure."""
-    reason = (entry.last_error_reason or "").lower()
-    if entry.last_error_code in (402, 429) or any(k in reason for k in ("rate", "quota", "insufficient")):
-        return t("cli.startup.cooldown_cause_rate_limit")
-    if entry.last_error_code is None or "refresh" in reason:
-        return t("cli.startup.cooldown_cause_token_refresh")
-    return t("cli.startup.cooldown_cause_http", code=entry.last_error_code)
-
-
-def _credential_pool_notice(provider: str) -> tuple:
-    """``(cooling, lines)`` on why *provider*'s pool has nothing selectable right now, for the
-    startup notice. *cooling* is True when the first line is a live cooldown with its remaining
-    time; a dead (quarantined) sign-in adds a line naming the re-login."""
-    import time
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
-    try:
-        pool = load_pool(provider)
-        if not pool.has_credentials() or pool.has_available():
-            return False, []
-        next_at = pool.next_available_at()
-        entries = pool.entries()
-    except Exception:
-        return False, []
-    lines = []
-    if next_at is not None:
-        minutes = max(1, int((next_at - time.time() + 59) // 60))
-        benched = [e for e in entries if e.last_status == STATUS_EXHAUSTED]
-        cause = _cooldown_cause(benched[0]) if benched else t("cli.startup.cooldown_cause_failed_request")
-        lines.append(t("cli.startup.credential_cooling_down", provider=provider, cause=cause, minutes=minutes))
-    dead = [e for e in entries if e.last_status == STATUS_DEAD]
-    if dead:
-        reason = dead[0].last_error_message or dead[0].last_error_reason or t("cli.startup.sign_in_lost")
-        lines.append(t("cli.startup.sign_in_was_lost", provider=provider, reason=reason))
-    return next_at is not None, lines
 
 
 def _resume_counts(user_count: int, total: int) -> str:
@@ -319,7 +280,6 @@ class CLIAgentSetupMixin:
         credentials_changed = api_key != self.api_key or base_url != self.base_url
         routing_changed = resolved_routing != (self.provider, self.api_mode)
         self.provider, self.api_mode = resolved_routing
-        self._credential_pool = runtime.get("credential_pool")
         self._provider_source = runtime.get("source")
         self.api_key = api_key
         self.base_url = base_url
@@ -438,7 +398,7 @@ class CLIAgentSetupMixin:
 
     def _maybe_offer_first_run_setup(self) -> None:
         """Interactive startup gate: a blank install goes to the provider wizard; a configured
-        profile whose credential is benched or signed out gets the reason instead (#113720)."""
+        profile whose credential is signed out gets the reason instead (#113720)."""
         if not sys.stdin.isatty():
             return
         ready, error = self._probe_runtime_credentials()
@@ -446,8 +406,8 @@ class CLIAgentSetupMixin:
             self._offer_first_run_setup()
 
     def _explain_unusable_credentials(self, error) -> bool:
-        """A configured profile whose credential is benched, quarantined or signed out is not a
-        blank install: print what is wrong (and the remaining cooldown) instead of the first-run
+        """A configured profile whose credential is quarantined or signed out is not a
+        blank install: print what is wrong instead of the first-run
         wizard, whose "nothing is configured" claim sends operators into a second login that can
         rotate a single-use OAuth grant away from the session that was working (#113720).
 
@@ -457,17 +417,8 @@ class CLIAgentSetupMixin:
         from hermes_cli.auth import format_auth_error
         if error is None or getattr(error, "code", None) == "no_provider_configured":
             return False
-        provider = getattr(error, "provider", None) or self.requested_provider
-        cooling, lines = _credential_pool_notice(provider) if provider and provider != "auto" else (False, [])
         _cprint("")
-        if cooling:
-            # A live cooldown is a wait, not a lost login: lead with it and skip the re-auth hint.
-            _cprint(f"⚠️  {_escape(lines.pop(0))}")
-            _cprint(f"  {_escape(str(error))}")
-        else:
-            _cprint(f"⚠️  {_escape(format_auth_error(error))}")
-        for line in lines:
-            _cprint(f"  {_escape(line)}")
+        _cprint(f"⚠️  {_escape(format_auth_error(error))}")
         return True
 
     def _offer_first_run_setup(self) -> bool:
@@ -688,7 +639,7 @@ class CLIAgentSetupMixin:
                 model=effective_model, api_key=runtime.get("api_key"),
                 base_url=runtime.get("base_url"), provider=runtime.get("provider"),
                 requested_provider=runtime.get("requested_provider"),
-                api_mode=runtime.get("api_mode"), credential_pool=runtime.get("credential_pool"),
+                api_mode=runtime.get("api_mode"),
                 max_iterations=self.max_turns,
                 run_budget_seconds=getattr(self, "run_budget_seconds", None),
                 enabled_toolsets=self.enabled_toolsets, disabled_toolsets=self.disabled_toolsets,
