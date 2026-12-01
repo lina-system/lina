@@ -1,7 +1,6 @@
 """LIVE Windows E2E for the gateway control socket named-pipe transport.
 
-Runs ONLY on a real Windows host (the on-demand ``windows-venv-e2e.yml``
-lane). Spawns a REAL child process that binds the REAL named pipe via the
+Runs ONLY on a real Windows host. Spawns a REAL child process that binds the REAL named pipe via the
 proactor event loop with the DEFAULT verb handlers, then drives the real
 sync client and the real fleet consumers against it — no mocks anywhere.
 

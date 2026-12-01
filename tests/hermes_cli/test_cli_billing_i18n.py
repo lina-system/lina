@@ -25,12 +25,12 @@ def cli():
 
 @pytest.fixture
 def overlay_locales(tmp_path, monkeypatch):
-    """Real bundled en.yaml + a one-key ``zh`` catalog, served from a temp locales dir."""
+    """Real bundled en.yaml + a one-key ``ko`` catalog, served from a temp locales dir."""
     fake = tmp_path / "locales"
     fake.mkdir()
     shutil.copy(i18n._locales_dir() / "en.yaml", fake / "en.yaml")
-    (fake / "zh.yaml").write_text(
-        "cli:\n  billing:\n    choice_add_funds: 充值\n    charge_failed_card_declined: 卡被拒绝\n",
+    (fake / "ko.yaml").write_text(
+        "cli:\n  billing:\n    choice_add_funds: 충전\n    charge_failed_card_declined: 카드 거절\n",
         encoding="utf-8")
     monkeypatch.setattr(i18n, "_locales_dir", lambda: fake)
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
@@ -47,11 +47,11 @@ def _use(monkeypatch, lang: str) -> None:
 def test_menu_choices_follow_language_switch_after_import(overlay_locales, monkeypatch):
     _use(monkeypatch, "en")
     en_label = bm._topup_menu_choices()[0][1]
-    _use(monkeypatch, "zh")
-    zh_label = bm._topup_menu_choices()[0][1]
-    assert zh_label == "充值"
+    _use(monkeypatch, "ko")
+    ko_label = bm._topup_menu_choices()[0][1]
+    assert ko_label == "충전"
     assert en_label == i18n.t("cli.billing.choice_add_funds", lang="en")
-    assert zh_label != en_label
+    assert ko_label != en_label
     # Choice VALUES are identifiers and never move with the language.
     assert [c[0] for c in bm._topup_menu_choices()] == ["buy", "auto", "limit", "portal", "cancel"]
 
@@ -60,11 +60,11 @@ def test_charge_failed_copy_resolves_per_reason_at_call_time(cli, overlay_locale
     class _State:
         portal_url = ""
 
-    _use(monkeypatch, "zh")
+    _use(monkeypatch, "ko")
     cli._billing_render_charge_failed(_State(), "card_declined")
     out = capsys.readouterr().out
-    assert "卡被拒绝" in out
-    # A zh miss falls back to the English line for the same reason.
+    assert "카드 거절" in out
+    # A ko miss falls back to the English line for the same reason.
     cli._billing_render_charge_failed(_State(), "payment_method_expired")
     assert i18n.t("cli.billing.charge_failed_payment_method_expired", lang="en") in capsys.readouterr().out
     # Unknown reasons use the generic template carrying the raw reason.

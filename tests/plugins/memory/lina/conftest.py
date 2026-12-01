@@ -17,7 +17,7 @@ def pytest_configure(config):
 
 @pytest.fixture
 def python_store_reader():
-    """The in-memory recall ranking fixtures implement the Python reader interface."""
+    """Select the Python reader so a test checks that path while the Rust binary is installed."""
     from hermes_constants import get_hermes_home
     from utils import atomic_roundtrip_yaml_update
 

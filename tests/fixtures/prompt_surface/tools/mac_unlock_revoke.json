@@ -1,0 +1,17 @@
+{
+  "description": "Cancel any outstanding short-lived unlock authorization on a Mac.",
+  "name": "mac_unlock_revoke",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "mac": {
+        "description": "Mac name from the device list (devices.macs in config.yaml).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mac"
+    ],
+    "type": "object"
+  }
+}

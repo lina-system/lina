@@ -60,7 +60,7 @@ def _set(args) -> int:
 
 def _edit(args) -> int:
     from hermes_cli.lina_work_settings import SettingsError, check
-    from hermes_cli.lina_work_settings_store import cli_by
+    from hermes_cli.lina_work_settings_store import Stale, cli_by
     store = _store()
     rev = store.current()
     fd, name = tempfile.mkstemp(prefix="work-settings-", suffix=".yaml")
@@ -80,8 +80,14 @@ def _edit(args) -> int:
         first = exc.errors[0]
         raise SettingsError([{**first, "message": f"{first['message']} (your text is kept in {name})"},
                              *exc.errors[1:]]) from exc
+    try:
+        committed = store.apply(lambda _doc: new, cli_by(), expect=rev.etag)
+    except Stale as exc:
+        # The command prints str(exc). Stale builds that text itself, so the kept path is added here.
+        exc.args = (f"{exc} (your text is kept in {name})",)
+        raise
     Path(name).unlink(missing_ok=True)
-    return _changes(*store.apply(lambda _doc: new, cli_by(), expect=rev.etag))
+    return _changes(*committed)
 
 
 def _load(path: Path):
