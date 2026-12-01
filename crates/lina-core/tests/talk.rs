@@ -1346,13 +1346,38 @@ async fn the_results_of_a_round_stay_under_its_budget() {
         .find_map(|line| line.strip_prefix("Full output saved to: "))
         .expect("the note names the saved file");
     assert!(Path::new(path).starts_with(&home), "{path}");
-    let full: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let content = full["content"].as_str().unwrap();
-    let name = call.strip_prefix("call_").unwrap();
-    assert_eq!(content.lines().count(), 1_000);
-    assert_eq!(
-        content.lines().last().unwrap(),
-        format!("1000|{name}{}", "-".repeat(88))
+
+    // The model pages the saved file with read_file, near its end.
+    drop(core);
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_page".to_owned(),
+            "read_file".to_owned(),
+            json!({"path": path, "offset": 990, "limit": 20}),
+        )]),
+        Reply::Stream(vec!["Paged.".into()], None),
+    ]);
+    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
+
+    post(&core, "alpha", "Read the end of it.").await;
+
+    let (_, page) = crate::results(&magpie.requests()[1].body)
+        .into_iter()
+        .find(|(call, _)| call == "call_page")
+        .unwrap();
+    let page: Value = serde_json::from_str(&page).unwrap();
+    let last = format!(
+        "1000|{}{}",
+        call.strip_prefix("call_").unwrap(),
+        "-".repeat(88)
+    );
+    assert!(
+        page["content"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .any(|line| line.split_once('|').map(|(_, rest)| rest) == Some(last.as_str())),
+        "{page}"
     );
 }
 
