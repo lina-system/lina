@@ -30,10 +30,13 @@ const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
 const LOCK_CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app' FOR UPDATE";
 
-const START_TURN: &str =
+const QUEUE_TURN: &str =
     "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-    VALUES ($1, $2, $3, 'running', $4, $5)
-    ON CONFLICT (conversation_id) WHERE state = 'running' DO NOTHING";
+    VALUES ($1, $2, $3, 'queued', $4, $5) RETURNING seq";
+
+/// The conversation's task starts a turn when every earlier one has ended.
+const START_TURN: &str =
+    "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
 /// The owner's words under the app's first line, which tells the model the date in the agent's time zone.
 const OWNER_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
@@ -47,10 +50,12 @@ const OWNER_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id
 const REQUEST: &str = "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort
     FROM memory.turns JOIN memory.conversations USING (conversation_id) WHERE turns.turn_id = $1";
 
+/// Up to turn `seq` $2 when given: a turn's request leaves out the message of a later turn that waits behind it.
 const TRANSCRIPT: &str =
     "SELECT messages.uid, messages.role, messages.content, extract(epoch FROM messages.ts)::float8
     FROM memory.messages JOIN memory.turns USING (turn_id)
-    WHERE turns.conversation_id = $1 ORDER BY turns.seq, messages.message_id";
+    WHERE turns.conversation_id = $1 AND ($2::bigint IS NULL OR turns.seq <= $2)
+    ORDER BY turns.seq, messages.message_id";
 
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
@@ -72,15 +77,14 @@ const LOST: &str = "the turn ended before its reply was stored";
 pub enum Admission {
     Admitted(Turn),
     UnknownAgent,
-    /// A turn of the conversation is still running.
-    Busy,
 }
 
-/// An admitted turn: its row is `running` and the owner's message is stored.
+/// An admitted turn: its row is `queued` and the owner's message is stored.
 pub struct Turn {
     pub agent: AgentId,
     pub conversation: Uuid,
     pub id: Uuid,
+    seq: i64,
     /// The owner's message: its uid and its stored content.
     pub message: String,
     pub content: String,
@@ -155,15 +159,13 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
                 .get(0);
             let model: &str = row.get("model");
             let effort: &str = row.get("reasoning_effort");
-            let started = transaction
-                .execute(
-                    START_TURN,
+            let seq: i64 = transaction
+                .query_one(
+                    QUEUE_TURN,
                     &[&turn, &agent.as_str(), &conversation, &model, &effort],
                 )
-                .await?;
-            if started == 0 {
-                return Ok(Admission::Busy);
-            }
+                .await?
+                .get(0);
             let timezone: &str = row.get("timezone");
             let content: String = transaction
                 .query_one(
@@ -183,6 +185,7 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
                 agent: agent.clone(),
                 conversation,
                 id: turn,
+                seq,
                 message,
                 content,
             }))
@@ -190,16 +193,8 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
         .await
 }
 
-/// Runs an admitted turn to its end, sending its frames from `talk.started` to `done`.
+/// Runs an admitted turn to its end, sending its frames from `run.started` to `done`.
 pub async fn run(store: &Store, model: &impl Model, turn: Turn, frames: UnboundedSender<Frame>) {
-    send(
-        &frames,
-        Frame::TalkStarted {
-            agent: turn.agent.as_str().to_owned(),
-            session_id: turn.conversation.to_string(),
-            message_id: turn.message.clone(),
-        },
-    );
     send(
         &frames,
         Frame::RunStarted {
@@ -253,9 +248,10 @@ async fn call(
 ) -> Result<Reply, String> {
     let (system, model_name, effort, messages) = store
         .scoped(&turn.agent, async |transaction| {
+            transaction.execute(START_TURN, &[&turn.id]).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
             let messages: Vec<Message> = transaction
-                .query(TRANSCRIPT, &[&turn.conversation])
+                .query(TRANSCRIPT, &[&turn.conversation, &Some(turn.seq)])
                 .await?
                 .iter()
                 .map(|row| Message {
@@ -401,7 +397,7 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .await?
                 .map(|row| row.get(0));
             let messages = transaction
-                .query(TRANSCRIPT, &[&conversation])
+                .query(TRANSCRIPT, &[&conversation, &None::<i64>])
                 .await?
                 .iter()
                 .map(|row| Entry {
