@@ -5,17 +5,18 @@ use super::{File, Grant, Identity, Value, changed};
 
 #[cfg(target_os = "macos")]
 pub(super) fn open_granted(grant: &Grant) -> Result<File, Value> {
-    use std::ffi::CStr;
     use std::fs::{self, Metadata};
     use std::io;
-    use std::os::unix::ffi::OsStrExt;
 
-    use rustix::fs::{Mode, OFlags, getpath, open};
+    use rustix::fs::{Mode, OFlags, open};
+    use rustix::io::Errno;
     use serde_json::json;
 
     // macOS has no O_PATH and a plain open runs a device's driver, so the type is checked by path
     // before any open. O_NONBLOCK opens a FIFO swapped in after that check at once instead of
-    // waiting for a writer.
+    // waiting for a writer. O_NOFOLLOW_ANY refuses a symlink in any component, so the descriptor
+    // is the file at the canonical path; F_GETPATH cannot say that, it names whichever hard link
+    // any process looked up last.
     let same = |st: io::Result<Metadata>| {
         st.is_ok_and(|st| st.is_file() && Identity::of(&st) == grant.identity)
     };
@@ -25,15 +26,18 @@ pub(super) fn open_granted(grant: &Grant) -> Result<File, Value> {
     let file = File::from(
         open(
             &grant.resolved,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW_ANY | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|_| json!({"error":"Failed to open authorized file."}))?,
+        .map_err(|error| {
+            if error == Errno::LOOP {
+                changed()
+            } else {
+                json!({"error":"Failed to open authorized file."})
+            }
+        })?,
     );
-    if !same(file.metadata())
-        || getpath(&file).ok().as_deref().map(CStr::to_bytes)
-            != Some(grant.resolved.as_os_str().as_bytes())
-    {
+    if !same(file.metadata()) {
         return Err(changed());
     }
     Ok(file)
