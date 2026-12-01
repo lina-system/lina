@@ -1,0 +1,9 @@
+{
+  "model": "opus",
+  "effortLevel": "medium",
+  "ultracode": true,
+  "enableWorkflows": true,
+  "env": {
+    "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL": "sonnet"
+  }
+}

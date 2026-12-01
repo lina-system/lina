@@ -56,6 +56,8 @@ def args_sha256(fields: dict) -> str:
 
 def submit_args(opts: dict, briefs: list[Path]) -> str:
     fields = {name: opts.get(name) for name in SUBMIT_FIELDS}
+    if opts.get("seat"):  # only when named, so a key taken before seats existed still matches its request
+        fields["seat"] = opts["seat"]
     fields.update(access=opts.get("access") or "workspace-write",
                   briefs=[hashlib.sha256(brief.read_bytes()).hexdigest() for brief in briefs],
                   inputs=[str(Path(p).expanduser().resolve()) for p in opts.get("inputs") or []])

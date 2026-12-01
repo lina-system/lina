@@ -1,8 +1,7 @@
 """Termux pool pins: the runtime-lib table and lock.json's bionic rows.
 
 ``scripts/termux/stage_runtime_libs.py`` merges their .debs into one flat
-``lib/`` inside the sealed Termux payload, and ``scripts/ci/archive_inputs.py``
-mirrors the same bytes into R2. Both are chained to the pin table that lives
+``lib/`` inside the sealed Termux payload, chained to the pin table that lives
 beside this module.
 
 The pool is rolling: rebuilding a package DELETES the previous archive from

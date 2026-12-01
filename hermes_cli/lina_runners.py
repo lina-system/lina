@@ -92,6 +92,8 @@ class RunnerPin:
     route: dict = field(default_factory=dict)  # {source}: the route source that maps models for this runner
     home: str = ""  # the install's folder under the LINA root; "" = vendor/runners/<name>
     shim: str = ""  # the shim under the LINA root; "" = bin/runners/<name>
+    seats: dict = field(default_factory=dict)  # {seat: {lead, effort, workers, settings, files}} (lina#1017)
+    default_seat: str = ""  # the seat a run takes when it names none
 
     @property
     def probe(self) -> dict:
@@ -352,6 +354,9 @@ def install_pin(root: Path, runner: RunnerPin, *, fetch: Callable[[str, Path], N
         active = runner.version
     note = "" if active == runner.version else f"; current stays {active} (`lina runners upgrade {runner.name}`)"
     out(f"✓ {runner.name} {runner.version}: {write_shim(root, runner)}{note}")
+    from hermes_cli import lina_runner_seats
+    if written := lina_runner_seats.put_back(runner):
+        out(f"✓ {runner.name} seat files written: {', '.join(written)}")
     return active
 
 
@@ -561,7 +566,7 @@ def row(root: Path, runner: RunnerPin, *, run: Callable[..., subprocess.Complete
     installed, installed_why = active_version(root, runner, run)
     sign_in, sign_in_why = read_sign_in(root, runner)
     why = _why(runner, installed, sign_in, detail=installed_why)
-    from hermes_cli import lina_runner_probe
+    from hermes_cli import lina_runner_probe, lina_runner_seats
     from hermes_cli import lina_runner_sync_state as sync_state
     probed = lina_runner_probe.verdict(root, runner, installed)
     if why is None and probed and probed.get("state") == "failed":
@@ -571,7 +576,7 @@ def row(root: Path, runner: RunnerPin, *, run: Callable[..., subprocess.Complete
             "installed": installed, "installed_why": installed_why, "versions": installed_versions(root, runner), "person_installed": person_installed(root, runner, run, path),
             "sign_in": sign_in, "sign_in_by": sign_in_kind(runner), "sign_in_why": sign_in_why,
             "shim": str(shim_path(root, runner)) if shim_path(root, runner).exists() else None,
-            "probe": probed, "ready": why is None, "why": why}
+            "probe": probed, "ready": why is None, "why": why, "seats": lina_runner_seats.readiness(root, runner)}
 
 
 def status(root: Path | None = None, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[dict]:
@@ -589,18 +594,19 @@ def offered(worker: dict) -> list[tuple[str, str | None, RunnerPin | None]]:
     pinned by name, else by its argv's command (lina#531)."""
     from hermes_cli.worker import runners
     table = pins()
+    return [(name, spec.get("type"), serving(name, spec, table)) for name, spec in runners.specs(worker).items()]
+
+
+def serving(name: str, spec: dict, table: dict[str, RunnerPin] | None = None) -> RunnerPin | None:
+    """The pin that serves runner *name* built from *spec* (``offered``'s rule): an ``acp`` runner by its argv's
+    command, then by name; any other by name, then by its argv's command."""
+    table = pins() if table is None else table
     by_bin = {runner.bin: runner for runner in table.values()}
-    result = []
-    for name, spec in runners.specs(worker).items():
-        argv = spec.get("argv") if isinstance(spec.get("argv"), list) else []
-        command = Path(str(argv[0])).name if argv else ""
-        kind = spec.get("type")
-        if kind == "acp":
-            pin = by_bin.get(command) or table.get(name)
-        else:
-            pin = table.get(name) or by_bin.get(command)
-        result.append((name, kind, pin))
-    return result
+    argv = spec.get("argv") if isinstance(spec.get("argv"), list) else []
+    command = Path(str(argv[0])).name if argv else ""
+    if spec.get("type") == "acp":
+        return by_bin.get(command) or table.get(name)
+    return table.get(name) or by_bin.get(command)
 
 
 def _settled(future: Future, runner: RunnerPin, timeout: float) -> dict:
@@ -681,6 +687,12 @@ def node_service(worker_root: Path, service: str, action: str, instance_id: str 
     return {"service": "worker", **protocol.service_action(worker_root, action, instance_id)}
 
 
+def _seats_text(seats: dict | None) -> str:
+    """`` · seat opus ready · seat fable not ready: <why>`` for a runner with seats."""
+    return "".join(f" · seat {seat} " + ("ready" if found.get("ready") else f"not ready: {found.get('why')}")
+                   for seat, found in (seats or {}).items())
+
+
 def _probe_text(probed: dict | None) -> str:
     if not probed:
         return "-"
@@ -699,5 +711,5 @@ def render(rows: list[dict]) -> list[str]:
         lines.append(f"{item['name']:<17} pinned {item['pinned']} · installed "
                      f"{item.get('installed') or '-'} · person {person.get('version') or ('-' if not person else '?')} · "
                      f"sign-in {sign} · probe {_probe_text(item.get('probe'))} · "
-                     + ("ready" if item["ready"] else f"not ready: {item['why']}"))
+                     + ("ready" if item["ready"] else f"not ready: {item['why']}") + _seats_text(item.get("seats")))
     return lines
