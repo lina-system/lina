@@ -1,6 +1,6 @@
 """A terminally rejected OAuth refresh token must leave a trace at the default log level.
 
-The pool quarantines a dead ``xai-oauth`` / ``nous`` refresh
+The pool quarantines a dead ``nous`` refresh
 token — for the user this is the moment the login is lost, and a debug-only line made it look like
 "I signed in once and Hermes keeps failing" (#113023). Two invariants: the WARNING carries the
 ``hermes auth add <provider>`` hint, and a row the quarantine does not drop (an independent
@@ -42,8 +42,6 @@ def _entry(provider: str, source: str = "device_code") -> PooledCredential:
 @pytest.mark.parametrize(
     ("provider", "terminal_predicate", "sync_name", "clear_name", "expected_hint"),
     [
-        ("xai-oauth", "_is_terminal_xai_oauth_refresh_error", "_sync_entry_from_auth_store",
-         "_clear_terminal_tokens_state", "hermes auth add xai-oauth"),
         ("nous", "_is_terminal_nous_refresh_error", "_sync_nous_entry_from_auth_store",
          "_clear_terminal_nous_state", "hermes auth add nous"),
     ],
@@ -69,22 +67,6 @@ def test_terminal_refresh_quarantine_warns_with_reauth_hint(
     assert expected_hint in warnings[0].getMessage()
     assert "invalid_grant" in warnings[0].getMessage()
 
-
-def test_surviving_manual_entry_is_marked_dead_after_terminal_refresh(monkeypatch):
-    """An independent ``manual:device_code`` login survives the singleton quarantine; it must leave
-    rotation as DEAD rather than sit unmarked and re-fire the WARNING on the next refresh."""
-    pool = _pool("xai-oauth")
-    entry = _entry("xai-oauth", source="manual:device_code")
-    pool._entries = [entry]
-    monkeypatch.setattr(pool, "_sync_entry_from_auth_store", lambda e: e)
-    monkeypatch.setattr(pool, "_clear_terminal_tokens_state", lambda e, exc: None)
-    monkeypatch.setattr(pool, "_persist", lambda *a, **k: None)
-    monkeypatch.setattr(cp.auth_mod, "_is_terminal_xai_oauth_refresh_error", lambda exc: True)
-
-    assert pool._recover_failed_refresh(entry, RuntimeError("invalid_grant")) is None
-
-    assert [e.id for e in pool._entries] == ["e1"]  # manual rows are never dropped by the quarantine
-    assert pool._entries[0].last_status == STATUS_DEAD
 
 def _expired_invoke_jwt() -> str:
     def _part(payload: dict) -> str:

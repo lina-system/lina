@@ -1066,7 +1066,7 @@ def _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api):
     reverse-map a name this request never aliased). Deep-copy first (#27907)."""
     if transport is not None and hasattr(transport, "_last_wire_aliases"):
         transport._last_wire_aliases = {}
-    is_xai_chat = agent.provider in {"xai", "xai-oauth"} or agent._base_url_hostname == "api.x.ai"
+    is_xai_chat = agent.provider == "xai" or agent._base_url_hostname == "api.x.ai"
     if not (is_xai_chat and tools_for_api):
         return tools_for_api
     try:

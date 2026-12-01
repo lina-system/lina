@@ -22,7 +22,7 @@ def _resolve_plugin_oauth_arm(req: _ResolveRequest) -> _ResolveResult:
 # resolvers); the table maps the auth types whose arms are build-and-route one-liners
 # or live here as topical arms.
 REGISTRY_AUTHTYPE_ARMS: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {
-    # Plugin OAuth: nous / xai-oauth returned from their explicit branches.
+    # Plugin OAuth: nous returned from its explicit branch.
     "oauth_device_code": _resolve_plugin_oauth_arm,
     "oauth_external": _resolve_plugin_oauth_arm,
 }

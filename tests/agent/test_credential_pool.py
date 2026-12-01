@@ -31,7 +31,7 @@ def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatc
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "weekly-reset",
@@ -52,7 +52,7 @@ def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     assert pool.has_available() is False
     assert pool.select() is None
 
@@ -254,7 +254,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -280,7 +280,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     assert pool.select().id == "cred-dead"
 
     # Simulate the OpenAI-style 401 token_invalidated response shape.
@@ -298,7 +298,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     # The revoked credential is now permanently marked DEAD.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     assert persisted["last_status"] == STATUS_DEAD
     assert persisted["last_error_code"] == 401
     assert persisted["last_error_reason"] == "token_invalidated"
@@ -322,7 +322,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -352,7 +352,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     selected = pool.select()
     # Should skip the dead entry and pick the healthy one — even though
     # the dead entry has priority 0 (would normally be picked first) and
@@ -362,7 +362,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     # The DEAD entry is still marked dead on disk — not cleared by TTL.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    dead_entry = next(e for e in auth_payload["credential_pool"]["xai-oauth"]
+    dead_entry = next(e for e in auth_payload["credential_pool"]["nous"]
                        if e["id"] == "cred-dead")
     assert dead_entry["last_status"] == STATUS_DEAD
 
@@ -379,7 +379,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -405,7 +405,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     assert pool.select().id == "cred-1"
 
     next_entry = pool.mark_exhausted_and_rotate(
@@ -416,7 +416,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
     assert next_entry.id == "cred-2"
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     # 429 stays exhausted (transient) — NOT dead.
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 429
@@ -435,7 +435,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -461,7 +461,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     pool.select()
 
     # 401 with no specific reason — stays exhausted, NOT dead.
@@ -471,7 +471,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
     )
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 401
 
@@ -492,7 +492,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "xai-oauth": [
+                "nous": [
                     {
                         "id": "cred-old-dead",
                         "label": "ancient-dead",
@@ -522,7 +522,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("xai-oauth")
+    pool = load_pool("nous")
     # Trigger _available_entries via select; that runs the prune.
     selected = pool.select()
     assert selected is not None
@@ -530,7 +530,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     # On-disk pool should have the dead entry removed.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["xai-oauth"]
+    persisted = auth_payload["credential_pool"]["nous"]
     assert len(persisted) == 1
     assert persisted[0]["id"] == "cred-ok"
 
@@ -1259,11 +1259,6 @@ def test_nous_seed_from_singletons_preserves_obtained_at_timestamps(tmp_path, mo
 
 
 # ── PR #10160 salvage: Nous OAuth cross-process sync tests ─────────────────
-
-
-# ---------------------------------------------------------------------------
-# xAI OAuth terminal error quarantine
-# ---------------------------------------------------------------------------
 
 
 def test_persist_preserves_concurrent_disk_only_entry(tmp_path, monkeypatch):

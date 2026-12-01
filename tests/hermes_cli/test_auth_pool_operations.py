@@ -43,11 +43,11 @@ def test_add_priority_places_reauthenticated_row_in_multi_entry_pool(monkeypatch
 
 def test_refresh_rejects_ambiguous_and_non_oauth_targets():
     rows = _rows()
-    write_credential_pool("xai-oauth", rows)
+    write_credential_pool("nous", rows)
     with pytest.raises(SystemExit, match="pass an index"):
-        auth_commands.auth_refresh_command(SimpleNamespace(provider="xai-oauth", target=None))
+        auth_commands.auth_refresh_command(SimpleNamespace(provider="nous", target=None))
     with pytest.raises(SystemExit, match="No credential matching"):
-        auth_commands.auth_refresh_command(SimpleNamespace(provider="xai-oauth", target="missing"))
+        auth_commands.auth_refresh_command(SimpleNamespace(provider="nous", target="missing"))
     rows[0].update(auth_type="api_key", source="manual")
     write_credential_pool("openrouter", rows[:1])
     with pytest.raises(SystemExit, match="not a refreshable"):

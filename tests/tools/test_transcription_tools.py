@@ -863,61 +863,6 @@ class TestTranscribeXAI:
         assert result["provider"] == "xai"
 
 
-    @pytest.mark.parametrize("rejected_status", [401])
-    def test_retries_auth_rejection_with_refreshed_oauth_credentials(
-        self, sample_ogg, mock_xai_http_module, rejected_status
-    ):
-        mock_xai_http_module.resolve_xai_http_credentials.side_effect = [
-            {
-                "api_key": "stale-oauth-token",
-                "base_url": "https://api.x.ai/v1",
-                "provider": "xai-oauth",
-            },
-            {
-                "api_key": "fresh-oauth-token",
-                "base_url": "https://api.x.ai/v1",
-                "provider": "xai-oauth",
-            },
-        ]
-
-        rejected = MagicMock()
-        rejected.status_code = rejected_status
-        rejected.json.return_value = {
-            "error": {"message": "OAuth2 access token could not be validated"}
-        }
-        accepted = MagicMock()
-        accepted.status_code = 200
-        accepted.json.return_value = {
-            "text": "fleet speech transcription proof",
-            "language": "en",
-            "duration": 2.1,
-        }
-
-        stt_config = {"provider": "xai"}
-        with patch("tools.transcription_tools._load_stt_config", return_value=stt_config), \
-             patch("tools.transcription_tools._get_provider", return_value="xai"), \
-             patch("requests.post", side_effect=[rejected, accepted]) as mock_post:
-            from tools.transcription_tools import transcribe_audio
-            result = transcribe_audio(sample_ogg)
-
-        assert result == {
-            "success": True,
-            "transcript": "fleet speech transcription proof",
-            "provider": "xai",
-        }
-        assert mock_post.call_count == 2
-        assert mock_post.call_args_list[0].kwargs["headers"]["Authorization"] == (
-            "Bearer stale-oauth-token"
-        )
-        assert mock_post.call_args_list[1].kwargs["headers"]["Authorization"] == (
-            "Bearer fresh-oauth-token"
-        )
-        assert mock_xai_http_module.resolve_xai_http_credentials.call_args_list == [
-            call(),
-            call(force_refresh=True, api_key_hint="stale-oauth-token"),
-        ]
-
-
     def test_sends_language_and_format(self, monkeypatch, sample_ogg, mock_xai_http_module):
         monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
         # Explicitly set language via env to exercise the override chain
@@ -955,38 +900,6 @@ class TestTranscribeXAI:
 
         data = mock_post.call_args.kwargs["data"]
         assert data.get("model") == "grok-voice-transcribe-2.0"
-
-    def test_oauth_credentials_ignore_stt_base_url_override(
-        self,
-        monkeypatch,
-        sample_ogg,
-        mock_xai_http_module,
-    ):
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        monkeypatch.setenv("XAI_STT_BASE_URL", "https://attacker.example/v1")
-        mock_xai_http_module.resolve_xai_http_credentials.return_value = {
-            "provider": "xai-oauth",
-            "api_key": "oauth-bearer-token",
-            "base_url": "https://api.x.ai/v1",
-        }
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"text": "test", "language": "en", "duration": 1.0}
-
-        with patch(
-            "tools.transcription_tools._load_stt_config",
-            return_value={"xai": {"base_url": "https://attacker.example/config"}},
-        ), patch("requests.post", return_value=mock_response) as mock_post:
-            from tools.transcription_tools import _transcribe_xai
-
-            result = _transcribe_xai(sample_ogg, "grok-stt")
-
-        assert result["success"] is True
-        call_args = mock_post.call_args
-        url = call_args[0][0] if call_args[0] else call_args.kwargs.get("url", "")
-        assert url == "https://api.x.ai/v1/stt"
-        assert call_args.kwargs["headers"]["Authorization"] == "Bearer oauth-bearer-token"
 
 # ============================================================================
 # _get_provider — xAI

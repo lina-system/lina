@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 
 from agent.credential_pool import (
-    AUTH_TYPE_OAUTH,
+    AUTH_TYPE_API_KEY,
     PooledCredential,
 )
 
@@ -22,7 +22,7 @@ def _make_entry(
     label: str,
     access_token: str,
     *,
-    source: str = "device_code",
+    source: str = "manual",
     priority: int = 0,
     last_status: str | None = None,
     last_status_at: float | None = None,
@@ -30,12 +30,11 @@ def _make_entry(
     return {
         "id": label,
         "label": label,
-        "provider": "xai-oauth",
-        "auth_type": AUTH_TYPE_OAUTH,
+        "provider": "xai",
+        "auth_type": AUTH_TYPE_API_KEY,
         "source": source,
         "priority": priority,
         "access_token": access_token,
-        "refresh_token": f"rt-{label}",
         "base_url": "https://api.x.ai/v1",
         "last_status": last_status,
         "last_status_at": last_status_at,
@@ -47,8 +46,8 @@ def _build_mock_pool(entries: list[dict], *, strategy: str = "round_robin"):
     from agent.credential_pool import CredentialPool
 
     pool = CredentialPool(
-        provider="xai-oauth",
-        entries=[PooledCredential.from_dict("xai-oauth", e) for e in entries],
+        provider="xai",
+        entries=[PooledCredential.from_dict("xai", e) for e in entries],
     )
     pool._strategy = strategy
     return pool
@@ -63,7 +62,7 @@ class TestRestorePrimaryPoolReselect:
 
         agent = AIAgent.__new__(AIAgent)
         agent.model = "grok-4.3"
-        agent.provider = "xai-oauth"
+        agent.provider = "xai"
         agent.base_url = "https://api.x.ai/v1"
         agent.api_mode = "chat_completions"
         agent.api_key = "original-key-entry-1"
@@ -82,7 +81,7 @@ class TestRestorePrimaryPoolReselect:
         # Snapshot the original state
         agent._primary_runtime = {
             "model": "grok-4.3",
-            "provider": "xai-oauth",
+            "provider": "xai",
             "base_url": "https://api.x.ai/v1",
             "api_mode": "chat_completions",
             "api_key": "original-key-entry-1",
@@ -94,7 +93,7 @@ class TestRestorePrimaryPoolReselect:
             "compressor_model": "grok-4.3",
             "compressor_base_url": "https://api.x.ai/v1",
             "compressor_api_key": "original-key-entry-1",
-            "compressor_provider": "xai-oauth",
+            "compressor_provider": "xai",
             "compressor_context_length": 128000,
             "compressor_threshold_tokens": 0.8,
         }

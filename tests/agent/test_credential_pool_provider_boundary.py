@@ -12,7 +12,7 @@ from hermes_cli import runtime_provider as rp
 
 def test_provider_match_requires_exact_non_custom_identity():
     assert credential_pool_matches_provider("deepseek", "deepseek")
-    assert not credential_pool_matches_provider("xai-oauth", "deepseek")
+    assert not credential_pool_matches_provider("xai", "deepseek")
     assert not credential_pool_matches_provider("", "deepseek")
 
 
@@ -192,21 +192,21 @@ def test_runtime_pool_key_prefers_durable_provider_slug():
 def test_runtime_pool_key_preserves_non_custom_identity():
     with patch("agent.credential_pool._iter_custom_providers", return_value=[]):
         assert (
-            resolve_runtime_pool_key("xai-oauth", "https://api.x.ai/v1")
-            == "xai-oauth"
+            resolve_runtime_pool_key("xai", "https://api.x.ai/v1")
+            == "xai"
         )
 
 
 def test_runtime_ignores_pool_loaded_for_different_provider(monkeypatch):
     entry = SimpleNamespace(
-        provider="xai-oauth",
+        provider="xai",
         access_token="wrong-token",
         runtime_api_key="wrong-token",
         runtime_base_url="https://api.x.ai/v1",
         base_url="https://api.x.ai/v1",
     )
     pool = SimpleNamespace(
-        provider="xai-oauth",
+        provider="xai",
         has_credentials=lambda: True,
         select=lambda **_kwargs: entry,
     )

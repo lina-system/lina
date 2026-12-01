@@ -24,16 +24,16 @@ logger = logging.getLogger("hermes_cli.auth")
 # ``refresh_token_reused``.
 # Profiles must never receive a copy: ONE grant lives at the global root and named profiles read
 # it through the ``read_credential_pool`` root fallback.
-SINGLE_USE_REFRESH_POOL_PROVIDERS = frozenset({"xai-oauth", "nous"})
+SINGLE_USE_REFRESH_POOL_PROVIDERS = frozenset({"nous"})
 
 # Providers whose device-code grants live under ``providers.<id>`` (not only the pool).
 # Only a block carrying a refresh token is a forkable grant: an agent_key-only ``nous`` block is
 # not single-use and must survive.
-_DEVICE_CODE_BLOCK_PROVIDERS = ("xai-oauth", "nous")
+_DEVICE_CODE_BLOCK_PROVIDERS = ("nous",)
 
 
 def _block_tokens(block: dict[str, Any]) -> dict[str, Any]:
-    # xAI nests the pair under ``tokens``; Nous stores it flat on the block.
+    # Nous stores the pair flat on the block; older rows may nest it under ``tokens``.
     tokens = block.get("tokens")
     return tokens if isinstance(tokens, dict) else block
 

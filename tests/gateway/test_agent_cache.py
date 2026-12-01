@@ -43,14 +43,14 @@ class TestAgentConfigSignature:
 
         rt1 = {
             "api_key": "eyJhbGci.token-for-account-a",
-            "base_url": "https://api.x.ai/v1",
-            "provider": "xai-oauth",
+            "base_url": "https://portal.qwen.ai/v1",
+            "provider": "qwen-oauth",
             "api_mode": "chat_completions",
         }
         rt2 = {
             "api_key": "eyJhbGci.token-for-account-b",
-            "base_url": "https://api.x.ai/v1",
-            "provider": "xai-oauth",
+            "base_url": "https://portal.qwen.ai/v1",
+            "provider": "qwen-oauth",
             "api_mode": "chat_completions",
         }
 

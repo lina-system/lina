@@ -46,23 +46,22 @@ def _jwt_with_email(email: str) -> str:
     return f"{header}.{payload}.signature"
 
 
-def _xai_oauth_pool_only_store() -> dict:
+def _nous_pool_only_store() -> dict:
     entry = {
-        "id": "xai-1",
-        "label": "xai@example.com",
+        "id": "nous-1",
+        "label": "nous@example.com",
         "auth_type": "oauth",
         "priority": 0,
         "source": "manual:device_code",
-        "access_token": _jwt_with_email("xai@example.com"),
+        "access_token": _jwt_with_email("nous@example.com"),
         "refresh_token": "refresh-token",
-        "base_url": "https://api.x.ai/v1",
         "last_refresh": "2026-06-15T10:00:00Z",
     }
     return {
         "version": 1,
-        "active_provider": "xai-oauth",
+        "active_provider": "nous",
         "providers": {},
-        "credential_pool": {"xai-oauth": [entry]},
+        "credential_pool": {"nous": [entry]},
     }
 
 
@@ -441,95 +440,6 @@ def test_auth_add_nous_oauth_honors_custom_label(tmp_path, monkeypatch):
     assert payload["providers"]["nous"]["label"] == "my-nous"
 
 
-def test_auth_add_xai_oauth_keeps_distinct_pool_accounts(tmp_path, monkeypatch):
-    """Two ``hermes auth add xai-oauth`` runs must produce independent pool entries.
-
-    Regression for the same collapse class as #39236 / #42316 for Codex: the
-    add path used to route through the singleton ``_save_xai_oauth_tokens``
-    save, so the second login overwrote the first account's singleton-mirrored
-    ``device_code`` entry instead of adding a second independent one.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    first_token = "xai-access-token-account-a"
-    second_token = "xai-access-token-account-b"
-    logins = iter(
-        [
-            {
-                "tokens": {
-                    "access_token": first_token,
-                    "refresh_token": "first-xai-refresh",
-                    "id_token": "",
-                    "token_type": "Bearer",
-                },
-                "discovery": {"token_endpoint": "https://auth.x.ai/token"},
-                "redirect_uri": "",
-                "base_url": "https://api.x.ai/v1",
-                "last_refresh": "2026-07-10T10:00:00Z",
-                "source": "oauth-device-code",
-            },
-            {
-                "tokens": {
-                    "access_token": second_token,
-                    "refresh_token": "second-xai-refresh",
-                    "id_token": "",
-                    "token_type": "Bearer",
-                },
-                "discovery": {"token_endpoint": "https://auth.x.ai/token"},
-                "redirect_uri": "",
-                "base_url": "https://api.x.ai/v1",
-                "last_refresh": "2026-07-10T10:05:00Z",
-                "source": "oauth-device-code",
-            },
-        ]
-    )
-    monkeypatch.setattr(
-        "hermes_cli.auth._xai_oauth_device_code_login",
-        lambda **kwargs: next(logins),
-    )
-
-    from hermes_cli.auth_commands import auth_add_command
-    from agent.credential_pool import load_pool
-
-    class _Args:
-        provider = "xai-oauth"
-        auth_type = "oauth"
-        api_key = None
-        label = None
-        timeout = None
-        no_browser = False
-
-    # Distinct labels so order is unambiguous even without JWT email claims.
-    class _ArgsA(_Args):
-        label = "xai-heavy"
-
-    class _ArgsB(_Args):
-        label = "xai-premium"
-
-    auth_add_command(_ArgsA())
-    auth_add_command(_ArgsB())
-
-    pool = load_pool("xai-oauth")
-    entries = pool.entries()
-
-    assert [entry.source for entry in entries] == [
-        "manual:device_code",
-        "manual:device_code",
-    ]
-    assert [entry.label for entry in entries] == ["xai-heavy", "xai-premium"]
-    assert [entry.access_token for entry in entries] == [first_token, second_token]
-    assert [entry.refresh_token for entry in entries] == [
-        "first-xai-refresh",
-        "second-xai-refresh",
-    ]
-
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    # No singleton block — the add path is now pool-only.
-    assert "xai-oauth" not in payload.get("providers", {})
-    # First add activated the provider; second add left it as-is.
-    assert payload["active_provider"] == "xai-oauth"
-
-
 def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     # Prevent pool auto-seeding from host env vars and file-backed sources
@@ -582,30 +492,30 @@ def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     assert entries[0]["priority"] == 0
 
 
-def test_auth_remove_xai_oauth_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
-    """Removing an xAI OAuth credential must tolerate legacy dict suppression data."""
+def test_auth_remove_oauth_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
+    """Removing an OAuth credential must tolerate legacy dict suppression data."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    store = _xai_oauth_pool_only_store()
-    primary = store["credential_pool"]["xai-oauth"][0]
-    primary.update({"id": "xai-qb", "label": "qb", "source": "device_code"})
-    store["suppressed_sources"] = {"xai-oauth": {"legacy": True}}
+    store = _nous_pool_only_store()
+    primary = store["credential_pool"]["nous"][0]
+    primary.update({"id": "nous-qb", "label": "qb", "source": "device_code"})
+    store["suppressed_sources"] = {"nous": {"legacy": True}}
     _write_auth_store(tmp_path, store)
 
     from hermes_cli.auth_commands import auth_remove_command
 
     class _Args:
-        provider = "xai-oauth"
+        provider = "nous"
         target = "qb"
 
     auth_remove_command(_Args())
 
     payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8"))
-    assert payload.get("credential_pool", {}).get("xai-oauth", []) == []
-    assert payload["suppressed_sources"]["xai-oauth"] == ["legacy", "device_code"]
+    assert payload.get("credential_pool", {}).get("nous", []) == []
+    assert payload["suppressed_sources"]["nous"] == ["legacy", "device_code"]
 
     from agent.credential_pool import load_pool
 
-    assert load_pool("xai-oauth").peek() is None
+    assert load_pool("nous").peek() is None
 
 
 def test_clear_provider_auth_removes_provider_pool_entries(tmp_path, monkeypatch):
@@ -661,12 +571,12 @@ def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):
 
     from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source, is_source_suppressed
 
-    suppress_credential_source("xai-oauth", "device_code")
-    assert is_source_suppressed("xai-oauth", "device_code") is True
+    suppress_credential_source("nous", "device_code")
+    assert is_source_suppressed("nous", "device_code") is True
 
-    cleared = unsuppress_credential_source("xai-oauth", "device_code")
+    cleared = unsuppress_credential_source("nous", "device_code")
     assert cleared is True
-    assert is_source_suppressed("xai-oauth", "device_code") is False
+    assert is_source_suppressed("nous", "device_code") is False
 
     payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
     # Empty suppressed_sources dict should be cleaned up entirely
@@ -684,10 +594,10 @@ def test_unsuppress_credential_source_preserves_other_markers(tmp_path, monkeypa
         is_source_suppressed,
     )
 
-    suppress_credential_source("xai-oauth", "device_code")
+    suppress_credential_source("nous", "device_code")
     suppress_credential_source("anthropic", "claude_code")
 
-    assert unsuppress_credential_source("xai-oauth", "device_code") is True
+    assert unsuppress_credential_source("nous", "device_code") is True
     assert is_source_suppressed("anthropic", "claude_code") is True
 
 

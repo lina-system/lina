@@ -470,3 +470,18 @@ tests/tui_gateway/test_external_process_picker.py
 # MiniMax OAuth, which only served the Anthropic Messages route (lina#1283).
 hermes_cli/auth_minimax.py
 tests/hermes_cli/test_minimax_oauth.py
+# xAI Grok OAuth, a Responses-only sign-in route; the API-key xai provider stays (lina#1283).
+hermes_cli/auth_xai.py
+hermes_cli/proxy/adapters/xai.py
+tests/agent/test_auxiliary_auto_route_xai_oauth_refresh.py
+tests/agent/test_auxiliary_client_xai_oauth_recovery.py
+tests/agent/test_credential_pool_deferred_refresh.py
+tests/agent/test_credential_pool_lease_refresh_reselect.py
+tests/agent/test_credential_pool_refresh_sweep_spacing.py
+tests/hermes_cli/test_auth_xai_oauth_provider.py
+tests/hermes_cli/test_setup_tts_xai_oauth.py
+tests/hermes_cli/test_xai_model_flow.py
+tests/hermes_cli/test_xai_oauth_profile_auth.py
+tests/hermes_cli/test_xai_oauth_refresh.py
+tests/hermes_cli/test_xai_oauth_writethrough.py
+tests/hermes_cli/test_xai_provider_labels.py

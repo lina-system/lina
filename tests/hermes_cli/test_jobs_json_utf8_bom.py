@@ -47,7 +47,6 @@ def test_status_scheduled_jobs_accepts_utf8_bom(monkeypatch, capsys, tmp_path):
     )
     monkeypatch.setattr(status_mod, "provider_label", lambda provider: "Nous Portal", raising=False)
     monkeypatch.setattr(auth_mod, "get_nous_auth_status", dict, raising=False)
-    monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status", dict, raising=False)
     monkeypatch.setattr(gateway_mod, "find_gateway_pids", lambda exclude_pids=None: [], raising=False)
 
     status_mod.show_status(SimpleNamespace(full=True, deep=False))

@@ -433,29 +433,6 @@ class TestNousRecommendedModels:
             assert get_nous_recommended_aux_model(vision=False) == "paid-model"
 
 
-class TestStaticSoftAcceptPlausibilityGate:
-    """#45006 kernel (b): the xai-oauth hidden-model soft-accept
-    (#16172 / #19729) must only accept slugs that plausibly belong to that
-    provider's family. An undeclared, unrelated typed name (e.g. a local model
-    name) must be REJECTED with actionable --provider guidance instead of being
-    fake-accepted as a hidden Grok model (which would 400 on the next turn
-    and mislabel the provider)."""
-
-    def test_unrelated_name_rejected_on_xai_oauth(self):
-        from hermes_cli.models_validate import validate_requested_model
-        r = validate_requested_model("qwen3.5-4b", "xai-oauth")
-        assert r["accepted"] is False
-        assert r["persist"] is False
-        assert "--provider" in (r["message"] or "")
-
-
-    def test_real_catalog_model_unaffected(self):
-        from hermes_cli.models_validate import validate_requested_model
-        r = validate_requested_model("grok-4.5", "xai-oauth")
-        assert r["accepted"] is True
-        assert r["recognized"] is True
-
-
 class TestFormatPricePerMtok:
     """_format_price_per_mtok: sub-cent prices must not collapse to 'free'/'$0.00'."""
 

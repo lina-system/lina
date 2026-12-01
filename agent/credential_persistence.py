@@ -15,7 +15,6 @@ from typing import Any, Dict, Mapping
 # closed at the disk boundary.
 _PERSISTABLE_PROVIDER_SOURCES = frozenset({
     ("nous", "device_code"),
-    ("xai-oauth", "device_code"),
 })
 
 # Metadata keys that look secret-ish by suffix but are safe to persist.

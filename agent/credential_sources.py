@@ -127,7 +127,7 @@ def _remove_env_source(provider: str, removed) -> RemovalResult:
 
 
 def _remove_auth_store_oauth(provider: str, removed) -> RemovalResult:
-    """Clear auth.json ``providers.<provider>`` (nous, xai-oauth).
+    """Clear auth.json ``providers.<provider>`` (nous).
 
     Suppression by the dispatcher is still required — otherwise
     ``_seed_from_singletons`` re-seeds from any path that rewrites the block.
@@ -142,14 +142,6 @@ def _remove_auth_store_oauth(provider: str, removed) -> RemovalResult:
             del providers_dict[provider]
             _save_auth_store(auth_store)
             result.cleaned.append(f"Cleared {provider} OAuth tokens from auth store")
-    return result
-
-
-def _remove_xai_oauth_device_code(provider: str, removed) -> RemovalResult:
-    result = _remove_auth_store_oauth(provider, removed)
-    result.hints.append(
-        "Run `hermes model` → xAI Grok OAuth (SuperGrok / Premium+) to re-authenticate if needed."
-    )
     return result
 
 
@@ -175,11 +167,6 @@ _REGISTRY: list[RemovalStep] = [
         provider="nous", source_id="device_code",
         remove_fn=_remove_auth_store_oauth,
         description="auth.json providers.nous",
-    ),
-    RemovalStep(
-        provider="xai-oauth", source_id="device_code",
-        remove_fn=_remove_xai_oauth_device_code,
-        description="auth.json providers.xai-oauth",
     ),
     RemovalStep(
         provider="qwen-oauth", source_id="qwen-cli",

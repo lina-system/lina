@@ -130,49 +130,24 @@ def _post_setup_python(spec: dict) -> None:
 
 def _post_setup_xai_grok() -> None:
     """Shared xAI credential bootstrap for any picker row that talks to xAI (TTS, STT, Video Gen, x_search
-    …). Accepts a SuperGrok-tier OAuth token (preferred — billed to the existing subscription) or a raw
-    XAI_API_KEY; the rows declare empty env_vars so the auth UX lives here."""
-    try:
-        from hermes_cli.auth import get_xai_oauth_auth_status
-        oauth_logged_in = bool(get_xai_oauth_auth_status().get("logged_in"))
-    except Exception:
-        oauth_logged_in = False
-    if oauth_logged_in:
-        _print_success("    xAI will use your xAI Grok OAuth (SuperGrok / Premium+) credentials")
-        return
+    …): an existing XAI_API_KEY, else prompt for one. The rows declare empty env_vars so the auth UX lives
+    here."""
     if get_env_value("XAI_API_KEY"):
         _print_success("    xAI will use your existing XAI_API_KEY")
         return
-
-    _print_info("    xAI needs credentials. Choose one:")
     try:
-        from hermes_cli.setup import prompt_choice, prompt as _setup_prompt
-        from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
+        from hermes_cli.setup import prompt as _setup_prompt
         from hermes_cli.config import save_env_value
     except Exception as exc:
         _print_warning(f"    Could not load setup helpers: {exc}")
-        _info_lines("Run later: hermes auth add xai-oauth   (or set XAI_API_KEY)")
+        _info_lines("Run later: set XAI_API_KEY")
         return
-
-    idx = prompt_choice(
-        "    How do you want xAI to authenticate?", default=0,
-        choices=["Sign in with xAI Grok OAuth (SuperGrok / Premium+) — browser login",
-                 "Paste an xAI API key (console.x.ai)",
-                 "Skip — configure later via `hermes auth add xai-oauth`"])
-    if idx == 0:
-        if _run_xai_oauth_login_from_setup():
-            _print_success("    Logged in — xAI will use these OAuth credentials")
-        else:
-            _print_warning("    xAI Grok OAuth login did not complete. Run later: hermes auth add xai-oauth")
-    elif idx == 1:
-        api_key = _setup_prompt("    xAI API key", password=True)
-        if api_key:
-            save_env_value("XAI_API_KEY", api_key)
-            _print_success("    XAI_API_KEY saved")
-        else:
-            _print_warning("    No API key provided. Run later: hermes auth add xai-oauth")
+    api_key = _setup_prompt("    xAI API key (console.x.ai, Enter to skip)", password=True)
+    if api_key:
+        save_env_value("XAI_API_KEY", api_key)
+        _print_success("    XAI_API_KEY saved")
     else:
-        _print_info("    xAI will remain inactive until credentials are configured.")
+        _print_info("    xAI will remain inactive until XAI_API_KEY is set.")
 
 
 def _xai_credentials_ready() -> bool:

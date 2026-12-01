@@ -248,7 +248,7 @@ auxiliary:
 
         _write_config(isolated_home, """
 model:
-  provider: xai-oauth
+  provider: qwen-oauth
   default: grok-4
   supports_vision: true
 """)

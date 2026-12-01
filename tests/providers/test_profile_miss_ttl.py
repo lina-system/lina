@@ -1,6 +1,6 @@
 """Repeated profile misses honour the plugin-dir stamp TTL (R4 H4).
 
-Registry ids with no profile (``xai-oauth`` …) are looked up by per-request hooks;
+Registry ids with no profile are looked up by per-request hooks;
 each miss forced a plugin-dir re-stat, defeating the 1 s TTL. A new name still forces a check, so a
 provider installed while the process runs is found on its first request.
 """

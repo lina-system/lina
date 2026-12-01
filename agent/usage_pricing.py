@@ -19,8 +19,7 @@ _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # list price, keyed by billing-route provider -> API domain. A model missing from
 # the snapshot below is priced from models.dev only on HTTPS:443 to that domain
 # (or with no base URL, i.e. the provider default): a proxy, relay or custom
-# endpoint serving the same model id may bill differently, and subscription
-# routes (xai-oauth) keep their own policy.
+# endpoint serving the same model id may bill differently.
 _MODELS_DEV_DIRECT_HOSTS = {
     "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
     "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",

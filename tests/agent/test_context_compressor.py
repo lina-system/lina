@@ -989,8 +989,8 @@ class TestAuthFailureAborts:
         # OAuth aux provider with no login: the hint names the sign-in command instead of an
         # env var (#114405 / #78996) and must classify as permanent, not be retried.
         oauth_err = RuntimeError(
-            "Provider 'xai-oauth' is set in config.yaml but no credentials were found. "
-            "Run `hermes auth add xai-oauth` to sign in, or switch to a different provider "
+            "Provider 'qwen-oauth' is set in config.yaml but no credentials were found. "
+            "Run `hermes auth add qwen-oauth` to sign in, or switch to a different provider "
             "with `hermes model`."
         )
         assert _is_summary_access_or_quota_error(oauth_err) is True

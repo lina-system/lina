@@ -58,11 +58,10 @@ def models_dev_registry(monkeypatch):
     ("openai", "", "gpt-5-nano", ("estimated", Decimal("0.455"))),
     ("xai", "https://api.x.ai/v1", "grok-4.3", ("estimated", Decimal("3.95"))),
     # The vendor's list price needs the vendor's own API: same provider name on
-    # someone else's host, a downgraded origin, a subscription route or a custom
-    # endpoint keep ``unknown`` rather than inheriting it.
+    # someone else's host, a downgraded origin or a custom endpoint keep
+    # ``unknown`` rather than inheriting it.
     ("xai", "https://grok-relay.example.com/v1", "grok-4.3", ("unknown", None)),
     ("xai", "http://api.x.ai/v1", "grok-4.3", ("unknown", None)),
-    ("xai-oauth", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
     ("custom", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
 ])
 def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev_registry, provider, base_url, model, expected):

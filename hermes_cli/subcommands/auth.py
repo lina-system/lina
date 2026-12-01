@@ -11,7 +11,7 @@ def build_auth_parser(subparsers, *, cmd_auth: Callable) -> None:
     auth_subparsers = auth_parser.add_subparsers(dest="auth_action")
     auth_add = auth_subparsers.add_parser("add", help="Add a pooled credential")
     auth_add.add_argument(
-        "provider", help="Provider id (for example: anthropic, xai-oauth, openrouter)")
+        "provider", help="Provider id (for example: anthropic, qwen-oauth, openrouter)")
     auth_add.add_argument(
         "--type", dest="auth_type", choices=["oauth", "api-key", "api_key"],
         help="Credential type to add")

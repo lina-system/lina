@@ -775,7 +775,6 @@ from datetime import datetime
 from hermes_cli.model_setup_flows import (
     _model_flow_openrouter,
     _model_flow_nous,
-    _model_flow_xai_oauth,
     _model_flow_qwen_oauth,
     _model_flow_custom,
     _model_flow_named_custom,
@@ -1821,7 +1820,6 @@ _PROVIDER_MODEL_FLOWS = {
     "moa": lambda c, m, a: _model_flow_moa(c, m),
     "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
     "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
     "custom": lambda c, m, a: _model_flow_custom(c),
     "llamacpp": lambda c, m, a: _model_flow_local(c, m),

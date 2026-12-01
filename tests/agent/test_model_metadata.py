@@ -374,33 +374,6 @@ class TestDefaultContextLengths:
         assert get_model_context_length(None) == DEFAULT_FALLBACK_CONTEXT  # type: ignore[arg-type]
 
 
-    def test_xai_oauth_grok_build_uses_xai_models_dev_context(self):
-        """xAI OAuth should share the xAI provider metadata path.
-
-        The xAI /v1/models endpoint does not currently include context fields
-        for grok-build-0.1, so this guards against falling through to the
-        generic "grok" 131k fallback when using OAuth credentials.
-        """
-        registry = {
-            "xai": {
-                "models": {
-                    "grok-build-0.1": {
-                        "limit": {"context": 256000, "output": 64000},
-                    },
-                },
-            },
-        }
-        with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
-             patch("agent.models_dev.fetch_models_dev", return_value=registry):
-            assert get_model_context_length(
-                "grok-build-0.1",
-                provider="xai-oauth",
-                base_url="https://api.x.ai/v1",
-                api_key="oauth-token",
-            ) == 256000
-
-
 # =========================================================================
 # Custom endpoint model metadata
 # =========================================================================

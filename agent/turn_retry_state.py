@@ -15,7 +15,6 @@ class TurnRetryState:
     Loop-control (``retry_count``, ``max_retries``) stays as plain loop locals."""
 
     # Per-provider OAuth / credential refresh guards
-    xai_oauth_auth_retry_attempted: bool = False
     nous_auth_retry_attempted: bool = False
     nous_paid_entitlement_refresh_attempted: bool = False
     # Nous free tier: one model move onto the tier's own model after a ``model_not_free``

@@ -36,7 +36,6 @@ _OAUTH_PROVIDER_CATALOG = LateState("_OAUTH_PROVIDER_CATALOG", "hermes_cli.web_s
 # A direct import here made those mocks no-ops — the real poller then hit the network
 # from the leaked thread and segfaulted a later test's collection (CI flake, 2026-09-09).
 _nous_sign_in_poller = late("_nous_sign_in_poller", "hermes_cli.web_server_oauth")
-_xai_device_poller = late("_xai_device_poller", "hermes_cli.web_server_oauth")
 _profile_device_poller = late("_profile_device_poller", "hermes_cli.web_server_oauth")
 
 _OAUTH_SESSION_TTL_SECONDS = 15 * 60
@@ -155,10 +154,6 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
         r, "qwen_cli", r.get("auth_file") or "Qwen CLI",
         _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
     )),
-    "xai-oauth": ("get_xai_oauth_auth_status", lambda r: _status_card(
-        r, r.get("source") or "xai_oauth", r.get("auth_store") or r.get("source") or "xAI Grok OAuth",
-        _truncate_token(r.get("api_key")), None, True, r.get("last_refresh"),
-    )),
 }
 
 
@@ -258,24 +253,8 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
     }
 
 
-async def _start_xai_device_code(profile: Optional[str]) -> dict[str, Any]:
-    from hermes_cli.auth import _xai_oauth_request_device_code
-    device_data = await _httpx_call(_xai_oauth_request_device_code, timeout=20.0)
-    return _device_session_started(
-        "xai-oauth", profile, _xai_device_poller,
-        dict(
-            device_code=str(device_data["device_code"]), interval=int(device_data["interval"]),
-            expires_at=time.time() + int(device_data["expires_in"]),
-        ),
-        str(device_data["user_code"]),
-        str(device_data.get("verification_uri_complete") or device_data["verification_uri"]),
-        int(device_data["expires_in"]), int(device_data["interval"]),
-    )
-
-
 _DEVICE_CODE_STARTERS = {
     "nous": _start_nous_device_code,
-    "xai-oauth": _start_xai_device_code,
 }
 
 

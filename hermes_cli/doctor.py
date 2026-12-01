@@ -21,7 +21,7 @@ load_hermes_dotenv(hermes_home=_env_path.parent, project_env=PROJECT_ROOT / ".en
 
 from hermes_cli.colors import Colors, color
 from hermes_cli.doctor_report import Finding, _section, check_bool, check_info, doctor_check, warn_on_error
-from hermes_cli.doctor_connectivity import _has_healthy_oauth_fallback_for_apikey_provider, build_probes, run_probes
+from hermes_cli.doctor_connectivity import build_probes, run_probes
 
 from hermes_cli.doctor_config import (
     _check_config_drift,
@@ -81,9 +81,6 @@ def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     with warn_on_error("Auth provider status", "(could not check: {e})"):
         from hermes_cli.auth import get_nous_auth_status_local
         _login_row("Nous Portal auth", get_nous_auth_status_local())
-    with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
-        from hermes_cli.auth import get_xai_oauth_auth_status
-        _login_row("xAI OAuth", get_xai_oauth_auth_status() or {}, show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:
@@ -105,8 +102,7 @@ def _check_api_connectivity(should_fix: bool, f: Finding) -> None:
     for r in results:
         for glyph, label, detail in r.lines:
             print(f"  {glyph} {label}" + (f" {detail}" if detail else ""))
-        if r.issues and not _has_healthy_oauth_fallback_for_apikey_provider(r.label):
-            f.issues.extend(r.issues)
+        f.issues.extend(r.issues)
 
 
 # Ordered (section title, check). None title = check prints its own header (or none); order is user-visible.

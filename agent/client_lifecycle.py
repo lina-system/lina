@@ -44,7 +44,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("api.routermint.com", lambda self, url: _routermint_headers()),
     ("api.kimi.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "_ai_gateway_headers")()),
     ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
-    # Covers provider=xai and provider=xai-oauth (api.x.ai).
+    # provider=xai (api.x.ai).
     ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
 )
 
@@ -460,40 +460,6 @@ class ClientLifecycleMixin:
         self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
-
-    def _try_refresh_xai_oauth_client_credentials(self, *, force: bool = True) -> bool:
-        if self.provider != "xai-oauth":
-            return False
-        # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
-        # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
-        try:
-            from hermes_cli import auth as _auth
-            resolve = _auth.resolve_xai_oauth_runtime_credentials
-            singleton_now = resolve(refresh_if_expiring=False)
-        except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc, exc_info=True)
-            return False
-        singleton_key = str(singleton_now.get("api_key") or "").strip()
-        old_key = str(self.api_key or "").strip()
-        if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
-        try:
-            creds = resolve(force_refresh=force)
-        except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc, exc_info=True)
-            return False
-        api_key, base_url = creds.get("api_key"), creds.get("base_url")
-        if not _valid_credential_pair(api_key, base_url):
-            return False
-        # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
-        if old_key and api_key.strip() == old_key:
-            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
-            return False
-        return self._adopt_openai_credentials(api_key, base_url, reason="xai-oauth_credential_refresh")
 
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
         if self.provider != "nous" or self.api_mode != "chat_completions":

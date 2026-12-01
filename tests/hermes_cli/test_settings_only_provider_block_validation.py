@@ -20,9 +20,9 @@ from hermes_cli.model_switch import switch_model
 _SETTINGS_ONLY = {"request_timeout_seconds": 3600, "stale_timeout_seconds": 300}
 _WITH_ENDPOINT = {"base_url": "https://example.com/v1", "request_timeout_seconds": 3600}
 
-_RUNTIME_XAI_OAUTH = {
+_RUNTIME_MINIMAX = {
     "api_key": "test-key",
-    "base_url": "https://api.x.ai/v1",
+    "base_url": "https://api.minimax.io/v1",
     "api_mode": "chat_completions",
 }
 
@@ -42,14 +42,14 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
          patch("hermes_cli.model_switch.get_model_info", return_value=None), \
          patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_XAI_OAUTH)):
+               return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(
             raw_input=raw_input,
-            current_provider="xai-oauth",
-            current_model="grok-4.3",
+            current_provider="minimax",
+            current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="xai-oauth",
+            explicit_provider="minimax",
             user_providers=user_providers,
             custom_providers=[],
         )
@@ -57,23 +57,23 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
 
 
 def test_settings_only_block_keeps_builtin_validation_routing():
-    """Settings-only block: validation must run as ``xai-oauth``, not
-    ``custom:xai-oauth``."""
-    result, validate = _run("grok-4.6", {"xai-oauth": dict(_SETTINGS_ONLY)})
+    """Settings-only block: validation must run as ``minimax``, not
+    ``custom:minimax``."""
+    result, validate = _run("MiniMax-M3", {"minimax": dict(_SETTINGS_ONLY)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "xai-oauth"
+    assert validate.call_args[0][1] == "minimax"
 
 
 def test_endpoint_block_still_routes_custom_validation():
     """A block declaring its own endpoint stays on the custom branch (pins the
     legit case the guard must not break)."""
-    result, validate = _run("grok-4.6", {"xai-oauth": dict(_WITH_ENDPOINT)})
+    result, validate = _run("MiniMax-M3", {"minimax": dict(_WITH_ENDPOINT)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "custom:xai-oauth"
+    assert validate.call_args[0][1] == "custom:minimax"
 
 
 def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
@@ -85,27 +85,27 @@ def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
          patch("hermes_cli.model_switch.normalize_model_for_provider",
                side_effect=lambda model, provider: model), \
          patch("hermes_cli.models.provider_model_ids",
-               return_value=["grok-4.5", "grok-4.3"]), \
+               return_value=["MiniMax-M2.7", "MiniMax-M2.5"]), \
          patch("hermes_cli.models.probe_api_models",
                return_value={"models": None,
-                             "probed_url": "https://api.x.ai/v1/models",
+                             "probed_url": "https://api.minimax.io/v1/models",
                              "suggested_base_url": None}), \
          patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
          patch("hermes_cli.model_switch.get_model_info", return_value=None), \
          patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_XAI_OAUTH)):
+               return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(
-            raw_input="grok-4.6",
-            current_provider="xai-oauth",
-            current_model="grok-4.3",
+            raw_input="MiniMax-M3",
+            current_provider="minimax",
+            current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="xai-oauth",
-            user_providers={"xai-oauth": dict(_SETTINGS_ONLY)},
+            explicit_provider="minimax",
+            user_providers={"minimax": dict(_SETTINGS_ONLY)},
             custom_providers=[],
         )
 
     assert result.success is True
-    assert result.new_model == "grok-4.6"
-    assert result.target_provider == "xai-oauth"
+    assert result.new_model == "MiniMax-M3"
+    assert result.target_provider == "minimax"

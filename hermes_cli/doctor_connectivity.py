@@ -41,19 +41,6 @@ def _skip(name: str) -> ProbeResult:
     return ProbeResult(name, [], [])
 
 
-def _has_healthy_oauth_fallback_for_apikey_provider(provider_label: str) -> bool:
-    """True when a failed direct API-key probe is non-blocking because the same provider family's OAuth
-    runtime path is already healthy: the failed row is still shown, but not promoted into the summary."""
-    getter = {"xai": "get_xai_oauth_auth_status"}.get((provider_label or "").strip().lower())
-    if not getter:
-        return False
-    try:
-        from hermes_cli import auth
-        return bool((getattr(auth, getter)() or {}).get("logged_in"))
-    except Exception:
-        return False
-
-
 def _build_apikey_providers_list() -> list:
     """Build the API-key provider health-check list once and cache it.
 

@@ -1,15 +1,13 @@
 """Regression tests for credential-pool OAuth refresh write-through to root.
 
-Companion to ``tests/hermes_cli/test_xai_oauth_writethrough.py``. That file
-covers the *non-pool* xAI refresh path (``_save_xai_oauth_tokens``). These
-cover the **credential-pool** refresh path
+These cover the **credential-pool** refresh path
 (``CredentialPool._sync_device_code_entry_to_auth_store``): when a profile
 that has no own ``providers.<id>`` block refreshes — via the pool — a rotating
 OAuth grant it resolved from the global-root fallback, the rotated chain must
 be written back to the global root too. Otherwise root keeps a revoked refresh
 token and every other profile reading root's stale grant dies with
 ``refresh_token_reused`` / ``invalid_grant`` once its access token expires
-(issue #48415, the xAI analog of #43589).
+(issue #48415).
 
 The tests drive the real ``_sync_device_code_entry_to_auth_store`` against
 real on-disk auth stores (profile + root under ``tmp_path``) rather than
@@ -82,9 +80,7 @@ def test_global_write_through_preserves_concurrent_root_update(
         {
             "version": 1,
             "providers": {
-                "xai-oauth": {
-                    "tokens": {"access_token": "old-xai", "refresh_token": "old-r"}
-                }
+                "nous": {"access_token": "old-nous", "refresh_token": "old-r"}
             },
             "credential_pool": {
                 "anthropic": [{"id": "anthropic-existing"}],
@@ -117,22 +113,22 @@ def test_global_write_through_preserves_concurrent_root_update(
 
     def profile_write_through():
         CP._write_through_provider_state_to_global_root(
-            "xai-oauth",
-            {"tokens": {"access_token": "new-xai", "refresh_token": "new-r"}},
+            "nous",
+            {"access_token": "new-nous", "refresh_token": "new-r"},
         )
 
-    def concurrent_nous_login():
+    def concurrent_qwen_login():
         writer_started.set()
         with A._auth_store_lock(target_path=root_path):
             store = A._load_auth_store(root_path)
             A._store_provider_state(
                 store,
-                "nous",
-                {"access_token": "nous-a", "refresh_token": "nous-r"},
+                "qwen-oauth",
+                {"access_token": "qwen-a", "refresh_token": "qwen-r"},
                 set_active=False,
             )
             pool = store.setdefault("credential_pool", {})
-            pool["nous"] = [{"id": "nous-login"}]
+            pool["qwen-oauth"] = [{"id": "qwen-login"}]
             A._save_auth_store(store, target_path=root_path)
         writer_done.set()
 
@@ -140,7 +136,7 @@ def test_global_write_through_preserves_concurrent_root_update(
     helper.start()
     assert helper_loaded.wait(timeout=5)
 
-    writer = threading.Thread(target=concurrent_nous_login, name="concurrent-login")
+    writer = threading.Thread(target=concurrent_qwen_login, name="concurrent-login")
     writer.start()
     assert writer_started.wait(timeout=5)
     # A fixed helper already owns the target lock, so the writer will merge
@@ -156,27 +152,27 @@ def test_global_write_through_preserves_concurrent_root_update(
     assert not writer.is_alive()
 
     root = _read_store(root_path)
-    assert root["providers"]["xai-oauth"]["tokens"]["refresh_token"] == "new-r"
-    assert root["providers"]["nous"]["refresh_token"] == "nous-r"
-    assert root["credential_pool"]["nous"] == [{"id": "nous-login"}]
+    assert root["providers"]["nous"]["refresh_token"] == "new-r"
+    assert root["providers"]["qwen-oauth"]["refresh_token"] == "qwen-r"
+    assert root["credential_pool"]["qwen-oauth"] == [{"id": "qwen-login"}]
     assert root["credential_pool"]["anthropic"] == [{"id": "anthropic-existing"}]
     assert root["credential_pool"]["openrouter"] == [{"id": "openrouter-existing"}]
 
 
-def test_xai_pool_refresh_holds_auth_store_lock_across_post(monkeypatch, tmp_path):
-    """The xAI OAuth pool refresh must POST under the cross-process auth lock.
+def test_plugin_pool_refresh_holds_auth_store_lock_across_post(monkeypatch, tmp_path):
+    """A plugin OAuth pool refresh must POST under the cross-process auth lock.
 
-    xAI refresh tokens are single-use. If two Hermes processes both read the
+    Plugin refresh tokens are treated as single-use. If two Hermes processes both read the
     same on-disk token and both POST it, the loser gets ``refresh_token_reused``.
     Serializing the sync -> refresh POST -> write-back sequence through the
     shared ``_auth_store_lock`` closes that window: a second process blocks on
     the flock and, once inside, adopts the rotated token instead of re-POSTing.
 
-    This asserts the invariant directly — that ``refresh_xai_oauth_pure`` is
+    This asserts the invariant directly — that the plugin's ``refresh_credential`` hook is
     only ever called while the auth-store lock is held — rather than snapshotting
     any token value.
     """
-    provider = "xai-oauth"
+    provider = "example-oauth"
     profile_path = tmp_path / "auth.json"
     monkeypatch.setattr(A, "_auth_file_path", lambda: profile_path)
     monkeypatch.setattr(A, "_global_auth_file_path", lambda: None)
@@ -202,20 +198,16 @@ def test_xai_pool_refresh_holds_auth_store_lock_across_post(monkeypatch, tmp_pat
     # credential_pool imported _auth_store_lock by name; patch that binding too.
     monkeypatch.setattr(CP, "_auth_store_lock", tracking_lock)
 
-    def fake_refresh(access_token, refresh_token, **kwargs):
+    def fake_refresh(entry):
         # The POST to the token endpoint must happen with the lock held.
         lock_held["during_post"] = depth["n"] > 0
-        return {
-            "access_token": "rotated-access",
-            "refresh_token": "rotated-refresh",
-            "last_refresh": "2020-01-02T00:00:00Z",
-        }
+        return {"access_token": "rotated-access", "refresh_token": "rotated-refresh"}
 
-    monkeypatch.setattr(A, "refresh_xai_oauth_pure", fake_refresh)
+    monkeypatch.setattr(CP, "plugin_refresh_hook", lambda p: fake_refresh if p == provider else None)
 
     entry = _entry(
         provider,
-        id="xai-1",
+        id="plugin-1",
         access_token="stale-access",
         refresh_token="stale-refresh",
     )
@@ -252,14 +244,12 @@ def test_write_through_fires_on_every_refresh_not_just_first(
         {
             "version": 1,
             "providers": {
-                "xai-oauth": {
-                    "tokens": {"access_token": "root-ac", "refresh_token": "root-rf"}
-                }
+                "nous": {"access_token": "root-ac", "refresh_token": "root-rf"}
             },
         },
     )
 
-    provider = "xai-oauth"
+    provider = "nous"
     # After patching A's module-level attributes, the bare-name imports in
     # credential_pool.py still hold references to the original functions
     # (``from X import Y`` creates a local binding that does not update when
@@ -282,15 +272,15 @@ def test_write_through_fires_on_every_refresh_not_just_first(
 
     # Verify root was updated with the rotated tokens from refresh 1.
     root_store = _read_store(root_path)
-    root_tokens = root_store["providers"]["xai-oauth"]["tokens"]
+    root_tokens = root_store["providers"]["nous"]
     assert root_tokens["access_token"] == "ac1"
     assert root_tokens["refresh_token"] == "rf1"
 
-    # After refresh 1 the profile should NOT have a providers.xai-oauth
+    # After refresh 1 the profile should NOT have a providers.nous
     # block (the fix skipped _store_provider_state because the grant came
     # from root).  This prevents the self-sealing that broke refresh 2+.
     profile_store = _read_store(profile_path)
-    assert "xai-oauth" not in profile_store.get("providers", {}), (
+    assert "nous" not in profile_store.get("providers", {}), (
         "profile must NOT accrue a shadowing providers.<id> block when the "
         "grant was resolved from root — that key would disable write-through "
         "on the next refresh (#74339)"
@@ -306,7 +296,7 @@ def test_write_through_fires_on_every_refresh_not_just_first(
     # Verify root was updated with the rotated tokens from refresh 2.
     # The old key-presence check would have silently skipped this write.
     root_store = _read_store(root_path)
-    root_tokens = root_store["providers"]["xai-oauth"]["tokens"]
+    root_tokens = root_store["providers"]["nous"]
     assert root_tokens["access_token"] == "ac2", (
         "refresh 2: root must carry the rotated token pair. "
         "The old code self-disabled write-through here (#74339)"

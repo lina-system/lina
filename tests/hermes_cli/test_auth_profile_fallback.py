@@ -156,16 +156,16 @@ def test_root_write_through_is_visible_to_the_next_fallback_read(profile_env):
     from hermes_cli.auth import _save_auth_store, read_credential_pool
 
     root_file = profile_env["global"] / "auth.json"
-    _write(root_file, _make_auth_store(pool={"xai-oauth": [{"id": "glob", "access_token": "old"}]}))
-    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={"xai-oauth": []}))
-    assert read_credential_pool("xai-oauth")[0]["access_token"] == "old"  # primes the memo
+    _write(root_file, _make_auth_store(pool={"nous": [{"id": "glob", "access_token": "old"}]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={"nous": []}))
+    assert read_credential_pool("nous")[0]["access_token"] == "old"  # primes the memo
     stat = root_file.stat()
 
-    _save_auth_store(_make_auth_store(pool={"xai-oauth": [{"id": "glob", "access_token": "new"}]}),
+    _save_auth_store(_make_auth_store(pool={"nous": [{"id": "glob", "access_token": "new"}]}),
                      target_path=root_file)
     os.utime(root_file, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # simulate a same-tick write
 
-    assert read_credential_pool("xai-oauth")[0]["access_token"] == "new"
+    assert read_credential_pool("nous")[0]["access_token"] == "new"
 
 
 # ---------------------------------------------------------------------------

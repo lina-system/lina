@@ -290,12 +290,12 @@ class TestRequestedIdIsNeverRewritten:
             assert "Similar models" in (result["message"] or "") or listing[-1] in (result["message"] or "")
 
     def test_static_catalog_near_miss_keeps_requested_id(self):
-        grok_models = ["grok-4.5-mini", "grok-4.5", "grok-4.3-fast"]
-        with patch("hermes_cli.models.provider_model_ids", return_value=grok_models):
-            result = validate_requested_model("grok4.3-fast", "xai-oauth")
+        minimax_models = ["MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1"]
+        with patch("hermes_cli.models.provider_model_ids", return_value=minimax_models):
+            result = validate_requested_model("MiniMaxM2.5", "minimax")
         assert "corrected_model" not in result
         assert result["recognized"] is False
-        assert "grok-4.3-fast" in result["message"]  # offered as a suggestion, not applied
+        assert "MiniMax-M2.5" in result["message"]  # offered as a suggestion, not applied
 
 
 # -- probe_api_models — Cloudflare UA mitigation --------------------------------

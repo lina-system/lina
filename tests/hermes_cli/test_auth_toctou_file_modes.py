@@ -42,8 +42,8 @@ def test_save_auth_store_writes_0o600_with_0o700_parent(tmp_path, monkeypatch):
 
         auth_store = {
             "version": auth_mod.AUTH_STORE_VERSION,
-            "providers": {"xai-oauth": {"tokens": {"access_token": "secret-x"}}},
-            "active_provider": "xai-oauth",
+            "providers": {"nous": {"access_token": "secret-x"}},
+            "active_provider": "nous",
         }
         auth_path = auth_mod._save_auth_store(auth_store)
     finally:
@@ -61,7 +61,7 @@ def test_save_auth_store_writes_0o600_with_0o700_parent(tmp_path, monkeypatch):
 
     # Content survived the rewrite
     data = json.loads(auth_path.read_text())
-    assert data["providers"]["xai-oauth"]["tokens"]["access_token"] == "secret-x"
+    assert data["providers"]["nous"]["access_token"] == "secret-x"
 
 
 # ---------------------------------------------------------------------------

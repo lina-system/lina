@@ -22,9 +22,9 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
 )
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
+    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_QWEN_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
-    resolve_nous_runtime_credentials, resolve_xai_oauth_runtime_credentials,
+    resolve_nous_runtime_credentials,
     resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
 )
@@ -413,7 +413,6 @@ from hermes_cli.runtime_provider_backends import (
 # Pool-entry providers whose api_mode is fixed: provider -> (api_mode, default base_url when the
 # pool entry carries none).
 _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
-    "xai-oauth": ("chat_completions", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": ("chat_completions", DEFAULT_QWEN_BASE_URL), "openrouter": ("chat_completions", OPENROUTER_BASE_URL),
     "xai": ("chat_completions", ""),
 }
@@ -624,7 +623,6 @@ class _OAuthRuntimeSpec:
     default_source: str
     expiry_key: str
     failure_msg: str
-    default_base_url: str = ""
 
 
 # ``resolve`` entries are late-bound lambdas so tests can monkeypatch the module-level
@@ -632,8 +630,6 @@ class _OAuthRuntimeSpec:
 _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
     "nous": _OAuthRuntimeSpec(_resolve_nous_creds, "chat_completions", "portal", "expires_at",
                               "Auto-detected Nous provider but credentials failed"),
-    "xai-oauth": _OAuthRuntimeSpec(lambda: resolve_xai_oauth_runtime_credentials(), "chat_completions", "hermes-auth-store",
-                                   "last_refresh", "Auto-detected xAI OAuth provider but credentials failed", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
                                     "expires_at_ms", "Qwen OAuth credentials failed"),
 }
@@ -644,7 +640,7 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
     creds = spec.resolve()
-    return _runtime(provider, spec.api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
+    return _runtime(provider, spec.api_mode, (creds.get("base_url") or "").rstrip("/"),
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),
                     **{spec.expiry_key: creds.get(spec.expiry_key)}, requested_provider=requested_provider)
 
@@ -772,7 +768,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
-      7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
+      7. OAuth specs (nous/qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → registry api_key providers
       8. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.

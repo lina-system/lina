@@ -41,10 +41,6 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     {"id": "qwen-oauth", "name": "Qwen (via Qwen CLI)", "flow": "external",
      "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None},
-    # Device code works in remote shells/containers without a reachable 127.0.0.1 callback.
-    {"id": "xai-oauth", "name": "xAI Grok OAuth (SuperGrok / Premium+)", "flow": "device_code",
-     "cli_command": "hermes auth add xai-oauth",
-     "docs_url": "https://hermes-agent.nousresearch.com/docs/guides/xai-grok-oauth", "status_fn": None},
 )
 _oauth_sessions: dict[str, dict[str, Any]] = {}
 _oauth_sessions_lock = threading.Lock()
@@ -146,48 +142,6 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
     finally:
         with contextlib.suppress(Exception):
             gen.close()     # unwinds the suspended HTTP client if we leave early
-
-
-@_oauth_poller("xai")
-def _xai_device_poller(session_id: str, sess: dict[str, Any]) -> None:
-    """Background poller for xAI's OAuth device-code flow."""
-    from hermes_cli.web_server_profiles import _profile_scope
-    import httpx
-    from hermes_cli.auth import (
-        _save_xai_oauth_tokens, _xai_oauth_discovery, _xai_oauth_poll_device_token,
-        mark_provider_active_if_unset, unsuppress_credential_source,
-    )
-
-    discovery = _xai_oauth_discovery(20.0)
-    with httpx.Client(timeout=httpx.Timeout(20.0), headers={"Accept": "application/json"}) as client:
-        token_data = _xai_oauth_poll_device_token(
-            client, token_endpoint=discovery["token_endpoint"], device_code=sess["device_code"],
-            expires_in=max(60, int(sess["expires_at"] - time.time())), poll_interval=int(sess["interval"]),
-        )
-    tokens = {
-        "access_token": str(token_data.get("access_token", "") or "").strip(),
-        "refresh_token": str(token_data.get("refresh_token", "") or "").strip(),
-        "id_token": str(token_data.get("id_token", "") or "").strip(),
-        "expires_in": token_data.get("expires_in"),
-        "token_type": str(token_data.get("token_type") or "Bearer").strip() or "Bearer",
-    }
-    with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
-        # One critical section with the cancel check, as in the Nous saver.
-        if sess.get("cancelled"):
-            sess["status"] = "cancelled"
-            return
-        # set_active=False: persist without hijacking an existing active chat provider.
-        _save_xai_oauth_tokens(
-            tokens, discovery=discovery, auth_mode="oauth_device_code", set_active=False,
-            last_refresh=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-        )
-        # Mirror `hermes auth add xai-oauth`: first credential may become active; never overwrite.
-        mark_provider_active_if_unset("xai-oauth")
-        # The singleton write is the source of truth (the pool load seeds it as the canonical
-        # ``device_code`` entry). Do NOT add a parallel ``manual:dashboard_*`` pool entry — it
-        # duplicates the single-use refresh token and triggers ``refresh_token_reused`` churn.
-        # An interactive login is an explicit re-enable, so clear any prior suppression.
-        unsuppress_credential_source("xai-oauth", "device_code")
 
 
 def _sleep_unless_cancelled(sess: dict[str, Any], seconds: float) -> bool:

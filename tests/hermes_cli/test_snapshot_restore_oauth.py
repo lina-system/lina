@@ -29,15 +29,13 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
     live = {
         "version": 1,
         "providers": {
-            "xai-oauth": {
-                "tokens": {
-                    "access_token": "access-rotated",
-                    "refresh_token": "refresh-rotated",
-                }
+            "nous": {
+                "access_token": "access-rotated",
+                "refresh_token": "refresh-rotated",
             }
         },
         "credential_pool": {
-            "xai-oauth": [_oauth_row("xai-oauth", "rotated")],
+            "nous": [_oauth_row("nous", "rotated")],
             "openrouter": [
                 {"id": "static", "auth_type": "api_key", "priority": 0, "api_key": "live-static"}
             ],
@@ -48,15 +46,13 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
     snapshot = {
         "version": 1,
         "providers": {
-            "xai-oauth": {
-                "tokens": {
-                    "access_token": "access-spent",
-                    "refresh_token": "refresh-spent",
-                }
+            "nous": {
+                "access_token": "access-spent",
+                "refresh_token": "refresh-spent",
             }
         },
         "credential_pool": {
-            "xai-oauth": [_oauth_row("xai-oauth", "spent")],
+            "nous": [_oauth_row("nous", "spent")],
             "openrouter": [
                 {"id": "static", "auth_type": "api_key", "priority": 0, "api_key": "snapshot-static"}
             ],
@@ -76,12 +72,9 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
     ) is True
 
     restored = json.loads((home / "auth.json").read_text(encoding="utf-8"))
-    xai = restored["credential_pool"]["xai-oauth"][0]
-    assert xai["refresh_token"] == "refresh-rotated"
-    assert (
-        restored["providers"]["xai-oauth"]["tokens"]["refresh_token"]
-        == "refresh-rotated"
-    )
+    nous = restored["credential_pool"]["nous"][0]
+    assert nous["refresh_token"] == "refresh-rotated"
+    assert restored["providers"]["nous"]["refresh_token"] == "refresh-rotated"
     assert restored["credential_pool"]["openrouter"][0]["api_key"] == "snapshot-static"
     if os.name != "nt":
         assert (home / "auth.json").stat().st_mode & 0o777 == 0o600

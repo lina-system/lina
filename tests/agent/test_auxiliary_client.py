@@ -31,7 +31,6 @@ from agent.auxiliary_client import (
     _OPENROUTER_MODEL,
     OPENROUTER_BASE_URL,
     _resolve_task_provider_model,
-    _resolve_xai_oauth_for_aux,
     _pool_runtime_base_url,
     _unwrap_data_envelope,
 )
@@ -72,7 +71,6 @@ class TestResolveTaskProviderModel:
             "anthropic",
             "nous",
             "qwen-oauth",
-            "xai-oauth",
         ],
     )
     def test_explicit_base_url_preserves_first_class_provider_identity(self, provider):
@@ -432,129 +430,6 @@ class TestNormalizeAuxProvider:
         from hermes_cli.auth import _PROVIDER_ALIASES as auth_table
         for alias, canonical in auth_table.items():
             assert _normalize_aux_provider(alias) == canonical, alias
-
-
-class TestResolveXaiOAuthForAux:
-    def test_uses_pool_backed_credentials_without_singleton(self, tmp_path, monkeypatch):
-        """Auxiliary xAI OAuth must see pool-only credentials.
-
-        ``hermes auth status`` already reports these as logged in; compression
-        should not fall through to "no auxiliary provider configured" just
-        because the singleton auth-store entry is absent.
-        """
-        from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-        from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {},
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
-        monkeypatch.delenv("XAI_BASE_URL", raising=False)
-
-        pool = load_pool("xai-oauth")
-        pool.add_entry(PooledCredential(
-            provider="xai-oauth",
-            id="xai123",
-            label="pool-only",
-            auth_type=AUTH_TYPE_OAUTH,
-            priority=0,
-            source="manual:xai_pkce",
-            access_token="pool-access-token",
-            refresh_token="pool-refresh-token",
-            base_url=DEFAULT_XAI_OAUTH_BASE_URL,
-        ))
-
-        assert _resolve_xai_oauth_for_aux() == (
-            "pool-access-token",
-            DEFAULT_XAI_OAUTH_BASE_URL,
-        )
-
-    def test_pool_backed_credentials_honor_base_url_env_override(self, tmp_path, monkeypatch):
-        from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-        from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {},
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://example.x.ai/v1/")
-
-        pool = load_pool("xai-oauth")
-        pool.add_entry(PooledCredential(
-            provider="xai-oauth",
-            id="xai456",
-            label="pool-only",
-            auth_type=AUTH_TYPE_OAUTH,
-            priority=0,
-            source="manual:xai_pkce",
-            access_token="pool-access-token",
-            refresh_token="pool-refresh-token",
-            base_url=DEFAULT_XAI_OAUTH_BASE_URL,
-        ))
-
-        assert _resolve_xai_oauth_for_aux() == (
-            "pool-access-token",
-            "https://example.x.ai/v1",
-        )
-
-
-class TestResolveProviderClientUniversalModelFallback:
-    """resolve_provider_client() picks a sensible model when callers pass none (#31845).
-
-    Aux tasks (title generation, vision, session search, etc.) routinely
-    reach this function without an explicit model — the user's main
-    provider was picked via ``hermes model``, no per-task override is
-    set, and the expectation is "just use my main model for side tasks
-    too."  The resolver fills in ``model`` from a 3-step universal
-    fallback before any provider branch runs:
-
-        1. ``model`` argument           (caller knew what they wanted)
-        2. provider's catalog default   (cheap aux model, if registered)
-        3. user's main model            (``model.model`` in config.yaml)
-
-    Pre-fix the OAuth provider xai-oauth returned ``(None, None)`` on
-    an empty model — it lacks a catalog default because its accepted-model
-    list drifts on the backend.  That
-    silent failure caused ``_resolve_auto_route`` to drop to its Step-2
-    fallback chain (OpenRouter / Nous / etc.), so aux tasks billed
-    against the wrong subscription.
-    """
-
-
-    def test_explicit_model_takes_precedence_over_fallbacks(self):
-        """Step 1: caller-passed model wins.  Per-task config
-        (``auxiliary.<task>.model``) routes here — when the user
-        explicitly picks gemini-3-flash for title generation, that's
-        what runs, not their main model.
-        """
-        from agent.auxiliary_client import resolve_provider_client
-
-        with (
-            patch("agent.auxiliary_client._read_main_model") as mock_read_main,
-            patch(
-                "agent.auxiliary_client._get_aux_model_for_provider",
-                return_value="catalog-default-should-not-be-used",
-            ),
-            patch(
-                "agent.auxiliary_client._build_xai_oauth_aux_client",
-                return_value=(MagicMock(), "grok-4.20-multi-agent"),
-            ) as mock_build,
-        ):
-            client, model = resolve_provider_client(
-                "xai-oauth", "grok-4.20-multi-agent",
-            )
-
-        assert client is not None
-        assert model == "grok-4.20-multi-agent"
-        mock_read_main.assert_not_called()
-        assert mock_build.call_args.args[0] == "grok-4.20-multi-agent"
 
 
 class TestExplicitProviderRouting:
@@ -2170,29 +2045,29 @@ class _FailingThenSuccessCompletions:
 class TestAuxiliaryAuthRefreshRetry:
     def test_call_llm_refreshes_provider_on_401_for_vision(self):
         failing_client = MagicMock()
-        failing_client.base_url = "https://api.x.ai/v1"
+        failing_client.base_url = "https://portal.qwen.ai/v1"
         failing_client.chat.completions = _FailingThenSuccessCompletions()
 
         fresh_client = MagicMock()
-        fresh_client.base_url = "https://api.x.ai/v1"
+        fresh_client.base_url = "https://portal.qwen.ai/v1"
         fresh_client.chat.completions.create.return_value = _DummyResponse("fresh-sync")
 
         with (
             patch(
                 "agent.auxiliary_client.resolve_vision_provider_client",
-                side_effect=[("xai-oauth", failing_client, "grok-4"), ("xai-oauth", fresh_client, "grok-4")],
+                side_effect=[("qwen-oauth", failing_client, "grok-4"), ("qwen-oauth", fresh_client, "grok-4")],
             ),
             patch("agent.auxiliary_client._refresh_provider_credentials", return_value=True) as mock_refresh,
         ):
             resp = call_llm(
                 task="vision",
-                provider="xai-oauth",
+                provider="qwen-oauth",
                 model="grok-4",
                 messages=[{"role": "user", "content": "hi"}],
             )
 
         assert resp.choices[0].message.content == "fresh-sync"
-        mock_refresh.assert_called_once_with("xai-oauth")
+        mock_refresh.assert_called_once_with("qwen-oauth")
 
 
 class TestAuxiliaryPoolRotationRetry:
@@ -3629,7 +3504,7 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
         """If both the built-in registry and the user-defined config are
         unavailable (e.g. early import path before config is loaded), the
         existing hardcoded allowlist still returns True for known names —
-        so xai-oauth / qwen-oauth / etc. aren't regressed by the fix.
+        so nous / qwen-oauth / etc. aren't regressed by the fix.
         """
         import agent.auxiliary_client as ac
 
@@ -3645,11 +3520,11 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
             resolved_provider, _model, _base_url, _api_key, _api_mode = (
                 ac._resolve_task_provider_model(
                     task="moa_reference",
-                    provider="xai-oauth",
+                    provider="nous",
                     model="grok-3",
-                    base_url="https://api.x.ai/v1",
-                    api_key="xai-token",
+                    base_url="https://inference-api.nousresearch.com/v1",
+                    api_key="nous-token",
                 )
             )
 
-        assert resolved_provider == "xai-oauth"
+        assert resolved_provider == "nous"

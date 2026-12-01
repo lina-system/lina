@@ -187,7 +187,7 @@ def test_include_unconfigured_appends_canonical_skeletons():
 
 def test_explicit_only_filters_ambient_credentials_but_keeps_current_and_custom_rows():
     rows = [
-        {"slug": "xai-oauth", "name": "xAI Grok OAuth", "models": ["grok-4.5"],
+        {"slug": "qwen-oauth", "name": "Qwen OAuth", "models": ["qwen3-coder-plus"],
          "total_models": 1, "is_current": True, "is_user_defined": False,
          "source": "hermes"},
         {"slug": "gemini", "name": "Gemini", "models": ["gemini-2.5-pro"],
@@ -206,7 +206,7 @@ def test_explicit_only_filters_ambient_credentials_but_keeps_current_and_custom_
          "total_models": 1, "is_current": False, "is_user_defined": False,
          "source": "virtual"},
     ]
-    ctx = _empty_ctx(provider="xai-oauth", model="grok-4.5")
+    ctx = _empty_ctx(provider="qwen-oauth", model="qwen3-coder-plus")
     with (
         _list_auth_returning(rows),
         patch("hermes_cli.config.read_raw_config", return_value={}),
@@ -218,7 +218,7 @@ def test_explicit_only_filters_ambient_credentials_but_keeps_current_and_custom_
         payload = build_models_payload(ctx, explicit_only=True)
 
     assert [row["slug"] for row in payload["providers"]] == [
-        "xai-oauth",
+        "qwen-oauth",
         "gemini",
         "custom:lab",
     ]

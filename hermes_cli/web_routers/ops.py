@@ -400,8 +400,7 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
             pool.add_entry(PooledCredential(
                 provider=provider,
                 # Add a distinct, self-contained pool entry per account (matching the qwen-oauth
-                # multi-account pattern, and the xai-oauth path below) instead of a
-                # singleton save path, which collapsed every added account into the latest login (#39236).
+                # multi-account pattern) instead of a singleton save path, which collapsed every added account into the latest login (#39236).
                 id=uuid.uuid4().hex[:6],
                 label=label,
                 auth_type=AUTH_TYPE_API_KEY,

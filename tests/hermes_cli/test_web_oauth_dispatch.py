@@ -3,12 +3,9 @@ pollers, profile scoping and status cards. The Anthropic dashboard flow was remo
 must not mint subscription OAuth tokens from an unattended HTTP endpoint; a provider added without
 an explicit flow gets a clean error instead of silently launching another provider's OAuth.
 """
-import json
-import time
 from unittest.mock import patch
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli.web_server import _SESSION_TOKEN, app
@@ -40,15 +37,6 @@ def _fake_nous_device_data():
     }
 
 
-_FAKE_XAI_DEVICE_DATA = {
-    "device_code": "device-code",
-    "user_code": "ABCD-1234",
-    "verification_uri": "https://accounts.x.ai/device",
-    "expires_in": 600,
-    "interval": 5,
-}
-
-
 def _invoke_scope_refusal():
     request = httpx.Request("POST", "https://portal.nousresearch.com/oauth/device/code")
     response = httpx.Response(
@@ -60,46 +48,6 @@ def _invoke_scope_refusal():
         request=request,
     )
     return httpx.HTTPStatusError("invalid scope", request=request, response=response)
-
-
-def test_device_start_route_honors_poller_mock_on_owning_module(tmp_path, monkeypatch):
-    """A monkeypatch on ``web_server_oauth._xai_device_poller`` must intercept the
-    background thread the /start route spawns.
-
-    Regression: the router imported the poller functions at module level, so a
-    test's patch on the owning module was a no-op — the REAL poller ran on the
-    leaked daemon thread, hit the live provider endpoint from CI, and its
-    getaddrinfo call segfaulted a later test's collection (CI flake, run
-    34323790818). The router must resolve pollers late, at spawn time.
-    """
-    import threading
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    mock_ran = threading.Event()
-    real_network_hit = threading.Event()
-
-    def fake_poller(session_id):
-        mock_ran.set()
-
-    def fail_discovery(*args, **kwargs):
-        real_network_hit.set()
-        raise AssertionError("real _xai_device_poller body must not run under the mock")
-
-    with patch(
-        "hermes_cli.auth._xai_oauth_request_device_code",
-        return_value=_FAKE_XAI_DEVICE_DATA,
-    ), patch(
-        "hermes_cli.auth._xai_oauth_discovery",
-        fail_discovery,
-    ), patch(
-        "hermes_cli.web_server_oauth._xai_device_poller",
-        fake_poller,
-    ):
-        resp = client.post("/api/providers/oauth/xai-oauth/start", headers=HEADERS)
-        assert resp.status_code == 200, resp.text
-        assert mock_ran.wait(timeout=5), "patched poller never ran — router bypassed the seam"
-        assert not real_network_hit.is_set()
-    _web_server_oauth._oauth_sessions.pop(resp.json()["session_id"], None)
 
 
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
@@ -128,29 +76,6 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
     assert observed_homes == [profile_home]
 
 
-def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):
-
-    _make_profile_home(tmp_path, monkeypatch)
-    with patch(
-        "hermes_cli.auth._xai_oauth_request_device_code",
-        return_value=_FAKE_XAI_DEVICE_DATA,
-    ), patch(
-        "hermes_cli.web_server_oauth._xai_device_poller",
-        return_value=None,
-    ):
-        resp = client.post(
-            "/api/providers/oauth/xai-oauth/start?profile=coder",
-            headers=HEADERS,
-        )
-
-    assert resp.status_code == 200, resp.text
-    session_id = resp.json()["session_id"]
-    try:
-        assert _web_server_oauth._oauth_sessions[session_id]["profile"] == "coder"
-    finally:
-        _web_server_oauth._oauth_sessions.pop(session_id, None)
-
-
 def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
     tmp_path, monkeypatch
 ):
@@ -160,11 +85,11 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
     (tmp_path / "profiles" / "worker").mkdir(parents=True)
     (tmp_path / "profiles" / "worker" / "config.yaml").write_text("{}\n")  # identity marker
     session_id, _session = _rt_oauth._new_oauth_session(
-        "xai-oauth", "device_code", profile="worker"
+        "nous", "device_code", profile="worker"
     )
     try:
         poll_resp = client.get(
-            f"/api/providers/oauth/xai-oauth/poll/{session_id}",
+            f"/api/providers/oauth/nous/poll/{session_id}",
             headers=HEADERS,
         )
         assert poll_resp.status_code == 400, poll_resp.text
@@ -179,7 +104,7 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
         assert session_id in _web_server_oauth._oauth_sessions
 
         correct_poll = client.get(
-            f"/api/providers/oauth/xai-oauth/poll/{session_id}?profile=worker",
+            f"/api/providers/oauth/nous/poll/{session_id}?profile=worker",
             headers=HEADERS,
         )
         assert correct_poll.status_code == 200, correct_poll.text
@@ -233,103 +158,6 @@ def test_external_oauth_disconnect_rejected_before_auth_mutation(monkeypatch):
     assert resp.status_code == 400, resp.text
 
 
-def test_xai_dashboard_poller_seeds_single_entry_and_clears_suppression(tmp_path, monkeypatch):
-    """The dashboard device-code poller must leave exactly ONE pool entry — the
-    singleton-seeded ``device_code`` source — and must NOT create a parallel
-    ``manual:dashboard_*`` entry.
-
-    Dedupe: a parallel dashboard entry would share the singleton's single-use
-    refresh token, and two entries racing the same rotation ->
-    ``refresh_token_reused`` (on main, the dashboard login inserted exactly
-    such a duplicate alongside the singleton seed). The poller writes the
-    singleton only; the seed is the single source of truth.
-
-    Suppression: an interactive dashboard login must also clear any
-    ``device_code`` suppression left by a prior ``hermes auth remove
-    xai-oauth``.
-    """
-    from hermes_cli import auth as auth_mod
-    from agent.credential_pool import load_pool
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
-    monkeypatch.delenv("XAI_BASE_URL", raising=False)
-
-    # Existing chat provider must not be overwritten by dashboard OAuth.
-    auth_path = tmp_path / "auth.json"
-    auth_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider": "openrouter",
-                "providers": {},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # Prior `hermes auth remove xai-oauth` left the source suppressed.
-    auth_mod.suppress_credential_source("xai-oauth", "device_code")
-    assert auth_mod.is_source_suppressed("xai-oauth", "device_code") is True
-
-    monkeypatch.setattr(
-        auth_mod,
-        "_xai_oauth_discovery",
-        lambda *a, **k: {"token_endpoint": "https://auth.x.ai/token"},
-    )
-    monkeypatch.setattr(
-        auth_mod,
-        "_xai_oauth_poll_device_token",
-        lambda client, **kwargs: {
-            "access_token": "xai-dashboard-access",
-            "refresh_token": "rt-dashboard",
-            "id_token": "",
-            "expires_in": 3600,
-            "token_type": "Bearer",
-        },
-    )
-
-    session_id = "xai-dashboard-dedupe-test"
-    _web_server_oauth._oauth_sessions[session_id] = {
-        "session_id": session_id,
-        "provider": "xai-oauth",
-        "flow": "device_code",
-        "created_at": time.time(),
-        "status": "pending",
-        "error_message": None,
-        "device_code": "device-code",
-        "interval": 5,
-        "expires_at": time.time() + 600,
-    }
-    try:
-        _web_server_oauth._xai_device_poller(session_id)
-        assert _web_server_oauth._oauth_sessions[session_id]["status"] == "approved"
-    finally:
-        _web_server_oauth._oauth_sessions.pop(session_id, None)
-
-    # The interactive dashboard login cleared the suppression marker.
-    assert auth_mod.is_source_suppressed("xai-oauth", "device_code") is False
-
-    after = json.loads(auth_path.read_text(encoding="utf-8"))
-    assert after["active_provider"] == "openrouter"
-    assert after["providers"]["xai-oauth"]["tokens"]["access_token"] == "xai-dashboard-access"
-
-    # The credential pool has exactly one entry, seeded from the
-    # singleton as ``device_code`` — no parallel ``manual:dashboard_*``
-    # duplicate sharing the single-use refresh token.
-    entries = load_pool("xai-oauth").entries()
-    assert len(entries) == 1
-    assert entries[0].source == "device_code"
-    assert entries[0].refresh_token == "rt-dashboard"
-    assert not any(
-        getattr(e, "source", "").startswith("manual:dashboard") for e in entries
-    )
-
-
-
-
-
-
 def test_status_falls_through_to_generic_dispatcher_for_catalog_only_provider():
     """Accounts-tab providers with no hardcoded branch reflect REAL status.
 
@@ -380,44 +208,3 @@ def test_qwen_status_card_carries_the_getter_expiry_token_and_auth_file():
     assert round(expires_at.timestamp() * 1000) == expires_at_ms
     assert out["source_label"] == "/home/u/.qwen/oauth_creds.json"
     assert out["token_preview"] and "qwen-access-token-secret-xyz" not in out["token_preview"]
-
-
-
-
-
-
-@pytest.mark.parametrize("event", ["cancel", "expire"])
-def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_path, monkeypatch, event):
-    """A login started with ``?profile=coder`` saves into coder or nowhere. The pollers looked the
-    profile up by session id AFTER the provider answered; a cancel (DELETE) or the 15-minute sweep
-    had removed the registry entry by then, so the tokens landed in the dashboard's launch profile
-    (the Codex path was fixed the same way as IA-01). A cancelled login saves nothing."""
-    from hermes_cli import auth as auth_mod
-    from hermes_constants import get_hermes_home
-
-    coder_home = _make_profile_home(tmp_path, monkeypatch, profile="coder")
-    saved_into = []
-    sid, sess = _rt_oauth._new_oauth_session("xai-oauth", "device_code", profile="coder")
-
-    def provider_answers(*_a, **_k):
-        if event == "cancel":
-            resp = client.delete(f"/api/providers/oauth/sessions/{sid}?profile=coder", headers=HEADERS)
-            assert resp.status_code == 200, resp.text
-        else:
-            _web_server_oauth._oauth_sessions.pop(sid, None)
-        return {"access_token": "at", "refresh_token": "rt", "id_token": "", "expires_in": 3600,
-                "token_type": "Bearer"}
-
-    record = lambda *_a, **_k: saved_into.append(str(get_hermes_home()))
-    sess.update(device_code="dc", expires_at=time.time() + 600, interval=1)
-    monkeypatch.setattr(auth_mod, "_xai_oauth_discovery", lambda *a, **k: {"token_endpoint": "https://x.test/t"})
-    monkeypatch.setattr(auth_mod, "_xai_oauth_poll_device_token", provider_answers)
-    monkeypatch.setattr(auth_mod, "_save_xai_oauth_tokens", record)
-    monkeypatch.setattr(auth_mod, "mark_provider_active_if_unset", lambda *a, **k: None)
-    monkeypatch.setattr(auth_mod, "unsuppress_credential_source", lambda *a, **k: None)
-    try:
-        _web_server_oauth._xai_device_poller(sid)
-    finally:
-        _web_server_oauth._oauth_sessions.pop(sid, None)
-
-    assert saved_into == ([] if event == "cancel" else [str(coder_home)])

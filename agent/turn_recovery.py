@@ -336,18 +336,13 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """Per-provider one-shot credential refresh on 401 (xai-oauth, nous, a profile's
+    """Per-provider one-shot credential refresh on 401 (nous, a profile's
     ``refresh_runtime_credentials``), printing user-facing diagnostics when the
     nous refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
 
     if status_code != 401:
         return False
-    if agent.provider == "xai-oauth" and not _retry.xai_oauth_auth_retry_attempted:
-        _retry.xai_oauth_auth_retry_attempted = True
-        if agent._try_refresh_xai_oauth_client_credentials(force=True):
-            agent._buffer_vprint("🔐 xAI OAuth auth refreshed after 401. Retrying request...")
-            return True
     if (
         agent.api_mode == "chat_completions"
         and agent.provider == "nous"
@@ -730,30 +725,23 @@ def _print_nonretryable_auth_guidance(
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
-    if provider in {"xai-oauth", "nous"} and status_code == 401:
-        if provider == "xai-oauth":
+    if provider == "nous" and status_code == 401:
+        _vlines(
+            agent,
+            "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
+            "      expired, revoked, or your account may be out of credits. To fix:",
+            "      1. Re-authenticate: hermes portal",
+            "      2. Check your portal account: https://portal.nousresearch.com",
+        )
+        # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
+        # name even after a successful re-auth.
+        if isinstance(model, str) and model.endswith(":free"):
             _vlines(
                 agent,
-                "   💡 xAI OAuth token was rejected (HTTP 401). To fix:",
-                "      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `hermes model`.",
+                f"      ⚠️  Note: `{model}` looks like an OpenRouter slug (`:free` suffix).",
+                "         Nous Portal won't recognize that model name. Either switch to a",
+                f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
             )
-        else:  # nous
-            _vlines(
-                agent,
-                "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
-                "      expired, revoked, or your account may be out of credits. To fix:",
-                "      1. Re-authenticate: hermes portal",
-                "      2. Check your portal account: https://portal.nousresearch.com",
-            )
-            # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
-            # name even after a successful re-auth.
-            if isinstance(model, str) and model.endswith(":free"):
-                _vlines(
-                    agent,
-                    f"      ⚠️  Note: `{model}` looks like an OpenRouter slug (`:free` suffix).",
-                    "         Nous Portal won't recognize that model name. Either switch to a",
-                    f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
-                )
         return
     from hermes_cli.auth_plugin_providers import plugin_refresh_hook
     if status_code == 401 and plugin_refresh_hook(str(provider or "")) is not None:

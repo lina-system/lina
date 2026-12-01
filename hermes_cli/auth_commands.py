@@ -13,7 +13,7 @@ import uuid
 
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
-    SOURCE_MANUAL_DEVICE_CODE, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
+    STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
@@ -27,7 +27,7 @@ from hermes_cli.secret_prompt import masked_secret_prompt
 
 
 # Providers that support OAuth login in addition to API keys.
-_OAUTH_CAPABLE_PROVIDERS = {"nous", "xai-oauth", "qwen-oauth", "openrouter"}
+_OAUTH_CAPABLE_PROVIDERS = {"nous", "qwen-oauth", "openrouter"}
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
@@ -77,9 +77,7 @@ def _resolve_custom_provider_input(raw: str) -> str | None:
     return None
 
 
-_PROVIDER_ALIASES = {
-    "or": "openrouter", "open-router": "openrouter", "grok-oauth": "xai-oauth",
-    "xai-oauth": "xai-oauth", "x-ai-oauth": "xai-oauth", "xai-grok-oauth": "xai-oauth"}
+_PROVIDER_ALIASES = {"or": "openrouter", "open-router": "openrouter"}
 
 
 def _normalize_provider(provider: str) -> str:
@@ -216,24 +214,12 @@ class _OAuthAddSpec:
     token: Callable[[dict], str]
     source: str
     fields: Callable[[dict, str], dict]
-    activate_first: bool = False
     # OpenRouter's PKCE exchange mints a plain API key (no refresh pair), so its pool entry is an
     # ``api_key`` row that happens to come from a browser login.
     auth_type: str = AUTH_TYPE_OAUTH
 
 
 _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
-    "xai-oauth": _OAuthAddSpec(
-        login=lambda args: auth_mod._xai_oauth_device_code_login(
-            timeout_seconds=getattr(args, "timeout", None) or 20.0,
-            open_browser=not getattr(args, "no_browser", False)),
-        token=lambda creds: creds["tokens"]["access_token"],
-        source=SOURCE_MANUAL_DEVICE_CODE,
-        fields=lambda creds, provider: {
-            "refresh_token": creds["tokens"].get("refresh_token"),
-            "base_url": creds.get("base_url") or auth_mod.DEFAULT_XAI_OAUTH_BASE_URL,
-            "last_refresh": creds.get("last_refresh")},
-        activate_first=True),
     "qwen-oauth": _OAuthAddSpec(
         login=_qwen_oauth_login,
         token=lambda creds: creds["api_key"],
@@ -397,12 +383,7 @@ def _add_credential(args, provider: str, pool, requested_type: str) -> PooledCre
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=spec.auth_type, priority=0,
         source=spec.source,
         access_token=token, **spec.fields(creds, provider))
-    existing = pool.entries()
     entry = pool.add_entry(entry)
-    # The first xAI credential becomes the active provider (as the old singleton save path
-    # did implicitly); subsequent adds leave the active provider as-is.
-    if spec.activate_first and not existing:
-        auth_mod.mark_provider_active_if_unset(provider)
     print(f'Added {provider} OAuth credential #{len(pool.entries())}: "{entry.label}"')
     return entry
 

@@ -14,12 +14,12 @@ from hermes_cli.provider_catalog import (
 def test_profileless_providers_still_present():
     """Providers without a ProviderProfile must still resolve via fallbacks.
 
-    xai-oauth has no profile; it exists only as registry + canonical
+    deepseek has no profile; it exists only as registry + canonical
     entries. The catalog must not require a
     profile to include a provider.
     """
     by = provider_catalog_by_slug()
-    for slug in ("xai-oauth",):
+    for slug in ("deepseek",):
         assert slug in by, f"{slug} dropped from catalog (profile-less provider)"
         assert by[slug].label, f"{slug} has empty label despite canonical fallback"
         assert by[slug].description, f"{slug} has empty description despite fallback"

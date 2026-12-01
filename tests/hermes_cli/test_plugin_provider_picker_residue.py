@@ -99,4 +99,4 @@ def test_oauth_plugin_status_follows_the_credential_pool(plugin):
     # the live entry still wins for example-oauth
     assert auth.get_auth_status("example-oauth")["logged_in"] is True
 
-    assert auth.get_plugin_oauth_auth_status("xai-oauth") == {"logged_in": False}
+    assert auth.get_plugin_oauth_auth_status("qwen-oauth") == {"logged_in": False}

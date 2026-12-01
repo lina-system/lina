@@ -50,9 +50,9 @@ class TestProviderPrecedence:
         """With NO config provider and NO env keys, the logged-in OAuth provider
         is still used (it's the last-resort fallback, not removed)."""
         _clear_provider_env(monkeypatch)
-        _login(monkeypatch, "xai-oauth")
+        _login(monkeypatch, "qwen-oauth")
         _config(monkeypatch, {})  # empty model config, no provider
-        assert resolve_provider("auto") == "xai-oauth"
+        assert resolve_provider("auto") == "qwen-oauth"
 
 
     def test_openrouter_pool_beats_stale_oauth(self, monkeypatch):

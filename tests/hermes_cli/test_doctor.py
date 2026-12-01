@@ -383,7 +383,6 @@ class TestDoctorMemoryProviderSection:
         try:
             from hermes_cli import auth as _auth_mod
             monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-            monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
         except Exception:
             pass
 
@@ -490,7 +489,6 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -533,7 +531,6 @@ def test_run_doctor_accepts_stable_key_when_provider_name_differs(
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -574,7 +571,6 @@ def test_run_doctor_accepts_bare_custom_provider(monkeypatch, tmp_path):
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -662,7 +658,6 @@ def test_run_doctor_accepts_hermes_provider_ids_that_catalog_aliases(
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -708,7 +703,6 @@ def test_run_doctor_accepts_vendor_slugs_for_named_custom_provider(monkeypatch, 
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -753,7 +747,6 @@ def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_auth_status", lambda provider: {"logged_in": True})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -792,7 +785,6 @@ def _doctor_env_for_browser(monkeypatch, tmp_path):
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -895,7 +887,6 @@ def test_run_doctor_kimi_cn_env_is_detected_and_probe_is_null_safe(monkeypatch, 
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -943,7 +934,6 @@ def test_run_doctor_dashscope_retries_china_endpoint_after_intl_unauthorized(mon
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except ImportError:
         pass
 
@@ -1001,7 +991,6 @@ def test_run_doctor_opencode_go_skips_invalid_models_probe(monkeypatch, tmp_path
     try:
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except ImportError:
         pass
 
@@ -1050,97 +1039,6 @@ class TestGitHubTokenCheck:
 
         monkeypatch.setattr(subprocess, "run", gh_2_98)
         assert doctor_state._gh_authenticated() is True
-
-
-# ---------------------------------------------------------------------------
-# ◆ Auth Providers — xAI OAuth display in run_doctor()
-# ---------------------------------------------------------------------------
-
-
-class TestDoctorXaiOAuthStatus:
-    """The ◆ Auth Providers section must show xAI OAuth login state.
-
-    xAI OAuth is checked in a *separate* try/except block so that an import
-    failure (or runtime exception) cannot silence the Nous / Codex / Gemini
-    rows that were already printed above it.
-    """
-
-    def _run(self, monkeypatch, tmp_path, *, xai_auth_fn) -> str:
-        """Run doctor with a controlled xAI auth callable; return stdout."""
-        home = tmp_path / ".hermes"
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
-        project = tmp_path / "project"
-        project.mkdir(exist_ok=True)
-
-        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
-        monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
-        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
-
-        fake_model_tools = types.SimpleNamespace(
-            check_tool_availability=lambda *a, **kw: ([], []),
-            TOOLSET_REQUIREMENTS={},
-        )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
-
-        from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": False})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", xai_auth_fn)
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            doctor_mod.run_doctor(Namespace(fix=False))
-        return buf.getvalue()
-
-
-    def test_logged_in_does_not_emit_not_logged_in_on_xai_line(self, monkeypatch, tmp_path):
-        out = self._run(
-            monkeypatch, tmp_path,
-            xai_auth_fn=lambda: {"logged_in": True},
-        )
-        assert "xAI OAuth" in out
-        # The xAI OAuth line itself must say "(logged in)", not "(not logged in)".
-        xai_line = next(l for l in out.splitlines() if "xAI OAuth" in l)
-        assert "(logged in)" in xai_line
-        assert "(not logged in)" not in xai_line
-
-
-    def test_import_failure_does_not_affect_other_providers(self, monkeypatch, tmp_path):
-        """Nous / Codex / Gemini rows must survive an xAI import failure."""
-        home = tmp_path / ".hermes"
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
-        project = tmp_path / "project"
-        project.mkdir(exist_ok=True)
-
-        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
-        monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
-        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
-
-        fake_model_tools = types.SimpleNamespace(
-            check_tool_availability=lambda *a, **kw: ([], []),
-            TOOLSET_REQUIREMENTS={},
-        )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
-
-        from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": True})
-        monkeypatch.delattr(_auth_mod, "get_xai_oauth_auth_status", raising=False)
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            doctor_mod.run_doctor(Namespace(fix=False))
-        out = buf.getvalue()
-        assert "Nous Portal auth" in out
-        assert "logged in" in out
-
-    def test_function_raises_does_not_crash_doctor(self, monkeypatch, tmp_path):
-        """A runtime exception from get_xai_oauth_auth_status must be swallowed."""
-        def _raise():
-            raise RuntimeError("simulated xAI status failure")
-
-        out = self._run(monkeypatch, tmp_path, xai_auth_fn=_raise)
-        assert "Auth Providers" in out
 
 
 # ---------------------------------------------------------------------------

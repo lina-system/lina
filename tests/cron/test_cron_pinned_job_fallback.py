@@ -135,10 +135,10 @@ def test_pinned_job_dns_blip_does_not_land_on_the_global_chain(tmp_path):
     import httpx
 
     success, _error, requested, agent_kwargs = _run(
-        tmp_path, _job(provider="xai-oauth", model="grok-4.5"),
+        tmp_path, _job(provider="qwen-oauth", model="grok-4.5"),
         primary_error=httpx.ConnectError("[Errno 8] nodename nor servname provided, or not known"))
     assert success is False
-    assert set(requested) == {"xai-oauth"}  # preflight probe + real resolve; no chain entry
+    assert set(requested) == {"qwen-oauth"}  # preflight probe + real resolve; no chain entry
     assert agent_kwargs == {}
 
 

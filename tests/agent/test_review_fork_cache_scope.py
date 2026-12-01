@@ -30,7 +30,7 @@ def _agent(provider, model="grok-4.3", tag=None, compactions=0):
 
 def test_inherited_parent_scope_is_derived_on_xai_only_after_fork_compaction():
     """Request #1 shares the parent's key; post-compaction derives on xAI, never elsewhere."""
-    fork = _agent("xai-oauth", tag="review")
+    fork = _agent("xai", tag="review")
     fork._inherited_cache_scope = "gwk_parentscope"
     assert resolve_prompt_cache_scope(fork) == "gwk_parentscope"
     fork.context_compressor.compression_count = 1  # the fork's own in-place compaction

@@ -264,7 +264,7 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
 def _miss_recheck_due(layer: _HomeLayer, name: str) -> bool:
     """Whether a miss for *name* may force a plugin-dir check now: once per name per stamp TTL.
 
-    Registry ids with no profile (``xai-oauth`` …) are looked up on every request;
+    Registry ids with no profile (``qwen-oauth`` …) are looked up on every request;
     re-statting for each defeated the TTL. A new name still forces at once, so a just-installed
     provider is found on its first request; a repeat miss waits for the periodic check.
     """

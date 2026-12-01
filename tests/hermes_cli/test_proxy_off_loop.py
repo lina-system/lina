@@ -1,7 +1,7 @@
 """`hermes proxy` must resolve upstream credentials off the event loop.
 
 ``UpstreamAdapter`` is a synchronous contract (``adapters/base.py`` — every
-method is a plain ``def``), and both shipped adapters implement it with
+method is a plain ``def``), and the shipped adapter implements it with
 blocking I/O:
 
   * ``NousPortalAdapter.get_credential`` takes ``_auth_store_lock()``, a
@@ -12,9 +12,6 @@ blocking I/O:
   * ``NousPortalAdapter.get_retry_credential`` routes to that same
     ``_get_credential`` with ``force_refresh=True``, so the refresh POST it only
     *may* perform above is unconditional here.
-  * ``XAIGrokAdapter`` reads its key pool off disk under a ``threading.Lock``.
-    Its ``get_retry_credential`` loads the pool and calls
-    ``try_refresh_current`` / ``mark_exhausted_and_rotate`` under that lock.
 
 ``create_app`` registers two ``async def`` handlers, so calling those methods
 directly from a handler freezes the proxy's single event loop — and with it
@@ -328,8 +325,7 @@ def test_get_retry_credential_runs_off_the_event_loop():
     ``NousPortalAdapter`` routes it into ``_get_credential(force_refresh=True)``,
     so the token-refresh POST that ``get_credential`` performs only near expiry
     is unconditional here, and it happens under the same 15s cross-process
-    ``_auth_store_lock()``. ``XAIGrokAdapter`` loads its key pool off disk and
-    rotates it under ``self._lock``.
+    ``_auth_store_lock()``.
 
     Called inline, that whole rotation runs on the loop thread and this
     assertion fails.
