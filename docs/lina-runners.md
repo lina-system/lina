@@ -6,11 +6,10 @@ Node pin.
 
 ## One block per runner (lina#531)
 
-Each runner, omo included, is one block: how it is installed and pinned, how its
+Each runner is one block: how it is installed and pinned, how its
 sign-in is read (`sign_in`: a named check, `{file: <path>}` or `{env: <NAME>}`),
 where its model list comes from
-(`models: {file}`), its route source (`route: {source}`) and its one-call probe
-(`trial`, `probe` in settings). The
+(`models: {file}`), its route source (`route: {source}`) and its one-call probe (`trial`, `probe` in settings). The
 repo describes the built-in runners in `pm/lina-deps.json` `runners.<name>`;
 `worker.runners.<name>` in the LINA root's config adds or overrides one with
 `install` (the pin fields), `sign_in`, `models`, `route` and `probe`:
@@ -29,9 +28,10 @@ worker:
       probe: {argv: [-p, "{prompt}"]}
 ```
 
-omo keeps `vendor/omo` and `bin/omo` (`home`, `shim`) and runs its package
-script on the pinned Node (`entry: bin/omo.js`); `lina omo install|upgrade|rollback`
-are `lina runners`' install, upgrade and rollback of that block.
+A block may keep its install outside `vendor/runners` (`home`: the install
+folder under the LINA root; `shim`: the command path LINA runs it through) and
+run an npm package's script on the pinned Node (`entry`: that script, relative
+to the package).
 
 The last real-call probe of the version a device runs (`runner-probes.json`,
 written by the `runner-probe` verb) is part of readiness: a runner whose static
@@ -48,6 +48,26 @@ checks pass but whose probe failed is `not ready: probe failed` in
 | `grok` | the binary `https://x.ai/cli/install.sh` downloads | sha256 recorded by LINA (the source publishes none) | `grok login` (`~/.grok/auth.json` exists) |
 | `cursor-agent` | the tarball `https://cursor.com/install` downloads | sha256 recorded by LINA (the source publishes none) | `CURSOR_API_KEY` |
 | `agy` | the tarball `https://antigravity.google/cli/install.sh` reads from its release manifest | the manifest's sha512 | `agy` (`~/.gemini/antigravity-cli/antigravity-oauth-token` exists) |
+
+## Claude Code seats (lina#1017)
+
+The `claude` block carries two seats (`seats`, `default_seat` in `pm/lina-deps.json`). The issue's tool label
+picks one (`claude` = `opus`, `claude-fable` = `fable`):
+
+| Seat | Lead | Workers | Settings |
+|---|---|---|---|
+| `opus` (default) | Opus, effort medium | Sonnet, the Haiku scout | `profiles/opus.json` |
+| `fable` | Fable, effort high | Opus, Sonnet, the Haiku scout | `profiles/fable.json` |
+
+The files each seat needs (its settings profile, the subagent definitions in `agents/`, the working rules in
+`CLAUDE.md`) live in `pm/claude-seats/`. They land at the same paths in Claude Code's home (`$CLAUDE_CONFIG_DIR`,
+else `~/.claude`). `lina runners install claude` writes them. The daily sync writes them again on the hub and on
+every node it probes, and puts back a file that was changed or removed. `lina worker submit --seat fable` runs on
+that seat; with no `--seat` a Claude Code run takes the `opus` seat. The device starts the CLI with
+`--settings <home>/profiles/<seat>.json`, and the job, its `submitted` receipt and the run record name the seat.
+A device that lacks a seat's file, or whose magpie does not list the seat's lead model, is not ready for that seat:
+`lina devices` adds `seat <name> not ready: <why>` to the claude line, and the bid probe refuses the device for a
+run on that seat.
 
 ## Layout
 
@@ -129,8 +149,7 @@ or configuration.
 
 Each runner pin with `follow` moves once a day to its source's newest version,
 after a trial on the hub, and the nodes follow the same day. The
-ACP adapters keep LINA's pins (omo follows npm `latest` like the others,
-lina#531); `gh`, `opencode` and `pi` are not runners.
+ACP adapters keep LINA's pins; `gh`, `opencode` and `pi` are not runners.
 
 | Runner | Source (`follow`) | Hash |
 |---|---|---|
