@@ -2,10 +2,10 @@
 
 There are two ways to add a platform to the Hermes gateway:
 
-## Plugin Path (Recommended for Community/Third-Party)
+## Plugin Path (Recommended)
 
-Create a plugin directory in `~/.hermes/plugins/` (or under `plugins/platforms/`
-for bundled plugins) with a `plugin.yaml` and `adapter.py`.  The adapter
+Create a bundled plugin directory under `plugins/platforms/<name>/` with a
+`plugin.yaml` and `adapter.py` (LINA loads no user or third-party plugins).  The adapter
 inherits from `BasePlatformAdapter` and registers via
 `ctx.register_platform()` in the `register(ctx)` entry point.  This requires
 **zero changes to core Hermes code**.
@@ -229,8 +229,8 @@ before `connect()`.
 
 Declare the allowlist names in the plugin's `gateway_env.py` and pass them with
 `**gateway_env.AUTHZ`; pairing, the authz ladder, the dashboard and the startup policy gate read
-them from the entry, and from this file when the entry is missing (safe mode, plugin disabled) or a
-user plugin overriding yours omits them:
+them from the entry, and from this file when the entry is missing (safe mode, plugin disabled) or
+omits them:
 
 ```python
 AUTHZ = {

@@ -52,7 +52,7 @@ its own `engine_registry`. The `post_llm_call` ingest hook stays registered for 
 agent carries `lina-memory` (the default provider for new homes), the loader has the hook hand the turn to
 `lina-memory`, which routes it and hands it to the engine itself ([memory-layer.md](memory-layer.md)). Agents
 without it (`skip_memory` children, background review, the curator) keep the engine's own ingest; the subtree is
-unchanged. A forced plugin discovery (an install or enable in a running gateway) unloads every
+unchanged. A forced plugin discovery unloads every
 registration; the loader then reruns the engine's `register(ctx)` for the engines this process loaded in that
 home, so cached agents keep their hooks. The pre-rename name `context.engine: lcm` selects the bundled engine
 too; LCM-X answers to it and warns that the config should say `lcm-x` (the config is not rewritten).
@@ -61,11 +61,9 @@ Storage and settings are LCM-X's own: `$HERMES_HOME/lcm.db` and the `lcm:` keys 
 `LCM_*` environment variables), as with the plugin copy. `tiktoken` is a core dependency for its token
 counts; without it (Windows on ARM64, Android) LCM-X counts by characters.
 
-A copy installed in the home (`$HERMES_HOME/plugins/hermes-lcm-x`, or the pre-rename `hermes-lcm`) does
-not load next to the bundled engine, even when `plugins.enabled` lists it: two copies would both write
-every turn into the same `lcm.db`. Plugin discovery skips it with one warning naming the bundled copy, and
-`plugin-catalog/removed.yaml` refuses `hermes plugins install hermes-lcm-x` (the live catalog still lists
-it). Remove such a copy with `hermes plugins remove hermes-lcm-x`.
+A copy left in the home (`$HERMES_HOME/plugins/hermes-lcm-x`, or the pre-rename `hermes-lcm`) does not
+load, even when `plugins.enabled` lists it: user plugins are not loaded, so the bundled engine is the only
+one that writes into `lcm.db`. Startup logs one line naming the user plugin folder.
 
 ## On the store
 
