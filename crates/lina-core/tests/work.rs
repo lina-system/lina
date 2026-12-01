@@ -1,0 +1,954 @@
+//! The work record (lina#1147, build 3 design on lina#1306) through the public functions of `lina_core::work`, against
+//! a migrated test store: each change appends its events, the goal's reading follows its rows, and reading writes
+//! nothing.
+
+mod support;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
+use lina_core::work::{
+    self, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewWait, Reading, RunId,
+    StartedBy, TaskId, TaskKind, Verdict,
+};
+use serde_json::{Value, json};
+use support::Database;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+const LEASE: Duration = Duration::from_secs(600);
+
+const END: End<'static> = End {
+    cause: "exit",
+    exit_code: Some(0),
+    memo: Some("done"),
+    head: None,
+};
+
+/// Every table the work record has, and the events.
+const TABLES: [&str; 12] = [
+    "work.machines",
+    "work.goals",
+    "work.tasks",
+    "work.parts",
+    "work.runs",
+    "work.artifacts",
+    "work.waits",
+    "work.corrections",
+    "work.retros",
+    "work.schedules",
+    "work.fires",
+    "memory.events",
+];
+
+struct Record {
+    database: Database,
+    store: Store,
+    owner: AgentId,
+}
+
+impl Record {
+    async fn new(name: &str, pool_size: usize) -> Record {
+        let database = support::database(name);
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let store = Store::connect(&database.app_dsn(), pool_size)
+            .await
+            .unwrap();
+        Record {
+            database,
+            store,
+            owner: AgentId::new("alpha"),
+        }
+    }
+
+    async fn shared<R>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> R {
+        self.store.shared(work).await.unwrap()
+    }
+
+    /// An open goal of alpha in a new conversation of kind goal, which no core function makes yet.
+    async fn goal(&self, title: &str) -> GoalId {
+        let conversation: Uuid = self
+            .store
+            .scoped(&self.owner, async |transaction| {
+                Ok(transaction
+                    .query_one(
+                        "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                         VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.')
+                         RETURNING conversation_id",
+                        &[],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await
+            .unwrap();
+        self.shared(async |transaction| {
+            work::goal_open(transaction, &self.owner, conversation, title, "do it", None).await
+        })
+        .await
+    }
+
+    async fn machine(&self, name: &str) -> MachineId {
+        self.shared(async |transaction| {
+            work::machine_invite(transaction, name, &self.owner, name, LEASE).await
+        })
+        .await
+    }
+
+    async fn add(&self, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
+        self.shared(async |transaction| work::plan_change(transaction, goal, tasks, &[]).await)
+            .await
+    }
+
+    async fn queue(&self, task: TaskId, tool: Option<&str>) -> Option<RunId> {
+        self.shared(async |transaction| {
+            let new = NewRun {
+                brief: "go",
+                started_by: StartedBy::Plan,
+                tool,
+            };
+            work::run_queue(transaction, task, new).await
+        })
+        .await
+    }
+
+    async fn claim(&self, machine: MachineId, tool: &str, lease: Duration) -> work::Claimed {
+        self.shared(async |transaction| {
+            work::run_claim(transaction, machine, &[tool.to_owned()], lease).await
+        })
+        .await
+        .expect("a queued run to claim")
+    }
+
+    async fn check(&self, run: RunId, check: Check<'_>) -> bool {
+        self.shared(async |transaction| work::run_check(transaction, run, check).await)
+            .await
+    }
+
+    async fn stand(&self, goal: GoalId) -> (work::Stand, SystemTime) {
+        self.shared(async |transaction| {
+            let stand = work::stand(transaction, goal).await?.unwrap();
+            let changed = transaction
+                .query_one(
+                    "SELECT changed_at FROM work.goals WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?
+                .get(0);
+            Ok((stand, changed))
+        })
+        .await
+    }
+
+    async fn one(&self, sql: &str, id: Uuid) -> String {
+        self.shared(async |transaction| Ok(transaction.query_one(sql, &[&id]).await?.get(0)))
+            .await
+    }
+
+    async fn task_state(&self, task: TaskId) -> String {
+        self.one("SELECT state FROM work.tasks WHERE task_id = $1", task.0)
+            .await
+    }
+
+    async fn run_state(&self, run: RunId) -> String {
+        self.one("SELECT state FROM work.runs WHERE run_id = $1", run.0)
+            .await
+    }
+
+    /// The events after `cursor` as (source, kind, id), and the new cursor.
+    async fn events(&self, cursor: i64) -> (Vec<(String, String, String)>, i64) {
+        let events = self.store.events_after(cursor).await.unwrap();
+        let next = events.last().map_or(cursor, |event| event.seq);
+        let events = events
+            .into_iter()
+            .map(|event| (event.source, event.kind, event.id))
+            .collect();
+        (events, next)
+    }
+}
+
+fn task(title: &str, after: &[i32]) -> NewTask {
+    NewTask {
+        title: title.to_owned(),
+        done_when: format!("{title} is done"),
+        kind: TaskKind::Other { doer: None },
+        brief: format!("do {title}"),
+        skills: Vec::new(),
+        tool: None,
+        reviewer: None,
+        after: after.to_vec(),
+    }
+}
+
+fn wait(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewWait<'_> {
+    NewWait {
+        goal,
+        task,
+        what,
+        why: "",
+        recommend: "",
+        material: "",
+        awaited: None,
+        once_key: None,
+    }
+}
+
+fn lines(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|line| (*line).to_owned()).collect()
+}
+
+fn event(kind: &str, id: Uuid) -> (String, String, String) {
+    ("work".to_owned(), kind.to_owned(), id.to_string())
+}
+
+/// Walks one goal step by step: after each step, the events since the step began and the goal's reading.
+struct Walk<'a> {
+    record: &'a Record,
+    goal: GoalId,
+    cursor: i64,
+    since: SystemTime,
+}
+
+impl Walk<'_> {
+    async fn step(
+        &mut self,
+        events: &[(String, String, String)],
+        reading: Reading,
+        detail: &[&str],
+    ) {
+        let (appended, cursor) = self.record.events(self.cursor).await;
+        assert_eq!(appended, events);
+        self.cursor = cursor;
+        let (stand, changed) = self.record.stand(self.goal).await;
+        assert_eq!((stand.reading, stand.detail), (reading, lines(detail)));
+        assert_eq!(stand.since, changed);
+        assert!(stand.since >= self.since, "since went back");
+        self.since = stand.since;
+    }
+}
+
+#[tokio::test]
+async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
+    let record = Record::new("work_one_event", 2).await;
+    let start = record.store.last_event().await.unwrap();
+    let machine = record.machine("box").await;
+    let (events, cursor) = record.events(start).await;
+    assert_eq!(events, [event("machine", machine.0)]);
+
+    let goal = record.goal("ship it").await;
+    let mut walk = Walk {
+        record: &record,
+        goal,
+        cursor,
+        since: SystemTime::UNIX_EPOCH,
+    };
+    walk.step(&[event("goal", goal.0)], Reading::Running, &["plan"])
+        .await;
+
+    let tasks = record
+        .add(goal, &[task("one", &[]), task("two", &[1])])
+        .await;
+    let (one, two) = (tasks[0], tasks[1]);
+    walk.step(
+        &[event("task", one.0), event("task", two.0)],
+        Reading::Waiting,
+        &["to start: one"],
+    )
+    .await;
+
+    let run = record.queue(one, None).await.unwrap();
+    walk.step(&[event("run", run.0)], Reading::Waiting, &["queued: one"])
+        .await;
+
+    let claimed = record.claim(machine, "codex", LEASE).await;
+    assert_eq!((claimed.run, claimed.task), (run, one));
+    walk.step(
+        &[event("run", run.0)],
+        Reading::Waiting,
+        &["run on box: one"],
+    )
+    .await;
+
+    // A talk change between work changes comes through the same cursor, in its place.
+    record
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO memory.events (source, kind, id) VALUES ('talk', 'message', 'alpha')",
+                    &[],
+                )
+                .await?;
+            Ok(())
+        })
+        .await;
+    let ended = record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    assert!(ended);
+    let talk = ("talk".to_owned(), "message".to_owned(), "alpha".to_owned());
+    walk.step(
+        &[talk, event("run", run.0)],
+        Reading::Waiting,
+        &["checks: one"],
+    )
+    .await;
+
+    assert!(record.check(run, Check::Unjudged("tests are flaky")).await);
+    walk.step(&[event("run", run.0)], Reading::Running, &["judge: one"])
+        .await;
+
+    for reading in [Reading::Running, Reading::Running, Reading::Stuck] {
+        let woken = record
+            .shared(async |transaction| work::goal_wake(transaction, goal).await)
+            .await;
+        assert!(woken);
+        walk.step(&[event("goal", goal.0)], reading, &["judge: one"])
+            .await;
+    }
+
+    let accepted = record
+        .shared(async |transaction| {
+            work::run_verdict(transaction, run, &record.owner, Verdict::Accepted, "fine").await
+        })
+        .await;
+    assert!(accepted);
+    walk.step(
+        &[event("run", run.0), event("task", one.0)],
+        Reading::Waiting,
+        &["to start: two"],
+    )
+    .await;
+    // A change of the goal's rows ends the run of wakes that read stuck; the count of all wakes stays.
+    let wakes: (i32, i32) = record
+        .shared(async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT wake_tries, wakes FROM work.goals WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(wakes, (0, 3));
+
+    let opened = record
+        .shared(async |transaction| {
+            work::wait_open(
+                transaction,
+                &record.owner,
+                wait(Some(goal), None, "pick a name"),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    walk.step(
+        &[event("wait", opened.0)],
+        Reading::Waiting,
+        &["to start: two", "person: pick a name"],
+    )
+    .await;
+
+    let closed = record
+        .shared(async |transaction| {
+            work::wait_close(transaction, opened, "lina", EndedBy::Person).await
+        })
+        .await;
+    assert!(closed);
+    walk.step(
+        &[event("wait", opened.0)],
+        Reading::Waiting,
+        &["to start: two"],
+    )
+    .await;
+
+    let stopped = record
+        .shared(async |transaction| work::goal_stop(transaction, goal, "person said stop").await)
+        .await;
+    assert!(stopped);
+    walk.step(
+        &[event("goal", goal.0)],
+        Reading::Stopped,
+        &["person said stop"],
+    )
+    .await;
+
+    let resumed = record
+        .shared(async |transaction| work::goal_resume(transaction, goal).await)
+        .await;
+    assert!(resumed);
+    walk.step(
+        &[event("goal", goal.0)],
+        Reading::Waiting,
+        &["to start: two"],
+    )
+    .await;
+
+    let added = record
+        .shared(async |transaction| {
+            work::plan_change(transaction, goal, &[], &[(two, "not needed")]).await
+        })
+        .await;
+    assert!(added.is_empty());
+    walk.step(
+        &[event("task", two.0)],
+        Reading::Running,
+        &["decide what is next"],
+    )
+    .await;
+
+    let done = record
+        .shared(async |transaction| {
+            let worked = ["small tasks".to_owned()];
+            let failed = ["flaky tests".to_owned()];
+            work::goal_done(transaction, goal, &worked, &failed).await
+        })
+        .await;
+    assert!(done);
+    walk.step(&[event("goal", goal.0)], Reading::Done, &[])
+        .await;
+
+    let (worked, failed, redos): (Option<Vec<String>>, Option<Vec<String>>, Value) = record
+        .shared(async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT worked, failed, redos FROM work.goal_retro WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await;
+    assert_eq!(worked, Some(vec!["small tasks".to_owned()]));
+    assert_eq!(failed, Some(vec!["flaky tests".to_owned()]));
+    assert_eq!(
+        redos,
+        json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
+    const CHANGES: usize = 40;
+    let record = Record::new("work_two_writers", 3).await;
+    let goal = record.goal("race").await;
+    let start = record.store.last_event().await.unwrap();
+    let done = AtomicBool::new(false);
+
+    let writer = async |repo: &'static str| {
+        for i in 0..CHANGES {
+            let code = NewTask {
+                kind: TaskKind::Code {
+                    repo: repo.to_owned(),
+                    base: None,
+                },
+                ..task(&format!("{repo} {i}"), &[])
+            };
+            let added = record.add(goal, &[code]).await;
+            assert!(record.queue(added[0], None).await.is_some());
+        }
+    };
+    let writers = async {
+        tokio::join!(writer("repo-a"), writer("repo-b"));
+        done.store(true, Ordering::SeqCst);
+    };
+    let reader = async {
+        let (mut seen, mut cursor) = (Vec::new(), start);
+        while !done.load(Ordering::SeqCst) {
+            for event in record.store.events_after(cursor).await.unwrap() {
+                cursor = event.seq;
+                seen.push(event.seq);
+            }
+        }
+        (seen, cursor)
+    };
+    let ((), (mut seen, cursor)) = tokio::join!(writers, reader);
+    seen.extend(
+        record
+            .store
+            .events_after(cursor)
+            .await
+            .unwrap()
+            .iter()
+            .map(|event| event.seq),
+    );
+
+    let table: Vec<i64> = record
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT seq FROM memory.events WHERE seq > $1 ORDER BY seq",
+                    &[&start],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await;
+    assert_eq!(seen, table);
+    assert_eq!(table.len(), 2 * CHANGES * 2);
+    assert!(table.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let tasks: Vec<(String, Uuid, Option<String>, String)> = record
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT t.title, t.goal_id, t.repo, g.owner
+                     FROM work.tasks t JOIN work.goals g USING (goal_id) ORDER BY t.n",
+                    &[],
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+                .collect())
+        })
+        .await;
+    assert_eq!(tasks.len(), 2 * CHANGES);
+    for (title, goal_id, repo, owner) in tasks {
+        assert_eq!(goal_id, goal.0);
+        assert_eq!(owner, "alpha");
+        assert_eq!(repo.as_deref(), title.split_once(' ').map(|(repo, _)| repo));
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_hand_off_resumes_without_a_second_run() {
+    let record = Record::new("work_hand_off", 2).await;
+    let dsn = record.database.app_dsn();
+    let lock = CoreLock::take(&dsn).await.unwrap();
+    let machine = record.machine("box").await;
+    let goal = record.goal("hand off").await;
+    let task = record.add(goal, &[task("one", &[])]).await[0];
+    let runs = "SELECT count(*)::text FROM work.runs WHERE task_id = $1";
+
+    let cursor = record.store.last_event().await.unwrap();
+    let failed = record
+        .store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "go",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            assert!(work::run_queue(transaction, task, new).await?.is_some());
+            transaction.execute("SELECT 1 / 0", &[]).await?;
+            Ok(())
+        })
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(record.one(runs, task.0).await, "0");
+    assert!(record.events(cursor).await.0.is_empty());
+
+    let run = record.queue(task, None).await.unwrap();
+    let Record {
+        database, store, ..
+    } = record;
+    drop(store);
+    drop(lock);
+    // The old core's lock ends with its connection, a moment after the drop.
+    let mut lock = CoreLock::take(&dsn).await;
+    for _ in 0..50 {
+        if !matches!(lock, Err(StoreError::Locked)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        lock = CoreLock::take(&dsn).await;
+    }
+    let _lock = lock.unwrap();
+    let record = Record {
+        store: Store::connect(&dsn, 2).await.unwrap(),
+        database,
+        owner: AgentId::new("alpha"),
+    };
+
+    assert_eq!(record.queue(task, None).await, None);
+    let claimed = record.claim(machine, "codex", LEASE).await;
+    assert_eq!(claimed.run, run);
+    assert_eq!(record.one(runs, task.0).await, "1");
+    let run_events = record
+        .one(
+            "SELECT count(*)::text FROM memory.events WHERE source = 'work' AND id = $1::uuid::text",
+            run.0,
+        )
+        .await;
+    assert_eq!(run_events, "2");
+}
+
+#[tokio::test]
+async fn reading_the_record_changes_no_row() {
+    let record = Record::new("work_reads", 2).await;
+    let machine = record.machine("box").await;
+    let goal = record.goal("read me").await;
+    let tasks = record
+        .add(goal, &[task("one", &[]), task("two", &[])])
+        .await;
+    record.queue(tasks[0], None).await.unwrap();
+    record.claim(machine, "codex", LEASE).await;
+    record
+        .shared(async |transaction| {
+            work::wait_open(
+                transaction,
+                &record.owner,
+                wait(None, Some(tasks[1]), "which one"),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    let fingerprint = async || -> Vec<String> {
+        record
+            .shared(async |transaction| {
+                let mut prints = Vec::new();
+                for table in TABLES {
+                    let sql = format!(
+                        "SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {table} t"
+                    );
+                    prints.push(transaction.query_one(&sql, &[]).await?.get(0));
+                }
+                Ok(prints)
+            })
+            .await
+    };
+    let before = fingerprint().await;
+    for _ in 0..3 {
+        let (stand, _) = record.stand(goal).await;
+        assert_eq!(stand.reading, Reading::Waiting);
+        let waits = record
+            .shared(async |transaction| work::person_waits(transaction).await)
+            .await;
+        assert_eq!(waits.len(), 1);
+    }
+    assert_eq!(fingerprint().await, before);
+}
+
+/// The state a case drives its task's one run to.
+#[derive(Clone, Copy, Debug)]
+enum Case {
+    Queued,
+    Running,
+    Checking,
+    Reviewing,
+    Unjudged,
+    Proven,
+    Accepted,
+    RejectedByCheck,
+    RejectedByVerdict,
+    Lost,
+    Cancelled,
+}
+
+#[tokio::test]
+async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
+    use Case::*;
+    let record = Record::new("work_run_states", 2).await;
+    record
+        .database
+        .lina_core(&["agent", "set", "rho", "--model", "test-model"]);
+    let reviewer = AgentId::new("rho");
+    let machine = record.machine("box").await;
+    // The run's state, and whether the task takes another run.
+    let cases = [
+        (Queued, "queued", false),
+        (Running, "running", false),
+        (Checking, "checking", false),
+        (Reviewing, "reviewing", false),
+        (Unjudged, "unjudged", false),
+        (Proven, "proven", false),
+        (Accepted, "accepted", false),
+        (RejectedByCheck, "rejected", true),
+        (RejectedByVerdict, "rejected", true),
+        (Lost, "rejected", true),
+        (Cancelled, "cancelled", true),
+    ];
+    for (case, state, frees) in cases {
+        // Each case's runs carry its own tool, so a claim takes only that case's run.
+        let tool = format!("{case:?}");
+        let goal = record.goal(&tool).await;
+        let reviewed = NewTask {
+            reviewer: matches!(case, Reviewing | Accepted).then(|| reviewer.clone()),
+            ..task("one", &[])
+        };
+        let task = record.add(goal, &[reviewed]).await[0];
+        let run = record.queue(task, Some(&tool)).await.unwrap();
+        if !matches!(case, Queued | Cancelled) {
+            let lease = if matches!(case, Lost) {
+                Duration::ZERO
+            } else {
+                LEASE
+            };
+            let claimed = record.claim(machine, &tool, lease).await;
+            assert_eq!(claimed.run, run, "{case:?}");
+            let changed = match case {
+                Lost => {
+                    record
+                        .shared(async |transaction| work::run_lost(transaction, run).await)
+                        .await
+                }
+                Running => true,
+                _ => {
+                    record
+                        .shared(async |transaction| {
+                            work::run_end(transaction, run, claimed.claim, END).await
+                        })
+                        .await
+                }
+            };
+            assert!(changed, "{case:?}");
+        }
+        let changed = match case {
+            Reviewing | Proven | Accepted => record.check(run, Check::Proven).await,
+            Unjudged | RejectedByVerdict => record.check(run, Check::Unjudged("unclear")).await,
+            RejectedByCheck => record.check(run, Check::Rejected("tests fail")).await,
+            Cancelled => {
+                record
+                    .shared(async |transaction| {
+                        Ok(work::goal_stop(transaction, goal, "pause").await?
+                            && work::goal_resume(transaction, goal).await?)
+                    })
+                    .await
+            }
+            _ => true,
+        };
+        assert!(changed, "{case:?}");
+        if let Accepted | RejectedByVerdict = case {
+            let verdict = if matches!(case, Accepted) {
+                Verdict::Accepted
+            } else {
+                Verdict::Rejected
+            };
+            let judged = record
+                .shared(async |transaction| {
+                    work::run_verdict(transaction, run, &reviewer, verdict, "seen").await
+                })
+                .await;
+            assert!(judged, "{case:?}");
+        }
+        assert_eq!(record.run_state(run).await, state, "{case:?}");
+        assert_eq!(
+            record.queue(task, Some(&tool)).await.is_some(),
+            frees,
+            "{case:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_result_closes_its_task_only_while_the_condition_holds() {
+    let record = Record::new("work_evaluate", 2).await;
+    let machine = record.machine("box").await;
+    let goal = record.goal("evaluate").await;
+    let tasks = record
+        .add(
+            goal,
+            &[
+                task("proven", &[]),
+                task("lost", &[]),
+                task("dropped", &[]),
+                task("parked", &[]),
+            ],
+        )
+        .await;
+    let (proven, lost, dropped, parked) = (tasks[0], tasks[1], tasks[2], tasks[3]);
+
+    // A proven run closes its task.
+    let run = record.queue(proven, None).await.unwrap();
+    let claimed = record.claim(machine, "codex", LEASE).await;
+    record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    let cursor = record.store.last_event().await.unwrap();
+    assert!(record.check(run, Check::Proven).await);
+    assert_eq!(
+        record.events(cursor).await.0,
+        [event("run", run.0), event("task", proven.0)]
+    );
+    assert_eq!(record.task_state(proven).await, "done");
+
+    // An end report under the claim of a lost run changes nothing, on that run or on the next attempt.
+    let first = record.queue(lost, None).await.unwrap();
+    let stale = record.claim(machine, "codex", Duration::ZERO).await;
+    assert!(
+        record
+            .shared(async |transaction| work::run_lost(transaction, first).await)
+            .await
+    );
+    let second = record.queue(lost, None).await.unwrap();
+    record.claim(machine, "codex", LEASE).await;
+    let cursor = record.store.last_event().await.unwrap();
+    for run in [first, second] {
+        let ended = record
+            .shared(async |transaction| work::run_end(transaction, run, stale.claim, END).await)
+            .await;
+        assert!(!ended);
+    }
+    assert!(record.events(cursor).await.0.is_empty());
+    assert_eq!(
+        (
+            record.run_state(first).await,
+            record.run_state(second).await
+        ),
+        ("rejected".to_owned(), "running".to_owned())
+    );
+
+    // A verdict on a run whose task was dropped meanwhile leaves the task dropped.
+    let run = record.queue(dropped, None).await.unwrap();
+    let claimed = record.claim(machine, "codex", LEASE).await;
+    record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    assert!(record.check(run, Check::Unjudged("unclear")).await);
+    record
+        .shared(async |transaction| {
+            work::plan_change(transaction, goal, &[], &[(dropped, "not needed")]).await
+        })
+        .await;
+    let cursor = record.store.last_event().await.unwrap();
+    record
+        .shared(async |transaction| {
+            work::run_verdict(transaction, run, &record.owner, Verdict::Accepted, "late").await
+        })
+        .await;
+    assert_eq!(record.events(cursor).await.0, [event("run", run.0)]);
+    assert_eq!(record.task_state(dropped).await, "dropped");
+
+    // Closing a wait releases the task parked on it.
+    let opened = record
+        .shared(async |transaction| {
+            work::wait_open(
+                transaction,
+                &record.owner,
+                wait(None, Some(parked), "which colour"),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let (stand, _) = record.stand(goal).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (
+            Reading::Waiting,
+            lines(&["run on box: lost", "person: which colour"])
+        )
+    );
+    record
+        .shared(async |transaction| {
+            work::wait_close(transaction, opened, "red", EndedBy::Person).await
+        })
+        .await;
+    let (stand, _) = record.stand(goal).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (
+            Reading::Waiting,
+            lines(&["run on box: lost", "to start: parked"])
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_person_sees_each_characters_waits_until_one_of_them_ends_it() {
+    let record = Record::new("work_person_waits", 2).await;
+    record
+        .database
+        .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let beta = AgentId::new("beta");
+    let open = async |keeper: &AgentId, what: &str, once_key: Option<&str>| {
+        record
+            .shared(async |transaction| {
+                let new = NewWait {
+                    once_key,
+                    ..wait(None, None, what)
+                };
+                work::wait_open(transaction, keeper, new).await
+            })
+            .await
+    };
+    let by_beta = open(&beta, "call the bank", Some("bank")).await.unwrap();
+    let by_alpha = open(&record.owner, "buy milk", None).await.unwrap();
+    assert_eq!(open(&beta, "call the bank again", Some("bank")).await, None);
+
+    let waits = record
+        .shared(async |transaction| work::person_waits(transaction).await)
+        .await;
+    let listed: Vec<_> = waits
+        .iter()
+        .map(|wait| {
+            (
+                wait.wait,
+                wait.keeper.clone(),
+                wait.what.as_str(),
+                wait.goal,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (by_alpha, record.owner.clone(), "buy milk", None),
+            (by_beta, beta.clone(), "call the bank", None),
+        ]
+    );
+
+    for (wait, ended_by) in [(by_alpha, EndedBy::Agent), (by_beta, EndedBy::Person)] {
+        let closed = record
+            .shared(async |transaction| work::wait_close(transaction, wait, "done", ended_by).await)
+            .await;
+        assert!(closed);
+    }
+    let ended: Vec<String> = record
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT ended_by FROM work.waits WHERE wait_id = ANY ($1) ORDER BY keeper",
+                    &[&vec![by_alpha.0, by_beta.0]],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await;
+    assert_eq!(ended, ["agent", "person"]);
+    let waits = record
+        .shared(async |transaction| work::person_waits(transaction).await)
+        .await;
+    assert!(waits.is_empty());
+}
+
+#[tokio::test]
+async fn the_store_refuses_a_state_outside_the_table() {
+    let record = Record::new("work_bad_state", 2).await;
+    let goal = record.goal("guarded").await;
+    let task = record.add(goal, &[task("one", &[])]).await[0];
+    let run = record.queue(task, None).await.unwrap();
+    let wait = record
+        .shared(async |transaction| {
+            work::wait_open(transaction, &record.owner, wait(Some(goal), None, "ok?")).await
+        })
+        .await
+        .unwrap();
+
+    for (table, column, id) in [
+        ("goals", "goal_id", goal.0),
+        ("tasks", "task_id", task.0),
+        ("runs", "run_id", run.0),
+        ("waits", "wait_id", wait.0),
+    ] {
+        let sql = format!("UPDATE work.{table} SET state = 'paused' WHERE {column} = $1");
+        let refused = record
+            .store
+            .shared(async |transaction| transaction.execute(&sql, &[&id]).await.map_err(Into::into))
+            .await;
+        match refused {
+            Err(StoreError::Postgres(error)) => {
+                assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION), "{table}")
+            }
+            other => panic!("work.{table} took the state paused: {other:?}"),
+        }
+    }
+}
