@@ -539,7 +539,7 @@ _CLI_ACTIONS = {"add": _cli_add, "status": _cli_status, "refresh": _cli_refresh,
 
 def handle_auth_action(action: str, args: Any, provider: str) -> Optional[bool]:
     """``hermes auth add|status|refresh|logout <plugin>:<id>``; None when *provider* is not a plugin's
-    ``oauth:`` entry (``custom:<name>`` stays the custom-provider pool)."""
+    ``oauth:`` entry (``custom:<name>`` names a custom provider, never a plugin)."""
     plugin, sep, oauth_id = str(provider or "").partition(":")
     handler = _CLI_ACTIONS.get(action)
     if handler is None or not (sep and plugin and oauth_id) or plugin == "custom":

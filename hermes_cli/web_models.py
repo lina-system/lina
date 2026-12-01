@@ -397,11 +397,6 @@ class WebhookCreate(BaseModel):
 class WebhookEnabledToggle(BaseModel):
     enabled: bool
 
-class CredentialPoolAdd(BaseModel):
-    provider: str
-    api_key: str  # OAuth pooling stays CLI-only (needs an interactive browser flow)
-    label: Optional[str] = None
-
 class MemoryProviderSelect(BaseModel):
     provider: str  # "" or "built-in" disables the external provider
 

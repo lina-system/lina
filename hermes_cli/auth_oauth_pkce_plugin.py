@@ -1,22 +1,15 @@
-"""Declarative OAuth 2.0 Authorization-Code + PKCE login for out-of-tree model-provider plugins.
-
-A plugin declares endpoints and public-client metadata in :class:`OAuthPKCEConfig` and plugs the two
-factories into the ``ProviderProfile`` hooks::
-
-    cfg = OAuthPKCEConfig(client_id="…", authorize_url="https://…", token_url="https://…", scopes=("…",))
-    ProviderProfile(name="example", auth_type="oauth_external",
-                    auth_handler=pkce_auth_handler(cfg), refresh_credential=pkce_refresh_credential(cfg))
+"""Declarative OAuth 2.0 Authorization-Code + PKCE login, used by plugin-declared OAuth clients
+(:mod:`hermes_cli.plugin_oauth`).
 
 Hermes owns the security boundary: HTTPS-only endpoints (plain HTTP only for a loopback-literal host,
 i.e. a local development IdP), token endpoint host checked against the same allowlist as the authorize
 URL BEFORE any request, S256 PKCE, CSRF ``state`` compared in constant time, an RFC 8252 loopback
-listener on the literal ``127.0.0.1`` (explicit port, ``0`` = OS-assigned), persistence as a
-``PooledCredential`` and single-use refresh tokens re-read from the store under the auth lock. No token,
-``state`` or verifier is ever logged.
+listener on the literal ``127.0.0.1`` (explicit port, ``0`` = OS-assigned). No token, ``state`` or
+verifier is ever logged.
 
-Lives in ``hermes_cli`` because everything it drives (loopback helpers, the auth store lock, the pool)
-does; every core import is deferred into the callables so a plugin may import this module while
-provider discovery is still running inside ``hermes_cli.auth``'s own import.
+Lives in ``hermes_cli`` because the loopback helpers it drives do; every core import is deferred into
+the callables so a plugin may import this module while provider discovery is still running inside
+``hermes_cli.auth``'s own import.
 """
 
 from __future__ import annotations
@@ -25,7 +18,6 @@ import hmac
 import logging
 import secrets
 import time
-import uuid
 import webbrowser
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
@@ -33,7 +25,6 @@ from urllib.parse import urlencode, urlparse
 
 logger = logging.getLogger(__name__)
 
-POOL_SOURCE = "manual:loopback_pkce"  # ``manual:`` prefix = never pruned by load_pool() re-seeding
 _LOOPBACK_LITERALS = frozenset({"127.0.0.1", "::1"})
 
 
@@ -152,16 +143,8 @@ def _token_http_error(provider: str, response: Any, fallback_code: str):
     return _err(provider, f"OAuth token request failed with HTTP {response.status_code}.", fallback_code)
 
 
-def _pool_provider(args: Any) -> str:
-    """Canonical profile name for the credential pool. ``args.provider`` may be an alias."""
-    raw = str(getattr(args, "provider", "") or "").strip().lower()
-    from providers import get_provider_profile
-    profile = get_provider_profile(raw)
-    return profile.name if profile is not None else raw
-
-
 def login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) -> dict[str, Any]:
-    """Run the browser Authorization-Code + PKCE flow; returns the pool fields for the new grant."""
+    """Run the browser Authorization-Code + PKCE flow; returns the token fields for the new grant."""
     from hermes_cli.auth_device_flow import (
         _bind_loopback_callback_server, _can_open_graphical_browser, _make_loopback_callback_handler,
         _pkce_code_challenge, _pkce_code_verifier, _print_loopback_ssh_hint, _serve_loopback_callback)
@@ -216,72 +199,3 @@ def login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) -> 
 
 def _is_usable(access_token: Any, expires_at_ms: Any, now_ms: int) -> bool:
     return bool(str(access_token or "").strip()) and (expires_at_ms is None or int(expires_at_ms) > now_ms)
-
-
-def pkce_auth_handler(cfg: OAuthPKCEConfig) -> Callable[[str, Any], bool]:
-    """``ProviderProfile.auth_handler`` owning add/status/logout; ``refresh`` is declined so the
-    credential pool's generic refresh (which calls :func:`pkce_refresh_credential`) handles it."""
-
-    def handler(action: str, args: Any) -> bool:
-        from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-
-        provider = _pool_provider(args)
-        if action == "add":
-            tokens = login(provider, cfg, open_browser=not getattr(args, "no_browser", False))
-            entry = load_pool(provider).add_entry(PooledCredential(
-                provider=provider, id=uuid.uuid4().hex[:6], label=cfg.label or provider,
-                auth_type=AUTH_TYPE_OAUTH, priority=0, source=POOL_SOURCE, **tokens,
-                extra={"oauth_pkce": {"client_id": cfg.client_id, "scope": " ".join(cfg.scopes)}}))
-            print(f"Signed in to {cfg.label or provider}; credential {entry.id} added to the pool.")
-            return True
-        if action == "status":
-            entries = load_pool(provider).entries()
-            now_ms = int(time.time() * 1000)
-            if not entries:
-                print(f"{provider}: logged out")
-            elif any(_is_usable(e.access_token, e.expires_at_ms, now_ms) for e in entries):
-                print(f"{provider}: logged in\n  auth_type: oauth (pkce)\n  credentials: {len(entries)}")
-            else:
-                print(f"{provider}: expired (needs refresh) — run `hermes auth refresh {provider}`")
-            return True
-        if action == "logout":
-            pool = load_pool(provider)
-            count = len(pool.entries())
-            for index in range(count, 0, -1):
-                pool.remove_index(index)
-            print(f"Logged out of {provider} ({count} credential(s) removed)")
-            return True
-        return False
-
-    return handler
-
-
-def pkce_refresh_credential(cfg: OAuthPKCEConfig) -> Callable[[Any], Mapping[str, Any]]:
-    """``ProviderProfile.refresh_credential``: rotate one pooled row via the refresh_token grant.
-
-    Refresh tokens are single-use, so the store is re-read under the auth lock first: a peer that
-    already rotated this row is adopted instead of spending its (now-revoked) refresh token again.
-    """
-
-    def refresh(entry: Any) -> Mapping[str, Any]:
-        from hermes_cli.auth import _auth_store_lock, read_credential_pool
-
-        provider = str(entry.provider)
-        validate_config(provider, cfg)
-        with _auth_store_lock():
-            on_disk = next((row for row in read_credential_pool(provider)
-                            if isinstance(row, dict) and row.get("id") == entry.id), None) or {}
-            disk_refresh = str(on_disk.get("refresh_token") or "").strip()
-            if disk_refresh and disk_refresh != (entry.refresh_token or "") and _is_usable(
-                    on_disk.get("access_token"), on_disk.get("expires_at_ms"), int(time.time() * 1000)):
-                logger.debug("%s entry %s: adopting a peer's rotation, refresh token not spent", provider, entry.id)
-                return {k: on_disk.get(k) for k in ("access_token", "refresh_token", "expires_at_ms", "last_refresh")}
-            refresh_token = disk_refresh or str(entry.refresh_token or "").strip()
-            if not refresh_token:
-                raise _err(provider, "no refresh_token on the pooled credential.", "oauth_refresh_no_token")
-            data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
-            if cfg.scopes:
-                data["scope"] = " ".join(cfg.scopes)
-            return _post_token(provider, cfg, data, code="oauth_refresh_failed")
-
-    return refresh
