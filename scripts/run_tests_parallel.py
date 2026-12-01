@@ -338,6 +338,91 @@ def _off_host_marker_files(files: list[Path]) -> dict[str, int]:
     return counts
 
 
+# needs() markers (tests/_fixtures/machine_needs.py), read as text like platforms() above;
+# scripts/ci/list_needs_tests.py selects a lane's files with the same scan.
+_NEEDS_CALL = re.compile(r"mark\.needs\(([^)]*)\)")
+_QUOTED_NAME = re.compile(r"""["']([^"']*)["']""")
+
+
+def declared_needs(text: str) -> set[str]:
+    """Every quoted need inside the ``mark.needs(...)`` calls of a test file."""
+    return {
+        name.strip()
+        for call in _NEEDS_CALL.finditer(text)
+        for name in _QUOTED_NAME.findall(call.group(1))
+    }
+
+
+def _need_list(value: str) -> tuple[str, ...]:
+    """``--provides docker,tmux``: argparse type; an unknown name is a usage error (exit 2)."""
+    from tests._fixtures.machine_needs import NEEDS
+
+    names = tuple(name.strip() for name in value.split(",") if name.strip())
+    unknown = [name for name in names if name not in NEEDS] or ([] if names else ["(none)"])
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown need {', '.join(unknown)}; known: {', '.join(sorted(NEEDS))}"
+        )
+    return names
+
+
+def _missing_promises(provides: tuple[str, ...]) -> bool:
+    """A lane fails when a need it promises is missing: print why, return True."""
+    if not provides:
+        return False
+    from tests._fixtures.machine_needs import missing
+
+    gone = [(need, missing(need)) for need in provides]
+    for need, why in gone:
+        if why is not None:
+            print(f"error: this lane promises {need} (--provides) but {why}", file=sys.stderr)
+    return any(why is not None for _need, why in gone)
+
+
+def _skipped_need_notes(files: list[Path]) -> list[str]:
+    """One line per need the files declare that this machine lacks (only those needs are probed)."""
+    counts: dict[str, int] = {}
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        for need in declared_needs(text):
+            counts[need] = counts.get(need, 0) + 1
+    if not counts:
+        return []
+    from tests._fixtures.machine_needs import NEEDS, missing
+
+    notes = []
+    # A name outside NEEDS is a collection error in that file, reported as such.
+    for need, n in sorted(item for item in counts.items() if item[0] in NEEDS):
+        why = missing(need)
+        if why is not None:
+            notes.append(
+                f"  note: needs({need!r}) tests (in {_plural(n, 'file')}) were SKIPPED on this "
+                f"machine ({why}); they run on a lane that provides {need} (--provides)."
+            )
+    return notes
+
+
+def _print_skip_notes(files: list[Path]) -> None:
+    """Say which marked tests this run skipped and where they do run.
+
+    A green local run on Linux proves nothing about the platforms("macos") tests or
+    the needs("docker") tests on a machine without Docker; the reader should know where
+    they DO run rather than misread the skips as coverage.
+    """
+    notes = [
+        f"  note: platforms({spec!r}) tests (in {_plural(n, 'file')}) were SKIPPED on this "
+        f"host ({sys.platform}); they run on "
+        + ", ".join(_LANES[lane] for lane in sorted(spec_hosts(spec))) + "."
+        for spec, n in sorted(_off_host_marker_files(files).items())
+    ] + _skipped_need_notes(files)
+    if notes:
+        print()
+        print("\n".join(notes))
+
+
 def _approximately_count_tests(
     files: list[Path], repo_root: Path
 ) -> dict[Path, int]:
@@ -1417,6 +1502,16 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--provides",
+        metavar="NEED[,NEED...]",
+        type=_need_list,
+        default=(),
+        help=(
+            "What this lane promises the machine has (tests/_fixtures/machine_needs.py). "
+            "The run fails before any test when one is missing, so needs() cannot skip them here."
+        ),
+    )
+    parser.add_argument(
         "paths_positional",
         nargs="*",
         metavar="PATH",
@@ -1445,7 +1540,7 @@ def main() -> int:
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--files",
-        "--files-from", "--fail-on-skip",
+        "--files-from", "--fail-on-skip", "--provides",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1494,6 +1589,8 @@ def main() -> int:
         i += 1
 
     args = parser.parse_args(our_args)
+    if _missing_promises(args.provides):
+        return 1
 
     # Bare tokens are validated against pytest's option set so a typo fails
     # here with usage instead of once per discovered file. Anything after a
@@ -1716,19 +1813,7 @@ def main() -> int:
     notes = _summary_notes(failures, len(files), tests_errored, files_crashed, tests_skipped)
     print(f"=== Summary: {len(files)} files, {tests_passed} tests passed, {tests_failed} failed{notes} ({pct:.0f}% complete) in {elapsed:.1f}s ({args.jobs} workers) ===")
 
-    # Host-OS gating note: tests marked for another OS were skipped by the
-    # conftest hook, not run. Say so explicitly — a green local run on Linux
-    # proves nothing about the platforms("macos") tests, and the reader
-    # should know where they DO run rather than misreading skips as coverage.
-    off_host = _off_host_marker_files(files)
-    if off_host:
-        print()
-        for spec, n in sorted(off_host.items()):
-            lanes = ", ".join(_LANES[lane] for lane in sorted(spec_hosts(spec)))
-            print(
-                f"  note: platforms({spec!r}) tests (in {n} file{'s' if n != 1 else ''}) were "
-                f"SKIPPED on this host ({sys.platform}); they run on {lanes}."
-            )
+    _print_skip_notes(files)
 
     # Zero tests collected across the WHOLE run is NOT a pass. Per-file rc=5
     # is deliberately tolerated above (platform-gated files), but if NOTHING

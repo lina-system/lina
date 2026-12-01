@@ -2,60 +2,16 @@
 //! streamed frame validated against `AgentTalkEvent` of docs/api/talk-client.yaml.
 
 mod magpie;
+mod server;
 mod support;
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
 use std::sync::{OnceLock, mpsc};
 
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
 use serde_json::{Value, json};
+use server::{Core, KEY, TOKEN};
 use support::Database;
-
-const TOKEN: &str = "synthetic-app-token";
-const KEY: &str = "synthetic-magpie-key";
-
-/// `lina-core serve` on a port it chose itself, killed when dropped.
-struct Core {
-    child: Child,
-    agents: String,
-}
-
-impl Core {
-    fn start(database: &Database, magpie: &Magpie) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lina-core"))
-            .args(["serve", "--listen", "127.0.0.1:0"])
-            .env("LINA_STORE_DSN", database.app_dsn())
-            .env("LINA_APP_TOKEN", TOKEN)
-            .env("MAGPIE_API_KEY", KEY)
-            .env("MAGPIE_BASE_URL", magpie.base_url())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // The line comes after the bind, so the port accepts from here on.
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let address = line
-            .trim()
-            .strip_prefix("lina-core: listening on ")
-            .unwrap_or_else(|| panic!("lina-core serve did not start: {line:?}"))
-            .to_owned();
-        Self {
-            child,
-            agents: format!("http://{address}/api/lina/agents"),
-        }
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 #[derive(Debug)]
 struct Frame {
@@ -317,7 +273,7 @@ async fn each_request_is_the_one_before_it_and_its_answer() {
     let magpie = Magpie::start(vec![
         Reply::Stream(vec!["First answer.".into()], None),
         Reply::Status(
-            500,
+            400,
             json!({"error": {"message": "upstream down"}}).to_string(),
         ),
         Reply::Stream(vec!["Third answer.\n[next]\nAnd more.".into()], None),
@@ -485,6 +441,85 @@ async fn a_second_agent_is_a_row() {
     let contents: Vec<Value> = said(&alpha).into_iter().map(|said| said.2).collect();
     assert_eq!(contents.len(), 2);
     assert_eq!(contents[1], "Alpha here.");
+}
+
+/// The state of each turn in the store.
+async fn turns(database: &Database) -> Vec<String> {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query("SELECT state FROM memory.turns", &[])
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// Magpie got `count` requests, each with the key, the conversation and the agent's default effort.
+fn sent(magpie: &Magpie, frames: &[Frame], count: usize) {
+    let requests = magpie.requests();
+    assert_eq!(requests.len(), count);
+    for request in &requests {
+        assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
+        assert_eq!(request.headers["session-id"], frames[0].data["session_id"]);
+        assert_eq!(request.body["reasoning_effort"], "medium");
+    }
+}
+
+/// A turn whose first call fails with `first` completes on the second.
+async fn completes_after(name: &str, first: Reply) {
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = Magpie::start(vec![first, Reply::Stream(vec!["Here.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Hello.").await;
+
+    let events = events(&frames);
+    assert_eq!(
+        events[events.len() - 3..],
+        ["assistant.completed", "run.completed", "done"]
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+    sent(&magpie, &frames, 2);
+}
+
+#[tokio::test]
+async fn a_busy_magpie_is_called_again() {
+    completes_after(
+        "talk_retry_busy",
+        Reply::Status(
+            503,
+            json!({"error": {"message": "magpie is busy"}}).to_string(),
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_stream_cut_before_any_text_is_called_again() {
+    completes_after("talk_retry_cut", Reply::Cut).await;
+}
+
+#[tokio::test]
+async fn three_refusals_fail_the_turn() {
+    let database = support::database("talk_retry_spent");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Busy(0), Reply::Busy(0), Reply::Busy(0)]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Hello.").await;
+
+    assert_eq!(
+        events(&frames),
+        ["talk.started", "run.started", "error", "done"]
+    );
+    assert_eq!(turns(&database).await, ["failed"]);
+    sent(&magpie, &frames, 3);
 }
 
 #[tokio::test]

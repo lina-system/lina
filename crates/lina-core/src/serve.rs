@@ -1,5 +1,5 @@
-//! The app's talk route: the token, the two handlers, the turns that wait in each conversation, and the errors in the
-//! contract's `Error` shape.
+//! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
+//! the errors in the contract's `Error` shape.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
@@ -24,8 +25,10 @@ use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use url::form_urlencoded;
 use uuid::Uuid;
 
+use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
@@ -121,16 +124,54 @@ pub async fn serve(
             Arc::clone(&app),
             require_token,
         ))
+        .route(
+            "/api/lina/events",
+            get(changes).layer(middleware::from_fn_with_state(
+                Arc::clone(&app),
+                require_socket_token,
+            )),
+        )
         .with_state(app);
     axum::serve(listener, router).await
 }
 
-async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    let token = request
+fn holds_token(app: &App, token: Option<&[u8]>) -> bool {
+    token.unwrap_or_default().ct_eq(app.token.as_bytes()).into()
+}
+
+fn header_token(request: &Request) -> Option<&[u8]> {
+    request
         .headers()
         .get("x-hermes-session-token")
-        .map_or(&[][..], |token| token.as_bytes());
-    if token.ct_eq(app.token.as_bytes()).into() {
+        .map(HeaderValue::as_bytes)
+}
+
+/// The first value of a query parameter, decoded.
+fn query(uri: &Uri, name: &str) -> Option<String> {
+    form_urlencoded::parse(uri.query()?.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+}
+
+async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    if holds_token(&app, header_token(&request)) {
+        next.run(request).await
+    } else {
+        Refusal::Unauthorized.into_response()
+    }
+}
+
+/// A browser cannot set a header on a WebSocket, so the socket also takes the token as `?token=`. It runs before the
+/// upgrade, so a request without the token is answered 401 whether or not it asks for one.
+async fn require_socket_token(
+    State(app): State<Arc<App>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = query(request.uri(), "token");
+    if holds_token(&app, header_token(&request))
+        || holds_token(&app, token.as_deref().map(str::as_bytes))
+    {
         next.run(request).await
     } else {
         Refusal::Unauthorized.into_response()
@@ -232,4 +273,9 @@ async fn history(
         Some(history) => Ok(Json(history)),
         None => Err(Refusal::UnknownAgent(agent)),
     }
+}
+
+async fn changes(State(app): State<Arc<App>>, uri: Uri, upgrade: WebSocketUpgrade) -> Response {
+    let since = query(&uri, "since");
+    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.store, since).await)
 }
