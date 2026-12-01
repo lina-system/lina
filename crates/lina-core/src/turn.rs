@@ -28,7 +28,7 @@ const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_
 
 const CREATE_CONVERSATION: &str =
     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-    VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id, kind) DO NOTHING";
+    VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
 
 const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app'";
@@ -37,10 +37,13 @@ const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
 const LOCK_CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app' FOR UPDATE";
 
-const START_TURN: &str =
+const QUEUE_TURN: &str =
     "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-    VALUES ($1, $2, $3, 'running', $4, $5)
-    ON CONFLICT (conversation_id) WHERE state = 'running' DO NOTHING";
+    VALUES ($1, $2, $3, 'queued', $4, $5)";
+
+/// The conversation's task starts a turn when every earlier one has ended.
+const START_TURN: &str =
+    "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
 /// The owner's words under the app's first line, which tells the model the date in the agent's time zone.
 const OWNER_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
@@ -58,12 +61,14 @@ const REQUEST: &str =
     WHERE turns.turn_id = $1";
 
 /// Every user row of the conversation, and every row of a complete turn or of the running turn `$2`. A turn that ended
-/// mid-round left a call row whose results may be missing, and a request that carries it fails.
+/// mid-round left a call row whose results may be missing, and a request that carries it fails. A request stops at
+/// its own turn: the message of a later turn that waits behind it is not in it.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state = 'complete' OR turns.turn_id = $2)
+        AND ($2::uuid IS NULL OR turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2))
     ORDER BY turns.seq, messages.message_id";
 
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
@@ -82,8 +87,9 @@ const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
             $6, $7)";
 
+/// Also from `queued`: a turn whose start failed never became `running`.
 const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_at = now()
-    WHERE turn_id = $1 AND state = 'running'";
+    WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
 const NO_TEXT: &str = "the model answered with no text";
 pub const STORE_FAILED: &str = "the store failed; the core's log has the detail";
@@ -95,11 +101,9 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub enum Admission {
     Admitted(Turn),
     UnknownAgent,
-    /// A turn of the conversation is still running.
-    Busy,
 }
 
-/// An admitted turn: its row is `running` and the owner's message is stored.
+/// An admitted turn: its row is `queued` and the owner's message is stored.
 pub struct Turn {
     pub agent: AgentId,
     pub conversation: Uuid,
@@ -195,15 +199,12 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
                 .get(0);
             let model: &str = row.get("model");
             let effort: &str = row.get("reasoning_effort");
-            let started = transaction
+            transaction
                 .execute(
-                    START_TURN,
+                    QUEUE_TURN,
                     &[&turn, &agent.as_str(), &conversation, &model, &effort],
                 )
                 .await?;
-            if started == 0 {
-                return Ok(Admission::Busy);
-            }
             let timezone: &str = row.get("timezone");
             let content: String = transaction
                 .query_one(
@@ -230,7 +231,7 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
         .await
 }
 
-/// Runs an admitted turn to its end, sending its frames from `talk.started` to `done`.
+/// Runs an admitted turn to its end, sending its frames from `run.started` to `done`.
 pub async fn run(
     store: &Store,
     model: &impl Model,
@@ -238,14 +239,6 @@ pub async fn run(
     turn: Turn,
     frames: UnboundedSender<Frame>,
 ) {
-    send(
-        &frames,
-        Frame::TalkStarted {
-            agent: turn.agent.as_str().to_owned(),
-            session_id: turn.conversation.to_string(),
-            message_id: turn.message.clone(),
-        },
-    );
     send(
         &frames,
         Frame::RunStarted {
@@ -290,6 +283,7 @@ async fn answer(
 ) -> Result<Answer, String> {
     let context = store
         .scoped(&turn.agent, async |transaction| {
+            transaction.execute(START_TURN, &[&turn.id]).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
             Ok(Context {
                 system: row.get(0),
@@ -559,7 +553,7 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
     landed
 }
 
-/// Ends a running turn as failed; the owner's message stays and the next request carries it.
+/// Ends the turn as failed; the owner's message stays and the next request carries it.
 async fn fail(store: &Store, turn: &Turn, message: &str) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {

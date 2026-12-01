@@ -1,5 +1,6 @@
-//! The one store. SQL runs with an agent's rights only inside [`Store::scoped`]; the reads of `memory.events`, which
-//! has no agent, are fixed statements, and the store wakes the events sockets when one was appended.
+//! The one store. SQL runs with an agent's rights only inside [`Store::scoped`], and on the shared work record inside
+//! [`Store::shared`]; the reads of `memory.events`, which has no agent, are fixed statements, and the store wakes the
+//! events sockets when one was appended.
 
 use std::time::Duration;
 
@@ -132,15 +133,34 @@ impl Store {
         agent: &AgentId,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
+        self.transaction(Some(agent), work).await
+    }
+
+    /// One transaction with no character set, for the work record, which every character shares; every table with
+    /// the agent policy shows no row in it. It commits and rolls back as [`Store::scoped`] does.
+    pub async fn shared<R>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
+        self.transaction(None, work).await
+    }
+
+    async fn transaction<R>(
+        &self,
+        agent: Option<&AgentId>,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
         let mut client = self.pool.get().await?;
         // A dropped transaction queues its ROLLBACK ahead of the connection's next use; a raw BEGIN would not.
         let transaction = client.transaction().await?;
-        transaction
-            .query_one(
-                "SELECT set_config('lina.agent_id', $1, true)",
-                &[&agent.as_str()],
-            )
-            .await?;
+        if let Some(agent) = agent {
+            transaction
+                .query_one(
+                    "SELECT set_config('lina.agent_id', $1, true)",
+                    &[&agent.as_str()],
+                )
+                .await?;
+        }
         let result = work(&transaction).await?;
         transaction.commit().await?;
         Ok(result)

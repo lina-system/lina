@@ -270,7 +270,9 @@ class ProcessStore:
                     "WHERE schemaname IN ('memory', 'ctx', 'vec', 'brain', 'reports') "
                     "AND tablename <> 'schema_migrations'")]
             if self._tables:
-                conn.execute(f"TRUNCATE {', '.join(self._tables)} RESTART IDENTITY")
+                # CASCADE: the core's work record (work.goals, work.machines, ...) references memory.agents and
+                # memory.conversations, and no Python test writes it.
+                conn.execute(f"TRUNCATE {', '.join(self._tables)} RESTART IDENTITY CASCADE")
 
     def close(self) -> None:
         if self._dbname is None or self._cluster is None:

@@ -1,0 +1,77 @@
+//! A work machine: invited with a join code, joined when its runner trades the code for a token, then removed. The
+//! store holds only the sha256 of the code and of the token.
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::{Kind, MachineId, event, lock};
+use crate::store::{AgentId, StoreError, Transaction};
+
+const INVITE: &str =
+    "INSERT INTO work.machines (machine_id, name, keeper, join_code_sha256, join_until)
+    VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))";
+
+/// A used code was cleared, so it matches no row.
+const JOIN: &str = "UPDATE work.machines
+    SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
+    RETURNING machine_id";
+
+const REMOVE: &str = "UPDATE work.machines
+    SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
+    WHERE machine_id = $1 AND removed_at IS NULL";
+
+/// A machine named `name`, kept by `keeper`, that may join with `code` for `valid`.
+pub async fn machine_invite(
+    transaction: &Transaction<'_>,
+    name: &str,
+    keeper: &AgentId,
+    code: &str,
+    valid: Duration,
+) -> Result<MachineId, StoreError> {
+    lock(transaction).await?;
+    let machine = MachineId(Uuid::new_v4());
+    transaction
+        .execute(
+            INVITE,
+            &[
+                &machine.0,
+                &name,
+                &keeper.as_str(),
+                &code,
+                &valid.as_secs_f64(),
+            ],
+        )
+        .await?;
+    event(transaction, Kind::Machine, machine.0).await?;
+    Ok(machine)
+}
+
+/// Trades a join code for `token`; a code that is unknown, used or past its time joins nothing.
+pub async fn machine_join(
+    transaction: &Transaction<'_>,
+    code: &str,
+    token: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction.query_opt(JOIN, &[&code, &token]).await? else {
+        return Ok(None);
+    };
+    let machine = MachineId(row.get(0));
+    event(transaction, Kind::Machine, machine.0).await?;
+    Ok(Some(machine))
+}
+
+/// Removes a machine; its code and token stop working.
+pub async fn machine_remove(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(REMOVE, &[&machine.0]).await? == 0 {
+        return Ok(false);
+    }
+    event(transaction, Kind::Machine, machine.0).await?;
+    Ok(true)
+}
