@@ -916,8 +916,13 @@ async fn a_denied_path_is_refused_and_a_read_file_is_redacted() {
     ] {
         assert!(page.contains(kept), "{kept:?} not in {page}");
     }
-    for secret in [github.as_str(), key, password, bearer] {
-        assert!(!page.contains(secret), "{secret:?} in {page}");
+    for (name, secret) in [
+        ("the GitHub token", github.as_str()),
+        ("the private key body", key),
+        ("the database password", password),
+        ("the bearer value", bearer),
+    ] {
+        assert!(!page.contains(secret), "{name} is in the page");
     }
 }
 
