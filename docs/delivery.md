@@ -11,7 +11,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
 
    | Check | Green when |
    | --- | --- |
-   | Lint | `ruff check .` and the `aux-task-defaults` rule (`python -m scripts.code_health.aux_task_defaults`) pass |
+   | Lint | `ruff check .` passes |
    | Python tests (Linux) | every test slice passed, or the change cannot reach Python |
    | Python tests (macOS) | macOS tests passed. Runs on `dev` pushes, manual runs, and pull requests that change a macOS-marked test file or a module one imports, or carry `dev-red-fix`; skipped (green) on other pull requests |
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
