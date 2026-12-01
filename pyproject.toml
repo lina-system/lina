@@ -112,7 +112,7 @@ dependencies = [
   # (3.11 bridge intact).
   "urllib3>=2.8.0,<3; python_version >= '3.14'",
   # PyJWT[crypto] pulls cryptography in transitively. Pin it here as well, so
-  # that the WeCom and Weixin crypto paths cannot fall below the patched
+  # that it cannot fall below the patched
   # version. 50.0.0 is the floor: it fixes CVE-2026-69247, a Bleichenbacher
   # oracle in PKCS#7 EnvelopedData, and 49.0.0 fixed GHSA-m2h6-j472-rp4c,
   # where a wildcard DNS name escapes permittedSubtrees, and
@@ -270,15 +270,11 @@ daytona = ["daytona==0.225.0"]
 vercel = ["vercel==0.12.0"]
 messaging = [
   "python-telegram-bot[webhooks]==22.8",
-  "discord.py[voice]==2.7.1",
   "aiohttp==3.14.5",
   "brotlicffi==1.2.1.0",
-  "slack-bolt==1.30.0",
-  "slack-sdk==3.45.0",
   "qrcode==7.4.2",
 ] # aiohttp 3.14.5: prior CVEs + GHSA-9xw5-w5jj-pvcg/GHSA-2g87-pp6c-29x5/GHSA-5wr8-gcqf-gqf3 family
 cron = [] # croniter is now a core dependency; this extra kept for back-compat
-slack = ["slack-bolt==1.30.0", "slack-sdk==3.45.0", "aiohttp==3.14.5"]
 # Opt-in OS-keychain storage for the local credential vault key (vault.key_storage: keychain).
 # Lazy-installed by `hermes vault key migrate --to keychain`, so NOT in [all].
 keychain = ["keyring==25.7.0"]
@@ -318,7 +314,6 @@ wake = [
 # lazy-installed at first use via pm.ensure_import(name) and therefore
 # deliberately NOT in [all].
 telegram = ["python-telegram-bot[webhooks]==22.8"]
-discord = ["discord.py[voice]==2.7.1"]
 # stt-whisper + audio-io compose [voice] (faster-whisper / sounddevice / numpy).
 stt-whisper = [
   "faster-whisper==1.2.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
@@ -446,7 +441,7 @@ termux = [
 termux-all = [
   # Best-effort "install all" profile for Termux. Same policy as [all]:
   # only includes extras that are not prepared on demand by PM.
-  # Backends like telegram/discord/slack lazy-install at
+  # Backends like telegram lazy-install at
   # first use, so they're no longer eager-installed here.
   "hermes-agent[termux]",
   "hermes-agent[google]",
@@ -587,11 +582,6 @@ default-groups = []
 # where extras that only ever coexist on 3.14 (kittentts vs neutts) conflict.
 environments = ["python_version >= '3.14'"]
 override-dependencies = [
-  # discord.py's latest published version, 2.7.1, pins pynacl at <1.6. however, pynacl 1.5.0 has known vulnerabilities.
-  # discord.py has updated pynacl to 1.6 on `main`, but has not yet published a patch release.
-  # so, we force-override this to pynacl 1.6. here.
-  # remove this when we update discord.py
-  "pynacl>=1.6,<1.7",
   # browser-harness 0.1.13 (core dependency, latest release) pins
   # pillow==12.3.0 exactly, which holds Pillow below 13.0.0, the first
   # release fixing GHSA-8g5g-8vmr-9782, GHSA-w889-685w-c8fh and the rest of
@@ -777,5 +767,3 @@ select = ["PLW1514", "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC251", "TID251"]
 "gateway/slash_commands.py" = ["ASYNC220"]
 # Off-loop sweep for these routers is in flight (PR #84376).
 "hermes_cli/web_routers/profiles.py" = ["ASYNC220", "ASYNC221"]
-# Legacy blocking spawn sites in platform adapters, pending their own fixes.
-"plugins/platforms/photon/adapter.py" = ["ASYNC220"]

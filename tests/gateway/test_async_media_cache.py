@@ -14,11 +14,6 @@ from gateway.platforms import base
         ("cache_image_from_bytes_async", "cache_image_from_bytes", (b"data", ".png")),
         ("cache_audio_from_bytes_async", "cache_audio_from_bytes", (b"data", ".ogg")),
         ("cache_video_from_bytes_async", "cache_video_from_bytes", (b"data", ".mp4")),
-        (
-            "cache_document_from_bytes_async",
-            "cache_document_from_bytes",
-            (b"data", "report.pdf"),
-        ),
     ],
 )
 async def test_async_cache_wrappers_keep_event_loop_responsive(

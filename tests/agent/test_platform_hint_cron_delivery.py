@@ -26,7 +26,7 @@ def _agent(platform, overrides=None):
 @pytest.fixture
 def deliver_to(monkeypatch):
     var = _VAR_MAP["HERMES_CRON_AUTO_DELIVER_PLATFORM"]
-    token = var.set("slack")
+    token = var.set("telegram")
     monkeypatch.delenv("HERMES_DESKTOP_TERMINAL", raising=False)
     discover_plugins()  # messaging hints ship on each plugin's PlatformEntry
     yield
@@ -34,9 +34,9 @@ def deliver_to(monkeypatch):
 
 
 def test_cron_agent_gets_delivery_channel_hint_with_its_override(deliver_to):
-    hint = platform_hint(_agent("cron", {"slack": {"append": EXTRA}}))
+    hint = platform_hint(_agent("cron", {"telegram": {"append": EXTRA}}))
     assert hint.startswith(PLATFORM_HINTS["cron"])
-    assert platform_registry.get("slack").platform_hint in hint
+    assert platform_registry.get("telegram").platform_hint in hint
     assert EXTRA in hint
     # The cron hint's own override channel is untouched by the destination's.
     assert platform_hint(_agent("cron", {"cron": {"replace": "X"}})).startswith("X\n\n")

@@ -68,7 +68,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 The ONLY discovery system for out-of-tree plugins. One YAML per entry, 40-hex SHA pin mandatory,
 human-merged via PR (submission guide in
 `website/docs/developer-guide/plugins/catalog-submission.md`; in-tree `plugin-catalog/` holds
-`removed.yaml` and local entries such as `hermes-rustpush-imessage.yaml`). `removed.yaml` is the
+`removed.yaml`). `removed.yaml` is the
 kill list —
 every install path (CLI, dashboard, TUI) refuses matches (repo URLs compared by canonical
 `host/owner/repo`, so `git@`/`ssh://`/`www.` spellings match); only the CLI has a loud
@@ -91,7 +91,7 @@ bare names resolve through the catalog or error.
 | Memory provider | `plugins/memory/<name>/` | `plugins/memory/__init__.py`: bundled → `$HERMES_HOME/plugins/` → `./.hermes/plugins/` (opt-in `HERMES_ENABLE_PROJECT_PLUGINS`) → `hermes_agent.memory_providers` entry points; **bundled-first** | Activated by name via `memory.provider`, so a dropped-in dir must not shadow a shipped one (reverse of general later-wins). Enumerates without importing. Implements `MemoryProvider` ABC (`agent/memory_provider.py`), orchestrated by `agent/memory_manager.py`: `sync_turn`, `prefetch`, `shutdown`, optional `post_setup`. `cli.py` with `register_cli(subparser)` is wired by `discover_plugin_cli_commands()` — only for the ACTIVE provider and the providers it names under `drives:` in its `plugin.yaml`, so `hermes --help` stays clean |
 | Model provider | `plugins/model-providers/<name>/` | `providers/__init__.py._discover_providers()`, **lazy**, on first `get_provider_profile()`/`list_providers()`: pip entry points (`hermes_agent.plugins`) → bundled `plugins/model-providers/` → legacy `providers/<name>.py`, then the bound profile's `$HERMES_HOME/plugins/model-providers/` → flat `$HERMES_HOME/plugins/<name>/` declaring `kind: model-provider` (profile layer wins at lookup) | `__init__.py` calls `providers.register_provider(ProviderProfile(...))` at load; **last-writer-wins** within each layer, and the bound profile's layer overrides the shared registry at lookup. `PluginManager` records `kind: model-provider` manifests but does NOT import them (would double-instantiate); manifests without `kind:` are auto-coerced by source heuristic (`register_provider` + `ProviderProfile`) |
 | Context engine / delegation / image-gen / others | `plugins/context_engine/`, `plugins/delegation/`, ... | ABC + orchestrator + per-plugin directory | Plug into `agent/context_engine.py`, `agent/delegation_provider.py` (`plugins/delegation/default` IS today's delegation routing), `agent/image_gen_provider.py` (no in-tree providers). `plugins/context_engine/lcm-x` is a vendored subtree (`docs/lcm-x.md`): change it only as a ledgered LINA change |
-| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (in-tree: `bluebubbles`, `discord`, `photon`, `slack`, `telegram`) |
+| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (in-tree: `telegram`) |
 
 **Discovery timing pitfall:** `discover_plugins()` runs only as a side effect of importing
 `model_tools.py`. Code that reads plugin state without importing `model_tools.py` first must call

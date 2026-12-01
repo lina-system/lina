@@ -14,29 +14,17 @@ def _clear_auth_env(monkeypatch) -> None:
         "TELEGRAM_ALLOWED_USERS",
         "TELEGRAM_GROUP_ALLOWED_USERS",
         "DISCORD_ALLOWED_USERS",
-        "WHATSAPP_ALLOWED_USERS",
         "SLACK_ALLOWED_USERS",
         "SLACK_ALLOWED_USERS",
         "SIGNAL_GROUP_ALLOWED_USERS",
         "TELEGRAM_GROUP_ALLOWED_CHATS",
-        "EMAIL_ALLOWED_USERS",
-        "SMS_ALLOWED_USERS",
-        "MATTERMOST_ALLOWED_USERS",
         "MATRIX_ALLOWED_USERS",
-        "DINGTALK_ALLOWED_USERS", "FEISHU_ALLOWED_USERS", "WECOM_ALLOWED_USERS",
-        "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS",
         "GATEWAY_ALLOWED_USERS",
         "TELEGRAM_ALLOW_ALL_USERS",
         "DISCORD_ALLOW_ALL_USERS",
-        "WHATSAPP_ALLOW_ALL_USERS",
         "SLACK_ALLOW_ALL_USERS",
         "SIGNAL_ALLOW_ALL_USERS",
-        "EMAIL_ALLOW_ALL_USERS",
-        "SMS_ALLOW_ALL_USERS",
-        "MATTERMOST_ALLOW_ALL_USERS",
         "MATRIX_ALLOW_ALL_USERS",
-        "DINGTALK_ALLOW_ALL_USERS", "FEISHU_ALLOW_ALL_USERS", "WECOM_ALLOW_ALL_USERS",
-        "QQ_ALLOW_ALL_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -149,23 +137,23 @@ def test_telegram_group_users_mixed_sender_and_legacy_chat(monkeypatch):
 async def test_unauthorized_dm_pairs_by_default(monkeypatch):
     _clear_auth_env(monkeypatch)
     config = GatewayConfig(
-        platforms={Platform.WHATSAPP: PlatformConfig(enabled=True)},
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)},
     )
-    runner, adapter = _make_runner(Platform.WHATSAPP, config)
+    runner, adapter = _make_runner(Platform.TELEGRAM, config)
     runner.pairing_store.generate_code.return_value = "ABC12DEF"
 
     result = await runner._handle_message(
         _make_event(
-            Platform.WHATSAPP,
-            "15551234567@s.whatsapp.net",
-            "15551234567@s.whatsapp.net",
+            Platform.TELEGRAM,
+            "12345",
+            "12345",
         )
     )
 
     assert result is None
     runner.pairing_store.generate_code.assert_called_once_with(
-        "whatsapp",
-        "15551234567@s.whatsapp.net",
+        "telegram",
+        "12345",
         "tester",
     )
     adapter.send.assert_awaited_once()
@@ -176,11 +164,11 @@ async def test_unauthorized_dm_pairs_by_default(monkeypatch):
 async def test_unauthorized_bot_dm_is_never_offered_a_pairing_code(monkeypatch):
     """A bot cannot pair, and a reply during a loop-guard cooldown would be outbound traffic."""
     _clear_auth_env(monkeypatch)
-    config = GatewayConfig(platforms={Platform.WHATSAPP: PlatformConfig(enabled=True)})
-    runner, adapter = _make_runner(Platform.WHATSAPP, config)
-    jid = "15551234567@s.whatsapp.net"
+    config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)})
+    runner, adapter = _make_runner(Platform.TELEGRAM, config)
+    user_id = "12345"
 
-    result = await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid, is_bot=True))
+    result = await runner._handle_message(_make_event(Platform.TELEGRAM, user_id, user_id, is_bot=True))
 
     assert result is None
     runner.pairing_store.generate_code.assert_not_called()
@@ -188,23 +176,23 @@ async def test_unauthorized_bot_dm_is_never_offered_a_pairing_code(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unauthorized_whatsapp_dm_can_be_ignored(monkeypatch):
+async def test_unauthorized_dm_can_be_ignored(monkeypatch):
     _clear_auth_env(monkeypatch)
     config = GatewayConfig(
         platforms={
-            Platform.WHATSAPP: PlatformConfig(
+            Platform.TELEGRAM: PlatformConfig(
                 enabled=True,
                 extra={"unauthorized_dm_behavior": "ignore"},
             ),
         },
     )
-    runner, adapter = _make_runner(Platform.WHATSAPP, config)
+    runner, adapter = _make_runner(Platform.TELEGRAM, config)
 
     result = await runner._handle_message(
         _make_event(
-            Platform.WHATSAPP,
-            "15551234567@s.whatsapp.net",
-            "15551234567@s.whatsapp.net",
+            Platform.TELEGRAM,
+            "12345",
+            "12345",
         )
     )
 
@@ -267,14 +255,14 @@ def test_allowlist_authorized_user_returns_ignore_for_unauthorized(monkeypatch):
     authorized users is covered by the integration tests in this module.
     """
     _clear_auth_env(monkeypatch)
-    monkeypatch.setenv("SLACK_ALLOWED_USERS", "+15550000001")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "12345")
 
     config = GatewayConfig(
-        platforms={Platform.SLACK: PlatformConfig(enabled=True)},
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)},
     )
-    runner, _adapter = _make_runner(Platform.SLACK, config)
+    runner, _adapter = _make_runner(Platform.TELEGRAM, config)
 
-    behavior = runner._get_unauthorized_dm_behavior(Platform.SLACK)
+    behavior = runner._get_unauthorized_dm_behavior(Platform.TELEGRAM)
     assert behavior == "ignore"
 
 
@@ -305,24 +293,24 @@ async def test_unauthorized_dm_decline_sends_once_then_stays_silent(monkeypatch)
     with a recent stamp gets nothing."""
     _clear_auth_env(monkeypatch)
     config = GatewayConfig(
-        platforms={Platform.WHATSAPP: PlatformConfig(enabled=True, extra={"unauthorized_dm_behavior": "decline"})},
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, extra={"unauthorized_dm_behavior": "decline"})},
     )
     config.unauthorized_dm_decline_message = "Sorry, this assistant is private."
-    runner, adapter = _make_runner(Platform.WHATSAPP, config)
-    jid = "15551234567@s.whatsapp.net"
+    runner, adapter = _make_runner(Platform.TELEGRAM, config)
+    user_id = "12345"
     runner.pairing_store.has_recent_decline.return_value = False
 
-    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+    assert await runner._handle_message(_make_event(Platform.TELEGRAM, user_id, user_id)) is None
 
     runner.pairing_store.generate_code.assert_not_called()
-    runner.pairing_store.record_decline.assert_called_once_with("whatsapp", jid)
-    adapter.send.assert_awaited_once_with(jid, "Sorry, this assistant is private.")
+    runner.pairing_store.record_decline.assert_called_once_with("telegram", user_id)
+    adapter.send.assert_awaited_once_with(user_id, "Sorry, this assistant is private.")
 
     runner.pairing_store.has_recent_decline.return_value = True
     adapter.send.reset_mock()
     runner.pairing_store.record_decline.reset_mock()
 
-    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+    assert await runner._handle_message(_make_event(Platform.TELEGRAM, user_id, user_id)) is None
 
     runner.pairing_store.record_decline.assert_not_called()
     adapter.send.assert_not_awaited()
@@ -344,7 +332,7 @@ def test_decline_config_and_stamp_roundtrip(monkeypatch, tmp_path):
         "platforms:\n"
         "  telegram:\n"
         "    unauthorized_dm_behavior: pair\n"
-        "  whatsapp:\n"
+        "  slack:\n"
         "    unauthorized_dm_behavior: decline\n",
         encoding="utf-8",
     )
@@ -353,7 +341,7 @@ def test_decline_config_and_stamp_roundtrip(monkeypatch, tmp_path):
     assert config.unauthorized_dm_behavior == "decline"
     assert config.unauthorized_dm_decline_message == "custom text"
     assert config.get_unauthorized_dm_behavior(Platform.TELEGRAM) == "pair"
-    assert config.get_unauthorized_dm_behavior(Platform.WHATSAPP) == "decline"
+    assert config.get_unauthorized_dm_behavior(Platform.SLACK) == "decline"
     assert config.get_unauthorized_dm_behavior(Platform.DISCORD) == "decline"
     assert GatewayConfig.from_dict(config.to_dict()).unauthorized_dm_decline_message == "custom text"
 

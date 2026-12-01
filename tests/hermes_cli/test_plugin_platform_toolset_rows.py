@@ -13,7 +13,6 @@ _SEEDED_ROWS = {
     "cli": ["hermes-cli"],
     "telegram": ["hermes-telegram"],
     "homeassistant": ["hermes-homeassistant"],
-    "bluebubbles": ["hermes-bluebubbles"],
 }
 
 
