@@ -50,10 +50,6 @@ def test_update_keeps_user_values_of_an_unversioned_config_and_migrates_legacy_k
     # Seeded before the template carried a stamp; early-2026 templates shipped this retired key.
     (hermes_home / "config.yaml").write_text(
         "compression:\n  summary_model: google/gemini-3-flash-preview\n", encoding="utf-8")
-    # Installed with `hermes plugins install` and never enabled.
-    plugin = hermes_home / "plugins" / "notes-helper"
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: notes-helper\nversion: 0.1.0\n", encoding="utf-8")
     # User-authored SOUL.md section that happens to carry the v41 heading.
     soul = "# Me\n\n## Messaging other agents\nmy own notes\n\n## Prefs\nkeep\n"
     (hermes_home / "SOUL.md").write_text(soul, encoding="utf-8")

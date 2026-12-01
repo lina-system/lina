@@ -563,20 +563,13 @@ def _moa_aggregator_label(preset_name: str) -> str:
 
 
 def _mcp_configured() -> bool:
-    """Cheap probe: does config.yaml or the persisted plugin key cache name any MCP server?
-
-    The full ``get_mcp_status()`` path resolves portable plugin MCP servers, which JOINS the in-flight
-    background plugin discovery (~100ms on the startup path), so skip it when nothing is configured.
-    When either probe can't tell, take the full path.
+    """Cheap probe: does config.yaml name any MCP server? Skips the full ``get_mcp_status()`` path when
+    nothing is configured; when the probe can't tell, take the full path.
     """
     def _native():
         from hermes_cli.config import load_config
         return bool((load_config() or {}).get("mcp_servers"))
-
-    def _portable():
-        from hermes_cli.plugins import get_portable_mcp_server_names_nowait
-        return bool(get_portable_mcp_server_names_nowait())
-    return _quiet(_native, True) or _quiet(_portable, True)
+    return _quiet(_native, True)
 
 
 def _probe_mcp_status() -> list:

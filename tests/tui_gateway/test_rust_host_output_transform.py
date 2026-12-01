@@ -19,8 +19,8 @@ RAW = "Untransformed model reply."
 REWRITE = "Rewritten plugin reply."
 
 
-def _install_transform(home: Path, *, hold_stream: bool) -> None:
-    plugin = home / "plugins" / "output-transform"
+def _install_transform(home: Path, bundled: Path, *, hold_stream: bool) -> None:
+    plugin = bundled / "output-transform"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(
         'name: output-transform\nversion: "0.1.0"\ndescription: Output transform fixture\n',
@@ -55,9 +55,11 @@ def test_output_transform_routes_by_served_profile(
         _config(home, workdir, model.url, "rust")
         _config(served, workdir, model.url, "rust")
         transforms = plugin_profile == "served"
-        _install_transform(served if transforms else home, hold_stream=hold_stream)
+        bundled = home / "bundled"
+        _install_transform(served if transforms else home, bundled, hold_stream=hold_stream)
 
-        with gateway(home, rust_binary, {}, store_dsn, FIXTURE_SECRETS) as client:
+        with gateway(home, rust_binary, {"HERMES_BUNDLED_PLUGINS": str(bundled)}, store_dsn,
+                     FIXTURE_SECRETS) as client:
             client.rpc("session.create", cwd=str(workdir), profile="served")
             submission = client.rpc("prompt.submit", session_id=SID, text="Reply to this.")
             complete = _event(client, "message.complete")["payload"]

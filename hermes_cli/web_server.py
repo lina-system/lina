@@ -406,9 +406,8 @@ async def host_header_middleware(request: Request, call_next):
 # functions, so the position is not load-bearing. What is load-bearing is the middleware
 # registration order below (the HTTP gate before the auth middlewares, so it runs after them).
 from hermes_cli.web_server_dashboard import (
-    PluginApiWebSocketGate, _plugin_api_name, _plugin_api_request_refused,
+    PluginApiWebSocketGate, _plugin_api_name, _plugin_api_request_refused, plugin_request_scope,
 )
-from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
 
 
 @app.middleware("http")
@@ -432,12 +431,9 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
         or _has_valid_session_token(request)
         or _has_valid_query_token(request, path)
     ):
-        with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
+        with plugin_request_scope(request.scope):  # a ``?profile=`` selection decides for its own profile
             if await _plugin_api_request_refused(plugin_name):
                 return JSONResponse(status_code=404, content={"detail": "Plugin not found"})
-            hosted = await forward_secondary_plugin_request(request, plugin_name)
-        if hosted is not None:
-            return hosted
     return await call_next(request)
 
 
@@ -756,12 +752,8 @@ _dashboard_plugins_cache: Optional[list] = None
 
 
 def _get_dashboard_plugins(force_rescan: bool = False) -> list:
-    """The active scope's dashboard plugins: a secondary profile's are its own (PLG-3)."""
+    """The bundled dashboard plugins, scanned once per process (and again on ``force_rescan``)."""
     global _dashboard_plugins_cache
-    from hermes_cli.web_server_plugin_profiles import profile_dashboard_plugins, secondary_profile_home
-    home = secondary_profile_home()
-    if home is not None:
-        return profile_dashboard_plugins(home, force_rescan)
     stale = _dashboard_plugins_cache is None or force_rescan or any(
         not Path(p["_dir"]).is_dir() for p in _dashboard_plugins_cache
     )
@@ -805,7 +797,6 @@ from hermes_cli.web_routers import (
     desk as _desk_routes,
 )
 
-import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
 from hermes_cli.web_server_surface import route_on as _route_on
@@ -813,7 +804,6 @@ from hermes_cli.web_server_surface import route_on as _route_on
 app.include_router(_files_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
-app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
 app.include_router(_git_routes.router)
 app.include_router(_local_models_routes.router)
 app.include_router(_status_routes.router)
@@ -942,9 +932,8 @@ def _no_auth_provider_message(host: str) -> str:
                 "The 'basic' dashboard-auth plugin is in "
                 "plugins.disabled but dashboard.basic_auth is "
                 "configured.\n"
-                "Remove 'basic' from plugins.disabled (or run "
-                "`hermes plugins enable basic`), then restart the "
-                "dashboard.\n\n"
+                "Remove 'basic' from plugins.disabled, then restart "
+                "the dashboard.\n\n"
             ) + fix_hint
     except Exception:
         pass
@@ -1134,8 +1123,8 @@ def _publish_host_rendezvous(host: str, port: int) -> None:
     # Desktop shell) are loopback, random-port and per-profile. Recording one as the HOST owner
     # made a later independently supervised `dashboard --host 0.0.0.0 --port N` refuse behind
     # the private child on every restart (#119824): the attach/refuse ladder reads ROLE_SERVE
-    # only. They still publish under their own role so `hermes plugins install` from a terminal
-    # can reach the backend hosting the open chats on a Desktop-only box (#119644).
+    # only. They still publish under their own role so a terminal command can reach the backend
+    # hosting the open chats on a Desktop-only box (#119644).
     from gateway import host_rendezvous as hr
 
     desktop_child = is_desktop_owned_backend()

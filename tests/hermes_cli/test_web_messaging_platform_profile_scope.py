@@ -1,7 +1,7 @@
 """The dashboard's channel edit routes resolve the platform against the TARGET profile's platforms, the same
-catalog ``GET /api/messaging/platforms?profile=`` shows: a platform plugin installed only in a secondary
+catalog ``GET /api/messaging/platforms?profile=`` shows: a platform plugin enabled only in a secondary
 profile is editable there (with its own value rules) and still unknown for the dashboard's own profile.
-Real plugin directories, real loader, real config/.env files under a temp home.
+A real bundled plugin directory, real loader, real config/.env files under a temp home.
 """
 
 from __future__ import annotations
@@ -27,19 +27,20 @@ def homes(tmp_path, monkeypatch):
 
     root = tmp_path / "hermes_home"
     work = root / "profiles" / "work"
-    plugin_dir = work / "plugins" / "workchat"
+    bundled = tmp_path / "bundled"
+    plugin_dir = bundled / "workchat"
     plugin_dir.mkdir(parents=True)
-    (plugin_dir / "plugin.yaml").write_text(
-        yaml.safe_dump({"name": "workchat", "kind": "platform", "version": "1.0"}), encoding="utf-8")
+    work.mkdir(parents=True)
+    # No ``kind: platform``: a bundled platform defers in every profile, while a standalone plugin loads only
+    # where ``plugins.enabled`` names it, which is the per-profile difference these tests need.
+    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "workchat", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(PLATFORM_PLUGIN, encoding="utf-8")
     (work / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["workchat"]}}), encoding="utf-8")
     (root / "config.yaml").write_text(yaml.safe_dump({"model": {"default": "gpt-5"}}), encoding="utf-8")
     for home in (root, work):
         (home / ".env").write_text("", encoding="utf-8")
-    empty_bundled = tmp_path / "bundled"
-    empty_bundled.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     from agent import secret_scope
     from tui_gateway import launch_profile_policy as lpp
     monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
@@ -103,7 +104,7 @@ def test_a_managed_gateway_block_for_a_profile_plugin_stays_in_that_profile(clie
     assert ("workchat" in Platform._value2member_map_) is leaked_before
 
 
-def test_a_platform_installed_only_in_the_target_profile_is_editable_there(client, homes):
+def test_a_platform_enabled_only_in_the_target_profile_is_editable_there(client, homes):
     root, work = homes
     listed = client.get("/api/messaging/platforms?profile=work").json()
     assert "workchat" in {p["id"] for p in listed["platforms"]}

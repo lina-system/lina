@@ -12,8 +12,7 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
         "mcp", help="Manage MCP server connections",
         description="Manage MCP server connections.\n\n"
             "MCP servers provide additional tools via the Model Context Protocol.\n"
-            "Use 'hermes mcp add' to connect to a new server. Running Hermes itself as an\n"
-            "MCP server is the mcp-serve plugin: `hermes plugins install mcp-serve`.")
+            "Use 'hermes mcp add' to connect to a new server.")
     mcp_sub = mcp_parser.add_subparsers(dest="mcp_action")
 
     mcp_add_p = mcp_sub.add_parser("add", help="Add an MCP server (discovery-first install)")

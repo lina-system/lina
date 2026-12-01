@@ -22,9 +22,8 @@ private vision check.
 
 ## Adding a core tool (2 files) — only when the user is explicitly contributing a core tool
 
-For custom/local-only tools do NOT edit core: create `~/.hermes/plugins/<name>/plugin.yaml` +
-`__init__.py` and call `ctx.register_tool(...)`; plugin toolsets are discovered automatically and
-toggled without touching `tools/` or `toolsets.py` (`plugins/AGENTS.md`).
+For custom/local-only tools do NOT edit core: put them in an MCP server or a skill (root footprint
+ladder). User plugin folders are not loaded (`plugins/AGENTS.md`).
 
 1. `tools/your_tool.py`:
    ```python

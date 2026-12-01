@@ -57,16 +57,16 @@ OPTIONS = [
 
 def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=()):
     home = tmp_path / ".hermes"
-    plugin_dir = home / "plugins" / "probe-options"
+    home.mkdir(parents=True)
+    # Bundled plugins: the probe plus the delegation category (the default strategy is a bundled plugin).
+    bundled = tmp_path / "bundled"
+    plugin_dir = bundled / "probe-options"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "probe-options", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (home / "config.yaml").write_text(yaml.safe_dump(
         {"plugins": {"enabled": list(plugins), "disabled": list(disabled)}, "delegation": delegation}),
         encoding="utf-8")
-    # Bundled plugins: only the delegation category (the default strategy is a bundled plugin).
-    bundled = tmp_path / "bundled"
-    bundled.mkdir()
     (bundled / "delegation").symlink_to(REPO_PLUGINS / "delegation", target_is_directory=True)
     monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
     monkeypatch.setenv("HERMES_HOME", str(home))

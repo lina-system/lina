@@ -32,8 +32,7 @@ async def _legacy_ws_snapshot(root, home, env, requests):
     legacy_home = home.parent / 'legacy-state'
     legacy_home.mkdir(mode=0o700)
     shutil.copy2(home / 'config.yaml', legacy_home / 'config.yaml')
-    for directory in ('skills', 'plugins'):
-        shutil.copytree(home / directory, legacy_home / directory)
+    shutil.copytree(home / 'skills', legacy_home / 'skills')
     legacy_env = {**env, 'HERMES_HOME': str(legacy_home),
                   'HERMES_DASHBOARD_SESSION_TOKEN': 'disposable-discovery-token'}
     with (home.parent / 'legacy-serve.log').open('w+') as log:
@@ -90,14 +89,14 @@ def test_ordinary_daemon_discovery_matches_legacy_extensions(tmp_path):
     skill = home / 'skills' / 'probe-skill'
     skill.mkdir(parents=True)
     (skill / 'SKILL.md').write_text('---\nname: probe-skill\ndescription: Disposable skill discovery\n---\n# Probe\nOnly a discovery fixture.\n')
-    plugin = home / 'plugins' / 'probe_plugin'
+    plugin = tmp_path / 'bundled' / 'probe_plugin'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text('name: probe_plugin\nversion: 0.1.0\ndescription: Discovery fixture\n')
     (plugin / '__init__.py').write_text(
         "def register(ctx):\n    ctx.register_command('probe-plugin', lambda args: args, description='Disposable plugin discovery')\n")
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
-               PYTHONPATH=str(root), PYTHONUNBUFFERED='1')
+               PYTHONPATH=str(root), PYTHONUNBUFFERED='1', HERMES_BUNDLED_PLUGINS=str(plugin.parent))
     requests = [('commands.catalog', {}), *[('complete.slash', {'text': text})
         for text in ('/', '/probe', '/probe-quick', '/help', '/details c', 'plain')]]
     legacy_code = '''import json, sys

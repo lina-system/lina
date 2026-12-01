@@ -81,10 +81,10 @@ def _bundled_plugin_names() -> frozenset[str]:
 
 
 def plugin_metric_name(raw: Any) -> str:
-    from .shared_metrics_catalog import _norm, _safe, plugin_catalog_names
+    from .shared_metrics_catalog import _norm, _safe
 
     name = _norm(raw).rsplit("/", 1)[-1]
-    return name if name and (name in _safe(_bundled_plugin_names) or name in _safe(plugin_catalog_names)) else CUSTOM
+    return name if name and name in _safe(_bundled_plugin_names) else CUSTOM
 
 
 def skill_metric_name(raw: Any) -> str:
@@ -158,10 +158,10 @@ def _names(config: Any, section: str, key: str, *, per_platform: str | None = No
 
 
 def _plugin_kind(name: str) -> str:
-    """A messaging-platform plugin (bundled or catalog) reports as a platform, other plugins as plugins."""
-    from .shared_metrics_catalog import _safe, bundled_platform_names, catalog_platform_names
+    """A bundled messaging-platform plugin reports as a platform, other plugins as plugins."""
+    from .shared_metrics_catalog import _safe, bundled_platform_names
 
-    platforms = _safe(bundled_platform_names) | _safe(catalog_platform_names)
+    platforms = _safe(bundled_platform_names)
     return "platform" if name.strip().lower().rsplit("/", 1)[-1] in platforms else "plugin"
 
 

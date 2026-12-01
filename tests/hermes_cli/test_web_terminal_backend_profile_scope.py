@@ -1,8 +1,7 @@
 """``PUT /api/tools/terminal/backend`` validates the backend against the TARGET profile's plugin
-backends, the same list ``GET /api/tools/terminal/backends?profile=`` shows: a backend plugin installed
-only in a secondary profile (the ``singularity`` plugin after the backend left core) is selectable
-there and still unknown for the dashboard's own profile. Real plugin directories, real loader, real
-config files under a temp home.
+backends, the same list ``GET /api/tools/terminal/backends?profile=`` shows: a backend plugin enabled
+only in a secondary profile is selectable there and still unknown for the dashboard's own profile.
+A real bundled plugin directory, real loader, real config files under a temp home.
 """
 
 from __future__ import annotations
@@ -36,16 +35,16 @@ def homes(tmp_path, monkeypatch):
 
     root = tmp_path / "hermes_home"
     work = root / "profiles" / "work"
-    plugin_dir = work / "plugins" / "workbox"
+    bundled = tmp_path / "bundled"
+    plugin_dir = bundled / "workbox"
     plugin_dir.mkdir(parents=True)
+    work.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "workbox", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(BACKEND_PLUGIN, encoding="utf-8")
     (work / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["workbox"]}}), encoding="utf-8")
     (root / "config.yaml").write_text(yaml.safe_dump({"terminal": {"backend": "local"}}), encoding="utf-8")
-    empty_bundled = tmp_path / "bundled"
-    empty_bundled.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     from agent import secret_scope
     from tui_gateway import launch_profile_policy as lpp
     monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
@@ -67,7 +66,7 @@ def _backend(home):
     return (yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")).get("terminal") or {}).get("backend")
 
 
-def test_a_backend_installed_only_in_the_target_profile_is_selectable_there(client, homes):
+def test_a_backend_enabled_only_in_the_target_profile_is_selectable_there(client, homes):
     root, work = homes
     listed = client.get("/api/tools/terminal/backends?profile=work").json()
     assert "workbox" in {row["name"] for row in listed["backends"]}

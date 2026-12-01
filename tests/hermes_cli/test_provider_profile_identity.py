@@ -1,6 +1,6 @@
 """Plugin ProviderProfiles resolve wherever a provider NAME is resolved at switch time (#69576).
 
-Discovery is real (a plugin dir under the test HERMES_HOME); only the remote model probe is stubbed.
+Discovery is real (a plugin dir under a test bundled plugin root); only the remote model probe is stubbed.
 """
 
 from __future__ import annotations
@@ -20,13 +20,14 @@ ACCEPT = {"accepted": True, "persist": True, "recognized": True, "message": None
 
 
 @pytest.fixture
-def install_profile(monkeypatch):
+def install_profile(tmp_path, monkeypatch):
     """Write one model-provider plugin, rediscover, and mirror it into the auth registry."""
     import providers as profiles
 
     monkeypatch.setattr(profiles, "_REGISTRY", dict(profiles._REGISTRY))
     monkeypatch.setattr(profiles, "_ALIASES", dict(profiles._ALIASES))
     monkeypatch.setattr(profiles, "_PROVIDER_LIST_CACHE", None)
+    monkeypatch.setattr(profiles, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **kw: {})
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: ACCEPT)
     auth_before = dict(auth_mod.PROVIDER_REGISTRY)
@@ -34,8 +35,8 @@ def install_profile(monkeypatch):
     def _install(name: str, *, aliases=(), base_url: str, env_var: str, api_mode: str = "chat_completions"):
         monkeypatch.setenv(env_var, KEY)
         monkeypatch.setattr(profiles, "_discovered", False)
-        monkeypatch.delitem(sys.modules, f"_hermes_user_provider_{name}", raising=False)
-        plugin_dir = get_hermes_home() / "plugins" / "model-providers" / name
+        monkeypatch.delitem(sys.modules, f"plugins.model_providers.{name}", raising=False)
+        plugin_dir = tmp_path / "bundled" / name
         plugin_dir.mkdir(parents=True, exist_ok=True)
         (plugin_dir / "plugin.yaml").write_text(
             f"name: {name}\nkind: model-provider\nversion: 0.0.1\ndescription: switch fixture\n", encoding="utf-8")

@@ -35,15 +35,17 @@ def test_only_the_declaring_profile_holds(tmp_path, monkeypatch):
     from hermes_cli import plugins
     from hermes_cli.plugins_dispatch import stream_held
 
-    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "0")
-    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "no-bundled"))
+    bundled = tmp_path / "bundled"
+    plugin = bundled / "redactor"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(yaml.safe_dump({"name": "redactor", "version": "0.1.0"}))
+    (plugin / "__init__.py").write_text(REDACTOR)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
     homes = {name: tmp_path / name for name in ("alpha", "beta")}
     for name, home in homes.items():
-        plugin = home / "plugins" / "redactor"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.yaml").write_text(yaml.safe_dump({"name": "redactor", "version": "0.1.0"}))
-        (plugin / "__init__.py").write_text(REDACTOR if name == "alpha" else REDACTOR.replace(", hold_stream=True", ""))
-        (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["redactor"]}}))
+        home.mkdir()
+        enabled = ["redactor"] if name == "alpha" else []
+        (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled}}))
 
     plugins._reset_plugin_managers_for_tests()
     try:
@@ -77,10 +79,9 @@ def test_a_turn_starting_during_a_plugin_reload_sees_the_settled_hold(tmp_path, 
     gate = types.ModuleType("hold_stream_reload_gate")
     gate.loading, gate.entered, gate.release = threading.Event(), threading.Event(), threading.Event()
     monkeypatch.setitem(sys.modules, gate.__name__, gate)
-    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "0")
-    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "no-bundled"))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    plugin = tmp_path / "plugins" / "redactor"
+    plugin = tmp_path / "bundled" / "redactor"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(yaml.safe_dump({"name": "redactor", "version": "0.1.0"}))
     (plugin / "__init__.py").write_text(

@@ -114,7 +114,7 @@ def test_a_local_viewer_answers_the_choice_while_its_slash_exec_waits(tmp_path):
     home, user = tmp_path / "state", tmp_path / "user"
     home.mkdir(mode=0o700)
     user.mkdir()
-    plugin = home / "plugins" / "pick"
+    plugin = tmp_path / "bundled" / "pick"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: pick\nversion: '1.0'\n")
     (plugin / "__init__.py").write_text(_PLUGIN)
@@ -124,7 +124,7 @@ def test_a_local_viewer_answers_the_choice_while_its_slash_exec_waits(tmp_path):
         "platform_toolsets": {"cli": []}, "plugins": {"enabled": ["pick"]}}))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               OPENAI_API_KEY="loopback-only", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+               HERMES_BUNDLED_PLUGINS=str(plugin.parent), OPENAI_API_KEY="loopback-only", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
 
     async def viewer(desc):
         async with websocket(home, desc) as ws:

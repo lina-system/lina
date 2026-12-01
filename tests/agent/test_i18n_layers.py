@@ -46,7 +46,7 @@ def home(tmp_path, monkeypatch, clean_layers):
 
 def _write_pack_plugin(home, name="hermes-lang-pl", *, lang="pl", core=None, tui=None, desktop=None,
                        manifest_extra=None, with_init=False):
-    plugin = home / "plugins" / name
+    plugin = home.parent / "bundled" / name  # the fixture's bundled plugin dir
     (plugin / "locales").mkdir(parents=True)
     manifest = {"name": name, "version": "1.0.0", "description": f"{lang} language pack",
                 "provides_locales": [lang], **(manifest_extra or {})}

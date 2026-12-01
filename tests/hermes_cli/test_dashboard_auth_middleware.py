@@ -190,34 +190,31 @@ def test_gated_require_token_endpoint_accepts_cookie_session(gated_app):
 
     In gated mode the legacy ``_SESSION_TOKEN`` is NOT injected into the SPA
     (it authenticates with the session cookie). Endpoints that call
-    ``_require_token`` directly — plugin install/enable/disable,
-    ``/api/dashboard/plugins/hub``, and others — used to re-check the absent
+    ``_require_token`` directly — the plugin-provider selection and others —
+    used to re-check the absent
     token and 401 every cookie-authenticated request, making them permanently
     unreachable behind the gate (the dashboard surfaced a
     ``401: {"detail":"Unauthorized"}`` popup on plugin install). The fix makes
     ``_require_token`` defer to the gate, which has already verified the cookie
     and attached ``request.state.session`` before the handler runs.
 
-    We POST a deliberately invalid plugin identifier: a passing auth layer
-    lets the request reach the handler, which rejects the identifier with a
-    400. The assertion is simply "not 401" — proving auth succeeded without
-    coupling to the validation message.
+    We PUT an empty selection: a passing auth layer lets the request reach the
+    handler, which changes nothing and answers 200. The assertion is "not 401"
+    and "the handler answered" — proving auth succeeded without writing config.
     """
     _complete_stub_login(gated_app)
-    r = gated_app.post(
-        "/api/dashboard/agent-plugins/install",
+    r = gated_app.put(
+        "/api/dashboard/plugin-providers",
         headers={"Origin": "https://fly-app.fly.dev"},
-        json={"identifier": "definitely not a valid identifier",
-              "force": False, "enable": False},
+        json={},
     )
     assert r.status_code != 401, (
         "A _require_token endpoint 401'd a cookie-authenticated request under "
         f"the OAuth gate (the install-popup bug). Body: {r.text}"
     )
-    # And specifically: it reached the handler's own validation.
-    assert r.status_code == 400, (
-        f"Expected the install handler's 400 (bad identifier), got "
-        f"{r.status_code}: {r.text}"
+    # And specifically: it reached the handler.
+    assert r.status_code == 200, (
+        f"Expected the handler's 200 (empty selection), got {r.status_code}: {r.text}"
     )
 
 

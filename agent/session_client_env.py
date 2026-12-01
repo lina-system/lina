@@ -6,9 +6,8 @@ keep the gateway's environment, and so does a session created before ``client_en
 
 Plain names and string values only. Behaviour names are read through :func:`session_env`; the
 toolchain names (``PATH``, an activated venv, nvm/pyenv/conda) reach that session's tool subprocesses
-through :func:`toolchain_environ`. Values naming this host (toolchain paths, the prefill file, the
-project-plugins check of the client's folder) apply only when the gateway proved the client is on its
-host (``local``); otherwise the session keeps the gateway's and is told so. Values are never logged.
+through :func:`toolchain_environ`. Values naming this host (toolchain paths, the prefill file) apply
+only when the gateway proved the client is on its host (``local``); otherwise the session keeps the gateway's and is told so. Values are never logged.
 """
 from __future__ import annotations
 
@@ -20,10 +19,9 @@ from contextvars import ContextVar
 from tools.code_execution_env import is_secret_env_name
 
 # What main's CLI read per process and the gateway otherwise reads daemon-wide.
-BEHAVIOUR_ENV = ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE', 'HERMES_INFERENCE_PROVIDER',
-                 'HERMES_ENABLE_PROJECT_PLUGINS')
-# Behaviour values that name the client's host: a path, or the opt-in that inspects the client's folder.
-HOST_BEHAVIOUR = ('HERMES_PREFILL_MESSAGES_FILE', 'HERMES_ENABLE_PROJECT_PLUGINS')
+BEHAVIOUR_ENV = ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE', 'HERMES_INFERENCE_PROVIDER')
+# Behaviour values that name the client's host: a path.
+HOST_BEHAVIOUR = ('HERMES_PREFILL_MESSAGES_FILE',)
 TOOL_ENV = ('PATH', 'VIRTUAL_ENV', 'GOPATH', 'GOROOT', 'CARGO_HOME', 'RUSTUP_HOME', 'JAVA_HOME')
 TOOL_ENV_PREFIXES = ('CONDA_', 'NODE_', 'NVM_', 'PYENV_')
 # ``terminal.client_env_passthrough`` names more non-secret toolchain variables for a profile.

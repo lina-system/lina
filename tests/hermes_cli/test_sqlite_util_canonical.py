@@ -112,25 +112,3 @@ def test_every_store_opens_through_the_canonical_open_db(monkeypatch, tmp_path, 
         conn.close()
     assert len(calls) == 1 and calls[0]["db_label"], module_name
 
-
-def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
-    """A raw ``PRAGMA journal_mode=WAL`` bypasses the network-FS fallback and the WAL-reset-bug gate;
-    plugin databases must obey the same rules as every core store."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import hermes_state_wal
-    from plugins import plugin_storage
-
-    seen = []
-    real = hermes_state_wal.apply_wal_with_fallback
-
-    def spy(conn, **kwargs):
-        seen.append(kwargs["db_label"])
-        return real(conn, **kwargs)
-
-    monkeypatch.setattr(hermes_state_wal, "apply_wal_with_fallback", spy)
-    conn = plugin_storage.plugin_db("board")
-    try:
-        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    finally:
-        conn.close()
-    assert seen == ["plugin-data/board/data.db"]

@@ -34,8 +34,10 @@ def test_setup_requires_dependencies_and_keeps_the_existing_union(tmp_path, monk
            'UV_CACHE_DIR': str(tmp_path / 'cache')}
     subprocess.run([uv, 'lock', '--python', sys.executable], cwd=core, env=env,
                    capture_output=True, check=True, timeout=60)
-    plugins = home / 'plugins'
-    incumbent, candidate = plugins / 'incumbent', plugins / 'candidate'
+    # Every tree is bundled: plugins under core's plugins/, providers under its memory root.
+    plugins = core / 'plugins'
+    memory = plugins / 'memory'
+    incumbent, candidate = plugins / 'incumbent', memory / 'candidate'
     for plugin in (incumbent, candidate):
         plugin.mkdir(parents=True)
         (plugin / '__init__.py').write_text('# MemoryProvider fixture\n', encoding='utf-8')
@@ -49,7 +51,8 @@ def test_setup_requires_dependencies_and_keeps_the_existing_union(tmp_path, monk
     config.write_text(yaml.safe_dump({'plugins': {'enabled': ['incumbent']},
                                      'memory': {'provider': 'incumbent', 'setting': 'keep'}}), encoding='utf-8')
     other_home = home / 'profiles' / 'other'
-    other_plugin = other_home / 'plugins' / 'other-plugin'
+    other_home.mkdir(parents=True)
+    other_plugin = plugins / 'other-plugin'
     other_plugin.mkdir(parents=True)
     (other_plugin / 'plugin.yaml').write_text(
         'name: other-plugin\npython_dependencies: ["other_dep==1.0"]\n', encoding='utf-8')
@@ -58,6 +61,7 @@ def test_setup_requires_dependencies_and_keeps_the_existing_union(tmp_path, monk
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HERMES_RUNTIME_DIR', str(tmp_path / 'tools'))
     monkeypatch.setattr(paths, 'repo_root', lambda: core)
+    monkeypatch.setattr('plugins.memory._MEMORY_PLUGINS_DIR', memory)
     ensure = importlib.import_module('pm.install')
     monkeypatch.setattr(ensure, 'lazy_installs_allowed', lambda: True)
     monkeypatch.setattr("pm._uv._toolchain", lambda **kwargs: (Path(uv), Path(sys.executable)))
@@ -109,7 +113,7 @@ def test_setup_requires_dependencies_and_keeps_the_existing_union(tmp_path, monk
     assert not (candidate / 'pyproject.toml').exists()
     assert other_config.read_bytes() == before[other_config]
 
-    modern = plugins / 'modern'
+    modern = memory / 'modern'
     modern.mkdir()
     (modern / '__init__.py').write_text('# MemoryProvider fixture\n', encoding='utf-8')
     (modern / 'plugin.yaml').write_text('name: modern\n', encoding='utf-8')
@@ -117,10 +121,11 @@ def test_setup_requires_dependencies_and_keeps_the_existing_union(tmp_path, monk
         '[project]\nname="modern-provider"\nversion="1"\nrequires-python=">=3.14"\n'
         'dependencies=["modern_dep==1.0"]\n[tool.uv]\npackage=false\n', encoding='utf-8')
     monkeypatch.setattr(memory_setup, '_get_available_providers', lambda: [('modern', 'local', SimpleNamespace())])
+    # memory.provider is not a selection member, so the saved candidate's pin leaves the union.
     memory_setup.cmd_setup_provider('modern')
     selected = selected_venv(core)
     python = selected / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    result = subprocess.run([str(python), '-I', '-c', 'import existing_dep, provider_dep, modern_dep, other_dep; print("all")'],
+    result = subprocess.run([str(python), '-I', '-c', 'import existing_dep, modern_dep, other_dep; print("all")'],
                             env=env, cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30)
     assert result.stdout.strip() == 'all'
     assert other_config.read_bytes() == before[other_config]

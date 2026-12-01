@@ -1,8 +1,8 @@
-"""The Singularity terminal backend left core for the ``singularity`` catalog plugin: homes whose backend
-is ``singularity`` get the plugin once, the name is free for the plugin to register, and a home without
-it hears the install command instead of a bare "unknown backend".
+"""The Singularity terminal backend left core: the in-use predicate reads the home's configured backend,
+the name is free for a plugin to register, and a home without it hears that it left instead of a bare
+"unknown backend".
 
-Real config/.env files under a temp home; the catalog lookup and the network install are stand-ins.
+Real config/.env files under a temp home.
 """
 
 from __future__ import annotations
@@ -16,13 +16,10 @@ import hermes_cli.left_core_migration as lcm
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch, tmp_path):
-    monkeypatch.setattr(lcm, "_attempted", set())
     monkeypatch.delenv("TERMINAL_ENV", raising=False)
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    import hermes_cli.memory_provider_migration as mpm
-    monkeypatch.setattr(mpm, "catalog_source", lambda name: name)
 
 
 def _home(tmp_path: Path, *, env: str = "", config: str = "") -> Path:
@@ -84,24 +81,6 @@ def test_process_env_backend_counts_only_for_the_launch_home(tmp_path, monkeypat
     assert lcm.singularity_in_use(secondary, process_env=True) is False
 
 
-def test_a_singularity_home_gets_the_plugin_once(tmp_path):
-    home = _home(tmp_path, config="terminal:\n  backend: singularity\n  singularity_image: docker://python:3.12\n")
-    calls, said = [], []
-
-    def install(name):
-        calls.append(name)
-        (home / "plugins" / name).mkdir(parents=True)
-        return {"ok": True}
-
-    assert lcm.migrate_home(home, install=install, say=said.append) == ["singularity"]
-    assert calls == ["singularity"]
-    assert "Singularity/Apptainer terminal backend moved out of core" in said[0]
-    assert "terminal.singularity_image" in said[0]
-    said.clear()
-    assert lcm.migrate_home(home, install=install, say=said.append) == []
-    assert calls == ["singularity"] and said == []
-
-
 def test_the_backend_name_is_free_for_the_plugin(monkeypatch):
     from agent import terminal_env_registry as reg
     from agent.terminal_env_provider import TerminalEnvironmentProvider
@@ -124,14 +103,13 @@ def test_the_backend_name_is_free_for_the_plugin(monkeypatch):
         reg.restore_registration("singularity", provider, previous)
 
 
-def test_without_the_plugin_the_backend_error_names_the_install_command(tmp_path, monkeypatch):
+def test_without_the_plugin_the_backend_error_says_it_left_core(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path)))
     from tools import terminal_tool_backends as backends
     assert backends._check_plugin_requirements({"env_type": "singularity"}) is False
     reason = backends.terminal_backend_unavailable_reason()
-    assert "moved out of core into the 'singularity' plugin" in reason
-    assert "hermes plugins install singularity" in reason
-    with pytest.raises(ValueError, match="hermes plugins install singularity"):
+    assert "Singularity/Apptainer terminal backend is no longer part of LINA" in reason
+    with pytest.raises(ValueError, match="Singularity/Apptainer terminal backend is no longer part of LINA"):
         backends._create_environment("singularity", image="", cwd="/root", timeout=10)
     assert lcm.terminal_backend_install_hint("acmebox") == ""
 

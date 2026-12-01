@@ -297,54 +297,18 @@ def _migrate_to_17(results: dict[str, Any], quiet: bool) -> None:
         _commit(config, results, quiet, None, message)
 
 
-def _installed_user_plugins(disabled: set) -> list[str]:
-    """Names of plugins under ``$HERMES_HOME/plugins/`` with a manifest, minus *disabled*."""
-    _c = _cfg()
-    found: list[str] = []
-    try:
-        user_plugins_dir = _c.get_hermes_home() / "plugins"
-        if user_plugins_dir.is_dir():
-            for child in sorted(user_plugins_dir.iterdir()):
-                if not child.is_dir():
-                    continue
-                manifest_file = child / "plugin.yaml"
-                if not manifest_file.exists():
-                    manifest_file = child / "plugin.yml"
-                if not manifest_file.exists():
-                    continue
-                try:
-                    with open(manifest_file, encoding="utf-8-sig") as _mf:
-                        manifest = _c.fast_safe_load(_mf) or {}
-                except Exception:
-                    manifest = {}
-                name = manifest.get("name") or child.name
-                if name not in disabled:
-                    found.append(name)
-    except Exception:
-        return []
-    return found
-
-
 def _migrate_to_21(results: dict[str, Any], quiet: bool) -> None:
-    # 20 → 21: plugins are now opt-in (loader requires ``plugins.enabled``). Grandfather installed
-    # user plugins not already disabled; bundled plugins ship off and need explicit opt-in.
+    # 20 → 21: plugins are now opt-in (loader requires ``plugins.enabled``); bundled plugins ship
+    # off and need explicit opt-in.
     config = read_raw_config()
     plugins_cfg = _dict_at(config, "plugins")
     if "enabled" in plugins_cfg:
         return
-    disabled = plugins_cfg.get("disabled", []) or []
-    grandfathered = _installed_user_plugins(set(disabled) if isinstance(disabled, list) else set())
-    plugins_cfg["enabled"] = grandfathered
+    plugins_cfg["enabled"] = []
     config["plugins"] = plugins_cfg
-    message = (
-        f"  ✓ Plugins now opt-in: grandfathered "
-        f"{len(grandfathered)} existing plugin(s) into plugins.enabled"
-        if grandfathered else
-        "  ✓ Plugins now opt-in: no existing plugins to grandfather. "
-        "Use `hermes plugins enable <name>` to activate.")
-    _commit(
-        config, results, quiet,
-        f"plugins.enabled (opt-in allow-list, {len(grandfathered)} grandfathered)", message)
+    message = ("  ✓ Plugins now opt-in: list bundled plugins to activate under plugins.enabled "
+               "in config.yaml.")
+    _commit(config, results, quiet, "plugins.enabled (opt-in allow-list)", message)
 
 
 def _migrate_to_23(results: dict[str, Any], quiet: bool) -> None:

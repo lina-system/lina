@@ -133,7 +133,7 @@ def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
 
 
 # A classic CLI on a gateway session reads plugin toolsets from the gateway instead of loading plugins
-# (installed by ``_ensure_gateway_session``): ``() -> ([(key, label, description)], {portable MCP})`` or
+# (installed by ``_ensure_gateway_session``): ``() -> [(key, label, description)]`` or
 # None (off the gateway: this process's own registry).
 _gateway_plugin_toolsets = None
 
@@ -152,7 +152,7 @@ def _get_effective_configurable_toolsets():
         if projected is None:
             from hermes_cli.plugins import discover_plugins, get_plugin_toolsets
             discover_plugins()  # idempotent — ensures plugins are loaded
-        for entry in projected[0] if projected is not None else get_plugin_toolsets():
+        for entry in projected if projected is not None else get_plugin_toolsets():
             if entry[0] not in seen:
                 seen.add(entry[0])
                 result.append(entry)
@@ -165,7 +165,7 @@ def _get_plugin_toolset_keys() -> set:
     """Return the set of toolset keys provided by plugins."""
     try:
         if (projected := _projected_plugin_toolsets()) is not None:
-            return {key for key, _, _ in projected[0]}
+            return {key for key, _, _ in projected}
         # Non-blocking on CLI startup: while background discovery is still importing, serve last
         # launch's persisted key set instead of joining the discovery thread.
         from hermes_cli.plugins import get_plugin_toolset_keys_nowait
@@ -368,25 +368,15 @@ def _parse_enabled_flag(value, default: bool = True) -> bool:
 
 
 def enabled_mcp_server_names(config: dict) -> set[str]:
-    """MCP servers globally enabled in config.yaml or by a plugin (shared by platform + cron resolvers). Enabled
-    unless ``enabled`` is explicitly falsey; portable-plugin servers (in-memory) count — enabling the plugin is
-    the opt-in."""
+    """MCP servers globally enabled in config.yaml (shared by platform + cron resolvers). Enabled unless
+    ``enabled`` is explicitly falsey."""
     from tools.mcp_tool_common import mcp_server_enabled
 
     mcp_servers = (config or {}).get("mcp_servers") or {}
-    names = {
+    return {
         str(name) for name, server_cfg in mcp_servers.items()
         if isinstance(server_cfg, dict) and mcp_server_enabled(server_cfg)
     }
-    try:
-        projected = _projected_plugin_toolsets()
-        if projected is None:
-            from hermes_cli.plugins import get_portable_mcp_server_names_nowait
-        portable = projected[1] if projected is not None else get_portable_mcp_server_names_nowait()
-        names |= portable - set(mcp_servers)  # native config wins on a name collision (mirrors _load_mcp_config)
-    except Exception:
-        logger.debug("Failed to include portable MCP servers", exc_info=True)
-    return names
 
 
 #: Toolsets young enough that absence from a saved ``platform_toolsets`` list means "never offered", not

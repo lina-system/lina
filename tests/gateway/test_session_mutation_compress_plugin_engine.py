@@ -58,8 +58,10 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
-    (home / 'plugins' / 'recording_engine').mkdir(parents=True)
-    (home / 'plugins' / 'recording_engine' / '__init__.py').write_text(ENGINE)
+    engine = tmp_path / 'bundled' / 'recording_engine'  # a bundled general plugin registering the engine
+    engine.mkdir(parents=True)
+    (engine / 'plugin.yaml').write_text('name: recording_engine\nversion: 0.1.0\n')
+    (engine / '__init__.py').write_text(ENGINE)
     log = tmp_path / 'engine.jsonl'
     peer = ThreadingHTTPServer(('127.0.0.1', 0), SummaryModel)
     peer.requests = []
@@ -70,14 +72,16 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
            'model': {'provider': 'custom', 'default': 'original', 'base_url': url},
            'auxiliary': {'title_generation': {'enabled': False},
                          'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
-           'platform_toolsets': {'cli': []}, 'compression': {'in_place': True}}
+           'platform_toolsets': {'cli': []}, 'compression': {'in_place': True},
+           'plugins': {'enabled': ['recording_engine']}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
         for name in ('original', 'summary')}}}))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1', ENGINE_LOG=str(log))
+               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1', ENGINE_LOG=str(log),
+               HERMES_BUNDLED_PLUGINS=str(engine.parent))
 
     async def call(ws, method, **params):
         response = await rpc(ws, method, **params)

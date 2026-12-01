@@ -133,11 +133,12 @@ def test_transform_tool_result_runs_after_post_tool_call(monkeypatch):
 
 
 def test_transform_tool_result_integration_with_real_plugin(monkeypatch, tmp_path):
-    """End-to-end: load a real plugin from HERMES_HOME and verify it rewrites results."""
+    """End-to-end: load a real plugin from the bundled plugins root and verify it rewrites results."""
     import hermes_yaml as yaml
 
     hermes_home = Path(os.environ["HERMES_HOME"])
-    plugins_dir = hermes_home / "plugins"
+    plugins_dir = tmp_path / "bundled"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugins_dir))
     plugin_dir = plugins_dir / "transform_result_canon"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text("name: transform_result_canon\n", encoding="utf-8")

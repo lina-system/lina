@@ -181,7 +181,7 @@ def test_parked_profile_remains_in_migration_inventory(fleet):
     assert any("'coder'" in reason and "credential" in reason for reason in blocked.blockers)
 
 
-def test_preflight_never_imports_a_parked_profiles_plugins(fleet):
+def test_preflight_never_imports_a_parked_profiles_plugins(fleet, monkeypatch):
     """A parked profile stays in the inventory and the duplicate-credential guard (above), but
     loading its gateway config must not run its plugins' ``register()`` in the host process (#123386)."""
     from hermes_cli.plugins import _reset_plugin_managers_for_tests
@@ -190,8 +190,10 @@ def test_preflight_never_imports_a_parked_profiles_plugins(fleet):
     (home / "gateway.parked").touch()
     (home / "config.yaml").write_text("plugins:\n  enabled: [p1]\n", encoding="utf-8")
     marker = fleet.root / "p1-registered"
-    plugin = home / "plugins/p1"
+    # Bundled, so coder's plugins.enabled would load it in coder's scope.
+    plugin = fleet.root.parent / "bundled" / "p1"
     plugin.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugin.parent))
     (plugin / "plugin.yaml").write_text("name: p1\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(
         f"from pathlib import Path\n\ndef register(ctx):\n    Path({str(marker)!r}).write_text('imported')\n",

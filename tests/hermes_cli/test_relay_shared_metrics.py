@@ -1324,24 +1324,24 @@ def test_package_builder_buckets_values_that_drifted_out_of_the_catalog(tmp_path
     database_path = tmp_path / "metrics.sqlite3"
     outbox_directory = tmp_path / "outbox"
     store = SharedMetricsStore(database_path, outbox_directory)
-    # Recording process: the plugin was a catalog entry, so the row passes record-time
+    # Recording process: the server was a catalog entry, so the row passes record-time
     # validation and is persisted under its real name.
-    monkeypatch.setattr(catalog_module, "plugin_catalog_names", lambda: frozenset({"later-removed-plugin"}))
+    monkeypatch.setattr(catalog_module, "mcp_catalog_names", lambda: frozenset({"later-removed-server"}))
     store.record_counter(
         EXTENSION_INSTALL_METRIC,
-        {"kind": "plugin", "name": "later-removed-plugin", "outcome": "success", "source": "catalog"},
+        {"kind": "mcp_server", "name": "later-removed-server", "outcome": "success", "source": "catalog"},
         _resource(),
     )
     store.record_model_call(_dimensions(), _resource())
-    # Packaging process (a later run): the catalog moved on and no longer lists the plugin.
-    monkeypatch.setattr(catalog_module, "plugin_catalog_names", lambda: frozenset())
+    # Packaging process (a later run): the catalog moved on and no longer lists the server.
+    monkeypatch.setattr(catalog_module, "mcp_catalog_names", lambda: frozenset())
 
     [package_path] = store.create_and_export_package()
 
     payload = json.loads(package_path.read_text(encoding="utf-8"))
     metrics = {metric["name"]: metric for metric in payload["metrics"]}
     assert metrics[EXTENSION_INSTALL_METRIC]["dimensions"] == {
-        "kind": "plugin", "name": "custom", "outcome": "success", "source": "catalog",
+        "kind": "mcp_server", "name": "custom", "outcome": "success", "source": "catalog",
     }
     assert metrics[MODEL_ROUTE_METRIC]["dimensions"] == _dimensions()
     # The drifted row settles like any other instead of wedging the period forever.

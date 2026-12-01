@@ -9,15 +9,15 @@ Four owners supply them:
 * Core-owned unseeded keys outside that table, each listed with its reader (:data:`CORE_RUNTIME_KEYS`).
 * MoA preset fields under any preset name (:func:`hermes_cli.moa_config.is_preset_field_path`). Only a
   preset's own fields and its aggregator slot fields qualify, not arbitrary descendants of ``moa.presets``.
-* ACTIVE plugins: a ``config_keys`` list in ``plugin.yaml`` (or ``extensions.com.nousresearch.hermes``
-  in a portable ``plugin.json``) names core-section paths the plugin's code reads, e.g.
+* ACTIVE plugins: a ``config_keys`` list in ``plugin.yaml`` names core-section paths the plugin's code
+  reads, e.g.
   ``memory.retaindb``. Plugins are found and gated by the loader's own discovery
   (``plugins_discovery``), plus the memory provider ``memory.provider`` selects. A declared path is
   at least two segments deep, is ignored when DEFAULT_CONFIG already defines it, and covers itself
   and everything below it.
 
-Nothing is cached: the lookup runs only for a key the schema refused, and a plugin installed or
-enabled in a long-running process must count on the next ``config get/set``.
+Nothing is cached: the lookup runs only for a key the schema refused, and a plugin enabled in a
+long-running process must count on the next ``config get/set``.
 """
 
 from __future__ import annotations
@@ -59,11 +59,10 @@ def _selected_memory_provider_manifest():
     name = cfg_get(load_config(), "memory", "provider")
     if not isinstance(name, str) or not name.strip():
         return None
-    from plugins.memory import _explicitly_disabled, find_provider_dir
+    from plugins.memory import find_provider_dir
 
     provider_dir = find_provider_dir(name.strip())
-    # The memory loader refuses a provider parked in ``plugins.disabled``; its keys are not live either.
-    if provider_dir is None or _explicitly_disabled(name.strip(), provider_dir):
+    if provider_dir is None:
         return None
     manifest_file = next((f for f in (provider_dir / "plugin.yaml", provider_dir / "plugin.yml") if f.exists()), None)
     return parse_manifest_file(manifest_file, provider_dir, "memory", "memory") if manifest_file else None
@@ -72,17 +71,13 @@ def _selected_memory_provider_manifest():
 def _active_manifests() -> Iterator:
     """Manifests of the plugins the loader would activate, by its own discovery, precedence and gate."""
     from hermes_cli.plugins_discovery import (
-        _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests, discover_entrypoint_manifests,
-        gate_manifest, resolve_manifest_winners,
+        _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests, gate_manifest,
+        resolve_manifest_winners,
     )
-    from hermes_cli.plugins_manifest import manifest_key, requires_hermes_error
+    from hermes_cli.plugins_manifest import requires_hermes_error
 
-    manifests = collect_directory_manifests()
-    # Same merge as PluginManager._discover_and_load_inner: a directory install keeps its identity.
-    directory_keys = {manifest_key(m) for m in manifests}
-    manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    for manifest in resolve_manifest_winners(manifests).values():
+    for manifest in resolve_manifest_winners(collect_directory_manifests()).values():
         verdict = gate_manifest(manifest, disabled, enabled)
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
