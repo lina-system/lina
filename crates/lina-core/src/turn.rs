@@ -34,8 +34,8 @@ const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app'";
 
 /// Admission locks the conversation, so turn `seq` order is commit order within it.
-const LOCK_CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
-    WHERE agent_id = $1 AND kind = 'app' FOR UPDATE";
+const LOCK_CONVERSATION: &str =
+    "SELECT conversation_id FROM memory.conversations WHERE conversation_id = $1 FOR UPDATE";
 
 const QUEUE_TURN: &str =
     "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
@@ -45,13 +45,13 @@ const QUEUE_TURN: &str =
 const START_TURN: &str =
     "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
-/// The owner's words under the app's first line, which tells the model the date in the agent's time zone.
-const OWNER_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+/// The turn's words under a first line that names who opened it and tells the model the date in the agent's time zone.
+const FIRST_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts)
-    SELECT $1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', content,
+    SELECT $1, 'agent', $2, $3, $3, $4, 'user', $7, 'agent', content,
            encode(sha256(convert_to(content, 'UTF8')), 'hex'), now()
-    FROM (SELECT '[LINA app] ' || to_char(now() AT TIME ZONE $5::text, 'YYYY-MM-DD HH24:MI') || ' ' || $5
-                 || E'\n\n' || $6 AS content) AS owner
+    FROM (SELECT $6::text || ' ' || to_char(now() AT TIME ZONE $5::text, 'YYYY-MM-DD HH24:MI') || ' ' || $5
+                 || E'\n\n' || $8 AS content) AS first
     RETURNING content";
 
 const REQUEST: &str =
@@ -174,59 +174,127 @@ pub fn report(error: &StoreError) {
     eprintln!("lina-core: {message}");
 }
 
+/// The agent row when the core serves the agent.
+pub async fn agent(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Option<Row>, StoreError> {
+    Ok(transaction.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+/// The agent's app conversation, made when it has none.
+pub async fn app_conversation(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+) -> Result<Uuid, StoreError> {
+    let system = prompt::system(
+        agent.as_str(),
+        row.get("display_name"),
+        row.get("specialty"),
+        row.get("persona"),
+    );
+    transaction
+        .execute(
+            CREATE_CONVERSATION,
+            &[&Uuid::new_v4(), &agent.as_str(), &system],
+        )
+        .await?;
+    Ok(transaction
+        .query_one(CONVERSATION, &[&agent.as_str()])
+        .await?
+        .get(0))
+}
+
+/// Who a turn's first message is from: the label of its first line and its speaker.
+#[derive(Clone, Copy)]
+pub enum Opener {
+    Owner,
+    Schedule,
+}
+
+impl Opener {
+    fn label(self) -> &'static str {
+        match self {
+            Opener::Owner => "[LINA app]",
+            Opener::Schedule => "[LINA schedule]",
+        }
+    }
+
+    fn speaker(self) -> &'static str {
+        match self {
+            Opener::Owner => "owner",
+            Opener::Schedule => "gateway",
+        }
+    }
+}
+
+/// Queues a turn at the end of `conversation` with its first message. Locks the conversation row.
+pub async fn queue(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+    opener: Opener,
+    words: &str,
+) -> Result<Turn, StoreError> {
+    transaction
+        .execute(LOCK_CONVERSATION, &[&conversation])
+        .await?;
+    let model: &str = row.get("model");
+    let effort: &str = row.get("reasoning_effort");
+    transaction
+        .execute(
+            QUEUE_TURN,
+            &[&id, &agent.as_str(), &conversation, &model, &effort],
+        )
+        .await?;
+    let message = uid(agent);
+    let timezone: &str = row.get("timezone");
+    let content: String = transaction
+        .query_one(
+            FIRST_MESSAGE,
+            &[
+                &message,
+                &agent.as_str(),
+                &conversation.to_string(),
+                &id,
+                &timezone,
+                &opener.label(),
+                &opener.speaker(),
+                &words,
+            ],
+        )
+        .await?
+        .get(0);
+    Ok(Turn {
+        agent: agent.clone(),
+        conversation,
+        id,
+        message,
+        content,
+    })
+}
+
 pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admission, StoreError> {
-    let (conversation, turn, message) = (Uuid::new_v4(), Uuid::new_v4(), uid(agent));
     store
-        .scoped(agent, async move |transaction| {
-            let Some(row) = transaction.query_opt(AGENT, &[&agent.as_str()]).await? else {
+        .scoped(agent, async |transaction| {
+            let Some(row) = self::agent(transaction, agent).await? else {
                 return Ok(Admission::UnknownAgent);
             };
-            let system = prompt::system(
-                agent.as_str(),
-                row.get("display_name"),
-                row.get("specialty"),
-                row.get("persona"),
-            );
-            transaction
-                .execute(
-                    CREATE_CONVERSATION,
-                    &[&conversation, &agent.as_str(), &system],
-                )
-                .await?;
-            let conversation: Uuid = transaction
-                .query_one(LOCK_CONVERSATION, &[&agent.as_str()])
-                .await?
-                .get(0);
-            let model: &str = row.get("model");
-            let effort: &str = row.get("reasoning_effort");
-            transaction
-                .execute(
-                    QUEUE_TURN,
-                    &[&turn, &agent.as_str(), &conversation, &model, &effort],
-                )
-                .await?;
-            let timezone: &str = row.get("timezone");
-            let content: String = transaction
-                .query_one(
-                    OWNER_MESSAGE,
-                    &[
-                        &message,
-                        &agent.as_str(),
-                        &conversation.to_string(),
-                        &turn,
-                        &timezone,
-                        &words,
-                    ],
-                )
-                .await?
-                .get(0);
-            Ok(Admission::Admitted(Turn {
-                agent: agent.clone(),
+            let conversation = app_conversation(transaction, agent, &row).await?;
+            let turn = queue(
+                transaction,
+                agent,
+                &row,
                 conversation,
-                id: turn,
-                message,
-                content,
-            }))
+                Uuid::new_v4(),
+                Opener::Owner,
+                words,
+            )
+            .await?;
+            Ok(Admission::Admitted(turn))
         })
         .await
 }
