@@ -69,4 +69,6 @@ Who may use the runners is decided on the runners, not here: each one refuses a 
 
 To send every job back to GitHub's runners, set `LINA_CI_SELF_HOSTED_JOBS` to `[]`; no pull request is needed. To move one job, add or remove its key. With either variable unset, nothing is routed.
 
+Long jobs ask for a second label, `lina-ci-heavy`, which only some of the project's runners carry: today the two LCM-X test jobs and the eight Python shards. A long job can then take only those runners, and the others stay free for the short required jobs (Detect affected areas, Lint), which every pull request and every merge queue run needs first. A job added later that runs for more than a few minutes on the project's runners must ask for the heavy label too.
+
 A job on the project's runners gets a fresh environment with no Docker, so the test Postgres comes from the local `initdb` with the `vector` extension. The test jobs check for it first and fail with one line when it is missing.
