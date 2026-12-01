@@ -28,6 +28,10 @@ on:
       - 'plugins/plugin_loader.py'
       # engine.py imports ContextEngine from this file at load, so the suite imports it.
       - 'agent/context_engine.py'
+      # engine.py imports split_user_originated_turn from this file.
+      - 'agent/context_compressor.py'
+      # survival_fit.py imports estimate_messages_tokens_rough from this file.
+      - 'agent/model_metadata.py'
   push:
     # Every push to dev runs the jobs. A change the pull request list missed still runs here.
     branches: [dev]
