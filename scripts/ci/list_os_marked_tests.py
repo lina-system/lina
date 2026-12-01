@@ -1,38 +1,22 @@
 #!/usr/bin/env python3
 """List the test files that carry a platforms() gate for a given platform.
 
-Used by the marked-OS lane of ``.github/workflows/tests.yml`` to scope what
-the macOS lane imports.
+The macOS lane of ``.github/workflows/ci.yml`` imports only these files:
+``-m`` filters after collection, and collection imports every module under
+``tests/``, so one unrelated ImportError would fail a lane whose own tests
+passed. ``-m platforms`` and the conftest's host skips still decide which
+tests run; over-selecting here is harmless, under-selecting is not, so the
+script exits non-zero when nothing matches.
 
-Why scope at all, when ``pytest -m platforms`` already selects correctly?
-Because ``-m`` filters AFTER collection, and collection IMPORTS every test
-module under ``tests/``. On the Linux lane that is fine (it runs them all
-anyway), but on the macOS lane it would drag ~900 unrelated modules through
-import on a host they were never expected to import on — one unrelated
-ImportError would fail a job whose actual subject passed. Narrowing the
-paths keeps each lane's failure signal about its own tests.
-
-``-m platforms`` (plus the conftest's per-test host skips) remains the
-authoritative selector: this script only decides which files get imported,
-never which tests run. Over-selecting here is harmless (the skips drop the
-extras); the failure mode to care about is UNDER-selecting, which is why
-the workflow fails the job when zero tests end up selected.
-
-A file matches when a quoted spec inside a ``mark.platforms(...)`` call
-COVERS the platform, resolved the way the conftest gate resolves it:
-``"posix"`` covers linux and macOS, ``"any"`` covers every lane, and a
-negated spec (``"not macos"``) lists on every lane since it admits all the
-others (and the named one keeps its import, harmlessly). Matching the
-literal word only would drop every ``platforms("posix")`` file from the
-macOS lane. The match is anchored inside the string literal so bare
-identifiers (a variable named ``windows``) don't produce false positives.
+A file matches when a quoted spec inside ``mark.platforms(...)`` covers the
+platform the way the conftest gate resolves it: ``"posix"`` covers linux and
+macOS, ``"any"`` every lane, and a negated spec (``"not linux"``) lists on
+every lane. Matching stays inside string literals.
 
 Usage:
     python scripts/ci/list_os_marked_tests.py macos [tests_root]
 
-Prints one path per line (POSIX separators, repo-relative), sorted. Exits
-non-zero when no file matches (a renamed spec or broken selection would
-otherwise report a green lane that ran nothing).
+Prints one repo-relative POSIX path per line, sorted.
 """
 
 from __future__ import annotations
