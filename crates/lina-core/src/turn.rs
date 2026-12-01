@@ -20,7 +20,7 @@ use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::prompt;
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::tools::Tools;
+use crate::tools::{Progress, Tools};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
@@ -300,10 +300,10 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut tools = Tools::new(context.workdir.clone(), home.to_owned());
+    let tools = Tools::new(context.workdir.clone(), home.to_owned());
     let mut said = Vec::new();
     loop {
-        let reply = call(store, model, &context, turn, frames).await?;
+        let reply = call(store, model, &context, &tools, turn, frames).await?;
         if reply.calls.is_empty() {
             let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
             return match commit(store, turn, &reply).await {
@@ -319,7 +319,7 @@ async fn answer(
                 Err(error) => Err(stored(error)),
             };
         }
-        round(store, &mut tools, turn, &reply, frames).await?;
+        round(store, &tools, turn, &reply, frames).await?;
         said.extend(reply.messages);
     }
 }
@@ -334,6 +334,7 @@ async fn call(
     store: &Store,
     model: &impl Model,
     context: &Context,
+    tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<Reply, String> {
@@ -355,7 +356,7 @@ async fn call(
         conversation: &conversation,
         system: &context.system,
         messages: &messages,
-        tools: &Tools::definitions(),
+        tools: &tools.definitions(),
     };
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();
@@ -408,10 +409,10 @@ fn message(row: &Row) -> Message {
     }
 }
 
-/// One round: the call row is stored before any tool runs, then each call runs in order, then the results are stored.
+/// One round: the call row is stored before any tool runs, then the calls run, then the results are stored.
 async fn round(
     store: &Store,
-    tools: &mut Tools,
+    tools: &Tools,
     turn: &Turn,
     reply: &Reply,
     frames: &UnboundedSender<Frame>,
@@ -422,24 +423,40 @@ async fn round(
         })
         .await
         .map_err(stored)?;
-    let mut results = Vec::new();
-    for call in &reply.calls {
-        let named = ToolCall {
+    let arguments: Vec<Value> = reply
+        .calls
+        .iter()
+        .map(|call| serde_json::from_str(&call.arguments).unwrap_or(Value::Null))
+        .collect();
+    let calls: Vec<(&str, &Value)> = reply
+        .calls
+        .iter()
+        .zip(&arguments)
+        .map(|(call, arguments)| (call.name.as_str(), arguments))
+        .collect();
+    let named: Vec<ToolCall> = reply
+        .calls
+        .iter()
+        .zip(&arguments)
+        .map(|(call, arguments)| ToolCall {
             call_id: call.id.clone(),
             tool_name: call.name.clone(),
-            preview: Tools::preview(&call.name, &call.arguments),
-        };
-        send(frames, Frame::ToolStarted(named.clone()));
-        let result = tools.run(&call.name, &call.arguments).await;
-        send(
-            frames,
-            Frame::ToolEnded {
-                call: named,
-                failed: result.get("error").is_some(),
-            },
-        );
-        results.push(result.to_string());
-    }
+            preview: tools.preview(&call.name, arguments),
+        })
+        .collect();
+    let results = tools
+        .run(&calls, |index, progress| {
+            let call = named[index].clone();
+            send(
+                frames,
+                match progress {
+                    Progress::Started => Frame::ToolStarted(call),
+                    Progress::Ended { failed } => Frame::ToolEnded { call, failed },
+                },
+            );
+        })
+        .await;
+    let results: Vec<String> = results.iter().map(Value::to_string).collect();
     store
         .scoped(&turn.agent, async |transaction| {
             let conversation = turn.conversation.to_string();
