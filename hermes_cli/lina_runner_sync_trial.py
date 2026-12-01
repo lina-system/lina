@@ -2,7 +2,8 @@
 
 A pin's ``trial`` is either ``{"argv": [...]}`` (a one-shot call; ``{prompt}`` and ``{dir}``, an empty temporary
 folder that is also its working directory, are filled in) or ``{"acp": [...]}`` (the runner started as an ACP agent
-and asked once over stdio). The runner's output is never kept beyond
+and asked once over stdio). An argv trial that names ``model`` also passes ``--model`` and reads that model back
+from the stream-json ``init`` event. The runner's output is never kept beyond
 the one line that says why a trial failed, and no environment value is printed.
 """
 
@@ -33,6 +34,9 @@ def _one_line(text: str) -> str:
 
 def _argv_trial(entry: list[str], spec: dict, env: dict, folder: Path, run) -> tuple[bool, str]:
     argv = [*entry, *(str(part).format(prompt=PROMPT, dir=folder) for part in spec["argv"])]
+    model = spec.get("model")
+    if model:
+        argv += ["--model", model, "--output-format", "stream-json"]
     try:
         done = run(argv, env=env, cwd=str(folder), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                    encoding="utf-8", errors="replace", timeout=float(spec.get("timeout", TIMEOUT_S)), check=False)
@@ -45,7 +49,20 @@ def _argv_trial(entry: list[str], spec: dict, env: dict, folder: Path, run) -> t
         return False, f"could not start: {exc}"
     if done.returncode != 0:
         return False, f"exit {done.returncode}: {_one_line(done.stderr or done.stdout)}"
-    return (True, "answered OK") if said_ok(done.stdout) else (False, f"did not answer OK: {_one_line(done.stdout)}")
+    if not model:
+        return (True, "answered OK") if said_ok(done.stdout) else \
+            (False, f"did not answer OK: {_one_line(done.stdout)}")
+    try:
+        messages = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+    except ValueError:
+        return False, f"invalid stream JSON: {_one_line(done.stdout)}"
+    init = next((message for message in messages if message.get("event") == "init"), {})
+    used = (init.get("init") or {}).get("model")
+    if used != model:
+        return False, f"used model {used or 'unknown'}, asked for {model}"
+    result = next((message for message in messages if message.get("event") == "result"), {})
+    response = (result.get("result") or {}).get("response") or ""
+    return (True, "answered OK") if said_ok(response) else (False, f"did not answer OK: {_one_line(response)}")
 
 
 def _acp_trial(entry: list[str], spec: dict, env: dict, folder: Path, popen) -> tuple[bool, str]:
