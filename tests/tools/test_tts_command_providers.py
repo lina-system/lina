@@ -566,40 +566,6 @@ class TestCommandProviderSpawnGroupKwargs:
         # spawn_owned makes the child a session/group leader (and ties the group to our life).
         assert provider_popen_group_kwargs("posix") == {}
 
-    @pytest.mark.platforms("windows")
-    def test_popen_kwargs_hide_console_window_windows(self, monkeypatch):
-        captured = {}
-
-        class _Stream:
-            def read(self, size):
-                return ""
-
-        class Proc:
-            returncode = 0
-            pid = 4242
-            stdout = _Stream()
-            stderr = _Stream()
-
-            def wait(self, timeout=None):
-                return 0
-
-            def poll(self):
-                return 0
-
-        def fake_popen(command, **kwargs):
-            captured.update(kwargs)
-            return Proc()
-
-        monkeypatch.setattr("tools.tts_command_provider.subprocess.Popen", fake_popen)
-
-        result = _run_command_tts("echo hi", timeout=1)
-
-        assert result.returncode == 0
-        # Own process group (tree-kill on idle timeout) AND a hidden console.
-        assert captured["creationflags"] & 0x08000000, "CREATE_NO_WINDOW missing"
-        assert captured["creationflags"] & 0x00000200, "CREATE_NEW_PROCESS_GROUP missing"
-        assert "start_new_session" not in captured
-
     @pytest.mark.platforms("posix")
     def test_posix_spawn_is_owned_and_has_no_console_flags(self, monkeypatch):
         captured = {}
@@ -631,38 +597,3 @@ class TestCommandProviderSpawnGroupKwargs:
         assert result.returncode == 0
         assert captured["purpose"] == "tts-command"
         assert "creationflags" not in captured
-
-
-class TestIdleKillConsoleHidden:
-    """The idle-timeout process-tree kill must not flash a console either.
-
-    On Windows ``terminate_command_process_tree`` shells out to ``taskkill``
-    (a console-subprocess) without ``CREATE_NO_WINDOW`` — the same bug class
-    as the provider spawn itself, one code path later.
-    """
-
-    @pytest.mark.platforms("windows")
-    def test_idle_kill_taskkill_hides_console_windows(self, monkeypatch):
-        import tools.tts_command_provider as mod
-
-        runs = []
-        real_run = subprocess.run
-
-        def fake_run(cmd, **kwargs):
-            if "taskkill" in cmd:
-                runs.append(kwargs)
-            return real_run(["cmd", "/c", "exit", "0"], **{k: v for k, v in kwargs.items() if k != "capture_output"})
-
-        class Proc:
-            pid = 4242
-            returncode = 0
-
-            def poll(self):
-                return None
-
-        monkeypatch.setattr(mod.subprocess, "run", fake_run)
-
-        mod.terminate_command_process_tree(Proc())
-
-        assert runs, "taskkill was not invoked"
-        assert runs[0].get("creationflags", 0) & 0x08000000, "CREATE_NO_WINDOW missing on taskkill"

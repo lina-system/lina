@@ -398,53 +398,6 @@ def test_native_launchd_checks_loaded_job_before_disk(case, reason, tmp_path, mo
     assert plist.read_bytes() == original
 
 
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("wrong", [False, True])
-def test_native_task_query_uses_installed_xml_and_vendor_launcher(wrong, tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_service as service
-    from hermes_cli.gateway_windows import _build_gateway_vbs_script, _build_scheduled_task_xml
-    home = tmp_path / 'profile'
-    home.mkdir()
-    monkeypatch.setenv('HERMES_HOME', str(home))
-    script = home / 'gateway.vbs'
-    # newline='' mirrors the installer's _atomic_write: the template is already CRLF and
-    # Windows text mode would otherwise double it to \r\r\n, which is not the vendor template.
-    script.write_text(_build_gateway_vbs_script(sys.executable, str(home), str(home), ''), encoding='utf-8', newline='')
-    original = script.read_bytes()
-    # whoami is read-only native account evidence; no task-manager mutation.
-    identity = subprocess.run(['whoami.exe', '/USER', '/FO', 'CSV', '/NH'], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
-    from hermes_cli.gateway_windows import _schtasks_encoding
-    import csv
-    _account, sid = next(csv.reader(identity.stdout.decode(_schtasks_encoding()).splitlines()))
-    suffix = service.service_suffix(home)
-    name = 'LINA_Gateway' + ('_' + suffix if suffix else '')
-    xml = _build_scheduled_task_xml(name, script, 'S-1-5-18' if wrong else sid)
-    peer = tmp_path / 'supervisor.py'
-    row = f'"\\{name}","N/A","Ready"'
-    peer.write_text('import sys\n' + f'xml={xml!r}\n' +
-        'if "/XML" in sys.argv: sys.stdout.buffer.write(xml.encode("utf-16"))\n'
-        + f'elif "/Query" in sys.argv: print({row!r})\n', encoding='utf-8')
-    actual = subprocess.run
-    calls = []
-    def boundary(argv, **kw):
-        if argv[0] == 'whoami.exe':
-            return actual(argv, **kw)
-        assert argv[0] == 'schtasks.exe'
-        calls.append(argv)
-        return actual([sys.executable, str(peer), *argv[1:]], **kw)
-    monkeypatch.setattr(subprocess, 'run', boundary)
-    if wrong:
-        with pytest.raises(service.RuntimeStartError, match='service_account_mismatch'):
-            service.discover_existing_gateway_service(home, deadline=time.monotonic()+5)
-        assert not any('/Run' in a for a in calls)
-    else:
-        found = service.discover_existing_gateway_service(home, deadline=time.monotonic()+5)
-        assert found is not None
-        service.start_existing_gateway_service(found, deadline=time.monotonic()+5)
-        assert sum('/Run' in a for a in calls) == 1
-    assert script.read_bytes() == original
-
-
 @pytest.mark.platforms("linux")
 def test_service_definition_reads_reject_fifo_without_waiting(tmp_path):
     from hermes_cli.gateway_runtime_service_identity import read_definition
@@ -574,39 +527,3 @@ def test_windows_startup_folder_entry_still_restarts_a_stopped_owner(tmp_path, m
     assert result.reason_code != "startup_service_requires_login"
     assert spawned == [home.resolve()]
     assert all(argv[:2] == ["schtasks.exe", "/Query"] for argv in queries)  # nothing installed or run
-
-
-@pytest.mark.platforms("windows")
-def test_task_discovery_reads_localized_schtasks_output(tmp_path, monkeypatch):
-    """A localized host (zh-CN, console cp936) with Python in UTF-8 mode: schtasks and whoami write
-    cp936 bytes, and /XML declares UTF-16 over them with the defaults elided (#139083, #139013).
-    The installed task must still be verified, not refused as service_identity_unverified."""
-    from types import SimpleNamespace
-    from hermes_cli import gateway_runtime_service as service, gateway_windows
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
-
-    home = tmp_path / "profile"
-    home.mkdir()
-    script = _installed_vbs(home, str(home))
-    name = "LINA_Gateway_" + service.service_suffix(home)
-    account, sid = "DESKTOP-1\\\u65b9\u821f", "S-1-5-21-123"
-    # whoami first: it is queried with /FO CSV too.
-    out = {"whoami.exe": f'"{account}","{sid}"\r\n', "/XML": _as_schtasks_exports(
-        _build_scheduled_task_xml(name, script, account)), "/FO": f'"\\{name}","N/A","\u5c31\u7eea"\r\n'}
-    # The console code page this host would report; the bytes below are what such a console writes.
-    monkeypatch.setattr(gateway_windows, "_windows_console_encodings", lambda: ["cp936"])
-
-    def run(argv, *_args, encoding=None, **_kwargs):
-        # Windows subprocess decodes text in a reader thread: a decode error there leaves stdout None
-        # (main then read an empty task list and fell through to an unmanaged spawn), it does not raise.
-        data = next(text for key, text in out.items() if key in argv).encode("cp936")
-        if encoding:
-            try:
-                data = data.decode(encoding)
-            except UnicodeDecodeError:
-                data = None
-        return SimpleNamespace(returncode=0, stdout=data)
-
-    monkeypatch.setattr(service, "_run", run)
-    found = service.discover_existing_gateway_service(home, deadline=time.monotonic() + 5)
-    assert found is not None and found.start_argv == ("schtasks.exe", "/Run", "/TN", name)

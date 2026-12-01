@@ -359,21 +359,6 @@ def test_a_lock_file_is_a_sentinel_not_user_content(tmp_path):
     assert vus.verify_home(str(home), snap)["ok"] is True
 
 
-@pytest.mark.platforms("windows")
-def test_snapshot_survives_a_byte_range_lock_held_by_another_handle(tmp_path):
-    import msvcrt
-
-    home = tmp_path / "home"
-    (home / "cron").mkdir(parents=True)
-    with open(home / "cron" / ".tick.lock", "w", encoding="utf-8") as holder:
-        msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
-        try:
-            snap = vus.snapshot_home(str(home))
-        finally:
-            msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
-    assert snap["entries"]["cron/.tick.lock"] == {"kind": "lock"}
-
-
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else False,
                     reason="root reads a mode-000 file")

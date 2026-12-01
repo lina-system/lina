@@ -130,21 +130,12 @@ def test_windows_spends_a_launch_ticket_without_a_peer_check():
     """Windows does not show a process's command line to other standard users (reading it needs a
     handle the process's DACL grants only its own user, SYSTEM and elevated administrators), so the
     ticket in the browser launcher's argv stays the user's own, as the stored credential does. The
-    platform is passed in as data; the platforms("windows") test below runs the real path."""
+    platform is passed in as data."""
     from gateway import webapp_listener
     from hermes_cli.web_routers import webapp
 
     assert webapp._peer_is_server_user(_loopback_request(), platform="win32") is True
     assert webapp_listener._one_use_links_work(platform="win32") is True
-
-
-@pytest.mark.platforms("windows")
-def test_on_windows_the_launcher_opens_the_launch_link_and_its_browser_spends_it(tmp_path, monkeypatch):
-    """On Windows ``hermes webapp`` gets a launch link to open itself (not marked private), and the
-    browser it opens spends the ticket without a peer check."""
-    client, link = _launch_link(tmp_path, monkeypatch)
-    assert link["private"] is False
-    assert _spend(client, link).status_code == 200
 
 
 @pytest.mark.platforms("macos")

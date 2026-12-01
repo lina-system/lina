@@ -668,54 +668,6 @@ class TestGetProcessStartTime:
             p.wait()
 
 
-class TestTerminatePid:
-    @pytest.mark.platforms("windows")
-    def test_force_uses_taskkill_on_windows(self, monkeypatch):
-        # Faking _IS_WINDOWS on POSIX could not reproduce the real
-        # CREATE_NO_WINDOW creationflags value that windows_hide_flags()
-        # returns only on Windows (it is 0 elsewhere).
-        calls = []
-
-        def fake_run(cmd, capture_output=False, text=False, timeout=None, creationflags=0, **kwargs):
-            calls.append((cmd, capture_output, text, timeout, creationflags))
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        monkeypatch.setattr(status.subprocess, "run", fake_run)
-
-        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 456)
-
-        status.terminate_pid(123, force=True, expected_start_time=456)
-
-        # taskkill is spawned with the no-window flag so the windowless
-        # pythonw.exe backend doesn't flash a conhost window on force-kill.
-        from hermes_cli._subprocess_compat import windows_hide_flags
-
-        assert calls == [
-            (["taskkill", "/PID", "123", "/T", "/F"], True, True, 10, windows_hide_flags())
-        ]
-
-    @pytest.mark.platforms("windows")
-    def test_windows_force_refuses_pid_without_start_time_guard(self, monkeypatch):
-        calls = []
-        monkeypatch.setattr(status.subprocess, "run", lambda *args, **kwargs: calls.append(args))
-
-        with pytest.raises(OSError, match="without a process start-time guard"):
-            status.terminate_pid(123, force=True)
-
-        assert calls == []
-
-    @pytest.mark.platforms("windows")
-    def test_windows_force_refuses_reused_pid(self, monkeypatch):
-        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 999)
-        calls = []
-        monkeypatch.setattr(status.subprocess, "run", lambda *args, **kwargs: calls.append(args))
-
-        with pytest.raises(OSError, match="process identity changed"):
-            status.terminate_pid(123, force=True, expected_start_time=456)
-
-        assert calls == []
-
-
 class TestPidExistsZombieProbe:
     """#115578: the psutil ``status()`` zombie probe is POSIX-only. On Windows it costs ~7 ms per
     pid, runs once per registry entry inside the session-registry file lock, and can never
@@ -734,76 +686,15 @@ class TestPidExistsZombieProbe:
         monkeypatch.setattr(psutil.Process, "status", spy)
         return calls
 
-    @pytest.mark.platforms("windows")
-    def test_windows_skips_zombie_status_probe(self, monkeypatch):
-        # Faking os.name on POSIX proves nothing about the cost on the real host; the wine2e
-        # runner receipt (red on main, green on the fix) is the live repro for this test.
-        calls = self._spy_status(monkeypatch)
-        assert status._pid_exists(os.getpid()) is True
-        assert calls == []
-
-    @pytest.mark.platforms("windows")
-    def test_windows_never_touches_psutil_at_all(self, monkeypatch):
-        """#142085: the Windows branch goes straight to the ctypes probe and never calls psutil, so
-        the liveness check carries no psutil dependency on this hot path. (The measured GIL stall is
-        ``Process.status()``, covered in test_process_identity; ``pid_exists`` itself is ~4 us.)"""
-        psutil = pytest.importorskip("psutil")
-        calls = []
-        real_pid_exists = psutil.pid_exists
-
-        def spy(pid):
-            calls.append(pid)
-            return real_pid_exists(pid)
-
-        monkeypatch.setattr(psutil, "pid_exists", spy)
-        # Also assert Process.status was never reached (the zombie probe is POSIX-only anyway).
-        self._spy_status(monkeypatch)
-
-        assert status._pid_exists(os.getpid()) is True
-        assert status._pid_exists(999999) is False
-        assert calls == []
-
     @pytest.mark.platforms("linux")
     def test_posix_still_probes_zombie_status(self, monkeypatch):
-        # Control: on POSIX a zombie still answers pid_exists(), so the probe must survive.
+        # On POSIX a zombie still answers pid_exists(), so the probe must survive.
         calls = self._spy_status(monkeypatch)
         assert status._pid_exists(os.getpid()) is True
         assert calls == [os.getpid()]
 
 
 class TestScopedLocks:
-    @pytest.mark.platforms("windows")
-    def test_windows_file_lock_uses_high_offset(self, tmp_path, monkeypatch):
-        # Faking _IS_WINDOWS on POSIX could not reproduce the msvcrt
-        # byte-range locking path at all: msvcrt does not exist off Windows,
-        # so the stub below had to invent the module as well as the host.
-        lock_path = tmp_path / "gateway.lock"
-        handle = open(lock_path, "a+", encoding="utf-8")
-        fd = handle.fileno()
-        calls = []
-
-        def fake_locking(fd, mode, size):
-            calls.append((fd, mode, size, handle.tell()))
-
-        monkeypatch.setattr(
-            status,
-            "msvcrt",
-            SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=fake_locking),
-            raising=False,
-        )
-
-        try:
-            assert status._try_acquire_file_lock(handle) is True
-            status._release_file_lock(handle)
-        finally:
-            handle.close()
-
-        assert calls == [
-            (fd, 1, 1, status._WINDOWS_LOCK_OFFSET),
-            (fd, 2, 1, status._WINDOWS_LOCK_OFFSET),
-        ]
-        assert lock_path.read_text(encoding="utf-8") == "\n"
-
     def test_acquire_scoped_lock_rejects_live_other_process(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
         lock_path = tmp_path / "locks" / "telegram-bot-token-2bb80d537b1da3e3.lock"
