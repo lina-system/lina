@@ -87,6 +87,7 @@ class TestResolveTaskProviderModel:
         assert api_key == "resolved-token"
         assert api_mode is None
 
+
     def test_explicit_provider_adopts_configured_task_endpoint(self):
         """Explicit provider matching the configured one must not bypass
         auxiliary.<task>.base_url/api_key (#58515)."""
@@ -108,6 +109,7 @@ class TestResolveTaskProviderModel:
         assert api_key == "nvapi-secret"
         assert model == "meta/llama-3.2-11b-vision-instruct"
         assert api_mode is None
+
 
     def test_explicit_provider_moa_unwraps_to_aggregator(self, monkeypatch):
         """An *explicit* `provider="moa"` arg (e.g. a per-task model override
@@ -171,6 +173,7 @@ class TestResolveTaskProviderModel:
         assert base_url is None
         assert api_key is None
 
+
     def test_provider_moa_falls_back_to_literal_when_preset_resolution_fails(self, monkeypatch):
         """If the MoA preset can't be resolved (e.g. renamed/deleted), the
         function must not raise — it degrades to the pre-fix behavior
@@ -191,6 +194,7 @@ class TestResolveTaskProviderModel:
 
         assert resolved_provider == "moa"
         assert model == "gone-preset"
+
 
     def test_explicit_model_auto_sentinel_is_normalized(self):
         """MoA slots (agent/moa_loop.py's _slot_runtime) forward a preset's
@@ -274,6 +278,7 @@ class TestMoaAggregatorSharedResolution:
         assert base_url is None
         assert api_key is None
 
+
     def test_main_agent_fallback_uses_aggregator_for_moa_main(self, tmp_path, monkeypatch):
         """_try_main_agent_model_fallback with a moa main resolves the
         aggregator instead of asking for a literal "moa" client."""
@@ -341,6 +346,7 @@ class TestBuildCallKwargsMaxTokens:
             task="moa_reference",
         )
         assert kwargs[expected_key] == 800
+
 
     def test_moa_task_exact_match(self):
         """Only task == "moa_reference" triggers the cap — not the aggregator,
@@ -521,6 +527,7 @@ class TestOpenRouterPaidLaneGuard:
         assert model is None
         mark_unhealthy.assert_not_called()
 
+
     def test_paid_lane_warns_once(self, monkeypatch, caplog):
         """Engaging a user-configured PAID model logs a WARNING (once per model).
 
@@ -579,8 +586,9 @@ class TestGetTextAuxiliaryClient:
 class TestVisionClientFallback:
     """Vision client auto mode resolves known-good multimodal backends."""
 
-
 class TestAuxiliaryProviderRetries:
+
+
     def test_call_llm_retries_nous_after_401(self):
         class _Auth401(Exception):
             status_code = 401
@@ -608,6 +616,7 @@ class TestAuxiliaryProviderRetries:
         assert result == {"ok": True}
         assert stale_client.chat.completions.create.call_count == 1
         assert fresh_client.chat.completions.create.call_count == 1
+
 
     def test_cached_gmi_client_keeps_explicit_slash_model_override(self):
         import agent.auxiliary_client as aux
@@ -660,6 +669,7 @@ class TestIsPaymentError:
         exc.status_code = 402
         assert _is_payment_error(exc) is True
 
+
     @pytest.mark.parametrize("spelling", ["RESOURCE_EXHAUSTED", "ResourceExhausted", "resource-exhausted"])
     @pytest.mark.parametrize("status", [None, 429])
     def test_resource_exhausted_separator_variants_are_payment(self, spelling, status):
@@ -677,6 +687,7 @@ class TestIsPaymentError:
         )
         exc.status_code = 403
         assert _is_payment_error(exc) is True
+
 
     def test_404_generic_not_found_is_not_payment(self):
         exc = Exception("Not Found")
@@ -700,6 +711,7 @@ class TestIsModelNotFoundError:
         )
         exc.status_code = 404
         assert _is_model_not_found_error(exc) is True
+
 
     def test_billing_404_is_not_model_not_found(self):
         """Free-tier / credit 404s belong to _is_payment_error, not here —
@@ -735,6 +747,7 @@ class TestIsModelIncompatibleError:
         exc.status_code = 400
         assert _is_model_incompatible_error(exc) is True
 
+
     def test_not_found_is_not_incompatible(self):
         """A model-does-not-exist 400 belongs to _is_model_not_found_error —
         the two predicates must not overlap."""
@@ -754,6 +767,7 @@ class TestIsModelIncompatibleError:
 
 class TestRefreshNousRecommendedModel:
     """_refresh_nous_recommended_model picks a fresh model after a stale 404."""
+
 
     def test_falls_back_to_default_when_portal_unavailable(self, monkeypatch):
         def _boom(**kw):
@@ -783,6 +797,7 @@ class TestIsRateLimitError:
         exc = Exception("Rate limit exceeded, try again in 2 seconds")
         exc.status_code = 429
         assert _is_rate_limit_error(exc) is True
+
 
     def test_openai_ratelimiterror_classname(self):
         """OpenAI SDK RateLimitError may omit .status_code — detect by class name."""
@@ -826,10 +841,12 @@ class TestTryPaymentFallback:
 class TestCallLlmPaymentFallback:
     """call_llm() retries with a different provider on 402 / payment / rate-limit errors."""
 
+
     def _make_429_rate_limit_error(self, msg="Rate limit exceeded, try again in 60 seconds"):
         exc = Exception(msg)
         exc.status_code = 429
         return exc
+
 
     @staticmethod
     def _sdk_stream_error(error_payload):
@@ -1152,6 +1169,7 @@ class TestAuxiliaryFallbackLayering:
         exc.status_code = 402
         return exc
 
+
     def test_explicit_provider_rate_limit_triggers_fallback(self, monkeypatch):
         """429 rate-limit on an explicit provider must trigger fallback (not be ignored).
 
@@ -1188,6 +1206,7 @@ class TestAuxiliaryFallbackLayering:
         assert fallback_client.chat.completions.create.called
         # Main agent fallback should NOT be needed when chain succeeds
         mock_main.assert_not_called()
+
 
     def test_warning_emitted_when_all_fallbacks_exhausted(self, monkeypatch, caplog):
         """When chain AND main model both fail, a user-visible warning fires before re-raise."""
@@ -1250,6 +1269,7 @@ class TestTryMainAgentModelFallback:
              patch("agent.auxiliary_client._read_main_model", return_value="some-model"):
             client, model, label = _try_main_agent_model_fallback("glm", task="vision")
         assert client is None and model is None and label == ""
+
 
     def test_resolves_main_provider_client(self):
         from agent.auxiliary_client import _try_main_agent_model_fallback
@@ -1340,6 +1360,7 @@ class TestTransientTransportRetry:
             ),
         )
 
+
     def test_does_not_retry_non_transient_400(self):
         class _Err400(Exception):
             status_code = 400
@@ -1352,6 +1373,7 @@ class TestTransientTransportRetry:
             call_llm(task="compression", messages=[{"role": "user", "content": "hi"}])
         # Non-transient: single attempt, no same-target retry.
         assert client.chat.completions.create.call_count == 1
+
 
     def test_compression_skips_same_provider_retry_on_timeout(self):
         """A timeout on the critical compression path must NOT retry the same
@@ -1606,6 +1628,7 @@ class TestIsConnectionError:
         err = Exception("Connection refused")
         assert _is_connection_error(err) is True
 
+
     def test_normal_api_error_not_connection(self):
         from agent.auxiliary_client import _is_connection_error
         err = Exception("Bad Request: invalid model")
@@ -1620,6 +1643,7 @@ class TestKimiTemperatureOmitted:
     active mode (thinking → 1.0, non-thinking → 0.6).  Sending any temperature
     value conflicts with gateway-managed defaults.
     """
+
 
     @pytest.mark.asyncio
     async def test_async_call_omits_temperature(self):
@@ -1877,6 +1901,7 @@ class TestAuxiliaryTaskExtraBody:
         kwargs = client.chat.completions.create.call_args.kwargs
         assert kwargs["extra_body"]["enable_thinking"] is True
 
+
     @pytest.mark.parametrize("moa_task", ["moa_reference", "moa_aggregator"])
     def test_moa_tasks_reject_task_level_reasoning_effort(self, moa_task, caplog):
         """MoA reasoning is per-slot in the preset — the auxiliary-task
@@ -1890,6 +1915,7 @@ class TestAuxiliaryTaskExtraBody:
 
         assert "reasoning" not in result
         assert any(rec.levelno == logging.WARNING for rec in caplog.records)
+
 
     def test_bare_custom_auth_error_does_not_fall_back_to_env_base_url(self, monkeypatch):
         """Bare 'custom' with nothing configured: the main resolver raises AuthError; aux must
@@ -2060,6 +2086,7 @@ class TestAuxiliaryClientPoisonedCacheEviction:
     See https://github.com/NousResearch/hermes-agent/issues/23432.
     """
 
+
     def test_evict_cached_client_instance_walks_async_wrapper(self):
         """async_mode is part of the cache key so sync and async share the same
         underlying OpenAI client across two distinct cache entries. A single
@@ -2094,6 +2121,7 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         finally:
             with _client_cache_lock:
                 _client_cache.clear()
+
 
     def test_call_llm_evicts_on_connection_error_with_explicit_provider(self):
         """Connection error on an explicit provider must drop the cached client.
@@ -2165,6 +2193,7 @@ class TestBuildCallKwargsToolDedup:
                 "parameters": {"type": "object", "properties": {}},
             },
         }
+
 
     def test_duplicate_tool_names_are_deduplicated(self):
         """RED test — must fail until dedup guard is added."""
@@ -2263,6 +2292,7 @@ class TestOpenRouterExplicitApiKey:
                 "Should NOT fall back to OPENROUTER_API_KEY when explicit_api_key is provided"
             )
 
+
 # ── Auxiliary unhealthy-provider TTL cache (issue #23570) ────────────────
 
 
@@ -2283,6 +2313,7 @@ class TestAuxUnhealthyCache:
         from agent.auxiliary_client import _reset_aux_unhealthy_cache
         _reset_aux_unhealthy_cache()
 
+
     def test_ttl_expiry_evicts(self):
         from agent.auxiliary_client import (
             _mark_provider_unhealthy,
@@ -2296,6 +2327,7 @@ class TestAuxUnhealthyCache:
         # Lazy eviction: first lookup after expiry returns False AND removes the entry.
         assert _is_provider_unhealthy("openrouter") is False
         assert "openrouter" not in _aux_unhealthy_until
+
 
     def test_payment_fallback_skips_unhealthy(self):
         """_try_payment_fallback also consults the unhealthy cache so a 402
@@ -2459,6 +2491,7 @@ class TestAuxiliaryMaxTokensParam:
     URL / provider / model-name combinations. Regression cover: a custom
     OpenAI-compatible endpoint serving ``gpt-5.x`` was silently getting
     ``max_tokens`` and 400-ing on ``unsupported_parameter``."""
+
 
     def test_openrouter_api_key_present_keeps_max_tokens_without_model_hint(self, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test")
@@ -2698,6 +2731,7 @@ class TestCustomEndpointApiKeyInheritance:
             )
 
         assert captured.get("api_key") == "sk-explicit"
+
 
     def test_runtime_override_key_is_used(self, monkeypatch):
         """When _RUNTIME_MAIN_API_KEY is set (by set_runtime_main), it takes

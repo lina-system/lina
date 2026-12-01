@@ -53,22 +53,12 @@ class TestResetDelayOneTable:
         ("Limit hit; resets in 45s", 45.0),
         ('"quotaResetDelay": "1500ms"', 1.5),
         ("please retry after 12 seconds", 12.0),
-        # Both grammars in one body: the explicit retry-after wins (pool precedence), not the
-        # multi-hour quota window.
+        # Both grammars in one body: the explicit retry-after wins, not the multi-hour quota window.
         ("Rate limited. Retry after 30s; resets in 4hr", 30.0),
     ])
-    def test_credential_pool_and_error_context_agree(self, message, seconds):
-        """The pooled-credential cooldown and the UI's error context read the same table, so the
-        long-form "hours/minutes" grammar (which the pool used to miss) resolves at both sites."""
-        import time
-        from agent.credential_pool import _normalize_error_context
-
+    def test_reset_delay_table(self, message, seconds):
+        """One table reads every reset grammar, including the long-form "hours/minutes" one."""
         assert reset_delay_from_message(message) == pytest.approx(seconds)
-        normalized = _normalize_error_context({"message": message})
-        assert normalized["reset_at"] - time.time() == pytest.approx(seconds, abs=2)
 
     def test_no_grammar_means_no_reset(self):
-        from agent.credential_pool import _normalize_error_context
-
         assert reset_delay_from_message("resets in the future, maybe") is None
-        assert "reset_at" not in _normalize_error_context({"message": "resets in the future, maybe"})

@@ -25,6 +25,7 @@ def _write_config(tmp_path, config_dict):
 class TestNormalizeVisionProvider:
     """_normalize_vision_provider should resolve 'main' to actual main provider."""
 
+
     def test_main_resolves_to_openrouter(self, tmp_path):
         _write_config(tmp_path, {
             "model": {"default": "anthropic/claude-sonnet-4", "provider": "openrouter"},
@@ -112,6 +113,8 @@ class TestResolveProviderClientNamedCustom:
 
 
         # no-key-required should be used
+
+
 class TestResolveProviderClientModelNormalization:
     """Direct-provider auxiliary routing should normalize models like main runtime."""
 
@@ -133,6 +136,7 @@ class TestResolveProviderClientModelNormalization:
 
         assert client is not None
         assert model == "glm-5.1"
+
 
     def test_aggregator_vendor_slug_is_preserved(self, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
