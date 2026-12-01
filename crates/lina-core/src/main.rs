@@ -68,7 +68,7 @@ async fn serve(address: &str) -> Result<(), Error> {
     let key = required("MAGPIE_API_KEY")?;
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
-    let model = Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.message))?;
+    let model = Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
     let home = env::var_os("LINA_HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
