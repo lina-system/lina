@@ -49,6 +49,26 @@ checks pass but whose probe failed is `not ready: probe failed` in
 | `cursor-agent` | the tarball `https://cursor.com/install` downloads | sha256 recorded by LINA (the source publishes none) | `CURSOR_API_KEY` |
 | `agy` | the tarball `https://antigravity.google/cli/install.sh` reads from its release manifest | the manifest's sha512 | `agy` (`~/.gemini/antigravity-cli/antigravity-oauth-token` exists) |
 
+## Claude Code seats (lina#1017)
+
+The `claude` block carries two seats (`seats`, `default_seat` in `pm/lina-deps.json`). The issue's tool label
+picks one (`claude` = `opus`, `claude-fable` = `fable`):
+
+| Seat | Lead | Workers | Settings |
+|---|---|---|---|
+| `opus` (default) | Opus, effort medium | Sonnet, the Haiku scout | `profiles/opus.json` |
+| `fable` | Fable, effort high | Opus, Sonnet, the Haiku scout | `profiles/fable.json` |
+
+The files each seat needs (its settings profile, the subagent definitions in `agents/`, the working rules in
+`CLAUDE.md`) live in `pm/claude-seats/`. They land at the same paths in Claude Code's home (`$CLAUDE_CONFIG_DIR`,
+else `~/.claude`). `lina runners install claude` writes them. The daily sync writes them again on the hub and on
+every node it probes, and puts back a file that was changed or removed. `lina worker submit --seat fable` runs on
+that seat; with no `--seat` a Claude Code run takes the `opus` seat. The device starts the CLI with
+`--settings <home>/profiles/<seat>.json`, and the job, its `submitted` receipt and the run record name the seat.
+A device that lacks a seat's file, or whose magpie does not list the seat's lead model, is not ready for that seat:
+`lina devices` adds `seat <name> not ready: <why>` to the claude line, and the bid probe refuses the device for a
+run on that seat.
+
 ## Layout
 
 - `vendor/runners/<name>/<version>/`: one installed version. npm runners are
