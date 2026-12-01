@@ -1,6 +1,6 @@
 # CI
 
-LINA runs a small CI of its own. The upstream Hermes workflows are kept, unchanged and inactive, for comparison when upstream is taken in ([forking.md](forking.md)).
+LINA runs a small CI of its own.
 
 ## What runs
 
@@ -51,78 +51,9 @@ In the merge queue (`merge_group`, `checks_requested`, into `dev`), `ci.yml` run
 
 Known limits: if Codex is down, `Codex review` stays pending and merging stops; wait, do not bypass. Commit statuses come from GitHub Actions, so a workflow added by a pull request could post one; the gate stops mistakes, not a hostile author. A pull request from a fork gets a read-only token on `pull_request_review`, so its status updates on the next comment or push. The repository ruleset also forbids force push and deletion on `upstream`, `dev` and `main`. `upstream` has no required checks: it only fast-forwards to Hermes `main`.
 
-## What was moved
-
-- All 57 upstream workflows are in `.github/workflows-upstream/`, byte for byte, including the original versions of the checks above and of `ci.yaml`. Actions does not read that folder.
-- `dependabot.yml`, `CODEOWNERS`, `ISSUE_TEMPLATE/` and `PULL_REQUEST_TEMPLATE.md` are in `.github/upstream/`, so they are inactive. Issue and pull request forms come from [lina-system/.github](https://github.com/lina-system/.github).
-- `.github/actions/`, `.github/scripts/`, `actionlint.yaml` and `blob-size-allowlist.txt` stay in place: the kept workflows and the tests use them.
-- Tests that read upstream workflow files read them from `.github/workflows-upstream/`.
-
-When upstream is taken in, compare upstream's `.github/` with `.github/workflows-upstream/` and `.github/upstream/`, copy the new versions there, and port a change into `.github/workflows/` only when it fits LINA.
-
 ## Private repositories
 
 Only public repositories use GitHub CI. Private repositories (for example hermes-ops and its dashboard) run no GitHub Actions: their tests are run locally before a change is merged, and the pull request body records the command and its result.
-
-## Moved workflows
-
-- `archive-inputs.yml`
-- `blob-size-check.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `bootstrap-installer-build.yml`
-- `bootstrap-installer.yml`
-- `canary-release.yml`
-- `case-collision-check.yml`
-- `catalog-tests.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `ci-review-comment.yml`
-- `ci.yaml`
-- `contributor-check.yml`
-- `deploy-site.yml`
-- `desktop-bundle-smoke.yml`
-- `desktop-bundled-release.yml`
-- `docker-lint.yml`
-- `docker.yml`
-- `docs-search-monitor.yml`
-- `docs-site-checks.yml`
-- `e2e-desktop-core.yml`
-- `e2e-desktop-update.yml`
-- `e2e-desktop.yml`
-- `history-check.yml`
-- `icons-freshness-check.yml`
-- `infographic-check.yml`
-- `install-e2e-macos-run.yml`
-- `install-e2e-red.yml`
-- `install-e2e-run.yml`
-- `install-e2e-windows-run.yml`
-- `install-e2e.yml`
-- `js-autofix.yml`
-- `js-tests.yml`
-- `label-rerun.yml`
-- `lazy-deps-guard.yml`
-- `lint.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `live-providers.yml`
-- `lockfile-diff.yml`
-- `nix.yml`
-- `osv-scanner.yml`
-- `plugin-catalog-ci.yml`
-- `pm-bundle.yml`
-- `profile-artifact-check.yml`
-- `prompt-surface-diff.yml`
-- `remote-backends.yml`
-- `rust-tests.yml`
-- `sandbox-image.yml`
-- `skills-index-freshness.yml`
-- `skills-index.yml`
-- `stable-release-publication.yml`
-- `stable-release.yml`
-- `supply-chain-audit.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `termux-verify.yml`
-- `tests-os.yml`
-- `tests.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `uv-lockfile-check.yml` (LINA version: a job in `.github/workflows/ci.yml`)
-- `windows-bundle-sdk.yml`
-- `windows-desktop-attach-e2e.yml`
-- `windows-install-update-e2e.yml`
-- `windows-venv-e2e.yml`
 
 ## Runners
 

@@ -2,11 +2,9 @@
 
 Runs ONLY on a real Windows host whose registry value
 ``HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled`` is 0
-(the Windows default). The on-demand ``wine2e/**`` lane
-(``.github/workflows/windows-venv-e2e.yml``) sets it in an earlier step, so this
-test's process starts with long paths off, and selects the file with
-``-m integration`` (the marker keeps it out of the ordinary OS lane, whose runner
-has long paths on and could not make the claim).
+(the Windows default). The file is selected with ``-m integration`` (the marker
+keeps it out of the ordinary OS lane, whose runner has long paths on and could
+not make the claim).
 
 Nothing is mocked: a ``Store`` rooted under a temp directory drives the real
 scratch / copy / digest / publish / removal path a bundled-copy install takes
@@ -29,7 +27,7 @@ import pytest
 
 pytestmark = [
     pytest.mark.platforms("windows"),  # live long-path behaviour exists only on Windows
-    # Requires a host configured with long paths off; the wine2e lane selects it.
+    # The integration marker keeps this file out of the ordinary OS lane.
     pytest.mark.integration,
 ]
 

@@ -1,7 +1,6 @@
 """LIVE Windows E2E for retained lifecycle holder discovery (fleet-update #91277).
 
-Runs ONLY on a real Windows host (the on-demand ``windows-venv-e2e.yml``
-lane). Spawns REAL processes with realistic Hermes argv shapes and drives
+Runs ONLY on a real Windows host. Spawns REAL processes with realistic Hermes argv shapes and drives
 the actual detection code against the live
 process table — no mocked psutil, no faked cmdlines.
 
