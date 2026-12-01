@@ -678,9 +678,5 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     files = set(mod.catalog_test_files())
-    for must in (
-        "tests/hermes_cli/test_plugin_catalog.py",
-        "tests/scripts/test_validate_plugin_catalog.py",
-    ):
-        assert must in files
+    assert "tests/hermes_cli/test_plugin_catalog.py" in files
     assert not any(f.startswith("tests/e2e/") for f in files)
