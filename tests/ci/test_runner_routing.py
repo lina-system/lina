@@ -22,7 +22,7 @@ SHARDS = [f"linux-{n}" for n in range(1, 9)]
 ROUTED = {
     "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "linux": SHARDS, "linux-result": ["linux-result"],
                "catalog": ["catalog"], "diff-checks": ["diff-checks"], "prune-check": ["prune-check"],
-               "ocx-omo": ["ocx-omo"], "uv-lockfile": ["uv-lockfile"]},
+               "uv-lockfile": ["uv-lockfile"]},
     "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }
 ALL_KEYS = [key for jobs in ROUTED.values() for keys in jobs.values() for key in keys]
