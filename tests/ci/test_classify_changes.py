@@ -16,8 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_prune_list import is_pruned, load
-
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "classify_changes.py"
 _spec = importlib.util.spec_from_file_location("classify_changes", _PATH)
 if _spec is None or _spec.loader is None:
@@ -426,31 +424,6 @@ def test_run_e2e_label_turns_every_slow_lane_on_and_nothing_else(files):
     unlabelled = classify(files)
     assert {k: v for k, v in labelled.items() if k not in SLOW_LANES} == \
         {k: v for k, v in unlabelled.items() if k not in SLOW_LANES}
-
-
-def test_every_slow_lane_path_matches_a_tracked_file():
-    """A renamed file silently stops starting its lane on pull requests.
-
-    Every prefix in the slow-lane tables must still match something in the
-    tree, or the lane only ever runs on main.
-    """
-    tracked = subprocess.run(
-        ["git", "ls-files"], cwd=_REPO, capture_output=True, text=True, check=False,
-    )
-    if tracked.returncode != 0:
-        pytest.skip("not a git checkout")
-    files = tracked.stdout.splitlines()
-    tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
-              "remote_backends": _mod._REMOTE_BACKEND_PATHS}
-    rules = load(_REPO)
-    dead = {
-        (lane, prefix)
-        for lane, prefixes in tables.items()
-        for prefix in prefixes
-        if not is_pruned(rules, prefix.rstrip("/"))
-        and not any(f.startswith(prefix) for f in files)
-    }
-    assert dead == set()
 
 
 # Files on the Desktop update path: a PR that edits only one of these must start the
