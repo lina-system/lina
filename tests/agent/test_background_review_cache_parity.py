@@ -303,7 +303,6 @@ def test_routed_review_fork_does_not_inherit_reasoning_config():
         "api_key": "test-key",
         "base_url": None,
         "api_mode": None,
-        "credential_pool": None,
         "request_overrides": {},
         "max_tokens": None,
         "command": None,
@@ -461,7 +460,7 @@ def test_review_effort_notice_only_for_same_model_review_forks():
     _Recorder = _make_recorder_class()
     routed_runtime = {
         "provider": "openrouter", "model": "aux-cheap-model", "api_key": "test-key",
-        "base_url": None, "api_mode": None, "credential_pool": None, "request_overrides": {},
+        "base_url": None, "api_mode": None, "request_overrides": {},
         "max_tokens": None, "command": None, "args": [], "routed": True,
     }
 
