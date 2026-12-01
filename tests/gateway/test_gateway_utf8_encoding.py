@@ -12,7 +12,6 @@ import pytest
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 GATEWAY_DIR = REPO_ROOT / "gateway"
 UPDATE_RESPONSE_FILES = (
-    REPO_ROOT / "plugins/platforms/discord/adapter.py",
     REPO_ROOT / "plugins/platforms/telegram/adapter.py",
 )
 METHODS = {"read_text", "write_text"}

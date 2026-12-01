@@ -13,7 +13,6 @@ from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Any
 
 from .config import Platform, GatewayConfig, HomeChannel
-from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
 from gateway.session_identity import transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
@@ -50,7 +49,7 @@ def _is_path_unsafe(value: object, *, strict: bool = True) -> bool:
 
     Session ids become filenames, so the strict form rejects ``..``, ANY path separator, and a
     leading Windows drive letter. ``strict=False`` is for *logical* session keys, where interior
-    ``/`` is legitimate (Google Chat ``spaces/<id>/threads/<id>``): only a *leading* one is refused.
+    ``/`` is legitimate (e.g. ``spaces/<id>/threads/<id>``): only a *leading* one is refused.
     """
     if not value:
         return False
@@ -77,7 +76,7 @@ class SessionSource:
     user_name: Optional[str] = None
     thread_id: Optional[str] = None  # forum topics, Discord threads, etc.
     chat_topic: Optional[str] = None  # channel topic/description (Discord, Slack)
-    user_id_alt: Optional[str] = None  # platform-specific stable alt ID (Signal UUID, Feishu union_id)
+    user_id_alt: Optional[str] = None  # platform-specific stable alt ID (e.g. Signal UUID)
     chat_id_alt: Optional[str] = None  # Signal group internal ID
     is_bot: bool = False  # message author is a bot/webhook (Discord)
     # Platform-neutral SCOPE discriminator (Discord guild / Slack workspace / Matrix server) driving
@@ -194,7 +193,7 @@ class SessionContext:
 # Platforms where user IDs can be redacted: no ``<@user_id>``-style mention
 # system that needs raw IDs (which is why Discord is excluded).
 _PII_SAFE_PLATFORMS = frozenset({
-    Platform.WHATSAPP, Platform.SIGNAL, Platform.TELEGRAM, Platform.BLUEBUBBLES,
+    Platform.WHATSAPP, Platform.SIGNAL, Platform.TELEGRAM,
 })
 
 
@@ -356,27 +355,10 @@ def _discord_platform_notes(context: SessionContext) -> list[str]:
     return lines
 
 
-_STATIC_PLATFORM_NOTES = {
-    Platform.BLUEBUBBLES: (
-        "**Platform notes:** You are responding via iMessage. Keep responses short and "
-        "conversational — think texts, not essays. Structure longer replies as separate short "
-        "thoughts, each separated by a blank line (double newline). Each block between blank lines "
-        "will be delivered as its own iMessage bubble, so write accordingly: one idea per bubble, "
-        "1–3 sentences each. If the user needs a detailed answer, give the short version first and "
-        "offer to elaborate."
-    ),
-    Platform.YUANBAO: (
-        "**Platform notes:** You are running inside Yuanbao. To send a private (DM) message to a "
-        "user in the current group, use the yb_send_dm tool (look up the recipient by name or pass "
-        "their user_id). Your normal reply is delivered to the group you are responding in."
-    ),
-}
-
 # Platform -> extra "Platform notes" lines for the session-context prompt.
 _PLATFORM_NOTES = {
     Platform.SLACK: _slack_platform_notes,
     Platform.DISCORD: _discord_platform_notes,
-    **{p: (lambda ctx, note=note: ["", note]) for p, note in _STATIC_PLATFORM_NOTES.items()},
 }
 
 
@@ -680,12 +662,8 @@ def _session_key_namespace(profile: Optional[str]) -> str:
 
 
 def _canonical_participant(source: SessionSource) -> Optional[str]:
-    """Sender id for key isolation; WhatsApp JID/LID aliases are canonicalized so alias flips
-    cannot split one member into two sessions."""
-    participant_id = source.user_id_alt or source.user_id
-    if participant_id and source.platform == Platform.WHATSAPP:
-        participant_id = canonical_whatsapp_identifier(str(participant_id)) or participant_id
-    return participant_id
+    """Sender id for key isolation."""
+    return source.user_id_alt or source.user_id
 
 
 def build_session_key(
@@ -704,8 +682,6 @@ def build_session_key(
         return detached
     is_dm = source.chat_type == "dm"
     chat_id = source.chat_id
-    if is_dm and source.platform == Platform.WHATSAPP:
-        chat_id = canonical_whatsapp_identifier(chat_id)
     # Discord auto-thread continuity: key a channel-initiating message on the thread it WILL be
     # delivered into (prospective_thread_id), and normalize the chat_type slot to "thread" so
     # in-thread follow-ups byte-match. A real thread_id always wins. DMs use thread_id only.

@@ -14,8 +14,7 @@ def test_slack_pause_notice_names_the_registered_umbrella_command():
     from gateway.session import SessionSource
     from gateway.session_contract import SessionRef
     from gateway.session_ingress import pause_notice
-    from hermes_cli.commands_platforms import slack_native_slashes, slack_subcommand_map
-    assert 'discard' not in [row[0].lstrip('/') for row in slack_native_slashes()]
+    from hermes_cli.commands_platforms import slack_subcommand_map
     assert slack_subcommand_map().get('discard')
     for platform, expected in ((Platform.SLACK, '/hermes discard'), (Platform.TELEGRAM, 'Send /discard')):
         live = SimpleNamespace(source=SessionSource(platform=platform, chat_id='D42'), pause_notified=False)

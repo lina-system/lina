@@ -162,7 +162,8 @@ _CORE_GATEWAY_PLATFORMS = (frozenset(PLATFORMS) - {"api_server", "cli", "cron"})
 # The Tool Search bridge tools are not in a toolset; every hosted connector tool reads ``connector``.
 BRIDGE_TOOL_NAMES = frozenset({"tool_call", "tool_describe", "tool_search"})
 # Deleted core tools: setup_choose/start_chat with the old setup flow; the built-in browser_* tools with
-# agent-browser (the camofox plugin's same-named tools record as ``plugin``). v4 only adds values, and rows
+# agent-browser (the camofox plugin's same-named tools record as ``plugin``); the toolsets of the removed
+# native messaging adapters (Discord, Feishu, Yuanbao, BlueBubbles, ...). v4 only adds values, and rows
 # older releases saved with these names must still package; recording maps through the live sets
 # (tool_metric_name, toolset_metric_name).
 RETIRED_TOOL_NAMES = frozenset({
@@ -170,7 +171,12 @@ RETIRED_TOOL_NAMES = frozenset({
     "browser_back", "browser_click", "browser_console", "browser_get_images", "browser_navigate",
     "browser_press", "browser_scroll", "browser_snapshot", "browser_type", "browser_vision",
 })
-RETIRED_TOOLSET_NAMES = frozenset({"setup", "start_chat"})
+RETIRED_TOOLSET_NAMES = frozenset({
+    "setup", "start_chat",
+    "discord", "discord_admin", "feishu_doc", "feishu_drive", "yuanbao",
+    "hermes-bluebubbles", "hermes-dingtalk", "hermes-email", "hermes-feishu", "hermes-mattermost", "hermes-qqbot",
+    "hermes-sms", "hermes-wecom", "hermes-wecom-callback", "hermes-weixin", "hermes-yuanbao",
+})
 _LIVE_TOOL_NAMES = BUILTIN_TOOL_NAMES | BRIDGE_TOOL_NAMES | {"connector", "mcp", "plugin", "unknown"}
 TOOL_NAMES = _LIVE_TOOL_NAMES | RETIRED_TOOL_NAMES
 TOOL_ERROR_CLASSES = frozenset({
@@ -315,7 +321,7 @@ GATEWAY_PLATFORMS = _CatalogValues(*_PLATFORM_CATALOGS, extra=_CORE_GATEWAY_PLAT
 
 
 def _gateway_adapter_platforms() -> frozenset[str]:
-    """The gateway's own adapter vocabulary: ``Platform``'s declared members (relay, msgraph_webhook
+    """The gateway's own adapter vocabulary: ``Platform``'s declared members (relay
     and api_server are adapters but not setup-wizard platforms; plugin pseudo-members are not
     declared). Loaded on first use: gateway.config is too heavy for this module's import."""
     from gateway.config import Platform
@@ -1561,7 +1567,7 @@ _SURFACE_ALIASES = {
     "relay": "gateway",
     **dict.fromkeys(("cron", "scheduler", "scheduled"), "scheduled_task"),
 }
-_KNOWN_GATEWAY_PLATFORMS = frozenset({"discord", "email", "slack", "telegram", "teams", "whatsapp"})
+_KNOWN_GATEWAY_PLATFORMS = frozenset({"discord", "slack", "telegram", "teams", "whatsapp"})
 
 
 def execution_surface(kwargs: dict[str, Any]) -> str:
@@ -1733,7 +1739,7 @@ _TOOL_CATEGORY_PREFIXES = (
     ("browser", "browser"),
     (("image", "tts", "video", "vision"), "media"),
     ("homeassistant", "home_automation"),  # the homeassistant catalog plugin's toolset
-    (("discord", "email", "feishu", "hermes-yuanbao", "slack", "sms"), "communication"),
+    ("slack", "communication"),
 )
 
 

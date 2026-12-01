@@ -50,7 +50,7 @@ def multiplexer_served_secondaries() -> list[str]:
 
 def served_profile_unserved_platforms(profile: str) -> dict[str, str]:
     """``{platform: reason}`` for a served profile's platforms the multiplexer deliberately does not run
-    (unpaired WhatsApp or Relay shared ingress; ``gateway.run_adapters`` stamps
+    (Relay shared ingress; ``gateway.run_adapters`` stamps
     ``<profile>:<platform>`` as ``disabled`` with a reason and remedy)."""
     from hermes_constants import get_default_hermes_root
     from gateway.status import read_runtime_status
@@ -65,14 +65,14 @@ def served_profile_unserved_platforms(profile: str) -> dict[str, str]:
         key[len(prefix):]: str(entry.get("error_message") or "not served under multiplex")
         for key, entry in platforms.items()
         if isinstance(key, str) and key.startswith(prefix) and isinstance(entry, dict)
-        and entry.get("error_code") in {"multiplex_shared_ingress", "whatsapp_unpaired"}
+        and entry.get("error_code") == "multiplex_shared_ingress"
     }
 
 
 def served_profile_ingress_urls(profile: Optional[str] = None) -> dict[str, dict[str, str]]:
     """``{profile: {platform: url}}`` for every secondary inbound-port platform the live multiplexer
     serves on its shared listener (``<profile>:<platform>`` entries carrying ``ingress_url``). This is
-    what the user pastes into the vendor console (Twilio, LINE, Teams, ...). ``profile`` narrows the map."""
+    what the user pastes into the sender's console (e.g. a webhook source). ``profile`` narrows the map."""
     from hermes_constants import get_default_hermes_root
     from gateway.status import read_runtime_status, shared_listener_mirror_platforms
     if live_default_gateway_pid() is None:

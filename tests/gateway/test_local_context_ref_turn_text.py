@@ -113,7 +113,6 @@ async def test_a_refused_local_turn_answers_with_its_refusal(project, monkeypatc
     runner._set_session_env = lambda context: []
     runner._hmwa_acquire_turn_lease = runner._mark_durable_active_turn = _none
     runner._hmwa_first_contact_notes = _none
-    runner._voice_channel_sidecar_note = lambda *_args: None
     runner.session_store = object()
     runner._async_session_store = SimpleNamespace(_store=runner.session_store, load_transcript=lambda _sid: _history())
     runner._hmwa_run_session_hygiene = lambda *args: _history()
