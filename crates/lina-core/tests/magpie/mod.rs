@@ -20,10 +20,6 @@ pub enum Reply {
     Hold(Vec<String>),
     /// Each call `(id, name, arguments)` streamed as chat-completions `tool_calls` deltas: its id
     /// and name, then its arguments in two fragments; then a `tool_calls` finish and `[DONE]`.
-    #[expect(
-        dead_code,
-        reason = "the tool round test lands next; delete this when it uses Calls"
-    )]
     Calls(Vec<(String, String, Value)>),
 }
 

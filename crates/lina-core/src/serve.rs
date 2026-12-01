@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +42,8 @@ struct App {
     store: Store,
     model: Magpie,
     token: String,
+    /// The LINA home, whose credential stores the tools never read.
+    home: PathBuf,
 }
 
 enum Refusal {
@@ -103,11 +106,13 @@ pub async fn serve(
     store: Store,
     model: Magpie,
     token: String,
+    home: PathBuf,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
         model,
         token,
+        home,
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
@@ -159,7 +164,7 @@ async fn talk(
     };
     let envelope = Envelope::new(turn.conversation.to_string(), turn.id.to_string());
     let (frames, receiver) = mpsc::unbounded_channel();
-    tokio::spawn(async move { turn::run(&app.store, &app.model, turn, frames).await });
+    tokio::spawn(async move { turn::run(&app.store, &app.model, &app.home, turn, frames).await });
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
