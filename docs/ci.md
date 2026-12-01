@@ -12,8 +12,9 @@ Like upstream `ci.yaml`, the first job (`Detect affected areas`) classifies the 
 | --- | --- | --- | --- |
 | Detect affected areas | always | Picks the lanes below | `ci.yaml`, job `detect` |
 | **Lint** (required) | always | `ruff check .` with the ruff version pinned by `scripts/code_health` | `lint.yml`, job "ruff enforcement (blocking)" |
-| Python tests (Linux n/8) | `python` lane, except a push to `dev` | `scripts/run_tests.sh` on Ubuntu, in 8 slices (a pull request head runs only the test files its diff selects, see below), with the per-file duration cache (`test_durations.json`; pull requests and the merge queue read it, a manual run on `dev` writes it). Each slice first builds, in one cargo call, the Rust binaries its parity tests run: the turn host, the store reader and the `lina` entry (`lina-cli`) | `tests.yml`, job "Run tests" |
-| **Python tests (Linux)** (required) | always | Green when every slice passed (or `detect` skipped them, including every push to `dev`) | `ci.yaml`, job `all-checks-pass` |
+| Python tests (Linux n/8) | `python` lane, except a push to `dev` | `scripts/run_tests.sh --provides node,gh` on Ubuntu, in 8 slices (a pull request head runs only the test files its diff selects, see below), with the per-file duration cache (`test_durations.json`; pull requests and the merge queue read it, a manual run on `dev` writes it). Each slice first builds, in one cargo call, the Rust binaries its parity tests run: the turn host, the store reader and the `lina` entry (`lina-cli`) | `tests.yml`, job "Run tests" |
+| Python tests (Linux, machine needs) | `python` lane, except a push to `dev` | On `ubuntu-24.04` only: the test files `scripts/ci/list_needs_tests.py docker,systemd,tmux` lists, with `--provides docker,systemd,tmux,node,gh` and `-m "needs and not integration and not live"` ([Machine needs](#machine-needs)) | LINA only |
+| **Python tests (Linux)** (required) | always | Green when every slice and the machine-needs job passed (or `detect` skipped them, including every push to `dev`) | `ci.yaml`, job `all-checks-pass` |
 | **Python tests (macOS)** (required) | pushes to `dev`, manual runs; a pull request or merge-queue entry on the `macos` lane | macOS-marked tests, after building the `lina` entry (`lina-cli`) for the entry parity test and running its Rust tests (no other job builds Rust on macOS). A pull request or queue entry runs them for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label. Other pull requests and queue entries skip them. A skip passes the check. | `tests-os.yml`, macOS jobs |
 | **LINA Helper (macOS)** (required) | `helper` lane | On `macos-latest`: Swift tests, the unlock package's native checks and an ad-hoc build of `helper/macos` (LINA Helper). Its sign-and-notarise job is a placeholder that does not run | LINA's own (from the LINA Helper repository's `check.yml`) |
 | Diff checks | always | Blob size check (a binary over 500 KiB fails; exceptions: `.github/blob-size-allowlist.txt`), and on the `scan`/`deps` lanes the supply-chain scan (added lines that decode base64 into `exec`/`eval` or run an encoded subprocess command) | `blob-size-check.yml`, `supply-chain-audit.yml` job "scan" |
@@ -32,6 +33,17 @@ What a pull request head runs: the Linux shards run only the test files its diff
 
 The `macos` lane (`classify_changes.macos_lane`) is on for a pull request or a merge-queue entry that changes a path under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, or a test file with a `platforms()` call that runs on macOS and not on Linux. It is also on for the `dev-red-fix` label, on the pull request and on the queued pull request. A label added after the last push counts on a re-run. `detect` checks out `tests/` and the lister to read those markers. An empty diff fails open. The `helper` lane is on for `helper/`. Pushes to `dev` and manual runs run the macOS job even when the lane is off. Upstream ran its macOS tests on every Python change. LINA narrows pull requests and the queue to keep the macOS runner cost.
 
+## Machine needs
+
+A test that needs something from the machine declares it with `@pytest.mark.needs(...)` (`docker`, `gh`, `node`, `systemd`, `tmux`; [tests/AGENTS.md](../tests/AGENTS.md)) and is skipped where it is missing. Each test lane promises what it provides with `scripts/run_tests.sh --provides`, and **a lane fails, before any test runs, when a need it promises is missing**, so a skip can never hide a test on every lane:
+
+| Lane | Provides |
+| --- | --- |
+| Python tests (Linux n/8) | `node`, `gh`: GitHub's image and the project's runners both have them |
+| Python tests (Linux, machine needs) | `docker`, `systemd`, `tmux`, `node`, `gh`: only GitHub's image has the first three, so this job runs on `ubuntu-24.04` and is never routed |
+
+The slices skip the Docker, systemd and tmux tests on the project's runners; the runner's summary names each skipped need and why it is missing. `tests/ci/test_machine_needs_lanes.py` checks that every need is promised by some job.
+
 ## Required checks
 
 `dev` and `main` require these checks on the head commit. A skipped job counts as passed, so each always reports and a pull request never waits on a check that did not start.
@@ -39,7 +51,7 @@ The `macos` lane (`classify_changes.macos_lane`) is on for a pull request or a m
 | Check | Source | Green when |
 | --- | --- | --- |
 | Lint | `ci.yml` job | `ruff check .` passes |
-| Python tests (Linux) | `ci.yml` job | every slice passed (or `detect` skipped them, including every push to `dev`); fails when `detect` fails |
+| Python tests (Linux) | `ci.yml` job | every slice and the machine-needs job passed (or `detect` skipped them, including every push to `dev`); fails when `detect` fails |
 | Python tests (macOS) | `ci.yml` job | the macOS tests passed, or skipped. A pull request or queue entry off the `macos` lane skips the job, and a skip passes the check |
 | LINA Helper (macOS) | `ci.yml` job | Swift tests, native checks and the ad-hoc build passed, or skipped: `helper/` did not change. The Linux half of its `make test` runs inside Python tests (Linux) (`tests/helper/`) |
 | Codex review | `codex-review-gate.yml` status | `chatgpt-codex-connector[bot]` reviewed this head (a review on it, its summary comment marking a finished review of it without findings, or a "no major issues" comment naming it; a comment's time proves nothing) and none of its review comments made on this head carries a P0 or P1 badge. Red with the count and the first finding; pending until the review of this head arrives. A review of an earlier head never counts |
@@ -58,7 +70,7 @@ Only public repositories use GitHub CI. Private repositories (for example hermes
 
 ## Runners
 
-Every job can run on GitHub's runners (`ubuntu-24.04`, `macos-latest`), and that is where a job runs unless everything below holds. The project also has runners of its own, with the label `lina-ci`, for the Linux jobs of `ci.yml` and `lcm-x.yml`. The macOS jobs and every other workflow (the merge gates, Honcho, labels, code scanning) stay on GitHub's runners.
+Every job can run on GitHub's runners (`ubuntu-24.04`, `macos-latest`), and that is where a job runs unless everything below holds. The project also has runners of its own, with the label `lina-ci`, for the Linux jobs of `ci.yml` and `lcm-x.yml`. The macOS jobs, the machine-needs job ([Machine needs](#machine-needs)) and every other workflow (the merge gates, Honcho, labels, code scanning) stay on GitHub's runners.
 
 A routed job picks the project's runners only when all of this is true:
 

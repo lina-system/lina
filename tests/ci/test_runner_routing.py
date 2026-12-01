@@ -91,10 +91,12 @@ def test_the_variables_switch_routing_off(workflow, job, key):
 
 
 def test_every_other_job_names_a_github_runner_outright():
+    # Every such job is a macOS job, except machine-needs: Docker, systemd and tmux exist only on GitHub's image.
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                assert body["runs-on"] == "macos-latest", f"{workflow}:{job}"
+                expected = HOSTED if (workflow, job) == ("ci.yml", "machine-needs") else "macos-latest"
+                assert body["runs-on"] == expected, f"{workflow}:{job}"
 
 
 def test_the_test_jobs_check_for_pgvector_on_the_projects_runners():
