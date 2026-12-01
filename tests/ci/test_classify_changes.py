@@ -426,6 +426,50 @@ def test_run_e2e_label_turns_every_slow_lane_on_and_nothing_else(files):
         {k: v for k, v in unlabelled.items() if k not in SLOW_LANES}
 
 
+# The slow-lane tables still name these paths, and this tree does not carry
+# them. Every other prefix has to match a tracked file.
+_ABSENT_SLOW_LANE_ROOTS = (
+    "apps/desktop/",
+    "apps/shared/",
+    "docker/",
+    "nix/",
+    "tests/docker/",
+)
+_ABSENT_SLOW_LANE_FILES = frozenset({
+    "Dockerfile",
+    "flake.lock",
+    "flake.nix",
+    "package-lock.json",
+    "package.json",
+    "tests/tools/test_docker_backend_real.py",
+})
+
+
+def test_every_slow_lane_path_matches_a_tracked_file():
+    """A renamed file silently stops starting its lane on pull requests.
+
+    Every prefix in the slow-lane tables must still match something in the
+    tree, or the lane only ever runs on main.
+    """
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=_REPO, capture_output=True, text=True, check=False,
+    )
+    if tracked.returncode != 0:
+        pytest.skip("not a git checkout")
+    files = tracked.stdout.splitlines()
+    tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
+              "remote_backends": _mod._REMOTE_BACKEND_PATHS}
+    dead = {
+        (lane, prefix)
+        for lane, prefixes in tables.items()
+        for prefix in prefixes
+        if prefix not in _ABSENT_SLOW_LANE_FILES
+        and not prefix.startswith(_ABSENT_SLOW_LANE_ROOTS)
+        and not any(f.startswith(prefix) for f in files)
+    }
+    assert dead == set()
+
+
 # Files on the Desktop update path: a PR that edits only one of these must start the
 # Desktop update suite.
 _DESKTOP_UPDATE_PATH_FILES = (
