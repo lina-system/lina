@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+chrono-tz = "0.10.4"
+croner = "5.0.1"
 deadpool-postgres = "0.14.2"
 eventsource-stream = "0.2.3"
 futures-util = "0.3.31"

@@ -2,8 +2,9 @@ name: CI
 
 # LINA CI (docs/ci.md). One workflow, one run per pull request or push, after the upstream
 # ci.yaml orchestrator: `detect` classifies the diff once (scripts/ci/classify_changes.py) and
-# the lanes a change cannot affect do not start a runner. Pushes to dev and manual runs have no
-# diff, so every lane runs (the classifier fails open).
+# the lanes a change cannot affect do not start a runner. A manual run has no diff, so every
+# lane runs (the classifier fails open). A push to dev forces the Linux-shard and Catalog
+# outputs false, so those jobs do not start. The merge queue already ran them on that commit.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -20,7 +21,8 @@ on:
   push:
     branches: [dev]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
-  # pull request never merges. A queue run is the last gate before dev and runs every suite.
+  # pull request never merges. A queue run is the last gate before dev. It runs the Linux
+  # suite on every entry and the macOS job only on the macos lane. A skip passes that check.
   merge_group:
     types: [checks_requested]
     branches: [dev]
@@ -40,21 +42,23 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
-      python: ${{ steps.classify.outputs.python }}
+      # False on a push. The merge queue already ran the shards on this commit.
+      python: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.python }}
       scan: ${{ steps.classify.outputs.scan }}
       deps: ${{ steps.classify.outputs.deps }}
       uv_lock: ${{ steps.classify.outputs.uv_lock }}
       helper: ${{ steps.classify.outputs.helper }}
       macos: ${{ steps.classify.outputs.macos }}
-      rust: ${{ steps.classify.outputs.rust }}
+      # The Rust job does not read this output. A push still forces it false so the shards stay off.
+      rust: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.rust }}
       # A catalog-only diff turns `python` off and this lane on; without the
       # output here the catalog job below never starts (the `rust` lane shipped
       # dead exactly this way).
-      catalog: ${{ steps.classify.outputs.catalog }}
+      catalog: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.catalog }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
-          # tests/ and the lister: the macos lane reads which test files are macOS-marked.
+          # tests/ and the lister: the macos lane reads which tests run on macOS and not Linux.
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
@@ -159,7 +163,8 @@ jobs:
 
       - name: Restore per-file duration cache
         # Upstream tests.yml: the runner raises a known-slow file's timeout to 3x its last
-        # healthy duration, read from test_durations.json. Pull requests read; dev pushes write.
+        # healthy duration, read from test_durations.json. Pull requests and the merge
+        # queue read it. A manual run on dev writes it.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test_durations.json
@@ -177,8 +182,8 @@ jobs:
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""
 
-      - name: Save per-file duration cache (dev pushes only)
-        if: github.event_name == 'push' && hashFiles('test_durations.json') != ''
+      - name: Save per-file duration cache (manual run on dev)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && hashFiles('test_durations.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test_durations.json
@@ -250,13 +255,12 @@ jobs:
           if [ "$CATALOG" = true ]; then test "$CATALOG_RESULT" = success; else test "$CATALOG_RESULT" = skipped; fi
 
   macos:
-    # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs, and
-    # on a pull request when detect's macos lane fires: a macOS-marked test file or a module one
-    # imports changed, or the pull request carries the dev-red-fix label (a label added after the
-    # last push counts on a re-run). Other pull requests skip it, which passes the check.
+    # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs.
+    # A pull request or merge-queue entry runs it when the macos lane is on. Other pull requests
+    # and queue entries skip it, which passes the check.
     name: Python tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

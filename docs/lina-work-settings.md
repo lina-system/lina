@@ -49,6 +49,9 @@ validation refuses node fields on them. A personal laptop is never added with `r
 
 - the runner: `--runner`, else the first `routing` rule that holds for `--labels a,b` and `--size S|M|L` (a card
   session passes the issue's runner label and size), else `default_runner`. A runner with `on: false` is refused.
+- the seat, for a runner whose block has seats (Claude Code, lina#1017): `--seat`, else the block's
+  `default_seat` (`opus`). A seat the block lacks, or `--seat` for a runner without seats, is refused
+  ([seats](lina-runners.md#claude-code-seats-lina1017)).
 - the model: `--model`, else the runner's `model`, else the mode default (`models.defaults`), else the runner's own.
   When magpie has it `off`, `out_of_quota` or `no_account` and the fallback (the runner's `fallback_model`, else
   `models.fallback`) is usable, the run starts on the fallback and gets one `model_fallback` receipt
