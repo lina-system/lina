@@ -20,6 +20,8 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import honcho_runtime
 
 __all__ = ["honcho_runtime"]
 
+pytestmark = pytest.mark.needs("docker")
+
 
 def test_installed_compose_import_without_honcho_python(tmp_path, monkeypatch, honcho_runtime):
     from hermes_cli import store

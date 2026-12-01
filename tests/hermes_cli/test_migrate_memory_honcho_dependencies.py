@@ -14,9 +14,12 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import honcho_runtime
 
 __all__ = ["honcho_runtime"]
 
+pytestmark = pytest.mark.needs("docker")
+
 
 @pytest.mark.parametrize("dependency", ["document_session", "queue_session", "queue_message", "sources", "embedding"])
-def test_selected_graph_retains_dependencies_without_private_siblings(_memory_store, tmp_path, dependency):
+def test_selected_graph_retains_dependencies_without_private_siblings(_memory_store, tmp_path, dependency,
+                                                                       honcho_runtime):
     # Given: selected rows point to nonparticipating sessions or private evidence.
     admin = _memory_store.superuser_dsn()
     dump = tmp_path / "dependencies.dump"

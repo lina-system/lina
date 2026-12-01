@@ -17,6 +17,10 @@ pub enum Reply {
     /// Each chunk streamed as its own chat-completions delta, then a finish, then the usage event
     /// when there is one, then `[DONE]`.
     Stream(Vec<String>, Option<Value>),
+    /// HTTP 503 with `Retry-After` in seconds and a JSON error body.
+    Busy(u64),
+    /// A stream that carries only reasoning, then ends without a finish or `[DONE]`.
+    Cut,
     /// Each chunk streamed as its own delta, then the reply stays open with no end.
     Hold(Vec<String>),
     /// Each chunk streamed as its own delta, then nothing until the test sends on (or drops) the
@@ -120,6 +124,7 @@ fn read_line(reader: &mut BufReader<TcpStream>) -> io::Result<String> {
 
 /// The socket of a reply that stays open.
 fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStream>> {
+    let mut extra = String::new();
     let (status, content_type, parts) = match reply {
         Reply::Hold(chunks) => {
             // No length, so the body runs until the connection ends.
@@ -155,12 +160,22 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             return Ok(None);
         }
         Reply::Status(status, body) => (status, "application/json", vec![body]),
+        Reply::Busy(seconds) => {
+            extra = format!("Retry-After: {seconds}\r\n");
+            let body = json!({"error": {"message": "magpie is busy"}});
+            (503, "application/json", vec![body.to_string()])
+        }
+        Reply::Cut => {
+            let event =
+                json!({"choices": [{"index": 0, "delta": {"reasoning_content": "thinking"}}]});
+            (200, "text/event-stream", vec![format!("data: {event}\n\n")])
+        }
         Reply::Stream(chunks, usage) => (200, "text/event-stream", stream(&chunks, usage)),
     };
     let length: usize = parts.iter().map(String::len).sum();
     write!(
         socket,
-        "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\n{extra}Connection: close\r\n\r\n"
     )?;
     for part in parts {
         socket.write_all(part.as_bytes())?;

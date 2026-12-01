@@ -291,6 +291,7 @@ def test_incremental_copy_drops_removed_source_without_deleting_provider_files(t
     assert sentinel.read_text() == "retain"
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_stage_passes_explicit_products_to_the_single_assembler(tmp_path, monkeypatch):
     from scripts.bundles import stage

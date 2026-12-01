@@ -3,14 +3,16 @@
 
 use std::error::Error as _;
 use std::iter;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
+use crate::events;
 use crate::frames::Frame;
-use crate::model::{Message, Model, Request, Role};
+use crate::model::{Message, Model, ModelError, Request, Role};
 use crate::prompt;
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError};
@@ -73,6 +75,9 @@ const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_
 const NO_TEXT: &str = "the model answered with no text";
 pub const STORE_FAILED: &str = "the store failed; the core's log has the detail";
 const LOST: &str = "the turn ended before its reply was stored";
+
+/// The waits before the second and the third attempt when magpie names none.
+const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 
 pub enum Admission {
     Admitted(Turn),
@@ -286,14 +291,27 @@ async fn call(
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();
     let mut said = Vec::new();
-    let (completion, ()) = tokio::join!(model.complete(request, text), async {
+    // A retry means no text reached the channel, so the splitter and `said` start clean.
+    let attempts = async move {
+        let mut waits = WAITS.iter();
+        loop {
+            match model.complete(request, text.clone()).await {
+                Err(ModelError::Retry { after, message }) => match waits.next() {
+                    Some(wait) => tokio::time::sleep(after.unwrap_or(*wait)).await,
+                    None => break Err(message),
+                },
+                result => break result.map_err(ModelError::into_message),
+            }
+        }
+    };
+    let (completion, ()) = tokio::join!(attempts, async {
         while let Some(delta) = deltas.recv().await {
             for piece in splitter.push(&delta) {
                 take(&mut said, piece, &turn.agent, frames);
             }
         }
     });
-    let completion = completion.map_err(|error| error.message)?;
+    let completion = completion?;
     for piece in splitter.finish() {
         take(&mut said, piece, &turn.agent, frames);
     }
@@ -355,29 +373,38 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
                         )
                         .await?;
                 }
+                events::append(transaction, &turn.agent).await?;
                 Ok(true)
             })
             .await
     };
-    match attempt().await {
+    let landed = match attempt().await {
         Err(error) => {
             report(&error);
             attempt().await
         }
         landed => landed,
+    };
+    if matches!(landed, Ok(true)) {
+        store.appended();
     }
+    landed
 }
 
 /// Ends a running turn as failed; the owner's message stays and the next request carries it.
 async fn fail(store: &Store, turn: &Turn, message: &str) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
-            transaction.execute(FAIL, &[&turn.id, &message]).await?;
+            // A turn that already ended gets no second event.
+            if transaction.execute(FAIL, &[&turn.id, &message]).await? == 1 {
+                events::append(transaction, &turn.agent).await?;
+            }
             Ok(())
         })
         .await;
-    if let Err(error) = failed {
-        report(&error);
+    match failed {
+        Ok(()) => store.appended(),
+        Err(error) => report(&error),
     }
 }
 
