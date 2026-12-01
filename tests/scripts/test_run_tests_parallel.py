@@ -377,11 +377,12 @@ def test_known_flag_missing_value_errors_with_usage_instead_of_sweeping(
 
 
 def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
-    """A pass-on-retry is green, loud, and retains the failing traceback."""
+    """A pass-on-retry is green, loud, retains the failing traceback, and is named on CI."""
     repo_root = _probe_root(tmp_path)
     runner = repo_root / "scripts" / "run_tests_parallel.py"
     marker = tmp_path / "ran-once"
     probe = tmp_path / "test_flaky_probe.py"
+    step_summary = tmp_path / "step-summary.md"
     probe.write_text(
         textwrap.dedent(
             f"""
@@ -411,9 +412,11 @@ def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
             "-q",
         ],
         cwd=tmp_path,
+        env={**os.environ, "GITHUB_STEP_SUMMARY": str(step_summary)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
         check=False,
     )
@@ -423,6 +426,13 @@ def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
     assert "simulated first-attempt flake" in proc.stdout
     assert "first-attempt output" in proc.stdout
     assert "retry output" in proc.stdout
+    # pytest names the test relative to its rootdir, which is the runner's root here.
+    [annotation] = [line for line in proc.stdout.splitlines() if line.startswith("::warning")]
+    assert annotation.startswith(f"::warning file={probe.as_posix()},title=Flaky test::"), annotation
+    assert annotation.endswith("test_flaky_probe.py::test_flaky_once"), annotation
+    [summary_line] = step_summary.read_text(encoding="utf-8").splitlines()
+    assert summary_line.startswith(f"- ⚠ Flaky test file `{probe.as_posix()}`: "), summary_line
+    assert summary_line.endswith("test_flaky_probe.py::test_flaky_once"), summary_line
 
 
 
