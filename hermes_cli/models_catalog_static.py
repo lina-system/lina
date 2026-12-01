@@ -299,7 +299,7 @@ CANONICAL_PROVIDERS: list[ProviderEntry] = [ProviderEntry(*row) for row in (
     ("tencent-tokenplan", "Tencent TokenPlan", "Tencent TokenPlan (Hy4 preview via api.lkeap.cloud.tencent.com, Anthropic Messages)"),
     ("nvidia", "NVIDIA NIM", "NVIDIA NIM (Nemotron models via build.nvidia.com or local NIM)"),
     ("huggingface", "Hugging Face", "Hugging Face Inference Providers"),
-    ("gemini", "Google AI Studio", "Google AI Studio (Native Gemini API)"),
+    ("gemini", "Google AI Studio", "Google AI Studio (Gemini API)"),
     ("deepseek", "DeepSeek", "DeepSeek (V3, R1, coder, direct API)"), ("xai", "xAI", "xAI Grok (Direct API)"),
     ("zai", "Z.AI / GLM", "Z.AI / GLM (Zhipu direct API)"),
     ("kimi-coding", "Kimi / Kimi Coding Plan", "Kimi Coding Plan (api.kimi.com & Moonshot API)"),
@@ -321,12 +321,10 @@ CANONICAL_PROVIDERS: list[ProviderEntry] = [ProviderEntry(*row) for row in (
 
 # Auto-extend CANONICAL_PROVIDERS with providers registered under plugins/model-providers/<name>/
 # so a new provider reaches the picker, /model and every downstream consumer without edits here.
-# Admission is by slug only: every in-tree non-api-key profile (OAuth, external-process, cloud
-# SDK) already owns a hand-written row above, so the old auth_type skip set never excluded an
+# Admission is by slug only: every in-tree non-api-key profile (OAuth, cloud SDK) already owns a hand-written row above, so the old auth_type skip set never excluded an
 # in-tree provider — it only hid out-of-tree plugins. Visibility is gated downstream by
 # credentials, not here: ``models._provider_has_credentials`` / ``_lap_canonical_rows`` route
-# through ``auth.get_auth_status`` (external_process → the binary resolves; OAuth → auth.json /
-# credential-pool entry), so an admitted row reads authenticated=False until the user signs in.
+# through ``auth.get_auth_status`` (OAuth → auth.json / credential-pool entry), so an admitted row reads authenticated=False until the user signs in.
 _canonical_slugs = {p.slug for p in CANONICAL_PROVIDERS}
 _BUILTIN_SLUGS = frozenset(_canonical_slugs)
 

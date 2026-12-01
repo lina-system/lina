@@ -170,7 +170,7 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None) -> di
 
 def _build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> dict | None:
     """Translate Hermes/OpenRouter-style reasoning config to Gemini thinkingConfig."""
-    from agent.gemini_native_adapter import gemini_uses_thinking_level
+    from agent.gemini_models import gemini_uses_thinking_level
 
     if not isinstance(reasoning_config, dict):
         return None
@@ -239,19 +239,25 @@ def _snake_case_gemini_thinking_config(config: dict | None) -> dict | None:
     return translated or None
 
 
+# Published max output-token ceiling shared by every current Gemini text model.
+_GEMINI_MAX_OUTPUT_TOKENS = 65535
+
+
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
-    """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust."""
+    """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust.
+
+    Hidden thoughts (reasoning off) keep a small caller budget such as title generation's 64 tokens (#91927).
+    """
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested
-    from agent.gemini_native_adapter import _effective_gemini_max_output_tokens
-
-    return _effective_gemini_max_output_tokens(requested, thinking_config)
-
-
-def _is_gemini_openai_compat_base_url(base_url: Any) -> bool:
-    normalized = str(base_url or "").strip().rstrip("/").lower()
-    return bool(normalized) and "generativelanguage.googleapis.com" in normalized and normalized.endswith("/openai")
+    try:
+        cap = int(requested)
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0 or thinking_config.get("includeThoughts") is not False:
+        return max(cap, _GEMINI_MAX_OUTPUT_TOKENS)
+    return cap
 
 
 def _is_openai_api_base_url(base_url: Any) -> bool:
@@ -628,15 +634,12 @@ class ChatCompletionsTransport(ProviderTransport):
                 extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else _effort}
 
         if str(params.get("provider_name") or "").strip().lower() == "gemini":
-            raw_thinking_config = _build_gemini_thinking_config(model, reasoning_config)
-            if _is_gemini_openai_compat_base_url(base_url):
-                thinking_config = _snake_case_gemini_thinking_config(raw_thinking_config)
-                if thinking_config:
-                    openai_compat_extra = extra_body.get("extra_body", {})
-                    openai_compat_extra["google"] = {**openai_compat_extra.get("google", {}), "thinking_config": thinking_config}
-                    extra_body["extra_body"] = openai_compat_extra
-            elif raw_thinking_config:
-                extra_body["thinking_config"] = raw_thinking_config
+            # Google's OpenAI-compatible surface takes thinking controls under extra_body.google.
+            thinking_config = _snake_case_gemini_thinking_config(_build_gemini_thinking_config(model, reasoning_config))
+            if thinking_config:
+                openai_compat_extra = extra_body.get("extra_body", {})
+                openai_compat_extra["google"] = {**openai_compat_extra.get("google", {}), "thinking_config": thinking_config}
+                extra_body["extra_body"] = openai_compat_extra
 
         if params.get("extra_body_additions"):
             extra_body.update(params["extra_body_additions"])
@@ -686,18 +689,7 @@ class ChatCompletionsTransport(ProviderTransport):
                 api_kwargs[k] = v
 
         if extra_body:
-            # Native Gemini speaks Google's REST schema: OpenAI-style extra_body
-            # keys (tags, reasoning, provider, ...) are unknown fields -> HTTP 400.
-            # The native client reads only thinking_config and the long-decode budget.
-            try:
-                from agent.gemini_native_adapter import is_native_gemini_base_url
-                _native_gemini = is_native_gemini_base_url(params.get("base_url"))
-            except Exception:
-                _native_gemini = False
-            if _native_gemini:
-                extra_body = {k: v for k, v in extra_body.items() if k in ("thinking_config", "thinkingConfig", "max_output_tokens")}
-            if extra_body:
-                api_kwargs["extra_body"] = extra_body
+            api_kwargs["extra_body"] = extra_body
         return _finish_kwargs(
             api_kwargs, sanitized, params, supports_prompt_cache_key=bool(getattr(profile, "supports_prompt_cache_key", False)),
         )

@@ -84,9 +84,6 @@ def test_a_broken_plugin_falls_through_instead_of_taking_the_turn_down(registere
 
 def test_skip_flags_replace_the_isinstance_checks_for_in_and_out_of_tree_clients():
     from agent.auxiliary_client import _to_async_client
-    from agent.gemini_native_adapter import GeminiNativeClient
-
-    assert not getattr(GeminiNativeClient, "HERMES_SKIP_ASYNC_WRAP", False)
 
     client = _FakeClient()  # never imported by auxiliary_client
     assert _to_async_client(client, "m")[0] is client

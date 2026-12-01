@@ -753,26 +753,10 @@ def _filter_explicit_provider_rows(rows: list[dict], ctx: ConfigContext) -> list
             # Virtual routing mode, not a configured provider: hide unless current (above) or the user
             # wrote an enabled preset into RAW config (the DEFAULT_CONFIG preset must not show MoA).
             return _raw_config_has_enabled_moa_preset()
-        return (
-            # External-process CLIs (ACP agents) are deliberate sign-ins that leave no trace in
-            # config/env; keep the rows discovery accepted.
-            _external_process_signed_in(slug)
-            or is_provider_explicitly_configured(slug)
-        )
+        return is_provider_explicitly_configured(slug)
 
     return [row for row in rows
             if (slug := str(row.get("slug", "")).strip().lower()) and _is_explicit(row, slug)]
-
-
-def _external_process_signed_in(slug: str) -> bool:
-    """True when an external-process provider has verified CLI credentials."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, get_external_process_provider_status
-        pconfig = PROVIDER_REGISTRY.get(slug)
-        return bool(pconfig and pconfig.auth_type == "external_process"
-                    and get_external_process_provider_status(slug).get("auth_verified"))
-    except Exception:
-        return False
 
 
 def _raw_config_has_enabled_moa_preset() -> bool:

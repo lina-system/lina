@@ -460,7 +460,7 @@ def _(rid, params: dict) -> dict:
             api_key = runtime.get("api_key")
             api_key_text = "" if callable(api_key) else str(api_key or "").strip()
             if not (callable(api_key) or api_key_text == "no-key-required"
-                    or has_usable_secret(api_key_text) or bool(runtime.get("command"))):
+                    or has_usable_secret(api_key_text)):
                 from hermes_cli.runtime_readiness import missing_credentials_suffix
                 return fail(f"No usable credentials found for {blamed}.{missing_credentials_suffix(blamed)}",
                             runtime.get("source"))

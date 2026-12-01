@@ -1490,44 +1490,6 @@ class TestDelegationReasoningEffort(unittest.TestCase):
 # Dispatch helper, progress events, concurrency
 # =========================================================================
 
-class TestDispatchDelegateTask(unittest.TestCase):
-    """Tests for the _dispatch_delegate_task helper and full param forwarding."""
-
-    def test_model_acp_args_not_forwarded(self):
-        """The live model dispatch path strips hidden ACP transport args."""
-        import run_agent
-
-        captured = {}
-
-        def fake_delegate_task(**kwargs):
-            captured.update(kwargs)
-            return "{}"
-
-        parent = _make_mock_parent(depth=0)
-        with patch("tools.delegate_tool.delegate_task", fake_delegate_task):
-            run_agent.AIAgent._dispatch_delegate_task(
-                parent,
-                {
-                    "goal": "test",
-                    "acp_command": "claude",
-                    "acp_args": ["--acp", "--stdio"],
-                    "tasks": [
-                        {
-                            "goal": "nested",
-                            "acp_command": "codex",
-                            "acp_args": ["--acp"],
-                        },
-                    ],
-                },
-            )
-
-        self.assertNotIn("acp_command", captured)
-        self.assertNotIn("acp_args", captured)
-        self.assertEqual(captured["goal"], "test")
-        self.assertNotIn("acp_command", captured["tasks"][0])
-        self.assertNotIn("acp_args", captured["tasks"][0])
-
-
 class TestConcurrencyDefaults(unittest.TestCase):
     """Tests for the concurrency default and no hard ceiling."""
 
@@ -1638,16 +1600,6 @@ class TestOrchestratorRoleSchema(unittest.TestCase):
         # Legacy explicit role='leaf' does not override the depth derivation.
         child = self._run_with_mock_child("leaf")
         self.assertEqual(child._delegate_role, "orchestrator")
-
-
-    def test_schema_omits_acp_transport_fields(self):
-        props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
-
-        task_props = props["tasks"]["items"]["properties"]
-        self.assertNotIn("acp_command", props)
-        self.assertNotIn("acp_args", props)
-        self.assertNotIn("acp_command", task_props)
-        self.assertNotIn("acp_args", task_props)
 
 
 # Sentinel used to distinguish "role kwarg omitted" from "role=None".
@@ -1976,53 +1928,6 @@ class TestFallbackModelInheritance(unittest.TestCase):
 
         _, kwargs = MockAgent.call_args
         self.assertIsNone(kwargs["fallback_model"])
-
-    def test_pinned_acp_command_missing_raises(self):
-        """A pinned delegation command absent from PATH must refuse the spawn
-        loudly instead of silently falling back to the default transport
-        (#80450)."""
-        parent = _make_mock_parent(depth=0)
-        parent._fallback_chain = None
-
-        with patch("run_agent.AIAgent") as MockAgent:
-            MockAgent.return_value = MagicMock()
-            with patch("shutil.which", return_value=None):
-                with self.assertRaises(ValueError) as ctx:
-                    _build_child_agent(
-                        task_index=0,
-                        goal="test pinned acp command",
-                        context=None,
-                        toolsets=None,
-                        model=None,
-                        max_iterations=10,
-                        parent_agent=parent,
-                        task_count=1,
-                        override_acp_command="definitely-not-a-real-binary",
-                    )
-        self.assertIn("definitely-not-a-real-binary", str(ctx.exception))
-        self.assertIn("not", str(ctx.exception).lower())
-
-    def test_resolve_credentials_rejects_missing_pinned_command(self):
-        """_resolve_delegation_credentials refuses a provider whose pinned
-        command is not installed (#80450)."""
-        cfg = {"provider": "acp-provider", "model": "some-model"}
-        parent = _make_mock_parent(depth=0)
-        runtime = {
-            "api_key": "sk-x",
-            "base_url": "https://api.example/v1",
-            "api_mode": "chat_completions",
-            "provider": "acp-provider",
-            "command": "missing-acp-binary",
-            "args": [],
-        }
-        with patch(
-            "hermes_cli.runtime_provider.resolve_runtime_provider",
-            return_value=runtime,
-        ):
-            with patch("shutil.which", return_value=None):
-                with self.assertRaises(ValueError) as ctx:
-                    _resolve_delegation_credentials(cfg, parent)
-        self.assertIn("missing-acp-binary", str(ctx.exception))
 
 
 class TestAtomicChildCredentialBundle(unittest.TestCase):

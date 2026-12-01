@@ -31,8 +31,6 @@ class TestCliTurnRoutePool:
             provider="openrouter",
             requested_provider="my-named-provider",
             api_mode="chat_completions",
-            acp_command=None,
-            acp_args=[],
             _credential_pool=fake_pool,
             service_tier=None,
         )

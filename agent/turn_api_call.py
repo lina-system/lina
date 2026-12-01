@@ -44,21 +44,14 @@ class ApiCallVerdict:
 
 
 def _should_stream(agent: Any) -> bool:
-    """Prefer streaming for liveness even without display consumers. Process providers
-    must opt in; ACP transports and explicit session/provider disables stay non-streaming."""
+    """Prefer streaming for liveness even without display consumers; explicit session/provider
+    disables stay non-streaming."""
     if getattr(agent, "_disable_streaming", False):
         return False
-    _base = str(agent.base_url or "").lower()
-    if _base.startswith(("acp://", "acp+tcp://")):
-        return False
     from providers import get_provider_profile
-    from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
     profile = get_provider_profile(agent.provider)
-    streaming = getattr(profile, "supports_streaming", None)
-    if streaming is False:
-        return False
-    if _is_external_process_provider(agent.provider) and streaming is not True:
+    if getattr(profile, "supports_streaming", None) is False:
         return False
     if not agent._has_stream_consumers():
         if agent.provider == "moa":

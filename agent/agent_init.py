@@ -569,13 +569,6 @@ def _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout) -> dict
         client_kwargs["default_query"] = {k: v[0] for k, v in parse_qs(_parsed_url.query).items()}
     if _provider_timeout is not None:
         client_kwargs["timeout"] = _provider_timeout
-    # ACP/subprocess providers take launch kwargs instead of HTTP credentials. Keyed on the profile's
-    # auth_type, not a vendor slug: every external_process plugin gets this launch path (#102421).
-    from hermes_cli.runtime_provider_backends import _is_external_process_provider
-
-    if _is_external_process_provider(agent.provider):
-        client_kwargs["command"] = agent.acp_command
-        client_kwargs["args"] = agent.acp_args
     from agent.provider_route_hooks import route_answer
     _headers_for = _host_default_headers_factory(base_url)
     if _headers_for is not None:
@@ -1601,24 +1594,6 @@ def _select_context_engine(_agent_cfg):
     return _selected_engine
 
 
-def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the native-Gemini adapter default when unset: generateContent
-    still sends maxOutputTokens=65,535 and the threshold is pct×(window − max_tokens), so
-    reserving 0 let the provider 400 before compaction fired."""
-    if agent.max_tokens is not None:
-        return agent.max_tokens
-    with suppress(Exception):
-        from agent.gemini_native_adapter import (
-            GEMINI_DEFAULT_MAX_OUTPUT_TOKENS, is_native_gemini_base_url
-        )
-        _gemini_provider = str(agent.provider or "").strip().lower() in {
-            "gemini", "google", "google-gemini", "google-ai-studio",
-        }
-        if _gemini_provider or is_native_gemini_base_url(agent.base_url):
-            return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    return None
-
-
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db):
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
@@ -1647,7 +1622,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             api_key=getattr(agent, "api_key", ""), config_context_length=_effective_context_length,
             provider=agent.provider, api_mode=agent.api_mode,
             abort_on_summary_failure=cs.abort_on_summary_failure,
-            max_tokens=_compressor_max_tokens(agent), model_thresholds=cs.model_thresholds,
+            max_tokens=agent.max_tokens, model_thresholds=cs.model_thresholds,
             threshold_tokens_cap=cs.threshold_tokens,
             proactive_prune_tokens=cs.proactive_prune_tokens,
             proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
@@ -1841,8 +1816,7 @@ _USAGE_STATE: dict[str, Any] = {
 
 def init_agent(
     agent, base_url: str | None = None, api_key: str | None = None, provider: str | None = None, api_mode: str | None = None,
-    acp_command: str | None = None, acp_args: list[str] | None = None, command: str | None = None,
-    args: list[str] | None = None, model: str = "", max_iterations: int = sys.maxsize,
+    model: str = "", max_iterations: int = sys.maxsize,
     enabled_toolsets: list[str] | None = None, disabled_toolsets: list[str] | None = None,
     save_trajectories: bool = False, verbose_logging: bool = False, quiet_mode: bool = False,
     tool_progress_mode: str = "all", ephemeral_system_prompt: str | None = None,
@@ -1922,8 +1896,6 @@ def init_agent(
         if isinstance(key, str) and isinstance(value, bool)
     }
     agent._credential_pool = credential_pool
-    agent.acp_command = acp_command or command
-    agent.acp_args = list(acp_args or args or [])
     _resolve_api_mode(agent, api_mode, base_url)
     _finalize_routing(agent, api_mode, credential_pool)
 

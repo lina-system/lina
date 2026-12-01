@@ -560,36 +560,6 @@ def _select_zai_endpoint(current_base: str) -> str:
     return override.rstrip("/")
 
 
-_GEMINI_FREE_TIER_NOTICE = (
-    "", "❌ This Google API key is on the free tier (<= 250 requests/day for gemini-2.5-flash).",
-    "   Hermes typically makes 3-10 API calls per user turn (tool iterations + auxiliary tasks),",
-    "   so the free tier is exhausted after a handful of messages and cannot sustain",
-    "   an agent session.", "",
-    "   To use Gemini with Hermes, enable billing on your Google Cloud project and regenerate",
-    "   the key in a billing-enabled project: https://aistudio.google.com/apikey", "",
-    "   Alternatives with workable free usage: DeepSeek, OpenRouter (free models), Groq, Nous.", "",
-    "Not saving Gemini as the default provider.")
-
-
-def _gemini_tier_ok(existing_key: str, pconfig, base_url_env: str) -> bool:
-    """Gemini free-tier gate: free-tier daily quotas (<= 250 RPD for Flash) are exhausted in a
-    handful of agent turns, so refuse a free-tier key. The probe is best-effort; network or
-    auth errors fall through without blocking."""
-    try:
-        from agent.gemini_native_adapter import probe_gemini_tier
-    except Exception:
-        return True
-    print("  Checking Gemini API tier...")
-    tier = probe_gemini_tier(existing_key, _env_base_url(base_url_env) or pconfig.inference_base_url)
-    if tier == "free":
-        _say(*_GEMINI_FREE_TIER_NOTICE)
-        return False
-    # "unknown" (network/auth/unexpected response): don't block; the runtime 429 handler
-    # surfaces free-tier guidance if needed.
-    _say("  Tier check: paid ✓" if tier == "paid" else "  Tier check: could not verify (proceeding anyway).", "")
-    return True
-
-
 def _lmstudio_models(pconfig, curated, api_key, base_url):
     """LM Studio: live /api/v1/models probe only."""
     from hermes_cli.auth import AuthError
@@ -691,8 +661,6 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
     _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
     if abort:
         return
-    if provider_id == "gemini" and existing_key and not _gemini_tier_ok(existing_key, pconfig, base_url_env):
-        return
 
     # Optional base URL override. Precedence: env var → config.yaml model.base_url → registry
     # default; reading config.yaml keeps a saved remote URL from being overwritten with
@@ -754,57 +722,6 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
 # ``_model_flow_api_key_provider``; ``hermes_cli.main`` routes every registered profile missing
 # from ``_PROVIDER_MODEL_FLOWS`` here, so an admitted plugin is never a silent no-op.
 
-def _external_process_login_gate(profile, status) -> bool:
-    """Logged in → say so (with plan). Logged out → run the CLI's own login on a TTY (it is
-    browser/device based, so it must own the terminal), else print the instruction and stop."""
-    import shlex
-    import subprocess
-    import sys
-
-    if status["logged_in"]:
-        plan = f" ({status['plan']})" if status.get("plan") else ""
-        _say(f"  {profile.display_name} credentials: ✓{plan}", "")
-        return True
-    login = status.get("login_command")
-    if not login or not sys.stdin.isatty():
-        _say(f"  ✗ {status['detail']}")
-        return False
-    _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{shlex.join(login[-2:])}` (press Ctrl-C to cancel)...", "")
-    try:
-        subprocess.run(login, check=False)
-    except (KeyboardInterrupt, OSError):
-        print("Login cancelled or failed.")
-        return False
-    if not profile.setup_status()["logged_in"]:
-        print("Login failed.")
-        _note_setup_failure("auth")
-        return False
-    _say("", f"  {profile.display_name} credentials: ✓", "")
-    return True
-
-
-def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] | None:
-    from hermes_cli.auth import get_external_process_provider_status, resolve_external_process_provider_credentials
-    status = get_external_process_provider_status(provider_id)
-    _say(f"  {profile.display_name or provider_id} delegates Hermes turns to a local `{status.get('command') or profile.process_command}` process.",
-         f"  Command: {status.get('resolved_command') or status.get('command') or '(not found)'}",
-         f"  Backend marker: {status.get('base_url') or profile.base_url}", "")
-    try:
-        creds = resolve_external_process_provider_credentials(provider_id)
-    except Exception as exc:
-        _say(f"  ⚠ {exc}")
-        return None
-    # A profile that can ask its CLI (``setup_status``) gates on login before anything is saved.
-    probe = profile.setup_status()
-    if probe is not None:
-        if not probe["available"]:
-            _say(f"  ✗ {probe['detail']}")
-            return None
-        if not _external_process_login_gate(profile, probe):
-            return None
-    return str(creds.get("base_url") or profile.base_url or ""), ""
-
-
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
     from hermes_cli.auth_plugin_providers import plugin_missing_auth_handler_error
@@ -821,7 +738,6 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
 
 
 _PLUGIN_FLOW_CREDENTIALS = {
-    "external_process": _plugin_flow_external_process,
     "oauth_device_code": _plugin_flow_oauth,
     "oauth_external": _plugin_flow_oauth,
 }
@@ -842,18 +758,11 @@ def _is_profile_plugin_flow_provider(provider_id: str) -> bool:
     return profile is not None and profile.auth_type in _PLUGIN_FLOW_CREDENTIALS
 
 
-def _plugin_flow_live_rows(profile, api_key: str, base_url: str) -> tuple[list[str] | None, dict[str, str]]:
-    """``(live ids, {id: note})``. ``discover_models()`` (the account's own annotated picker, e.g.
-    ``usage credits``) wins when the profile implements it; otherwise the plain ``fetch_models()``."""
+def _plugin_flow_live_rows(profile, api_key: str, base_url: str) -> list[str] | None:
+    """Live ids from the profile's ``fetch_models()``; None when the fetch fails."""
     with contextlib.suppress(Exception):
-        rows = profile.discover_models()
-        if rows:
-            _say(f"  Models below come from your {profile.display_name or profile.name} account.", "")
-            return [r["id"] for r in rows], {r["id"]: r["note"] for r in rows if r.get("note")}
-    live = None
-    with contextlib.suppress(Exception):
-        live = profile.fetch_models(api_key=api_key or None, base_url=base_url or None)
-    return live, {}
+        return profile.fetch_models(api_key=api_key or None, base_url=base_url or None)
+    return None
 
 
 def _model_flow_plugin_provider(config, provider_id, current_model=""):
@@ -867,10 +776,10 @@ def _model_flow_plugin_provider(config, provider_id, current_model=""):
     if creds is None:
         return
     base_url, api_key = creds
-    live, notes = _plugin_flow_live_rows(profile, api_key, base_url)
+    live = _plugin_flow_live_rows(profile, api_key, base_url)
     model_list = merge_profile_catalog(provider_id, profile, live) or []
     selected = _pick_model_or_prompt(
         model_list, "Model name: ", current_model=current_model, confirm_provider=provider_id,
-        confirm_base_url=base_url, confirm_api_key=api_key, notes=notes)
+        confirm_base_url=base_url, confirm_api_key=api_key)
     _finish_model(selected, provider_id, f"Default model set to: {selected} (via {profile.display_name or provider_id})",
                   base_url=base_url or None, api_mode=profile.api_mode or None)

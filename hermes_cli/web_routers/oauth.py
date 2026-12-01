@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (
-    _external_process_cli_command, _oauth_profile_name, _oauth_sessions, _oauth_sessions_lock, _truncate_token,
+    _oauth_profile_name, _oauth_sessions, _oauth_sessions_lock, _truncate_token,
 )
 from hermes_cli.web_models import OAuthSubmitBody
 from hermes_cli.web_routers._common import config_scoped_to_thread, scoped_to_thread
@@ -419,7 +419,7 @@ async def list_oauth_providers(profile: Optional[str] = None):
             disconnect_hint = _oauth_provider_disconnect_hint(p, status)
             providers.append({
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
-                "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
+                "cli_command": p["cli_command"],
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnectable": disconnect_hint is None, "status": status,
             })

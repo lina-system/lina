@@ -3763,7 +3763,7 @@ tips:
   t232: "Das V4A-Patch-Format unterstützt die Direktiven Add File, Delete File und Move File — nicht nur Update."
   t233: "MCP-Server können per Sampling LLM-Vervollständigungen zurückanfordern — der Agent wird so zum Tool für den Server."
   t234: "MCP-Server senden notifications/tools/list_changed, um Tools automatisch neu zu registrieren, ohne Neustart."
-  t235: "delegate_task mit acp_command: 'claude' startet Claude Code als untergeordneten Agenten von jeder Plattform aus."
+  t235: "Chats mit --source tool sind in hermes sessions list standardmäßig ausgeblendet — setzen Sie --source explizit, um sie zu sehen."
   t236: "Die Delegation hat einen Heartbeat-Thread — Aktivität des Kind-Agenten wird an den Eltern-Agenten weitergegeben und verhindert Gateway-Zeitüberschreitungen."
   t237: "Liefert ein Anbieter HTTP 402 (Zahlung erforderlich), fällt der Hilfs-Client automatisch auf den nächsten zurück."
   t238: "agent.tool_use_enforcement lenkt Modelle, die Aktionen beschreiben statt Tools aufzurufen — für GPT/Codex automatisch aktiv."
@@ -3905,7 +3905,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY richten die Bildanalyse auf einen beliebigen OpenAI-kompatiblen Endpunkt."
   t375: "API_SERVER_MODEL_NAME passt den Modellnamen unter /v1/models an — unerlässlich für Open-WebUI-Setups mit mehreren Profilen."
   t376: "Dashboard-Plugins werden unter /dashboard-plugins/<name>/ ausgeliefert — legen Sie die Dateien in ~/.hermes/dashboard-plugins/ ab."
-  t377: "Chats mit --source tool sind in hermes sessions list standardmäßig ausgeblendet — setzen Sie --source explizit, um sie zu sehen."
   placeholder:
     p01: "Fragen Sie etwas oder geben Sie / für Befehle ein…"
     p02: "Fasse zusammen, was in diesem Ordner liegt"

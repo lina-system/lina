@@ -459,11 +459,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/delegate_tool_config.py",
-    "symbol": "_require_pinned_command",
-    "kind": "bare_which"
-  },
-  {
     "path": "tools/env_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"

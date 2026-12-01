@@ -3763,7 +3763,7 @@ tips:
   t232: "Die V4A-patch-formaat ondersteun Add File-, Delete File- en Move File-direktiewe — nie net Update nie."
   t233: "MCP-bedieners kan via sampling LLM-voltooiings terugvra — die agent word 'n gereedskap vir die bediener."
   t234: "MCP-bedieners stuur notifications/tools/list_changed om outomatiese gereedskap-herregistrasie sonder herbegin te aktiveer."
-  t235: "delegate_task met acp_command: 'claude' begin Claude Code as 'n kind-agent vanaf enige platform."
+  t235: "--source tool-kletse word by verstek uit hermes sessions list uitgesluit — stel --source eksplisiet om hulle te sien."
   t236: "Delegasie het 'n hartklopdraad — kind-aktiwiteit word na die ouer deurgegee, wat gateway-uittelle voorkom."
   t237: "Wanneer 'n verskaffer HTTP 402 (betaling vereis) teruggee, val die hulpkliënt outomaties terug op die volgende een."
   t238: "agent.tool_use_enforcement stuur modelle wat aksies beskryf in plaas van gereedskap op te roep — outomaties vir GPT/Codex."
@@ -3905,7 +3905,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY rig visie-ontleding op enige OpenAI-versoenbare eindpunt."
   t375: "API_SERVER_MODEL_NAME pas die modelnaam op /v1/models aan — noodsaaklik vir Open WebUI-opstellings met verskeie profiele."
   t376: "Dashboard-plugins word vanaf /dashboard-plugins/<name>/ bedien — plaas lêers in ~/.hermes/dashboard-plugins/."
-  t377: "--source tool-kletse word by verstek uit hermes sessions list uitgesluit — stel --source eksplisiet om hulle te sien."
   placeholder:
     p01: "Vra enigiets, of tik / vir opdragte…"
     p02: "Som op wat in hierdie vouer is"

@@ -3763,7 +3763,7 @@ tips:
   t232: "V4A 补丁格式支持 Add File、Delete File 和 Move File 指令——不只是 Update。"
   t233: "MCP 服务器可以通过 sampling 反向请求 LLM 补全——代理变成了服务器的工具。"
   t234: "MCP 服务器发送 notifications/tools/list_changed 即可触发工具自动重新注册，无需重启。"
-  t235: "delegate_task 配合 acp_command: 'claude' 可在任何平台上把 Claude Code 作为子代理启动。"
+  t235: "--source tool 的聊天默认不出现在 hermes sessions list 中——显式指定 --source 才能看到。"
   t236: "委派带有心跳线程——子代理的活动会传递给父代理，避免网关超时。"
   t237: "当提供方返回 HTTP 402（需要付费）时，辅助客户端会自动回退到下一个提供方。"
   t238: "agent.tool_use_enforcement 会引导那些只描述操作而不调用工具的模型——对 GPT/Codex 自动启用。"
@@ -3905,7 +3905,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY 可把视觉分析指向任意 OpenAI 兼容端点。"
   t375: "API_SERVER_MODEL_NAME 自定义 /v1/models 返回的模型名——多配置档的 Open WebUI 部署必不可少。"
   t376: "控制台插件从 /dashboard-plugins/<name>/ 提供服务——把文件放进 ~/.hermes/dashboard-plugins/ 即可。"
-  t377: "--source tool 的聊天默认不出现在 hermes sessions list 中——显式指定 --source 才能看到。"
   placeholder:
     p01: "随便问点什么，或输入 / 查看命令…"
     p02: "总结这个文件夹里的内容"

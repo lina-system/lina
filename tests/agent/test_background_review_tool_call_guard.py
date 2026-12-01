@@ -37,8 +37,6 @@ def _fake_parent(client, *, runtime=None) -> SimpleNamespace:
         platform="cli",
         request_overrides={},
         max_tokens=None,
-        acp_command="acp-agent",
-        acp_args=["--acp"],
         enabled_toolsets=None,
         disabled_toolsets=None,
         reasoning_config=None,
@@ -109,8 +107,6 @@ def test_an_incapable_provider_still_reviews_when_the_review_is_routed_away():
         "credential_pool": None,
         "request_overrides": {},
         "max_tokens": None,
-        "command": None,
-        "args": [],
         "routed": True,
     }
     with patch.object(bg, "_resolve_review_runtime", return_value=routed):

@@ -1,8 +1,7 @@
 """Shared runtime provider resolution for CLI, gateway, cron, and helpers: the resolution ORDER
 (:func:`resolve_runtime_provider`), api_mode / base_url helpers and the pool / OAuth / explicit paths.
-Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; OpenRouter/bare-custom
-and external-process builders in
-:mod:`hermes_cli.runtime_provider_backends` — both re-exported here so
+Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; the OpenRouter/bare-custom
+builder in :mod:`hermes_cli.runtime_provider_backends` — both re-exported here so
 ``hermes_cli.runtime_provider.<name>`` imports and test patches keep working."""
 
 from __future__ import annotations
@@ -22,12 +21,11 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
     load_pool,
 )
 from agent.secret_scope import get_secret_str
-from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
+from hermes_cli.auth import (
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
     resolve_nous_runtime_credentials, resolve_xai_oauth_runtime_credentials,
     resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
-    resolve_external_process_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
 )
 from hermes_cli import config as _config_mod
@@ -407,7 +405,7 @@ from hermes_cli.runtime_provider_custom import (
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
 from hermes_cli.runtime_provider_backends import (
-    _is_external_process_provider, _resolve_external_process_runtime, _resolve_openrouter_runtime,
+    _resolve_openrouter_runtime,
 )
 
 
@@ -787,7 +785,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       6. credential pool (OpenRouter pool only without custom endpoint/override)
       7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → minimax-oauth
-         → external-process → registry api_key providers
+         → registry api_key providers
       8. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
@@ -854,8 +852,6 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
             swallowed_auth_error = exc
     if provider == "minimax-oauth":
         yield _minimax_oauth_runtime(provider, requested_provider)
-    if _is_external_process_provider(provider):
-        yield _resolve_external_process_runtime(provider, requested_provider)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)

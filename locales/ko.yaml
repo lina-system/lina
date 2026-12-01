@@ -3763,7 +3763,7 @@ tips:
   t232: "V4A 패치 형식은 Update뿐 아니라 Add File, Delete File, Move File 지시문도 지원해요."
   t233: "MCP 서버는 샘플링을 통해 LLM 완성을 역으로 요청할 수 있어요 — 에이전트가 서버의 도구가 되는 거예요."
   t234: "MCP 서버가 notifications/tools/list_changed를 보내면 재시작 없이 도구가 자동으로 다시 등록돼요."
-  t235: "delegate_task에 acp_command: 'claude'를 주면 어떤 플랫폼에서든 Claude Code를 자식 에이전트로 실행해요."
+  t235: "--source tool 채팅은 기본적으로 hermes sessions list에서 제외돼요 — 보려면 --source를 명시적으로 지정하세요."
   t236: "위임에는 하트비트 스레드가 있어요 — 자식의 활동이 부모에 전파되어 게이트웨이 시간 초과를 막아요."
   t237: "제공자가 HTTP 402(결제 필요)를 반환하면 보조 클라이언트는 자동으로 다음 제공자로 대체해요."
   t238: "agent.tool_use_enforcement는 도구를 호출하지 않고 행동을 설명만 하는 모델을 바로잡아요 — GPT/Codex에는 자동 적용돼요."
@@ -3905,7 +3905,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY는 비전 분석을 어떤 OpenAI 호환 엔드포인트로든 연결해요."
   t375: "API_SERVER_MODEL_NAME은 /v1/models에 표시되는 모델 이름을 바꿔요 — 다중 프로필 Open WebUI 구성에 꼭 필요해요."
   t376: "대시보드 플러그인은 /dashboard-plugins/<name>/에서 제공돼요 — 파일을 ~/.hermes/dashboard-plugins/에 넣으세요."
-  t377: "--source tool 채팅은 기본적으로 hermes sessions list에서 제외돼요 — 보려면 --source를 명시적으로 지정하세요."
   placeholder:
     p01: "무엇이든 물어보세요. 명령은 / 를 입력하세요…"
     p02: "이 폴더에 무엇이 있는지 요약해 줘"

@@ -12,16 +12,11 @@ gates relate, not snapshots of the marker lists.
 
 from types import SimpleNamespace
 from typing import Union
-from unittest.mock import patch
 
 from agent.agent_runtime_helpers import (
     intent_ack_continuation_mode,
     looks_like_intermediate_ack,
 )
-from providers.base import ProviderProfile
-
-# An ACP agent whose binary is ``copilot``: the "on <X> via acpx" cue names only external_process profiles.
-_ACP_AGENT = ProviderProfile(name="acme-acp", auth_type="external_process", process_command="copilot")
 
 
 def _agent(
@@ -77,10 +72,7 @@ def test_pronounless_action_announcements_continue_when_opted_in():
     msgs = [{"role": "user", "content": user}]
     announcements = (
         "Launching it now.",
-        "Launching it on Copilot via acpx.",
-        "Writing the task brief, then launching it on Copilot via acpx.",
         "Brief written. Creating the session now.",
-        "Brief written. Creating the session on Copilot.",
         "EXIT=1 — checking the actual log.",
         "Exited — checking the actual log.",
         "Relaunching with corrected arguments.",
@@ -98,9 +90,8 @@ def test_pronounless_action_announcements_continue_when_opted_in():
         "Exit code 1. Step 2. Checking the actual log.",
         "Attempt 1. Attempt 2. Relaunching with corrected arguments.",
     )
-    with patch("providers.list_providers", return_value=[_ACP_AGENT]):
-        for announcement in announcements:
-            assert looks_like_intermediate_ack(a, announcement, msgs), announcement
+    for announcement in announcements:
+        assert looks_like_intermediate_ack(a, announcement, msgs), announcement
 
 
 def test_pronounless_action_guardrails_reject_questions_and_finals():
@@ -186,9 +177,8 @@ def test_pronounless_action_guardrails_reject_questions_and_finals():
         "Option: 1. Launching it now.",
         "Options: 1. Creating the session now.",
     )
-    with patch("providers.list_providers", return_value=[_ACP_AGENT]):
-        for final in final_answers:
-            assert not looks_like_intermediate_ack(a, final, msgs), final
+    for final in final_answers:
+        assert not looks_like_intermediate_ack(a, final, msgs), final
 
 
 # ── detector: guardrails that hold regardless of workspace ───────────────────

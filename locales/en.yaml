@@ -3875,7 +3875,7 @@ tips:
   t232: "V4A patch format supports Add File, Delete File, and Move File directives — not just Update."
   t233: "MCP servers can request LLM completions back via sampling — the agent becomes a tool for the server."
   t234: "MCP servers send notifications/tools/list_changed to trigger automatic tool re-registration without restart."
-  t235: "delegate_task with acp_command: 'claude' spawns Claude Code as a child agent from any platform."
+  t235: "--source tool chats are excluded from hermes sessions list by default — set --source explicitly to see them."
   t236: "Delegation has a heartbeat thread — child activity propagates to the parent, preventing gateway timeouts."
   t237: "When a provider returns HTTP 402 (payment required), the auxiliary client auto-falls back to the next one."
   t238: "agent.tool_use_enforcement steers models that describe actions instead of calling tools — auto for GPT/Codex."
@@ -4017,7 +4017,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY point vision analysis at any OpenAI-compatible endpoint."
   t375: "API_SERVER_MODEL_NAME customizes the model name on /v1/models — essential for multi-profile Open WebUI setups."
   t376: "Dashboard plugins are served from /dashboard-plugins/<name>/ — drop files into ~/.hermes/dashboard-plugins/."
-  t377: "--source tool chats are excluded from hermes sessions list by default — set --source explicitly to see them."
   # Empty-composer example prompts (TUI). Generic on purpose: Hermes is not coding-only.
   placeholder:
     p01: "Ask anything, or type / for commands…"

@@ -266,37 +266,6 @@ def test_a_same_provider_alias_without_an_endpoint_keeps_the_session_route(monke
     assert runtime["request_overrides"] == {"metadata": {"team": "a"}}
 
 
-@pytest.mark.parametrize("typed", ["opus", "claude-opus-5"], ids=["provider-alias", "declared-id"])
-def test_a_process_providers_declared_model_keeps_the_session_command(monkeypatch, typed):
-    """An ``external_process`` provider's own alias or declared id resolves like an alias, and the turn
-    still runs on the session's command."""
-    from providers.base import ProviderProfile
-    profile = ProviderProfile(name="proc-provider", auth_type="external_process", base_url="process://proc-provider",
-                              fallback_models=("claude-sonnet-5", "claude-opus-5"), model_aliases={"opus": "claude-opus-5"})
-    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile if name == profile.name else None)
-    cfg = {"model": {"default": "claude-sonnet-5", "provider": profile.name}}
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
-    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg)
-    monkeypatch.setattr("hermes_cli.model_switch.DIRECT_ALIASES", {})
-    monkeypatch.setattr("hermes_cli.model_switch.list_provider_models", lambda provider: [])
-    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: {
-        "accepted": True, "persist": True, "recognized": True, "message": ""})
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **_k: {
-        "provider": profile.name, "api_key": "external-process", "base_url": profile.base_url,
-        "api_mode": "chat_completions"})
-    monkeypatch.setattr("hermes_cli.config.get_compatible_custom_providers", lambda _config: [])
-    model, runtime = one_turn_runtime(
-        {"model": typed, "provider": profile.name}, "claude-sonnet-5",
-        {"provider": profile.name, "api_key": "external-process", "base_url": profile.base_url,
-         "api_mode": "chat_completions", "command": "proc-cli", "args": ["--serve"]},
-        cfg)
-    assert model == "claude-opus-5"
-    assert (runtime["command"], runtime["args"]) == ("proc-cli", ["--serve"])
-
-
 def test_an_alias_runs_on_the_endpoint_the_switch_resolved_when_the_config_changes_after(monkeypatch):
     """The owner re-read the alias table after ``switch_model`` had resolved and validated the alias's
     endpoint, so a ``config.yaml`` edit in between (its ``base_url`` removed) ran the alias's model on the

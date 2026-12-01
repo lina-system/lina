@@ -1,7 +1,6 @@
 """Tests for API-key provider support (z.ai/GLM, Kimi, MiniMax, AI Gateway)."""
 
 import json
-import os
 
 import pytest
 
@@ -190,36 +189,6 @@ class TestRuntimeProviderResolution:
         result = resolve_runtime_provider(requested="auto")
         assert result["provider"] == "kimi-coding"
         assert result["api_key"] == "auto-kimi-key"
-
-    def test_runtime_external_process_provider_uses_process_runtime(self, monkeypatch, tmp_path):
-        import providers
-        from hermes_cli import auth
-        from providers.base import ProviderProfile
-
-        profile = ProviderProfile(name="acme-acp", auth_type="external_process", base_url="acp://acme",
-                                  process_command="acme", process_args=("--acp", "--stdio"),
-                                  process_args_env_var="HERMES_ACME_ACP_ARGS")
-        monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
-        monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
-        monkeypatch.setattr(auth, "PROVIDER_REGISTRY", dict(auth.PROVIDER_REGISTRY))
-        auth.PROVIDER_REGISTRY[profile.name] = auth.ProviderConfig(
-            profile.name, profile.name, profile.auth_type, inference_base_url=profile.base_url)
-        cli = tmp_path / ("acme.exe" if os.name == "nt" else "acme")
-        cli.write_text("", encoding="utf-8")
-        cli.chmod(0o755)
-        monkeypatch.setenv("PATH", str(tmp_path))
-        monkeypatch.setenv("HERMES_ACME_ACP_ARGS", "--acp --stdio --debug")
-
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-
-        result = resolve_runtime_provider(requested="acme-acp")
-
-        assert result["provider"] == "acme-acp"
-        assert result["api_mode"] == "chat_completions"
-        assert result["api_key"] == "acme-acp"
-        assert result["base_url"] == "acp://acme"
-        assert os.path.samefile(result["command"], cli)
-        assert result["args"] == ["--acp", "--stdio", "--debug"]
 
 
 # =============================================================================

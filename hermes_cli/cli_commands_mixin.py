@@ -1371,8 +1371,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                 set_secret_capture_callback(self._secret_capture_callback)
             try:
                 bg_agent = AIAgent(
-                    model=turn_route["model"], acp_command=runtime.get("command"),
-                    acp_args=runtime.get("args"), max_iterations=self.max_turns,
+                    model=turn_route["model"], max_iterations=self.max_turns,
                     **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode",
                                                    "max_tokens")}, enabled_toolsets=self.enabled_toolsets,
                     quiet_mode=True, verbose_logging=False, session_id=task_id, platform="cli",

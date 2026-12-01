@@ -28,25 +28,6 @@ def _truncate_token(value: Optional[str], visible: int = 6) -> str:
     return s if len(s) <= visible else f"…{s[-visible:]}"
 
 
-def _external_process_cli_command(provider_id: str, default: str) -> str:
-    """Render an external-process provider's sign-in command with the CLI actually configured
-    (its profile's ``process_command_env_vars`` override); others get ``default`` untouched."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, get_external_process_provider_status
-        pconfig = PROVIDER_REGISTRY.get(provider_id)
-        if not pconfig or pconfig.auth_type != "external_process":
-            return default
-        status = get_external_process_provider_status(provider_id) or {}
-        command = str(status.get("command") or "").strip()
-        if command:
-            parts = default.split(" ", 1)
-            tail = f" {parts[1]}" if len(parts) > 1 else ""
-            return f"{command}{tail}"
-    except Exception:
-        pass
-    return default
-
-
 # Hand-tuned OAuth/account cards: the bits not derivable from the unified provider catalog
 # (``flow``, ``status_fn``, ``cli_command``, display order). OVERRIDE BASE for
 # ``_build_oauth_catalog()``, which unions them with every accounts-tab provider so new

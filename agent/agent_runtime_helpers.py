@@ -1780,7 +1780,7 @@ def anthropic_prompt_cache_policy(
 
 def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
     """Ask the registered ProviderProfile for a custom client, if any. Resolves by provider name,
-    then by ``base_url`` prefix so a URL-only runtime (``acp://…``) still reaches its profile.
+    then by ``base_url`` prefix so a URL-only runtime still reaches its profile.
     A profile that raises is logged and skipped: a third-party plugin must not be able to take
     the turn down, it can only fail to provide a client."""
     try:
@@ -1812,8 +1812,8 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
 
 def _profile_for_base_url(base_url: str) -> Any | None:
     """Registered profile whose own base_url is a prefix of ``base_url`` (provider name did not
-    resolve). Prefix, not equality: an ACP profile's ``acp://<vendor>`` root must also resolve a
-    path or user override under the same root."""
+    resolve). Prefix, not equality: a profile's root must also resolve a path or user override
+    under the same root."""
     try:
         from providers import list_providers
         candidates = list_providers()
@@ -1842,27 +1842,6 @@ def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
         if hk.lower() not in existing_lower:
             existing[hk] = hv
     client_kwargs["default_headers"] = existing
-
-
-def _gemini_native_client(agent, client_kwargs: dict, httpx_verify, *, reason: str, shared: bool):
-    """Native Gemini client when the base_url is the Gemini API, else None."""
-    from agent.gemini_native_adapter import GeminiNativeClient, is_native_gemini_base_url
-    base_url = str(client_kwargs.get("base_url", "") or "")
-    if not is_native_gemini_base_url(base_url):
-        return None
-    safe_kwargs = {
-        k: v for k, v in client_kwargs.items()
-        if k in {"api_key", "base_url", "default_headers", "timeout", "http_client"}
-    }
-    if "http_client" not in safe_kwargs:
-        keepalive_http = agent._build_keepalive_http_client(base_url, verify=httpx_verify)
-        if keepalive_http is not None:
-            safe_kwargs["http_client"] = keepalive_http
-    client = GeminiNativeClient(**safe_kwargs)
-    _ra().logger.info(
-        "Gemini native client created (%s, shared=%s) %s", reason, shared, agent._client_log_context()
-    )
-    return client
 
 
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
@@ -1924,11 +1903,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
             agent.provider, reason, shared, agent._client_log_context(),
         )
         return provider_client
-    from agent.auxiliary_client import _GEMINI_NATIVE_PROVIDER_NAMES
-    if agent.provider in _GEMINI_NATIVE_PROVIDER_NAMES:
-        client = _gemini_native_client(agent, client_kwargs, httpx_verify, reason=reason, shared=shared)
-        if client is not None:
-            return client
     # TCP keepalives so dead provider connections are detected (~60s) instead of hanging in
     # CLOSE-WAIT. Injected into the local copy only, so each client gets its own httpx.Client;
     # pinned by tests/agent/test_create_openai_client_reuse.py. What IS shared across those per-client wrappers is the
@@ -2912,15 +2886,14 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
     #   surfaces only as a generic "Provider returned error". When tool_search defers MCP/plugin tools the
     #   model calls the bridge tool ``tool_call``, while ``make_tool_result_message()`` labels the result
     #   with the unwrapped internal tool name (``mcp__github__create_issue``) that dispatch, hooks, logging,
-    #   and guardrails need. #72089 fixed exactly this for the native Gemini adapter, which now prefers
-    #   ``tool_name_by_call_id`` over the result name; requests that reach Gemini through the
-    #   OpenAI-compatible path (OpenRouter, Vertex/LiteLLM proxies, any OpenAI-shaped gateway) skip that
-    #   translation entirely and still send the internal name on the wire. Normalizing here rather than in
+    #   and guardrails need, so requests that reach Gemini through an OpenAI-compatible path
+    #   (Google's own surface, OpenRouter, LiteLLM proxies, magpie) would send the internal name on the
+    #   wire. Normalizing here rather than in
     #   the OpenAI-compat serializer keeps it provider-agnostic: Gemini reaches Hermes under many model
     #   strings and base URLs, so sniffing for "is this really Google?" is unreliable, and every other
     #   provider either ignores the field or agrees with the call name. Runs on the per-call copy, so the
     #   stored trajectory keeps the real tool name for the session DB and the UI — only the wire payload
-    #   changes. A no-op for the native Gemini path, which already resolves the same name. A result whose
+    #   changes. A result whose
     #   assistant call frame is missing entirely never reaches here — pass 1 above drops it as an orphan —
     #   so the only results this pass sees are ones whose call name is knowable.
     call_names: dict[str, str] = {}
@@ -3030,13 +3003,6 @@ def looks_like_intermediate_ack(agent, assistant_content: str, messages: list[di
         r"\s+now\s*[—–-]\s*see\s+https?://\S+"
         r"(?:\s+for\s+progress)?\s*$"
     )
-    from providers import list_providers  # "relaunching it on <an ACP agent: its name, alias or binary>"
-    provider_names = sorted({n.lower() for p in list_providers() if p.auth_type == "external_process"
-                             for n in (p.name, *p.aliases, p.process_command) if n})
-    provider_tail_pattern = re.compile(
-        r"\s+(?:it|(?:the\s+)?(?:session|worker|agent|job|process))\s+"
-        rf"on\s+(?:{'|'.join(map(re.escape, provider_names)) or '(?!)'})(?:\s+via\s+acpx)?\s*$"
-    )
     actual_log_tail_pattern = re.compile(r"\s+(?:the\s+)?actual\s+(?:log|output)\s*$")
     health_check_tail_pattern = re.compile(
         r"\s+whether\b.*\b(?:healthy|ready|running|available|reachable|working)\s*$"
@@ -3091,7 +3057,6 @@ def looks_like_intermediate_ack(agent, assistant_content: str, messages: list[di
                     and check_now_tail_pattern.fullmatch(clause_tail)
                 )
                 or (is_launch_action and launch_url_tail_pattern.fullmatch(clause_tail))
-                or (is_launch_action and provider_tail_pattern.fullmatch(clause_tail))
                 or (
                     action_word in {"checking", "reading", "opening", "inspecting"}
                     and actual_log_tail_pattern.fullmatch(clause_tail)

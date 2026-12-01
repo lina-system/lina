@@ -798,21 +798,9 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 
 
 def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> bool:
-    """Section-2 credential ladder: env, external-process executable, auth store, pool."""
+    """Section-2 credential ladder: env, auth store, pool."""
     from hermes_cli.model_switch import _scoped_key_env
     has_creds = _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-    # External-process providers (ACP CLIs) hold no key/token/pool entry by design — the
-    # spawned subprocess brings its own auth. "Configured" means the executable resolves.
-    # "Configured" means the executable resolves, which is exactly what get_auth_status() reports for them;
-    # without this branch the has_creds filter below unconditionally hides the provider from every picker
-    # (#63662).
-    if not has_creds and overlay.auth_type == "external_process":
-        try:
-            from hermes_cli.auth import get_auth_status
-            _ext_status = get_auth_status(hermes_slug) or {}
-            has_creds = bool(_ext_status.get("logged_in") or _ext_status.get("configured"))
-        except Exception as exc:
-            logger.debug("External-process check failed for %s: %s", pid, exc)
     # Auth store / credential pool cover OAuth providers AND api_key providers that also support OAuth.
     has_creds = has_creds or _auth_store_has_provider(pid, hermes_slug)
     if not has_creds:
@@ -878,14 +866,6 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
         has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker)
-        if not has_creds and cp_config is not None and cp_config.auth_type == "external_process":
-            # Subprocess-backed providers own their auth; the binary resolving is the credential
-            # evidence for listing (same gate as the section-2 overlay rows and hermes auth status).
-            try:
-                from hermes_cli.auth import get_external_process_provider_status
-                has_creds = bool(get_external_process_provider_status(cp.slug).get("configured"))
-            except Exception as exc:
-                logger.debug("External-process check failed for %s: %s", cp.slug, exc)
         if not has_creds:
             continue
         model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,

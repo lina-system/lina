@@ -88,8 +88,6 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._resumed = False
     stub.conversation_history = []
     stub._active_agent_route_signature = None
-    stub.acp_command = None
-    stub.acp_args = []
     stub.max_turns = 8
     stub.enabled_toolsets = None
     stub.disabled_toolsets = None

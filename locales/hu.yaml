@@ -3780,7 +3780,7 @@ tips:
   t232: "A V4A patch formátum támogatja az Add File, Delete File és Move File direktívákat – nem csak az Update-et."
   t233: "Az MCP-szerverek sampling útján LLM-válaszokat kérhetnek vissza – így az ügynök a szerver eszközévé válik."
   t234: "Az MCP-szerverek notifications/tools/list_changed értesítést küldhetnek, ami újraindítás nélkül újraregisztrálja az eszközöket."
-  t235: "A delegate_task az acp_command: 'claude' beállítással bármely platformról elindítja a Claude Code-ot gyermekügynökként."
+  t235: "A --source tool chatek alapból nem szerepelnek a hermes sessions list kimenetében — add meg a --source kapcsolót kifejezetten, hogy lásd őket."
   t236: "A delegálásnak szívverés-szála van – a gyermek aktivitása átjut a szülőhöz, így nem lép fel átjáró-időtúllépés."
   t237: "Ha egy szolgáltató HTTP 402-t ad (fizetés szükséges), a kiegészítő kliens automatikusan a következőre vált."
   t238: "Az agent.tool_use_enforcement terelgeti azokat a modelleket, amelyek eszközhívás helyett leírják a műveletet – GPT/Codex esetén automatikus."
@@ -3922,7 +3922,6 @@ tips:
   t374: "Az AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY bármely OpenAI-kompatibilis végpontra irányítja a képelemzést."
   t375: "Az API_SERVER_MODEL_NAME testreszabja a modellnevet a /v1/models végponton — többprofilos Open WebUI felállásoknál elengedhetetlen."
   t376: "A dashboard-pluginok a /dashboard-plugins/<name>/ útvonalról szolgálódnak ki — másold a fájlokat a ~/.hermes/dashboard-plugins/ mappába."
-  t377: "A --source tool chatek alapból nem szerepelnek a hermes sessions list kimenetében — add meg a --source kapcsolót kifejezetten, hogy lásd őket."
   placeholder:
     p01: "Kérdezz bármit, vagy írj / jelet a parancsokhoz…"
     p02: "Foglald össze, mi van ebben a mappában"

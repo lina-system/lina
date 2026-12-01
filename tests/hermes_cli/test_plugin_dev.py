@@ -395,8 +395,7 @@ def test_doctor_loads_model_provider_plugins_through_provider_discovery(tmp_path
     (plugin / "plugin.yaml").write_text("name: acme-provider\nkind: model-provider\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(
         "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
-        "register_provider(ProviderProfile(name='acme-doctor-probe', auth_type='external_process',\n"
-        "                                  process_command='acme', aliases=('acme-alias',)))\n",
+        "register_provider(ProviderProfile(name='acme-doctor-probe', aliases=('acme-alias',)))\n",
         encoding="utf-8")
     registry_before = dict(providers._REGISTRY)
 
@@ -424,8 +423,7 @@ def test_doctor_loads_a_model_provider_plugin_from_its_category(tmp_path: Path) 
     (plugin / "plugin.yaml").write_text("name: acme-provider\nkind: model-provider\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(
         "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
-        "register_provider(ProviderProfile(name='acme-category-probe', auth_type='external_process',\n"
-        "                                  process_command='acme'))\n",
+        "register_provider(ProviderProfile(name='acme-category-probe'))\n",
         encoding="utf-8")
 
     registry_before = dict(providers._REGISTRY)

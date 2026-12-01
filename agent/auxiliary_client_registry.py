@@ -18,7 +18,7 @@ def _resolve_plugin_oauth_arm(req: _ResolveRequest) -> _ResolveResult:
     return resolve_plugin_oauth_client(req)
 
 
-# ``api_key`` / ``external_process`` arms stay on the facade (they share its credential
+# The ``api_key`` arm stays on the facade (it shares its credential
 # resolvers); the table maps the auth types whose arms are build-and-route one-liners
 # or live here as topical arms.
 REGISTRY_AUTHTYPE_ARMS: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {

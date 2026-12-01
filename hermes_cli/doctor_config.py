@@ -327,7 +327,7 @@ def _validate_auxiliary_config(config_path, issues: list) -> None:
                             f"on the main model. " + (moved or f"Fix the provider name/credentials in auxiliary.{task}."),
                             issues)
             continue
-        if not runtime.get("api_key") and not runtime.get("command"):
+        if not runtime.get("api_key"):
             check_warn(f"auxiliary.{task}.provider '{provider}' resolved without credentials", f"({runtime.get('provider')} @ {runtime.get('base_url')})")
             continue
         ok.append(f"{task}→{runtime.get('provider')}@{base_url_hostname(str(runtime.get('base_url') or '')) or '?'}")

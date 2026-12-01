@@ -3763,7 +3763,7 @@ tips:
   t232: "تدعم صيغة V4A للتعديل توجيهات Add File وDelete File وMove File — وليس Update فقط."
   t233: "يمكن لخوادم MCP طلب إكمالات من النموذج اللغوي عبر أخذ العينات — فيصبح الوكيل أداةً للخادم."
   t234: "ترسل خوادم MCP إشعار notifications/tools/list_changed لإعادة تسجيل الأدوات تلقائيًا دون إعادة التشغيل."
-  t235: "تشغّل delegate_task مع acp_command: 'claude' أداة Claude Code كوكيل تابع من أي منصة."
+  t235: "المحادثات ذات --source tool مستثناة من hermes sessions list افتراضيًا — حدد --source صراحةً لعرضها."
   t236: "للتفويض خيط نبض — ينتقل نشاط الوكيل التابع إلى الأصل، مما يمنع انتهاء مهلة البوّابة."
   t237: "عندما يُرجع مزوّد HTTP 402 (مطلوب الدفع)، يتحوّل العميل المساعد تلقائيًا إلى المزوّد التالي."
   t238: "يوجّه agent.tool_use_enforcement النماذج التي تصف الإجراءات بدلًا من استدعاء الأدوات — تلقائي لنماذج GPT/Codex."
@@ -3905,7 +3905,6 @@ tips:
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY يوجّهان تحليل الرؤية إلى أي نقطة نهاية متوافقة مع OpenAI."
   t375: "API_SERVER_MODEL_NAME يخصص اسم النموذج في /v1/models — ضروري لإعدادات Open WebUI متعددة الملفات التعريفية."
   t376: "تُقدَّم إضافات لوحة التحكم من /dashboard-plugins/<name>/ — ضع الملفات في ~/.hermes/dashboard-plugins/."
-  t377: "المحادثات ذات --source tool مستثناة من hermes sessions list افتراضيًا — حدد --source صراحةً لعرضها."
   placeholder:
     p01: "اسأل أي شيء، أو اكتب / للأوامر…"
     p02: "لخّص محتوى هذا المجلد"

@@ -1,5 +1,5 @@
 """Provider-specific runtime builders for :mod:`hermes_cli.runtime_provider`: the OpenRouter /
-bare-custom fallback resolver and external-process providers. Origin-internal
+bare-custom fallback resolver. Origin-internal
 collaborators are resolved on the origin module at call time via :func:`_rp` so test patches on
 ``hermes_cli.runtime_provider.*`` (``_get_model_config``, ``load_config``, ``has_usable_secret``,
 ``_try_resolve_from_custom_pool``, …) still apply."""
@@ -110,35 +110,3 @@ def _resolve_openrouter_runtime(
     if not api_key and not is_openrouter_url:
         api_key = "no-key-required"
     return rp._runtime("custom", rp._resolve_plain_custom_api_mode(model_cfg, base_url), base_url, api_key, source=source)
-
-
-# ── External-process (agent CLI over stdio, e.g. ACP) ──────────────────────────────────────
-
-
-def _is_external_process_provider(provider: str) -> bool:
-    """Keyed on the registered provider's auth_type (CLI registry first, then the profile registry
-    so the check works before the CLI registry has been extended)."""
-    name = (provider or "").strip().lower()
-    if not name:
-        return False
-    try:
-        pconfig = _rp().PROVIDER_REGISTRY.get(name)
-        if pconfig is not None:
-            return pconfig.auth_type == "external_process"
-    except Exception:
-        pass
-    try:
-        from providers import get_provider_profile
-
-        profile = get_provider_profile(name)
-    except Exception:
-        return False
-    return profile is not None and getattr(profile, "auth_type", "") == "external_process"
-
-
-def _resolve_external_process_runtime(provider: str, requested_provider: str) -> dict[str, Any]:
-    rp = _rp()
-    creds = rp.resolve_external_process_provider_credentials(provider)
-    return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
-                       command=creds.get("command", ""), args=list(creds.get("args") or []),
-                       source=creds.get("source", "process"), requested_provider=requested_provider)

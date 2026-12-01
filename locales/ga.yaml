@@ -3763,7 +3763,7 @@ tips:
   t232: "Tacaíonn formáid paiste V4A le treoracha Add File, Delete File, agus Move File — ní Update amháin."
   t233: "Is féidir le freastalaithe MCP comhlánuithe LLM a iarraidh ar ais trí sampláil — éiríonn an gníomhaire ina uirlis don fhreastalaí."
   t234: "Seolann freastalaithe MCP notifications/tools/list_changed chun athchlárú uathoibríoch uirlisí a spreagadh gan atosú."
-  t235: "Sceitheann delegate_task le acp_command: 'claude' Claude Code mar ghníomhaire linbh ó ardán ar bith."
+  t235: "Eisiatar comhráite --source tool ó hermes sessions list de réir réamhshocraithe — socraigh --source go follasach chun iad a fheiceáil."
   t236: "Tá snáithe buille croí ag tarmligean — forleathann gníomhaíocht an linbh chuig an tuismitheoir, rud a choisceann teorainneacha ama gateway."
   t237: "Nuair a fhilleann soláthraí HTTP 402 (íocaíocht ag teastáil), titeann an cliant cúnta siar go huathoibríoch ar an gcéad cheann eile."
   t238: "Stiúrann agent.tool_use_enforcement samhlacha a chuireann síos ar ghníomhartha in ionad uirlisí a ghlaoch — auto do GPT/Codex."
@@ -3905,7 +3905,6 @@ tips:
   t374: "Díríonn AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY anailís físe ar chríochphointe ar bith atá comhoiriúnach le OpenAI."
   t375: "Saincheapann API_SERVER_MODEL_NAME ainm na samhla ar /v1/models — riachtanach do shocruithe Open WebUI il-phróifíle."
   t376: "Freastalaítear breiseáin deaise ó /dashboard-plugins/<name>/ — cuir comhaid isteach in ~/.hermes/dashboard-plugins/."
-  t377: "Eisiatar comhráite --source tool ó hermes sessions list de réir réamhshocraithe — socraigh --source go follasach chun iad a fheiceáil."
   placeholder:
     p01: "Fiafraigh rud ar bith, nó clóscríobh / le haghaidh orduithe…"
     p02: "Déan achoimre ar a bhfuil sa bhfillteán seo"

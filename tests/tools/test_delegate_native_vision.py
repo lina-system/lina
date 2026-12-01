@@ -33,7 +33,6 @@ def _parent() -> SimpleNamespace:
         fallback_model=None,
         request_overrides={},
         reasoning_config=None,
-        acp_args=[],
     )
 
 
@@ -47,8 +46,6 @@ def _child_runtime(parent: SimpleNamespace, *, override_base_url=None):
         override_base_url=override_base_url,
         override_api_key=None,
         override_api_mode=None,
-        override_acp_command=None,
-        override_acp_args=None,
     )
 
 

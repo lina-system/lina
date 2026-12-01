@@ -18073,8 +18073,6 @@ class _FakeAgentForBackground:
     api_key = None
     provider = None
     api_mode = None
-    acp_command = None
-    acp_args = None
     model = "test-model"
     enabled_toolsets = None
     ephemeral_system_prompt = None

@@ -1944,64 +1944,9 @@ def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
         "base_url": base_url, "logged_in": configured}
 
 
-def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str]) -> tuple[bool, Optional[str]]:
-    """Best-effort POSITIVE evidence ``(verified, source)`` that an external-process CLI is authed.
-
-    False means "not verifiable from here", NOT "signed out". Subprocess-free (spawning the CLI from
-    status endpoints/pickers re-creates a cold-start stall). Generic evidence
-    for any external-process profile is its binary resolving: the subprocess owns real auth and Hermes
-    has nothing else to inspect, so out-of-tree ACP rows pass credential-gated surfaces (Desktop
-    ``explicit_only`` picker); a profile whose CLI exposes readable token stores answers
-    ``external_auth_evidence()`` instead."""
-    evidence = _credential_profile(provider_id)
-    evidence = evidence.external_auth_evidence() if evidence else None
-    if evidence is not None:
-        return evidence
-    return (True, f"command: {resolved_command}") if resolved_command else (False, None)
-
-
-def _external_process_spec(
-    pconfig: ProviderConfig) -> tuple[str, list[str], str, Optional[str], tuple[str, ...]]:
-    """``(command, args, base_url, resolved_command, command_env_vars)`` for an ACP provider.
-
-    Launch details come from the provider's own profile (``process_command`` and its env overrides),
-    so out-of-tree providers describe their binary."""
-    base_url = _provider_env_base_url(pconfig) or pconfig.inference_base_url
-    try:
-        from providers import get_provider_profile as _get_provider_profile
-        profile = _get_provider_profile(pconfig.id)
-    except Exception:
-        profile = None
-    command_env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
-    args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
-    command = (next((v for v in (os.getenv(var, "").strip() for var in command_env_vars) if v), "")
-               or str(getattr(profile, "process_command", "") or ""))
-    raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
-    args = shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
-    from hermes_cli.auth_external_process import resolve_external_process_command
-    return command, args, base_url, resolve_external_process_command(command), command_env_vars
-
-
-def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for providers that run a local subprocess.
-
-    ``configured``/``logged_in`` are structural (executable resolves or TCP endpoint set): the
-    subprocess owns real auth. ``auth_verified``/``auth_source`` carry positive evidence only."""
-    pconfig = _registry_lookup(provider_id)
-    if not pconfig or pconfig.auth_type != "external_process":
-        return {"configured": False}
-    command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
-    available = bool(resolved_command or base_url.startswith("acp+tcp://"))
-    auth_verified, auth_source = _external_process_auth_evidence(provider_id, resolved_command)
-    return {
-        "configured": available, "provider": provider_id, "name": pconfig.name, "command": command,
-        "args": args, "resolved_command": resolved_command, "base_url": base_url,
-        "logged_in": available, "auth_verified": auth_verified, "auth_source": auth_source}
-
-
 def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
-    """Generic auth status dispatcher: bespoke builders (``OAUTH_PROVIDER_FLOWS``) first, then the registry ``auth_type`` so a whole provider class (e.g. every
-    external-process ACP backend) gets a real status. Builders are looked up by NAME at call time so
+    """Generic auth status dispatcher: bespoke builders (``OAUTH_PROVIDER_FLOWS``) first, then the registry ``auth_type`` so a whole provider class
+    gets a real status. Builders are looked up by NAME at call time so
     tests that patch ``hermes_cli.auth.get_*_auth_status`` still apply."""
     target = (provider_id or get_active_provider() or "").strip().lower()
     if not target:
@@ -2020,7 +1965,6 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
     **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()}}
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {
-    "external_process": "get_external_process_provider_status",
     "api_key": "get_api_key_provider_status",
     # OAuth-shaped plugin providers (their login lives in the plugin's auth_handler, tokens in the pool).
     "oauth_device_code": "get_plugin_oauth_auth_status",
@@ -2073,30 +2017,6 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
     return {
         "provider": provider_id, "api_key": api_key, "base_url": base_url.rstrip("/"),
         "source": key_source or "default"}
-
-
-def resolve_external_process_provider_credentials(provider_id: str) -> dict[str, Any]:
-    """Resolve runtime details for local subprocess-backed providers."""
-    pconfig = _registry_lookup(provider_id)
-    if not pconfig or pconfig.auth_type != "external_process":
-        raise AuthError(
-            f"Provider '{provider_id}' is not an external-process provider.",
-            provider=provider_id, code="invalid_provider")
-
-    command, args, base_url, resolved_command, command_env_vars = _external_process_spec(pconfig)
-    if not resolved_command and not base_url.startswith("acp+tcp://"):
-        _hint = " or set " + "/".join(command_env_vars) if command_env_vars else ""
-        raise AuthError(
-            f"Could not find the '{provider_id}' CLI command "
-            f"'{command or '(none configured)'}'. Install it{_hint}.",
-            provider=provider_id,
-            code="missing_external_process_cli")
-    # api_key is a placeholder: the subprocess owns real auth. Keyed on the provider id so each
-    # external-process provider gets a distinct value.
-    return {
-        "provider": provider_id, "api_key": pconfig.id or provider_id,
-        "base_url": base_url.rstrip("/"), "command": resolved_command or command, "args": args,
-        "source": "process"}
 
 
 # ── CLI Commands — login / logout ───────────────────────────────────────────────────────────────────
