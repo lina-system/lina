@@ -40,7 +40,7 @@ def test_implicit_runtime_cache_key_covers_full_connection_and_auth_surface():
         {**base, "provider": "custom:other"},
         {**base, "base_url": "https://other.test/v1"},
         {**base, "api_key": "other-key"},
-        {**base, "api_mode": "codex_responses"},
+        {**base, "api_mode": "plugin_dialect"},
         {**base, "auth_mode": "entra_id", "api_key": lambda: "token"},
     ]
 

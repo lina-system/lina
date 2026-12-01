@@ -74,7 +74,7 @@ def test_cli_model_once_records_restore_and_does_not_persist(monkeypatch):
             target_provider="anthropic",
             api_key="sk-ant",
             base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
+            api_mode="plugin_dialect",
             provider_label="Anthropic",
         ),
     )

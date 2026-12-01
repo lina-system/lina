@@ -31,7 +31,6 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import _accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message, sanitize_memory_context
-from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
@@ -2035,11 +2034,11 @@ def check_compression_model_feasibility(agent: Any) -> None:
             logger.warning("No auxiliary LLM provider for compression — summaries will be unavailable.")
             return
         aux_base_url = str(getattr(client, "base_url", ""))
-        # client.api_key may be a callable (Entra bearer); the resolver only needs a key
+        # client.api_key may be a callable (key_cmd bearer); the resolver only needs a key
         # for live catalogue probes, so pass "" rather than mint a JWT for a lookup.
         _raw_aux_key = getattr(client, "api_key", "")
         aux_api_key = "" if (callable(_raw_aux_key) and not isinstance(_raw_aux_key, str)) else str(_raw_aux_key or "")
-        # Resolve each model with its own provider so provider-specific paths (Bedrock table, OpenRouter API)
+        # Resolve each model with its own provider so provider-specific paths (OpenRouter API)
         # hit the correct client, not the main model's.
         _aux_provider = (
             _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else getattr(agent, "provider", "")
@@ -3213,7 +3212,7 @@ def _parent_deliberately_ended(session_db: Any, session_id: str) -> bool:
 
 
 def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: Any) -> None:
-    """Migrate /goal, /heartbeat, /loop state, rejected-thinking fingerprints and the title from the parent to the child.
+    """Migrate /goal, /heartbeat, /loop state and the title from the parent to the child.
     Each lookup is a flat per-session read with no parent walk, so state would silently die at the boundary. The title
     is carried unchanged (renumbering per rotation made one session look like many); its provenance is read BEFORE the
     transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
@@ -3221,9 +3220,6 @@ def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: An
     # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
     from agent.compression_automation import carry_compression_automation
     carry_compression_automation(agent, old_session_id)
-    with _swallow('Could not carry rejected thinking on compression: %s'):
-        from agent.anthropic_thinking_replay import carry_rejected_thinking_to_session
-        carry_rejected_thinking_to_session(agent, old_session_id)
     if not old_title:
         return
     _src = None
@@ -3906,7 +3902,7 @@ def _begin_compression_attempt(
     """Snapshot + claim the compressor, reset per-attempt agent signals, build this attempt's telemetry seed
     (written to the compressor only at dispatch, in ``_run_summary_phase``).
     The claim stops a late-unwinding sibling (stall-fallback overlap) from restoring its snapshot over ours or
-    clearing our cancellation consult. Signals are cleared at the VERY TOP, before codex/breaker
+    clearing our cancellation consult. Signals are cleared at the VERY TOP, before breaker
     early-returns, so a stale value cannot make a later no-op look like lock contention;
     ``_last_compression_attempt_in_place=None`` means aborted/no boundary for
     ``conversation_history_after_compression()``."""
@@ -3917,9 +3913,9 @@ def _begin_compression_attempt(
     agent._last_compression_attempt_recorded = True
     agent._last_compression_attempt_in_place = None
     agent._compression_skipped_due_to_lock = None
-    # Clear the lock-skip signal at the VERY TOP, before the codex route and the breaker gates below can
+    # Clear the lock-skip signal at the VERY TOP, before the breaker gates below can
     # early-return (per-attempt state rule, #58630/#69853). A stale ``True``/holder value from a prior
-    # lock-skip must never make a later breaker/codex no-op look like lock contention to the automatic-path
+    # lock-skip must never make a later breaker no-op look like lock contention to the automatic-path
     # consumers (compression_deferred, #49874) — the second clear before lock acquisition below stays for
     # the same reason it was added in #69870 and is simply idempotent now.
     # Transient-block signal (#97488): cleared with the same per-attempt rule; set by the breaker gates
@@ -3938,38 +3934,6 @@ def _begin_compression_attempt(
 
         begin_compression_attempt(trigger, approx_tokens or getattr(agent.context_compressor, "last_prompt_tokens", None))
     return _Attempt(snapshot, generation, started_at, seed)
-
-
-def _route_codex_compaction(
-    agent: Any, messages: list, system_message: str, *, commit_fence: Optional[CompressionCommitFence],
-    attempt: _Attempt, approx_tokens: Optional[int], task_id: str, force: bool,
-) -> tuple[list, str]:
-    """Codex owns the real thread: run its own compact under the commit fence bracket."""
-    if commit_fence is not None and not commit_fence.begin_commit(getattr(agent, "_hard_interrupt_requested", None)):
-        attempt.restore_compressor(agent.context_compressor)
-        _emit_bypassed_attempt_telemetry(
-            agent, attempt.started_at, commit_status="aborted", failure_class="commit_fence_cancelled",
-            approx_tokens=approx_tokens, route="codex_app_server", attempt_seed=attempt.seed,
-        )
-        return messages, _existing_system_prompt(agent, system_message)
-    try:
-        return _compress_context_via_codex_app_server(
-            agent, messages, system_message, approx_tokens=approx_tokens, task_id=task_id, force=force,
-            started_at=attempt.started_at, attempt_seed=attempt.seed,
-        )
-    finally:
-        if commit_fence is not None:
-            commit_fence.finish_commit()
-
-
-def _refresh_main_credential(agent: Any) -> None:
-    """Re-resolve a rotating Anthropic OAuth token so the summary call never carries a revoked one."""
-    if getattr(agent, "api_mode", None) != "anthropic_messages":
-        return
-    refresh = getattr(agent, "_try_refresh_anthropic_client_credentials", None)
-    if callable(refresh):
-        with _swallow("pre-compression credential refresh failed: %s"):
-            refresh()
 
 
 def _announce_compression_start(
@@ -4032,24 +3996,8 @@ def compress_context(
         approx_tokens=approx_tokens, overflow_reason=overflow_reason,
     )
 
-    # Codex owns the real thread; route compaction to its own compact (config
-    # compression.codex_app_server_auto). Memory handoff is Hermes-only: no native
-    # summary prompt to inject into. `is True`: MagicMock attributes are truthy.
+    # `is True`: MagicMock attributes are truthy.
     checkpoint_required = getattr(agent, "compression_checkpoint_required", False) is True
-    if getattr(agent, "api_mode", None) == "codex_app_server":
-        if checkpoint_required:
-            blocked = _checkpoint_blocked(
-                "codex_app_server owns the authoritative thread and does not expose a truthful pre-compaction transcript boundary"
-            )
-            _emit_bypassed_attempt_telemetry(
-                agent, attempt.started_at, commit_status="aborted", failure_class=f"exception:{type(blocked).__name__}",
-                approx_tokens=approx_tokens, route="codex_app_server", attempt_seed=attempt.seed,
-            )
-            raise blocked
-        return _route_codex_compaction(
-            agent, messages, system_message, commit_fence=commit_fence, attempt=attempt, approx_tokens=approx_tokens,
-            task_id=task_id, force=force,
-        )
 
     # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
     # fresh AIAgent loads the persisted streak via bind_session_state() first.
@@ -4068,7 +4016,6 @@ def compress_context(
         agent, message_count=_pre_msg_count, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force
     )
     # After the announce: an expired token's refresh is a blocking network call. Before the probe and summary call.
-    _refresh_main_credential(agent)
     # Lazy feasibility probe (~400ms cold) on first attempt, not __init__; it sets
     # _compression_warning so status replay still surfaces the warning. Marked checked
     # only after the probe completes (transient failures are swallowed inside). A hard

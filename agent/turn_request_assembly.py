@@ -115,10 +115,7 @@ def assemble_api_request(
         _CODEX_INCOMPLETE_NUDGE, _apply_context_engine_selection, _canonicalize_api_tool_calls,
         _clone_message_for_send, _midturn_request_pressure_tokens, _pressure_with_real_floor,
     )
-    from agent.model_metadata import (
-        estimate_messages_tokens_rough,
-        estimate_native_anthropic_messages_tokens_rough,
-    )
+    from agent.model_metadata import estimate_messages_tokens_rough
 
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
@@ -146,18 +143,11 @@ def assemble_api_request(
         agent, api_messages, messages, _sel_incoming, logger=request_logger
     )
 
-    # Context selection may replace the request with a fresh clone of canonical history.
-    # Re-apply durable rejection suppression after that final replacement hook.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-
-    apply_rejected_thinking_suppression(agent, api_messages)
-
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
     # results from session loading or manual message edits are always caught.
     api_messages = agent._sanitize_api_messages(api_messages)
     # Send-path vision eviction (#89296): compression only strips stale screenshots
-    # when prune fires, and the Anthropic adapter's keep-window never sees
-    # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
+    # when prune fires, and nothing else sees OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
     from agent.context_compressor import evict_stale_outbound_tool_images
     from agent.image_eviction_policy import outbound_retired_image_ids
@@ -177,13 +167,10 @@ def assemble_api_request(
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
-    # Off the Codex wire (e.g. after a reasoning-only stall fell over to a Chat Completions
-    # provider, #67321) the synthetic continuation nudge is Codex-only control text: drop it
-    # alongside the opaque replay state.
-    _cross_protocol = agent.api_mode != "codex_responses"
+    # Sessions recorded on the removed Codex Responses route may still hold its synthetic
+    # continuation nudge (#67321): it is control text for that wire, so drop it too.
     api_messages = agent._drop_thinking_only_and_merge_users(
-        api_messages, drop_codex_reasoning_items=_cross_protocol,
-        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if _cross_protocol else None,
+        api_messages, drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE,
     )
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns
@@ -216,11 +203,9 @@ def assemble_api_request(
             cache_ttl=effective_cache_ttl(
                 agent._cache_ttl, provider=agent.provider, model=agent.model
             ),
-            native_anthropic=agent._use_native_cache_layout,
             static_system_prefix=(
                 _static_system_prefix if isinstance(_static_system_prefix, str) else None
             ),
-            direct_native_tool_cache=agent._direct_native_anthropic_tool_cache_capability(),
             # LiteLLM-style envelope routes forward part-level markers into
             # tool_result.content[] → non-retryable 400.
             tool_part_markers=envelope_tool_part_cache_markers_supported(
@@ -244,20 +229,8 @@ def assemble_api_request(
     # Charge stale thinking only when the active route replays it.
     from agent.turn_context import _agent_stale_thinking_on_wire
 
-    if _agent_stale_thinking_on_wire(agent):
-        if getattr(agent, "api_mode", "") == "anthropic_messages":
-            from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
-
-            if native_anthropic_preserves_prior_thinking(
-                getattr(agent, "base_url", ""), getattr(agent, "model", "")
-            ):
-                approx_tokens = estimate_native_anthropic_messages_tokens_rough(api_messages)
-            else:
-                approx_tokens = estimate_messages_tokens_rough(api_messages)
-        else:
-            approx_tokens = estimate_messages_tokens_rough(api_messages)
-    else:
-        approx_tokens = estimate_messages_tokens_rough(api_messages, charge_stale_thinking=False)
+    approx_tokens = estimate_messages_tokens_rough(
+        api_messages, charge_stale_thinking=_agent_stale_thinking_on_wire(agent))
     # Route-aware: native Responses compaction prunes the wire payload, so the raw
     # history figure overstates it and fires needless local compression.
     # Route-aware pressure: when the upcoming request is eligible for native Responses compaction the

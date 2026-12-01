@@ -54,6 +54,42 @@ DEFAULT_GEMINI_TTS_VOICE = "Kore"
 DEFAULT_GEMINI_TTS_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_AUDIO_TAGS = False
 GEMINI_AUDIO_TAG_REWRITE_TASK = "tts_audio_tags"
+
+
+_API_VERSION_SEGMENT = re.compile(r"^v\d+(?:alpha|beta)?\d*$", re.IGNORECASE)
+# The global Vertex host or a regional one (``us-central1-aiplatform.googleapis.com``).
+_VERTEX_HOST = re.compile(r"(?:[a-z0-9]+(?:-[a-z0-9]+)*-)?aiplatform\.googleapis\.com")
+
+
+def _is_vertex_express_base_url(base_url: str) -> bool:
+    """An aiplatform host speaking the native API with an API key (not the OAuth ``…/endpoints/openapi`` base)."""
+    normalized = str(base_url or "").strip().lower()
+    host = urlparse(normalized).hostname or ""
+    return bool(_VERTEX_HOST.fullmatch(host)) and "/endpoints/" not in normalized
+
+
+def normalize_gemini_base_url(base_url: Optional[str]) -> str:
+    """Gemini native base URL with the API version segment guaranteed. Google's own client treats the
+    base as a host root and appends the version itself, so users configure ``GEMINI_BASE_URL`` (or a
+    proxy root) that way; ``{base}/models/{model}:generateContent`` without ``/v1beta`` is a guaranteed
+    404. Trailing slashes and an ``/openai`` suffix are stripped; an existing version segment is kept.
+    A Vertex express base (``aiplatform.googleapis.com``) is completed to the ``publishers/google`` form:
+    ``AQ.`` keys exist for both AI Studio and express mode (#115306), so only the base picks the surface."""
+    trimmed = str(base_url or "").strip().rstrip("/")
+    trimmed = re.sub(r"/openai\Z", "", trimmed, flags=re.IGNORECASE).rstrip("/")
+    if not trimmed:
+        trimmed = DEFAULT_GEMINI_TTS_BASE_URL
+    if _is_vertex_express_base_url(trimmed):
+        if trimmed.lower().endswith("/publishers/google"):
+            return trimmed
+        if "/projects/" not in trimmed.lower() and not _API_VERSION_SEGMENT.match(trimmed.rsplit("/", 1)[-1]):
+            trimmed = f"{trimmed}/v1beta1"
+        return f"{trimmed}/publishers/google"
+    if _API_VERSION_SEGMENT.match(trimmed.rsplit("/", 1)[-1]):
+        return trimmed
+    return f"{trimmed}/v1beta"
+
+
 TTS_RESPONSE_BODY_LIMIT_BYTES = 16 * 1024 * 1024
 TTS_RESPONSE_BODY_CHUNK_BYTES = 64 * 1024
 
@@ -287,13 +323,10 @@ def _clamped_number(raw: Any, cast, lo, hi):
 def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
     from tools.xai_http import resolve_xai_http_credentials
 
-    # TTS is API-billed: a subscription OAuth bearer can authorize chat while
-    # returning 403 for /v1/tts, so prefer an explicit XAI_API_KEY over OAuth.
-    # See #87045, #88040.
-    creds = resolve_xai_http_credentials(prefer_api_key=True)
+    creds = resolve_xai_http_credentials()
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
-        raise ValueError("No xAI credentials found. Configure xAI OAuth in `hermes model` or set XAI_API_KEY.")
+        raise ValueError("No xAI credentials found. Set XAI_API_KEY.")
     xai_config = tts_config.get("xai") or {}
     voice_id = str(xai_config.get("voice_id", DEFAULT_XAI_VOICE_ID)).strip() or DEFAULT_XAI_VOICE_ID
     language = str(xai_config.get("language", DEFAULT_XAI_LANGUAGE)).strip() or DEFAULT_XAI_LANGUAGE
@@ -311,12 +344,7 @@ def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -
         int, 0, 2)
     text_normalization = _config_bool(
         xai_config.get("text_normalization"), DEFAULT_XAI_TEXT_NORMALIZATION_DEFAULT)
-    if creds.get("provider") == "xai-oauth":
-        base_url = creds.get("base_url")
-    else:
-        from hermes_cli.config import get_env_value
-        base_url = xai_config.get("base_url") or creds.get("base_url") or get_env_value("XAI_BASE_URL")
-    base_url = str(base_url or DEFAULT_XAI_BASE_URL).strip().rstrip("/")
+    base_url = str(xai_config.get("base_url") or creds.get("base_url") or DEFAULT_XAI_BASE_URL).strip().rstrip("/")
 
     # Documented minimal POST /v1/tts shape; optional fields only when they differ from defaults.
     codec = "wav" if output_path.endswith(".wav") else "mp3"
@@ -568,7 +596,6 @@ def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]
     model = str(gemini_config.get("model", DEFAULT_GEMINI_TTS_MODEL)).strip() or DEFAULT_GEMINI_TTS_MODEL
     voice = str(gemini_config.get("voice", DEFAULT_GEMINI_TTS_VOICE)).strip() or DEFAULT_GEMINI_TTS_VOICE
     from hermes_cli.config import get_env_value
-    from agent.gemini_native_adapter import normalize_gemini_base_url
     base_url = normalize_gemini_base_url(
         gemini_config.get("base_url") or get_env_value("GEMINI_BASE_URL") or DEFAULT_GEMINI_TTS_BASE_URL,
     )

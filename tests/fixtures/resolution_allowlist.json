@@ -1,15 +1,5 @@
 [
   {
-    "path": "agent/anthropic_adapter.py",
-    "symbol": "<module>",
-    "kind": "known_path_table"
-  },
-  {
-    "path": "agent/anthropic_adapter.py",
-    "symbol": "_claude_code_candidates",
-    "kind": "bare_which"
-  },
-  {
     "path": "agent/lsp/cli.py",
     "symbol": "_backend_warnings",
     "kind": "bare_which"
@@ -424,11 +414,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/delegate_tool_config.py",
-    "symbol": "_require_pinned_command",
-    "kind": "bare_which"
-  },
-  {
     "path": "tools/env_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"
@@ -552,11 +537,6 @@
     "path": "tui_gateway/methods_prompt.py",
     "symbol": "_",
     "kind": "bare_which"
-  },
-  {
-    "path": "agent/anthropic_adapter.py",
-    "symbol": "<module>",
-    "kind": "known_path_table"
   },
   {
     "path": "tools/bot_desktop/browser.py",

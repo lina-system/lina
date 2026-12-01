@@ -170,8 +170,7 @@ def _emit_bypassed_attempt_telemetry(
     agent: Any, started_at: float, *, commit_status: str, failure_class: str | None, approx_tokens: Any,
     route: str = "hermes", method: str = "none", attempt_seed: dict[str, Any] | None = None,
 ) -> None:
-    """Log one attempt that never reached the local compressor: an automatic gate blocked it, Codex owns the
-    thread, or the session lease showed another path already owns the work. The compressor's telemetry still
+    """Log one attempt that never reached the local compressor: an automatic gate blocked it, or the session lease showed another path already owns the work. The compressor's telemetry still
     describes an earlier attempt, so this record starts from the attempt seed. Shared metrics have never
     counted these exits and still do not."""
     try:

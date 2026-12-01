@@ -190,7 +190,7 @@ def test_dead_or_stale_marker_is_abandoned_at_the_next_start_and_live_waits(mark
     directory.mkdir(parents=True)
     now = time.time()
     (directory / "cli_setup-1-1.json").write_text(json.dumps(
-        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "anthropic"}))
+        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "deepseek"}))
     parent = os.getppid()
     live = directory / f"tui-{parent}-2.json"
     live.write_text(json.dumps({"pid": parent, "start_time": get_process_start_time(parent), "started_at": now,
@@ -203,7 +203,7 @@ def test_dead_or_stale_marker_is_abandoned_at_the_next_start_and_live_waits(mark
     setup_metrics.report_abandoned_setups(marks.home)
     rows = _setup_rows(marks.rows)
     assert sorted(r for r in rows if r[2] == "abandoned") == [
-        ("cli_setup", "anthropic", "abandoned", "none"), ("dashboard", "xai", "abandoned", "none")]
+        ("cli_setup", "deepseek", "abandoned", "none"), ("dashboard", "xai", "abandoned", "none")]
     assert live.exists() and flow.marker.exists()
 
 
@@ -216,9 +216,9 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
     assert marks.rows == []
 
     with setup_metrics.provider_setup_surface("cli_setup"):
-        with setup_metrics.cli_provider_setup("anthropic"):
+        with setup_metrics.cli_provider_setup("deepseek"):
             setup_metrics.note_provider_setup_saved()
-        with setup_metrics.cli_provider_setup("anthropic"):
+        with setup_metrics.cli_provider_setup("deepseek"):
             pass  # returned without saving: backed out
         with setup_metrics.cli_provider_setup("nous"):
             setup_metrics.note_provider_setup_failure("no_models")
@@ -234,7 +234,7 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
             pass
     ends = [r for r in _setup_rows(marks.rows) if r[2] != "started"]
     assert ends == [
-        ("cli_setup", "anthropic", "completed", "none"), ("cli_setup", "anthropic", "abandoned", "none"),
+        ("cli_setup", "deepseek", "completed", "none"), ("cli_setup", "deepseek", "abandoned", "none"),
         ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "gemini", "completed", "none"),
         ("cli_setup", "xai", "abandoned", "none"), ("cli_setup", "xai", "failed", "network"),
     ]
@@ -256,8 +256,8 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         with pytest.raises(_SetupCancelled):
             attempt("xai", _SetupCancelled())  # Esc
         with pytest.raises(_SetupGoBack):
-            attempt("anthropic", _SetupGoBack(1))  # Back to the provider menu, then the same provider
-        attempt("anthropic")
+            attempt("deepseek", _SetupGoBack(1))  # Back to the provider menu, then the same provider
+        attempt("deepseek")
         with pytest.raises(_SetupGoBack):
             attempt("nous", _SetupGoBack(1))  # Back, then another provider
         attempt("gemini")
@@ -268,7 +268,7 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         pass  # ...and leaving the entry point without resuming it ends it
     assert _setup_rows(marks.rows) == [
         ("cli_model", "xai", "started", "none"), ("cli_model", "xai", "abandoned", "none"),
-        ("cli_model", "anthropic", "started", "none"), ("cli_model", "anthropic", "completed", "none"),
+        ("cli_model", "deepseek", "started", "none"), ("cli_model", "deepseek", "completed", "none"),
         ("cli_model", "nous", "started", "none"), ("cli_model", "nous", "abandoned", "none"),
         ("cli_model", "gemini", "started", "none"), ("cli_model", "gemini", "completed", "none"),
         ("cli_setup", "xai", "started", "none"), ("cli_setup", "xai", "abandoned", "none"),
@@ -296,9 +296,6 @@ def test_oauth_session_endings(marks, monkeypatch, sess, ending):
 def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_class(marks, monkeypatch):
     """A user cancel / a sign-in code left to run out is ``abandoned`` on every surface; a dashboard
     poller's exception keeps its closed class instead of the bare session ``error`` -> ``other``."""
-    import httpx
-
-    from hermes_cli.auth_constants import _codex_err, _xai_err
     from hermes_cli.auth_device_flow import _poll_for_token
     from hermes_cli.auth_error_copy import device_flow_error
     from hermes_cli.web_server_oauth import _oauth_poller, _oauth_sessions
@@ -307,7 +304,7 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
     with setup_metrics.provider_setup_surface("cli_model"):  # CLI: Ctrl-C mid sign-in
         with pytest.raises(KeyboardInterrupt), setup_metrics.cli_provider_setup("nous"):
             raise KeyboardInterrupt
-    flow = setup_metrics.begin_oauth_setup("openai-codex", None)  # web start route: cancelled pre-response
+    flow = setup_metrics.begin_oauth_setup("qwen-oauth", None)  # web start route: cancelled pre-response
     setup_metrics.finish_provider_setup(flow, "failed", setup_metrics.setup_failure_class(KeyboardInterrupt()))
 
     class Pending:  # the real Nous poll loop running out of time on authorization_pending
@@ -318,12 +315,9 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
 
     with pytest.raises(TimeoutError) as lapsed:
         _poll_for_token(SimpleNamespace(post=lambda *a, **k: Pending()), "https://p", "c", "d", 0, 1)
-    dropped = _xai_err("xAI OIDC discovery failed", "xai_discovery_failed")
-    dropped.__cause__ = httpx.ConnectError("down")
     for provider, exc in [
-        ("nous", lapsed.value), ("xai-oauth", _xai_err("Timed out", "device_code_timeout")),
-        ("openai-codex", _codex_err("Login timed out after 15 minutes.", "device_code_timeout")),
-        ("nous", device_flow_error("access_denied", "declined")), ("xai-oauth", dropped),
+        ("nous", lapsed.value),
+        ("nous", device_flow_error("access_denied", "declined")),
         ("nous", device_flow_error("invalid_client", "nope")),
     ]:
         sess = {"status": "pending", "profile": None}
@@ -338,10 +332,9 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
         setup_metrics.settle_oauth_setup(sess)
     _oauth_sessions.pop("probe", None)
     assert [r for r in _setup_rows(marks.rows) if r[2] != "started"] == [
-        ("cli_model", "nous", "abandoned", "none"), ("desktop", "openai-codex", "abandoned", "none"),
-        ("desktop", "nous", "abandoned", "none"), ("desktop", "xai-oauth", "abandoned", "none"),
-        ("desktop", "openai-codex", "abandoned", "none"), ("desktop", "nous", "abandoned", "none"),
-        ("desktop", "xai-oauth", "failed", "network"), ("desktop", "nous", "failed", "auth"),
+        ("cli_model", "nous", "abandoned", "none"), ("desktop", "qwen-oauth", "abandoned", "none"),
+        ("desktop", "nous", "abandoned", "none"), ("desktop", "nous", "abandoned", "none"),
+        ("desktop", "nous", "failed", "auth"),
     ]
 
 
@@ -357,19 +350,15 @@ def _wire(status, body):
     return httpx.Client(transport=httpx.MockTransport(reply))
 
 
-def _poll(provider, status, body):
-    """The real device-code poll loop on a fake clock (each sleep advances it)."""
+def _poll(status, body):
+    """The real Nous device-code poll loop on a fake clock (each sleep advances it)."""
     def run(monkeypatch):
         from hermes_cli import auth_device_flow
-        from hermes_cli.auth_xai import _xai_oauth_poll_device_token
 
         clock = [0.0]
         fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + max(s, 1)))
         monkeypatch.setattr(auth_device_flow, "time", fake_time)
-        if provider == "nous":
-            return auth_device_flow._poll_for_token(_wire(status, body), "https://p", "c", "d", 30, 1)
-        return _xai_oauth_poll_device_token(
-            _wire(status, body), token_endpoint="https://x/token", device_code="d", expires_in=30, poll_interval=1)
+        return auth_device_flow._poll_for_token(_wire(status, body), "https://p", "c", "d", 30, 1)
     return run
 
 
@@ -403,36 +392,16 @@ def _guest_sign_in(token_status, token_body):
     return run
 
 
-def _codex_start(status, body):
-    """The dashboard start route: the worker thread's failure crosses into an HTTPException."""
-    def run(monkeypatch):
-        import asyncio
-
-        import hermes_cli.web_routers.oauth as routes
-
-        client = _wire(status, body)
-        monkeypatch.setattr(routes, "_codex_post", lambda _httpx, url, **kw: client.post(url, **kw))
-        asyncio.run(routes._start_codex_device_code(None))
-    return run
-
-
 @pytest.mark.parametrize("producer, ending", [
-    (_poll("nous", 400, {"error": "authorization_pending"}), ("abandoned", "none")),  # code left unapproved
-    (_poll("nous", 503, "<html>503 unavailable</html>"), ("failed", "network")),  # outage until it ran out
-    (_poll("xai", 400, {"error": "access_denied"}), ("abandoned", "none")),  # consent declined
-    (_poll("xai", 400, {"error": "expired_token"}), ("abandoned", "none")),  # the server let the code lapse
-    (_poll("xai", 400, {"error": "invalid_client"}), ("failed", "auth")),
-    (_codex_start(401, {"error": "invalid_client"}), ("failed", "auth")),
-    (_codex_start(0, ConnectionRefusedError("down")), ("failed", "network")),
-    (_codex_start(503, "<html>503</html>"), ("failed", "network")),
+    (_poll(400, {"error": "authorization_pending"}), ("abandoned", "none")),  # code left unapproved
+    (_poll(503, "<html>503 unavailable</html>"), ("failed", "network")),  # outage until it ran out
     (_guest_sign_in(400, {"error": "authorization_pending"}), ("abandoned", "none")),
     (_guest_sign_in(503, "<html>503 unavailable</html>"), ("failed", "network")),
-], ids=["nous-pending", "nous-503", "xai-denied", "xai-expired", "xai-refused", "codex-401", "codex-down",
-        "codex-503", "guest-pending", "guest-503"])
+], ids=["nous-pending", "nous-503", "guest-pending", "guest-503"])
 def test_wire_failures_keep_the_producers_class_to_the_recorded_end(marks, monkeypatch, producer, ending):
-    """Real poll loops / start route / free-tier sign-in against wire responses: a lapse or a decline
-    is a walk-away, an outage or a refusal stays a failure, across the worker -> HTTPException and
-    sign-in state -> session boundaries too."""
+    """Real poll loops / free-tier sign-in against wire responses: a lapse or a decline is a
+    walk-away, an outage or a refusal stays a failure, across the sign-in state -> session boundary
+    too."""
     import asyncio
 
     import hermes_cli.web_routers.oauth as routes

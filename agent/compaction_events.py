@@ -1,8 +1,7 @@
 """Content-free ``hermes.compaction`` v1 records for every history rewrite, and their fan-out.
 
 One record per ``compress_context`` attempt (built from the attempt telemetry seam), per
-micro-compaction pass, per committed proactive tool-result prune, and per Codex-native thread
-compaction Hermes observes. A persistence-detached fork (background review) shares the live session id
+micro-compaction pass and per committed proactive tool-result prune. A persistence-detached fork (background review) shares the live session id
 but rewrites only its own throwaway transcript, so it publishes nothing. The payload is flat because OpenTelemetry exporters flatten only top-level
 keys; every categorical field except the free-form ``summarizer_provider`` / ``summarizer_model`` identifiers
 comes from a closed set with an ``other`` fallback; no field carries message, summary, focus-topic, error or
@@ -51,11 +50,10 @@ _SPLIT_STATUSES = frozenset({
     "not_applicable", "in_place_committed", "rotated_committed", "failed_not_indexed", "aborted",
 })
 _TOKEN_COUNT_METHODS = frozenset({"estimate_rough"})
-# Attempt classes beyond the shared-metrics closed set: guards, Codex route exits, lease races, an engine's
+# Attempt classes beyond the shared-metrics closed set: guards, lease races, an engine's
 # empty transcript, and the micro-compaction pass outcomes.
 _EXTRA_FAILURE_CLASSES = frozenset({
     "blocked:cooldown", "blocked:structural_backoff", "blocked:ineffective", "blocked:unknown",
-    "codex_auto_native", "codex_auto_off", "codex_no_thread", "codex_compaction_failed",
     "session_ownership_lost", "session_ownership_unreadable", "cooldown_state_unreadable", "empty_transcript",
     "summary_model_benched",
     "summarize_failed", "exchange_skipped", "defrag_failed", "stale_generation", "watermark_unavailable",
@@ -174,14 +172,13 @@ def _attempt_trigger(trigger_source: Any) -> tuple[Any, str | None]:
 
 def attempt_payload(record: dict[str, Any], *, compression_count: Any = None) -> dict[str, Any]:
     """Map one attempt telemetry record (the attempt log line's dict) onto the v1 schema."""
-    codex = record.get("route") == "codex_app_server"
     failure = failure_class(record.get("failure_class"))
     split_status = _closed(record.get("split_status"), _SPLIT_STATUSES)
     outcome = _attempt_outcome(record.get("commit_status"), failure, record.get("history_rewritten"))
     trigger, trigger_class = _attempt_trigger(record.get("trigger_source"))
     values: dict[str, Any] = {key: _int(record.get(src)) for src, key in _ATTEMPT_INTS.items()}
     values.update(
-        kind="provider_native" if codex else "summarize", scope="provider" if codex else "history", official=True,
+        kind="summarize", scope="history", official=True,
         method=record.get("method"), trigger=trigger, trigger_class=trigger_class,
         overflow_reason=_closed(record.get("overflow_reason"), _OVERFLOW_REASONS), outcome=outcome,
         failure_class=failure,
@@ -194,8 +191,6 @@ def attempt_payload(record: dict[str, Any], *, compression_count: Any = None) ->
         session_rotated=split_status == "rotated_committed" if split_status in _COMMIT_MODES else None,
         has_focus_topic=record.get("has_focus_topic") if isinstance(record.get("has_focus_topic"), bool) else None,
     )
-    if codex:
-        values["cache_break"] = None  # the Codex thread's provider cache is not Hermes's prompt cache
     return _payload(**values)
 
 

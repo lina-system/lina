@@ -1,7 +1,6 @@
 """Tests for API-key provider support (z.ai/GLM, Kimi, MiniMax, AI Gateway)."""
 
 import json
-import os
 
 import pytest
 
@@ -90,24 +89,6 @@ class TestResolveProvider:
         assert resolve_provider("Z-AI") == "zai"
         assert resolve_provider("Kimi") == "kimi-coding"
 
-    def test_alias_chatgpt(self):
-        """Issue #95794: ``--provider chatgpt`` selects the ChatGPT-backed Codex OAuth provider."""
-        assert resolve_provider("chatgpt") == "openai-codex"
-        assert resolve_provider("chatgpt-codex") == "openai-codex"
-
-    def test_alias_chatgpt_every_alias_table(self):
-        """Issue #95794: the runtime (providers.py), the /model parser (models_catalog_static via
-        parse_model_input) and ``hermes auth login`` all resolve the ChatGPT alias, not just auth."""
-        from hermes_cli.providers import normalize_provider
-        from hermes_cli.models import parse_model_input
-        from hermes_cli.auth_commands import _normalize_provider
-
-        assert normalize_provider("chatgpt") == "openai-codex"
-        assert normalize_provider("chatgpt-codex") == "openai-codex"
-        assert parse_model_input("chatgpt:gpt-5.5", "openrouter") == ("openai-codex", "gpt-5.5")
-        assert parse_model_input("chatgpt-codex:gpt-5.5", "openrouter") == ("openai-codex", "gpt-5.5")
-        assert _normalize_provider("chatgpt") == "openai-codex"
-
     def test_alias_hf(self):
         assert resolve_provider("hf") == "huggingface"
 
@@ -138,16 +119,6 @@ class TestResolveProvider:
         assert resolve_provider("auto") == "openrouter"
 
     def test_auto_does_not_select_copilot_from_github_token(self, monkeypatch):
-        # AWS Bedrock auto-detection (via boto3's credential chain) runs at
-        # the tail of resolve_provider("auto") and will silently pick up
-        # ~/.aws/credentials on developer machines that aren't blanked by
-        # the hermetic conftest. Force-disable it so this test exercises
-        # the specific "GitHub token alone shouldn't auto-pick copilot"
-        # behavior, not the Bedrock fallback.
-        monkeypatch.setattr(
-            "agent.bedrock_adapter.has_aws_credentials",
-            lambda env=None, **_kw: False,
-        )
         monkeypatch.setenv("GITHUB_TOKEN", "gh-test-token")
         with pytest.raises(AuthError, match="not connected to any AI provider"):
             resolve_provider("auto")
@@ -219,36 +190,6 @@ class TestRuntimeProviderResolution:
         assert result["provider"] == "kimi-coding"
         assert result["api_key"] == "auto-kimi-key"
 
-    def test_runtime_external_process_provider_uses_process_runtime(self, monkeypatch, tmp_path):
-        import providers
-        from hermes_cli import auth
-        from providers.base import ProviderProfile
-
-        profile = ProviderProfile(name="acme-acp", auth_type="external_process", base_url="acp://acme",
-                                  process_command="acme", process_args=("--acp", "--stdio"),
-                                  process_args_env_var="HERMES_ACME_ACP_ARGS")
-        monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
-        monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
-        monkeypatch.setattr(auth, "PROVIDER_REGISTRY", dict(auth.PROVIDER_REGISTRY))
-        auth.PROVIDER_REGISTRY[profile.name] = auth.ProviderConfig(
-            profile.name, profile.name, profile.auth_type, inference_base_url=profile.base_url)
-        cli = tmp_path / ("acme.exe" if os.name == "nt" else "acme")
-        cli.write_text("", encoding="utf-8")
-        cli.chmod(0o755)
-        monkeypatch.setenv("PATH", str(tmp_path))
-        monkeypatch.setenv("HERMES_ACME_ACP_ARGS", "--acp --stdio --debug")
-
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-
-        result = resolve_runtime_provider(requested="acme-acp")
-
-        assert result["provider"] == "acme-acp"
-        assert result["api_mode"] == "chat_completions"
-        assert result["api_key"] == "acme-acp"
-        assert result["base_url"] == "acp://acme"
-        assert os.path.samefile(result["command"], cli)
-        assert result["args"] == ["--acp", "--stdio", "--debug"]
-
 
 # =============================================================================
 # _has_any_provider_configured tests
@@ -256,35 +197,6 @@ class TestRuntimeProviderResolution:
 
 class TestHasAnyProviderConfigured:
 
-
-    def test_claude_code_creds_ignored_on_fresh_install(self, monkeypatch, tmp_path):
-        """Claude Code credentials should NOT skip the wizard when Hermes is unconfigured."""
-        from hermes_cli import config as config_module
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        monkeypatch.setattr(config_module, "get_env_path", lambda: hermes_home / ".env")
-        monkeypatch.setattr(config_module, "get_hermes_home", lambda: hermes_home)
-        # Clear all provider env vars so earlier checks don't short-circuit
-        _all_vars = {"OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-                      "ANTHROPIC_TOKEN", "OPENAI_BASE_URL"}
-        for pconfig in PROVIDER_REGISTRY.values():
-            if pconfig.auth_type == "api_key":
-                _all_vars.update(pconfig.api_key_env_vars)
-        for var in _all_vars:
-            monkeypatch.delenv(var, raising=False)
-        # Prevent gh-cli / copilot auth fallback from leaking in
-        monkeypatch.setattr("hermes_cli.auth.get_auth_status", lambda _pid: {})
-        # Simulate valid Claude Code credentials
-        monkeypatch.setattr(
-            "agent.anthropic_credentials.read_claude_code_credentials",
-            lambda: {"accessToken": "sk-ant-test", "refreshToken": "ref-tok"},
-        )
-        monkeypatch.setattr(
-            "agent.anthropic_credentials.is_claude_code_token_valid",
-            lambda creds: True,
-        )
-        from hermes_cli.main import _has_any_provider_configured
-        assert _has_any_provider_configured() is False
 
     def test_config_provider_counts(self, monkeypatch, tmp_path):
         """config.yaml with model.provider set should count as configured."""
@@ -679,14 +591,6 @@ class TestNovitaProvider:
         # force_refresh bypasses the cache.
         models_pricing._fetch_novita_pricing(force_refresh=True)
         assert call_count["n"] == 2
-
-
-# =============================================================================
-# MiniMax OAuth provider tests (added by feat/minimax-oauth-provider)
-# =============================================================================
-
-class TestMinimaxOAuthProvider:
-    """Tests for the minimax-oauth OAuth provider."""
 
 
 @pytest.fixture

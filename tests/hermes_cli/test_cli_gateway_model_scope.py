@@ -41,7 +41,7 @@ def _cli(monkeypatch, conn):
     monkeypatch.setattr("hermes_cli.inventory.load_picker_context", lambda: SimpleNamespace(
         user_providers=None, custom_providers=None,
         with_overrides=lambda **_: SimpleNamespace(user_providers=None, custom_providers=None)))
-    _pick(monkeypatch, "claude-sonnet-4.6", "anthropic", "https://api.anthropic.com", "anthropic_messages")
+    _pick(monkeypatch, "claude-sonnet-4.6", "anthropic", "https://api.anthropic.com", "plugin_dialect")
     monkeypatch.setattr("hermes_cli.model_switch.resolve_display_context_length", lambda *a, **k: None)
     return cli_mod, stub, printed
 
@@ -88,8 +88,6 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._resumed = False
     stub.conversation_history = []
     stub._active_agent_route_signature = None
-    stub.acp_command = None
-    stub.acp_args = []
     stub.max_turns = 8
     stub.enabled_toolsets = None
     stub.disabled_toolsets = None
@@ -164,7 +162,7 @@ def test_a_second_once_before_the_turn_restores_the_route_before_the_first(monke
     conn = RecordingConnection({"model": "old/model", "provider": "openrouter"})
     cli_mod, stub, _printed = _chat_cli(monkeypatch, conn)
     cli_mod.HermesCLI._handle_model_switch(stub, "/model claude-sonnet-4.6 --provider anthropic --once")
-    _pick(monkeypatch, "gpt-5.4", "openai", "https://api.openai.com/v1", "codex_responses")
+    _pick(monkeypatch, "gpt-5.4", "openai", "https://api.openai.com/v1", "chat_completions")
     cli_mod.HermesCLI._handle_model_switch(stub, "/model gpt-5.4 --provider openai --once")
     stub.chat("the once turn")
     stub.chat("the turn after")

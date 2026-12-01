@@ -111,18 +111,12 @@ def test_different_verify_or_proxy_get_different_transports(no_proxy_env, monkey
     ctx = ssl.create_default_context(cafile=certifi.where())
     with_ctx = build_keepalive_http_client("https://api.example.com/v1", verify=ctx)
     with_ctx2 = build_keepalive_http_client("https://api.example.com/v1", verify=ctx)
-    codex = build_keepalive_http_client("https://chatgpt.com/backend-api/codex")
     assert _inner(default) is not _inner(insecure)
     assert _inner(default) is not _inner(with_ctx)
     assert _inner(with_ctx) is _inner(with_ctx2)
     assert _inner(with_ctx)._pool._ssl_context is ctx
     assert _inner(insecure)._pool._ssl_context.check_hostname is False
-    # Codex cloud gets the happy-eyeballs backend, so it can't share a pool.
-    assert _inner(codex) is not _inner(default)
-    assert isinstance(
-        _inner(codex)._pool._network_backend, process_bootstrap._HappyEyeballsSyncBackend
-    )
-    for c in (default, insecure, with_ctx, with_ctx2, codex):
+    for c in (default, insecure, with_ctx, with_ctx2):
         c.close()
 
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")

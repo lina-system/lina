@@ -87,13 +87,8 @@ class Status:
 
 @dataclass(frozen=True)
 class Finding:
-    comment_id: int
     priority: int
     title: str
-    path: str
-    line: int | None
-    body: str
-    url: str
 
 
 def _limit(text: str) -> str:
@@ -114,27 +109,17 @@ def finding_title(body: str) -> str:
     return match.group(1).strip() if match else "(untitled finding)"
 
 
-def review_findings(review_id: int, review_comments: list[dict[str, Any]]) -> list[Finding]:
-    """Codex findings of the pull request review ``review_id``, oldest first. Replies are not findings."""
-    found = []
-    for comment in review_comments:
-        if not _is_bot(comment) or comment.get("in_reply_to_id"):
-            continue
-        if comment.get("pull_request_review_id") != review_id:
-            continue
-        priority = finding_priority(comment.get("body") or "")
-        if priority is None:
-            continue
-        found.append(Finding(
-            comment_id=int(comment["id"]),
-            priority=priority,
-            title=finding_title(comment["body"]),
-            path=comment.get("path") or "",
-            line=comment.get("line") or comment.get("original_line"),
-            body=comment["body"],
-            url=comment.get("html_url") or "",
-        ))
-    return sorted(found, key=lambda f: f.comment_id)
+def _findings(text: str) -> list[Finding]:
+    return [Finding(int(m.group(1)), finding_title(text[m.start():])) for m in _BADGE.finditer(text)]
+
+
+def review_findings(review: dict[str, Any], review_comments: list[dict[str, Any]]) -> list[Finding]:
+    """Codex findings of the pull request ``review``: those in its body (Codex writes one there when it cannot
+    attach it to a diff line), then its inline comments, oldest first. Replies are not findings."""
+    inline = sorted((c for c in review_comments
+                     if _is_bot(c) and not c.get("in_reply_to_id") and c.get("pull_request_review_id") == review["id"]),
+                    key=lambda c: c["id"])
+    return [f for text in [review.get("body") or "", *(c.get("body") or "" for c in inline)] for f in _findings(text)]
 
 
 def _summary_state(issue_comments: list[dict[str, Any]]) -> dict[str, Any]:
@@ -170,7 +155,7 @@ def review_status(
     clean = _no_major_comments(head_sha, issue_comments)
     findings: list[Finding] = []
     if newest is not None and not any(c["created_at"] > newest["submitted_at"] for c in clean):
-        findings = review_findings(newest["id"], review_comments)
+        findings = review_findings(newest, review_comments)
         blocking = [f for f in findings if f.priority in BLOCKING]
         if blocking:
             return Status("failure", _limit(

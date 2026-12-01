@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 from unittest.mock import patch
 
 import pytest
@@ -47,34 +46,22 @@ def _jwt_with_email(email: str) -> str:
     return f"{header}.{payload}.signature"
 
 
-def _codex_pool_only_store(*, exhausted: bool = False) -> dict:
+def _nous_pool_only_store() -> dict:
     entry = {
-        "id": "codex-1",
-        "label": "codex@example.com",
+        "id": "nous-1",
+        "label": "nous@example.com",
         "auth_type": "oauth",
         "priority": 0,
         "source": "manual:device_code",
-        "access_token": _jwt_with_email("codex@example.com"),
+        "access_token": _jwt_with_email("nous@example.com"),
         "refresh_token": "refresh-token",
-        "base_url": "https://chatgpt.com/backend-api/codex",
         "last_refresh": "2026-06-15T10:00:00Z",
     }
-    if exhausted:
-        entry.update(
-            {
-                "last_status": "exhausted",
-                "last_status_at": time.time(),
-                "last_error_code": 429,
-                "last_error_reason": "usage_limit_reached",
-                "last_error_message": "The usage limit has been reached",
-                "last_error_reset_at": time.time() + 3600,
-            }
-        )
     return {
         "version": 1,
-        "active_provider": "openai-codex",
+        "active_provider": "nous",
         "providers": {},
-        "credential_pool": {"openai-codex": [entry]},
+        "credential_pool": {"nous": [entry]},
     }
 
 
@@ -453,236 +440,6 @@ def test_auth_add_nous_oauth_honors_custom_label(tmp_path, monkeypatch):
     assert payload["providers"]["nous"]["label"] == "my-nous"
 
 
-def test_auth_add_codex_oauth_keeps_distinct_pool_accounts(tmp_path, monkeypatch):
-    """Two ``hermes auth add openai-codex`` runs for different ChatGPT
-    accounts must produce two independent pool entries with distinct tokens.
-
-    Regression for #39236: the add path used to route through the singleton
-    ``_save_codex_tokens`` save, so the second login overwrote the first
-    account's singleton-mirrored ``device_code`` entry instead of adding a
-    second independent one. ``hermes auth list`` showed two labels sharing
-    one token pair, and rotation silently always used the latest account.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    first_token = _jwt_with_email("first-codex@example.com")
-    second_token = _jwt_with_email("second-codex@example.com")
-    logins = iter(
-        [
-            {
-                "tokens": {
-                    "access_token": first_token,
-                    "refresh_token": "first-refresh-token",
-                },
-                "base_url": "https://chatgpt.com/backend-api/codex",
-                "last_refresh": "2026-03-23T10:00:00Z",
-            },
-            {
-                "tokens": {
-                    "access_token": second_token,
-                    "refresh_token": "second-refresh-token",
-                },
-                "base_url": "https://chatgpt.com/backend-api/codex",
-                "last_refresh": "2026-03-23T10:05:00Z",
-            },
-        ]
-    )
-    monkeypatch.setattr("hermes_cli.auth._codex_device_code_login", lambda: next(logins))
-
-    from hermes_cli.auth_commands import auth_add_command
-    from agent.credential_pool import load_pool
-
-    class _Args:
-        provider = "openai-codex"
-        auth_type = "oauth"
-        api_key = None
-        label = None
-
-    auth_add_command(_Args())
-    auth_add_command(_Args())
-
-    pool = load_pool("openai-codex")
-    entries = pool.entries()
-
-    assert [entry.source for entry in entries] == [
-        "manual:device_code",
-        "manual:device_code",
-    ]
-    assert [entry.label for entry in entries] == [
-        "first-codex@example.com",
-        "second-codex@example.com",
-    ]
-    assert [entry.access_token for entry in entries] == [first_token, second_token]
-    assert [entry.refresh_token for entry in entries] == [
-        "first-refresh-token",
-        "second-refresh-token",
-    ]
-
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    # No singleton block — the add path is now pool-only.
-    assert "openai-codex" not in payload.get("providers", {})
-    # First add activated the provider; second add left it as-is.
-    assert payload["active_provider"] == "openai-codex"
-
-
-def _codex_jwt(email: str, account_id: str, subject: str) -> str:
-    header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').rstrip(b"=").decode()
-    claims = {"email": email, "sub": subject, "https://api.openai.com/auth": {"chatgpt_account_id": account_id}}
-    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
-    return f"{header}.{payload}.signature"
-
-
-def _add_codex_twice(tmp_path, monkeypatch, capsys, second_token: str) -> str:
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    codex_login = {"base_url": "https://chatgpt.com/backend-api/codex", "last_refresh": "2026-09-01T00:00:00Z"}
-    logins = iter([
-        {"tokens": {"access_token": _codex_jwt("me@example.com", "acct-A", "user-1"), "refresh_token": "rt-1"}, **codex_login},
-        {"tokens": {"access_token": second_token, "refresh_token": "rt-2"}, **codex_login},
-    ])
-    monkeypatch.setattr("hermes_cli.auth._codex_device_code_login", lambda: next(logins))
-    from hermes_cli.auth_commands import auth_add_command
-
-    class _Args:
-        provider = "openai-codex"
-        auth_type = "oauth"
-        api_key = None
-        label = None
-
-    auth_add_command(_Args())
-    capsys.readouterr()
-    auth_add_command(_Args())
-    return capsys.readouterr().err
-
-
-def test_auth_add_codex_warns_when_login_is_same_account_as_pooled_entry(tmp_path, monkeypatch, capsys):
-    """A second ``hermes auth add openai-codex`` for the SAME OpenAI account must tell the user
-    which existing credential it duplicates (#47096): the two logins share one token family and
-    the provider revokes the older one, so the extra entry buys no quota. Different accounts
-    get no warning — they rotate independently.
-    """
-    from agent.credential_pool import load_pool
-
-    err = _add_codex_twice(tmp_path, monkeypatch, capsys, _codex_jwt("me@example.com", "acct-A", "user-1"))
-    assert "me@example.com" in err
-    # The warning informs; it never blocks the add.
-    assert len(load_pool("openai-codex").entries()) == 2
-
-
-def test_codex_auth_status_reports_pool_only_credential(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, _codex_pool_only_store())
-
-    from hermes_cli.auth import get_codex_auth_status
-
-    status = get_codex_auth_status()
-
-    assert status["logged_in"] is True
-    assert status["source"] == "pool:codex@example.com"
-
-
-def test_codex_runtime_pool_only_rate_limit_is_not_missing_auth(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, _codex_pool_only_store(exhausted=True))
-
-    from hermes_cli.auth import AuthError, CODEX_RATE_LIMITED_CODE, resolve_codex_runtime_credentials
-
-    with pytest.raises(AuthError) as exc_info:
-        resolve_codex_runtime_credentials()
-
-    assert exc_info.value.code == CODEX_RATE_LIMITED_CODE
-    assert exc_info.value.relogin_required is False
-
-
-def test_auth_add_xai_oauth_keeps_distinct_pool_accounts(tmp_path, monkeypatch):
-    """Two ``hermes auth add xai-oauth`` runs must produce independent pool entries.
-
-    Regression for the same collapse class as #39236 / #42316 for Codex: the
-    add path used to route through the singleton ``_save_xai_oauth_tokens``
-    save, so the second login overwrote the first account's singleton-mirrored
-    ``device_code`` entry instead of adding a second independent one.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    first_token = "xai-access-token-account-a"
-    second_token = "xai-access-token-account-b"
-    logins = iter(
-        [
-            {
-                "tokens": {
-                    "access_token": first_token,
-                    "refresh_token": "first-xai-refresh",
-                    "id_token": "",
-                    "token_type": "Bearer",
-                },
-                "discovery": {"token_endpoint": "https://auth.x.ai/token"},
-                "redirect_uri": "",
-                "base_url": "https://api.x.ai/v1",
-                "last_refresh": "2026-07-10T10:00:00Z",
-                "source": "oauth-device-code",
-            },
-            {
-                "tokens": {
-                    "access_token": second_token,
-                    "refresh_token": "second-xai-refresh",
-                    "id_token": "",
-                    "token_type": "Bearer",
-                },
-                "discovery": {"token_endpoint": "https://auth.x.ai/token"},
-                "redirect_uri": "",
-                "base_url": "https://api.x.ai/v1",
-                "last_refresh": "2026-07-10T10:05:00Z",
-                "source": "oauth-device-code",
-            },
-        ]
-    )
-    monkeypatch.setattr(
-        "hermes_cli.auth._xai_oauth_device_code_login",
-        lambda **kwargs: next(logins),
-    )
-
-    from hermes_cli.auth_commands import auth_add_command
-    from agent.credential_pool import load_pool
-
-    class _Args:
-        provider = "xai-oauth"
-        auth_type = "oauth"
-        api_key = None
-        label = None
-        timeout = None
-        no_browser = False
-
-    # Distinct labels so order is unambiguous even without JWT email claims.
-    class _ArgsA(_Args):
-        label = "xai-heavy"
-
-    class _ArgsB(_Args):
-        label = "xai-premium"
-
-    auth_add_command(_ArgsA())
-    auth_add_command(_ArgsB())
-
-    pool = load_pool("xai-oauth")
-    entries = pool.entries()
-
-    assert [entry.source for entry in entries] == [
-        "manual:device_code",
-        "manual:device_code",
-    ]
-    assert [entry.label for entry in entries] == ["xai-heavy", "xai-premium"]
-    assert [entry.access_token for entry in entries] == [first_token, second_token]
-    assert [entry.refresh_token for entry in entries] == [
-        "first-xai-refresh",
-        "second-xai-refresh",
-    ]
-
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    # No singleton block — the add path is now pool-only.
-    assert "xai-oauth" not in payload.get("providers", {})
-    # First add activated the provider; second add left it as-is.
-    assert payload["active_provider"] == "xai-oauth"
-
-
 def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     # Prevent pool auto-seeding from host env vars and file-backed sources
@@ -735,34 +492,30 @@ def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     assert entries[0]["priority"] == 0
 
 
-def test_auth_remove_codex_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
-    """Removing a Codex credential must tolerate legacy dict suppression data."""
+def test_auth_remove_oauth_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
+    """Removing an OAuth credential must tolerate legacy dict suppression data."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    store = _codex_pool_only_store()
-    primary = store["credential_pool"]["openai-codex"][0]
-    primary.update({"id": "codex-qb", "label": "qb"})
-    store["suppressed_sources"] = {"openai-codex": {"legacy": True}}
+    store = _nous_pool_only_store()
+    primary = store["credential_pool"]["nous"][0]
+    primary.update({"id": "nous-qb", "label": "qb", "source": "device_code"})
+    store["suppressed_sources"] = {"nous": {"legacy": True}}
     _write_auth_store(tmp_path, store)
 
     from hermes_cli.auth_commands import auth_remove_command
 
     class _Args:
-        provider = "openai-codex"
+        provider = "nous"
         target = "qb"
 
     auth_remove_command(_Args())
 
     payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8"))
-    assert payload.get("credential_pool", {}).get("openai-codex", []) == []
-    assert payload["suppressed_sources"]["openai-codex"] == [
-        "legacy",
-        "device_code",
-        "manual:device_code",
-    ]
+    assert payload.get("credential_pool", {}).get("nous", []) == []
+    assert payload["suppressed_sources"]["nous"] == ["legacy", "device_code"]
 
     from agent.credential_pool import load_pool
 
-    assert load_pool("openai-codex").peek() is None
+    assert load_pool("nous").peek() is None
 
 
 def test_clear_provider_auth_removes_provider_pool_entries(tmp_path, monkeypatch):
@@ -811,33 +564,6 @@ def test_clear_provider_auth_removes_provider_pool_entries(tmp_path, monkeypatch
     assert "openrouter" in payload.get("credential_pool", {})
 
 
-def test_logout_resets_codex_config_when_auth_state_already_cleared(tmp_path, monkeypatch, capsys):
-    """`hermes logout --provider openai-codex` must still clear model.provider.
-
-    Users can end up with auth.json already cleared but config.yaml still set to
-    openai-codex.  Previously logout reported no auth state and left the agent
-    pinned to the Codex provider.
-    """
-    hermes_home = tmp_path / "hermes"
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "credential_pool": {}})
-    (hermes_home / "config.yaml").write_text(
-        "model:\n"
-        "  default: gpt-5.3-codex\n"
-        "  provider: openai-codex\n"
-        "  base_url: https://chatgpt.com/backend-api/codex\n"
-    )
-
-    from types import SimpleNamespace
-    from hermes_cli.auth import logout_command
-
-    logout_command(SimpleNamespace(provider="openai-codex"))
-
-    config_text = (hermes_home / "config.yaml").read_text()
-    assert "provider: auto" in config_text
-    assert "base_url: https://openrouter.ai/api/v1" in config_text
-
-
 def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):
     """unsuppress_credential_source() removes a previously-set marker."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -845,12 +571,12 @@ def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):
 
     from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source, is_source_suppressed
 
-    suppress_credential_source("openai-codex", "device_code")
-    assert is_source_suppressed("openai-codex", "device_code") is True
+    suppress_credential_source("nous", "device_code")
+    assert is_source_suppressed("nous", "device_code") is True
 
-    cleared = unsuppress_credential_source("openai-codex", "device_code")
+    cleared = unsuppress_credential_source("nous", "device_code")
     assert cleared is True
-    assert is_source_suppressed("openai-codex", "device_code") is False
+    assert is_source_suppressed("nous", "device_code") is False
 
     payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
     # Empty suppressed_sources dict should be cleaned up entirely
@@ -868,10 +594,10 @@ def test_unsuppress_credential_source_preserves_other_markers(tmp_path, monkeypa
         is_source_suppressed,
     )
 
-    suppress_credential_source("openai-codex", "device_code")
+    suppress_credential_source("nous", "device_code")
     suppress_credential_source("anthropic", "claude_code")
 
-    assert unsuppress_credential_source("openai-codex", "device_code") is True
+    assert unsuppress_credential_source("nous", "device_code") is True
     assert is_source_suppressed("anthropic", "claude_code") is True
 
 
@@ -881,35 +607,6 @@ def test_unsuppress_credential_source_preserves_other_markers(tmp_path, monkeypa
 # gates on is_source_suppressed.  Below: one test per source proving remove
 # sticks across a fresh load_pool() call.
 # =============================================================================
-
-
-def test_seed_from_singletons_respects_hermes_pkce_suppression(tmp_path, monkeypatch):
-    """anthropic hermes_pkce must not re-seed from ~/.hermes/.anthropic_oauth.json when suppressed."""
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-    import hermes_yaml as yaml
-    (hermes_home / "config.yaml").write_text(yaml.safe_dump({"model": {"provider": "anthropic", "model": "claude"}}))
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1,
-        "providers": {},
-        "suppressed_sources": {"anthropic": ["hermes_pkce"]},
-    }))
-
-    # Stub the readers so only hermes_pkce is "available"; claude_code returns None
-    import agent.anthropic_credentials as aa
-    monkeypatch.setattr(aa, "read_hermes_oauth_credentials", lambda: {
-        "accessToken": "tok", "refreshToken": "r", "expiresAt": 9999999999000,
-    })
-    monkeypatch.setattr(aa, "read_claude_code_credentials", lambda: None)
-
-    from agent.credential_pool import _seed_from_singletons
-    entries = []
-    _changed, active = _seed_from_singletons("anthropic", entries)
-    # hermes_pkce suppressed, claude_code returns None → nothing should be seeded
-    assert entries == []
-    assert "hermes_pkce" not in active
 
 
 def test_auth_remove_env_seeded_dotenv_with_bom_no_shell_hint(tmp_path, monkeypatch, capsys):

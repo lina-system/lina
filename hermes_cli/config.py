@@ -146,7 +146,9 @@ def validate_env_var_name_for_write(key: str) -> None:
     if not _ENV_VAR_NAME_RE.match(key):
         raise ValueError(f"Invalid environment variable name: {key!r}")
     policy_name = _env_var_policy_name(key)
-    from hermes_cli.auth_external_process import env_writer_launch_denylist as _launch_env  # ACP argv authority
+    # A left-core row's launch_env names an executable or argv a plugin may launch; its plugin
+    # need not be loaded to declare them, so the row itself is the authority.
+    from hermes_cli.left_core_migration import launch_env_names as _launch_env
     if (policy_name in _ENV_VAR_NAME_DENYLIST or policy_name in map(_env_var_policy_name, _launch_env())
             or policy_name.startswith(_ENV_VAR_NAME_DENY_PREFIXES)):
         raise ValueError(
@@ -2295,14 +2297,12 @@ _FALLBACK_COMMENT = """
 #
 # Supported providers:
 #   openrouter   (OPENROUTER_API_KEY)  — routes to any model
-#   openai-codex (OAuth — hermes auth) — OpenAI Codex
 #   nous         (OAuth — hermes auth) — Nous Portal
 #   zai          (ZAI_API_KEY)         — Z.AI / GLM
 #   kimi-coding  (KIMI_API_KEY)        — Kimi / Moonshot
 #   kimi-coding-cn (KIMI_CN_API_KEY)   — Kimi / Moonshot (China)
 #   minimax      (MINIMAX_API_KEY)     — MiniMax
 #   minimax-cn   (MINIMAX_CN_API_KEY)  — MiniMax (China)
-#   bedrock      (AWS IAM / boto3)     — AWS Bedrock (Converse API)
 #
 # For custom OpenAI-compatible endpoints, add base_url and key_env.
 #
@@ -2717,29 +2717,6 @@ def remove_env_value(key: str) -> bool:
     _publish_env_value(key, None)
     invalidate_env_cache()
     return found
-
-
-def _write_anthropic_slots(token: str, api_key: str, save_fn=None, *, token_first: bool = True):
-    """Write both Anthropic credential slots (one holds the value, the other is cleared)."""
-    writer = save_fn or save_env_value
-    order = (("ANTHROPIC_TOKEN", token), ("ANTHROPIC_API_KEY", api_key))
-    for name, value in order if token_first else reversed(order):
-        writer(name, value)
-
-
-def save_anthropic_oauth_token(value: str, save_fn=None):
-    """Persist an Anthropic OAuth/setup token and clear the API-key slot."""
-    _write_anthropic_slots(value, "", save_fn)
-
-
-def use_anthropic_claude_code_credentials(save_fn=None):
-    """Use Claude Code's own credential files instead of persisting env tokens."""
-    _write_anthropic_slots("", "", save_fn)
-
-
-def save_anthropic_api_key(value: str, save_fn=None):
-    """Persist an Anthropic API key and clear the OAuth/setup-token slot."""
-    _write_anthropic_slots("", value, save_fn, token_first=False)
 
 
 def save_env_value_secure(key: str, value: str) -> dict[str, Any]:

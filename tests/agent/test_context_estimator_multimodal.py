@@ -3,7 +3,7 @@ length (#63871 / #76411; salvage of #76471 by @crdesign8). A single native scree
 ~100K+ tokens and selected the 600-1200s giant-conversation watchdog tiers while the provider's
 real prompt was a fraction of that."""
 
-from agent.chat_completion_helpers import estimate_request_context_tokens, openai_codex_stale_timeout_floor
+from agent.chat_completion_helpers import estimate_request_context_tokens
 from agent.image_token_cost import DEFAULT_IMAGE_TOKEN_COST, image_cost_context
 
 _B64 = "data:image/png;base64," + "A" * 400_000
@@ -21,8 +21,6 @@ def test_image_parts_cost_the_learned_price_on_both_wire_shapes():
     assert DEFAULT_IMAGE_TOKEN_COST <= estimate_request_context_tokens(responses) < DEFAULT_IMAGE_TOKEN_COST + 200
     with image_cost_context(4_000):
         assert 4_000 <= estimate_request_context_tokens(chat) < 4_200
-    # The watchdog tier follows: one screenshot no longer buys the 100K+ (1200s) floor.
-    assert openai_codex_stale_timeout_floor(default) == 0.0
 
 
 def test_text_payloads_and_tool_schemas_keep_the_legacy_estimate():

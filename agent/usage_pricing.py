@@ -7,7 +7,7 @@ from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
 
-from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
+from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 
 logger = logging.getLogger(__name__)
@@ -19,8 +19,7 @@ _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # list price, keyed by billing-route provider -> API domain. A model missing from
 # the snapshot below is priced from models.dev only on HTTPS:443 to that domain
 # (or with no base URL, i.e. the provider default): a proxy, relay or custom
-# endpoint serving the same model id may bill differently, and subscription
-# routes (openai-codex, xai-oauth) keep their own policy.
+# endpoint serving the same model id may bill differently.
 _MODELS_DEV_DIRECT_HOSTS = {
     "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
     "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",
@@ -134,10 +133,6 @@ class CostResult:
 
 
 _UTC_NOW = lambda: datetime.now(UTC)
-_INCLUDED_ENTRY = PricingEntry(
-    input_cost_per_million=_ZERO, output_cost_per_million=_ZERO, cache_read_cost_per_million=_ZERO,
-    cache_write_cost_per_million=_ZERO, source="none", pricing_version="included-route",
-)
 
 
 def _snap(
@@ -157,7 +152,6 @@ def _snap(
 # stable enough to encode exactly. Each snapshot is (provider, source_url,
 # pricing_version, {model-or-models: per-1M rates (input, output[, cache_read[,
 # cache_write]])}); a tuple key shares one rate row across several model ids.
-_BEDROCK_URL = "https://aws.amazon.com/bedrock/pricing/"
 _ANTHROPIC_URL = "https://platform.claude.com/docs/en/about-claude/pricing"
 _GOOGLE_URL = "https://ai.google.dev/pricing"
 _OPUS = ("5.00", "25.00", "0.50", "6.25")
@@ -222,21 +216,6 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         "gemini-3.5-flash": ("1.50", "9.00", "0.15"), "gemini-3.1-flash-lite": ("0.25", "1.50", "0.025"),
         "gemini-3-pro-preview": ("2.00", "12.00", "0.20"), "gemini-3-flash-preview": ("0.50", "3.00", "0.05"),
         "gemini-2.5-flash": ("0.15", "0.60", "0.015"), "gemini-2.0-flash": ("0.10", "0.40", "0.01"),
-    }),
-    # AWS Bedrock on-demand: same per-token rates as the model provider, billed
-    # through AWS. Current-gen Claude rows are commercial-list snapshots (the AWS
-    # Price List API had not published these SKUs machine-readably).
-    ("bedrock", _BEDROCK_URL, "anthropic-list-2026-07", {
-        ("anthropic.claude-opus-4-8", "anthropic.claude-opus-4-7", "anthropic.claude-opus-4-6"): _OPUS,
-    }),
-    ("bedrock", _BEDROCK_URL, "anthropic-list-2026-09", {
-        "anthropic.claude-opus-5": _OPUS, "anthropic.claude-opus-5-5": _OPUS_5_5,
-    }),
-    ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-06", {"anthropic.claude-sonnet-5": _SONNET}),
-    ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-04", {
-        ("anthropic.claude-sonnet-4-6", "anthropic.claude-sonnet-4-5"): _SONNET,
-        "anthropic.claude-haiku-4-5": ("0.80", "4.00", "0.08", "1.00"),
-        "amazon.nova-pro": ("0.80", "3.20"), "amazon.nova-lite": ("0.06", "0.24"), "amazon.nova-micro": ("0.035", "0.14"),
     }),
     ("minimax", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
     ("minimax-cn", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
@@ -338,27 +317,15 @@ _OFFICIAL_DOCS_PRICING[("google", "gemini-2.5-pro")] = _snap(
     tier_threshold_tokens=200_000, input_cost_per_million_above=Decimal("2.50"),
     output_cost_per_million_above=Decimal("15.00"),
 )
-# Anthropic fast mode (``speed: "fast"``): a premium on the whole context window, with the
-# prompt-caching multipliers applied on top. Selected per response by ``usage.speed``.
-_ANTHROPIC_FAST_MODE_PRICING: dict[str, PricingEntry] = {
-    _model: _snap(*_rates, version="anthropic-fast-mode-2026-09", url=f"{_ANTHROPIC_URL}#fast-mode-pricing")
-    for _models, _rates in (
-        (("claude-opus-4-8", "claude-opus-5"), ("10.00", "50.00", "1.00", "12.50")),
-        (("claude-opus-5-5",), ("8.00", "40.00", "0.40", "10.00")),
-    )
-    for _model in _models
-}
-del _BEDROCK_URL, _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5
+del _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5
 
 # GPT-5.6 / GPT-6 tier "-pro" high-effort variants bill at the base tier's per-token
-# rates (more tokens per task, not a higher rate); the Hermes-side "-900k" Codex
-# picker variants are the same model with the suffix stripped on the wire.
+# rates (more tokens per task, not a higher rate).
 # The direct Gemini provider emits preview IDs for two models; key the snapshot
 # by both the documented stable name and the emitted ID.
 for _provider, _alias, _canonical in (
-    *(("openai", f"{m}-{suffix}", m)
-       for m in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol")
-       for suffix in ("pro", "900k")),
+    *(("openai", f"{m}-pro", m)
+       for m in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol")),
     ("google", "gemini-3.1-pro-preview", "gemini-3.1-pro"),
     ("google", "gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"),
 ):
@@ -393,14 +360,13 @@ def _first_nonzero(obj: Any, *paths: tuple[str, ...]) -> int:
     return next((v for v in (_usage_field(obj, *path) for path in paths) if v), 0)
 
 
-# Picker slugs → snapshot provider key ("openai-api" is the slug for direct
-# api.openai.com). Google and Fireworks are matched by name OR host below.
+# Picker slugs → snapshot provider key. Google and Fireworks are matched by name OR host below.
 _SNAPSHOT_PROVIDER_ALIASES = {
-    "anthropic": "anthropic", "openai": "openai", "openai-api": "openai", "minimax": "minimax", "minimax-cn": "minimax-cn",
+    "anthropic": "anthropic", "openai": "openai", "minimax": "minimax", "minimax-cn": "minimax-cn",
 }
 # AI Studio and Vertex host the same Gemini models (the Vertex "google/" vendor
 # prefix is stripped with the rest of the path).
-_GOOGLE_PROVIDER_NAMES = {"google", "gemini", "vertex", "google-gemini", "google-ai-studio", "google-vertex", "vertex-ai"}
+_GOOGLE_PROVIDER_NAMES = {"google", "gemini", "google-gemini", "google-ai-studio"}
 
 
 def resolve_billing_route(
@@ -423,8 +389,6 @@ def resolve_billing_route(
     def host(name: str) -> bool:
         return base_url_host_matches(url, name)
 
-    if provider_name == "openai-codex":
-        return BillingRoute(provider="openai-codex", model=model, base_url=url, billing_mode="subscription_included")
     if provider_name == "openrouter" or host("openrouter.ai"):
         return BillingRoute(provider="openrouter", model=model, base_url=url, billing_mode="official_models_api")
     if provider_name == "nous" or host("inference-api.nousresearch.com"):
@@ -439,17 +403,10 @@ def resolve_billing_route(
         elif provider_name == "fireworks" or host("api.fireworks.ai"):
             snapshot_provider = "fireworks"
     if snapshot_provider:
-        if snapshot_provider == "openai" and (not url or host("api.openai.com")):
-            bare = strip_codex_context_variant_suffix(bare)
         return BillingRoute(provider=snapshot_provider, model=bare, base_url=url, billing_mode="official_docs_snapshot")
     if provider_name in {"custom", "local"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
         return BillingRoute(provider=provider_name or "custom", model=model, base_url=url, billing_mode="unknown")
     return BillingRoute(provider=provider_name or "unknown", model=bare if model else "", base_url=url, billing_mode="unknown")
-
-
-_BEDROCK_REGION_PREFIXES = ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af.")
-# Bedrock ids end in documented date/revision/profile components (``-20250514-v1:0``).
-_BEDROCK_TRAILERS = (r":\d+$", r"-v\d+$", r"-\d{8}$")
 
 
 def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:
@@ -457,24 +414,13 @@ def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:
     return next((name[len(p):] for p in prefixes if name.startswith(p)), name)
 
 
-def _normalize_bedrock_model_name(model: str) -> str:
-    """Bare foundation-model id: strip the cross-region inference-profile scope
-    (``us.``/``global.``/...), map dotted versions (``4.7`` → ``4-7``), then
-    strip the trailing date/revision/profile components."""
-    name = re.sub(r"(\d+)\.(\d+)", r"\1-\2", _strip_prefix(model.lower().strip(), _BEDROCK_REGION_PREFIXES))
-    for pattern in _BEDROCK_TRAILERS:
-        name = re.sub(pattern, "", name)
-    return name
-
-
 def _normalize_anthropic_model_name(model: str) -> str:
     """Strip an ``anthropic/`` prefix and map dotted versions (4.7 → 4-7)."""
     return re.sub(r"(\d+)\.(\d+)", r"\1-\2", _strip_prefix(model.lower().strip(), ("anthropic/",)))
 
 
-# Anthropic dot-notation (opus-4.7) and Bedrock region-prefixed ids need
-# normalizing before a second lookup.
-_MODEL_NORMALIZERS = {"anthropic": _normalize_anthropic_model_name, "bedrock": _normalize_bedrock_model_name}
+# Anthropic dot-notation (opus-4.7) needs normalizing before a second lookup.
+_MODEL_NORMALIZERS = {"anthropic": _normalize_anthropic_model_name}
 
 
 def _lookup_official_docs_pricing(route: BillingRoute) -> Optional[PricingEntry]:
@@ -498,17 +444,6 @@ def with_served_service_tier(usage: CanonicalUsage, response: Any) -> CanonicalU
 
 def _served_openai_tier(usage: CanonicalUsage) -> Optional[str]:
     return usage.raw_usage.get("service_tier") if isinstance(usage.raw_usage, dict) else None
-
-
-def _served_fast(usage: CanonicalUsage) -> bool:
-    """Anthropic names the speed that served a fast-mode request in ``usage.speed``."""
-    return isinstance(usage.raw_usage, dict) and usage.raw_usage.get("speed") == "fast"
-
-
-def _anthropic_fast_mode_entry(model: str) -> Optional[PricingEntry]:
-    name = model.lower()
-    return _ANTHROPIC_FAST_MODE_PRICING.get(name) or _ANTHROPIC_FAST_MODE_PRICING.get(
-        _normalize_anthropic_model_name(name))
 
 
 def _openrouter_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
@@ -577,8 +512,6 @@ def get_pricing_entry(
     api_key: Optional[str] = None,
 ) -> Optional[PricingEntry]:
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
-        return _INCLUDED_ENTRY
     if route.provider == "openrouter":
         return _openrouter_pricing_entry(route)
 
@@ -596,17 +529,8 @@ def get_pricing_entry(
     return _models_dev_pricing_entry(route)
 
 
-# Usage-field candidate paths per API shape: (input/prompt total, output, cache
-# read, cache write); the first non-zero path wins.
-_ANTHROPIC_USAGE_SHAPE = (
-    (("input_tokens",),), (("output_tokens",),), (("cache_read_input_tokens",),), (("cache_creation_input_tokens",),)
-)
-# OpenAI's documented GPT-5.6+ field is `cache_write_tokens` (billed at 1.25x);
-# `cache_creation_tokens` is a fallback for older endpoints.
-_CODEX_USAGE_SHAPE = (
-    (("input_tokens",),), (("output_tokens",),), (("input_tokens_details", "cached_tokens"),),
-    (("input_tokens_details", "cache_write_tokens"), ("input_tokens_details", "cache_creation_tokens")),
-)
+# Usage-field candidate paths: (input/prompt total, output, cache read, cache
+# write); the first non-zero path wins.
 # OpenAI-style names first, then Anthropic-style: local OpenAI-compatible
 # servers (e.g. mlx_vlm.server) emit input_tokens/output_tokens and the OpenAI
 # client preserves them as extra attributes. Cache reads: nested OpenAI shape,
@@ -626,29 +550,18 @@ _CHAT_USAGE_SHAPE = (
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
-    """Normalize raw API response usage into canonical token buckets (Anthropic,
-    Codex Responses, or OpenAI Chat Completions shape)."""
+    """Normalize raw API response usage into canonical token buckets (OpenAI Chat
+    Completions shape). ``provider``/``api_mode`` are accepted for every caller's route facts;
+    the chat shape is the only wire left."""
     if not response_usage:
         return CanonicalUsage()
 
-    provider_name = (provider or "").strip().lower()
-    mode = (api_mode or "").strip().lower()
     u = response_usage
-
-    if mode == "anthropic_messages" or provider_name == "anthropic":
-        shape = _ANTHROPIC_USAGE_SHAPE
-    elif mode == "codex_responses":
-        shape = _CODEX_USAGE_SHAPE
-    else:
-        shape = _CHAT_USAGE_SHAPE
     prompt_total, output_tokens, cache_read_tokens, cache_write_tokens = (
-        _first_nonzero(u, *paths) for paths in shape
+        _first_nonzero(u, *paths) for paths in _CHAT_USAGE_SHAPE
     )
-    # Anthropic reports uncached input directly; Codex/Chat totals INCLUDE
-    # cached tokens, so the cache buckets are subtracted back out.
-    input_tokens = prompt_total if shape is _ANTHROPIC_USAGE_SHAPE else max(
-        0, prompt_total - cache_read_tokens - cache_write_tokens
-    )
+    # Chat totals INCLUDE cached tokens, so the cache buckets are subtracted back out.
+    input_tokens = max(0, prompt_total - cache_read_tokens - cache_write_tokens)
 
     # Responses API: output_tokens_details.reasoning_tokens. Chat Completions
     # (OpenAI, OpenRouter, DeepSeek, ...): completion_tokens_details.reasoning_tokens.
@@ -656,21 +569,6 @@ def normalize_usage(
     reasoning_tokens = _first_nonzero(
         u, ("output_tokens_details", "reasoning_tokens"), ("completion_tokens_details", "reasoning_tokens")
     )
-
-    # On MiniMax-M3's Anthropic wire, cache_read_input_tokens carries a constant
-    # +128 floor and cache_creation is always 0, so cache_read is not a reliable
-    # hit signal; the input_tokens drop between consecutive calls is.
-    # Docs: https://platform.minimax.io/docs/api-reference/text-prompt-caching
-    if provider_name in {"minimax", "minimax-cn"} and mode == "anthropic_messages":
-        logger.debug(
-            "cache_observability provider=%s mode=%s input_tokens=%s "
-            "output_tokens=%s cache_read_tokens=%s cache_write_tokens=%s "
-            "(note: on MiniMax-M3 cache_read carries a +128 constant "
-            "floor and is not a reliable hit signal — track input_tokens "
-            "drops across calls instead)",
-            provider_name, mode, input_tokens, output_tokens,
-            cache_read_tokens, cache_write_tokens,
-        )
 
     return CanonicalUsage(
         input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens,
@@ -693,17 +591,7 @@ def estimate_usage_cost(
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
-        return CostResult(
-            amount_usd=_ZERO, status="included", source="none", label="included",
-            pricing_version="included-route", notes=(_INCLUDED_NOTE,),
-        )
-
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
-    if route.provider == "anthropic" and _served_fast(usage):
-        entry = _anthropic_fast_mode_entry(route.model)
-        if not entry:
-            return _unknown_cost("official_docs_snapshot", "fast-mode pricing unavailable for model")
     if route.provider == "openai" and _served_openai_tier(usage) == "ultrafast":
         entry = _OPENAI_ULTRAFAST_PRICING.get(route.model)
         if not entry:

@@ -3,8 +3,7 @@
 Relay invokes its collector for every post-intercept chunk and then its finalizer as soon
 as the provider stream ends — concurrently with Hermes' consumer thread, which may not have
 read the last chunk yet. The finalizer therefore builds Relay's recorded response from
-collector-observed state only, never from the consumer loop's closures. Sibling of
-``relay_llm.AnthropicStreamAccumulator``; Bedrock and Codex follow the same contract.
+collector-observed state only, never from the consumer loop's closures.
 """
 
 from __future__ import annotations

@@ -1094,7 +1094,7 @@ class TestFlattenMessageContent:
 
     def test_flattened_output_is_regex_safe(self):
         """The original failure: sanitize_context(list) raised TypeError."""
-        from agent.codex_responses_adapter import _summarize_user_message_for_log
+        from agent.message_content import _summarize_user_message_for_log
         from agent.memory_context import sanitize_context
         content = [
             {"type": "text", "text": "fix this bug"},

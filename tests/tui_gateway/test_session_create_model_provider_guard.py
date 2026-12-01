@@ -14,7 +14,7 @@ def _create(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.banner.prefetch_update_check", lambda: None)
     from tui_gateway import server
 
-    (tmp_path / "config.yaml").write_text("model:\n  default: claude-opus-5\n  provider: anthropic\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("model:\n  default: kimi-k2.6\n  provider: kimi-coding\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(server, "_sessions", {})
     monkeypatch.setattr(server, "_load_cfg", dict)
@@ -28,9 +28,8 @@ def _create(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("params", [
-    {"model": "gpt-5.5", "provider": "anthropic"},
+    {"model": "gpt-5.5", "provider": "kimi-coding"},
     {"model": "gpt-5.5"},  # provider implied by the profile config
-    {"model": "deepseek/deepseek-v4-flash-0731", "provider": "openai-codex"},  # the incident pair
 ])
 def test_session_create_rejects_incoherent_model_provider_pair_before_any_state(_create, params):
     response, sessions = _create(params)
@@ -46,8 +45,8 @@ def test_session_create_rejects_incoherent_model_provider_pair_before_any_state(
 
 
 @pytest.mark.parametrize("params", [
-    {"model": "claude-opus-5", "provider": "anthropic"},  # coherent
-    {"model": "claude-opus-5-20261001", "provider": "anthropic"},  # same family, not (yet) listed
+    {"model": "kimi-k2.6", "provider": "kimi-coding"},  # coherent
+    {"model": "kimi-k2.6-20261001", "provider": "kimi-coding"},  # same family, not (yet) listed
     {"model": "gpt-5.5", "provider": "custom:local"},  # custom endpoint: Hermes cannot know its models
     {"model": "gpt-5.5", "provider": "openrouter"},  # aggregator
 ])

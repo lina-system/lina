@@ -5,8 +5,7 @@ ignores ``Retry-After`` and double-retries *inside* hermes's outer conversation
 loop — burning request slots against a rate-limited bucket that won't refill for
 minutes. The outer loop already owns rate-limit backoff (honors Retry-After,
 adaptive + jittered), so every primary OpenAI/aggregator client must be built
-with ``max_retries=0``. This is the OpenAI-path twin of the Anthropic adapter
-fix in tests/agent/test_anthropic_adapter.py.
+with ``max_retries=0``.
 """
 from unittest.mock import MagicMock, patch
 

@@ -2,7 +2,7 @@
 
 Verify that _slot_runtime passes the resolved api_mode through to call_llm,
 so reference slots using providers that require a specific API surface
-(e.g. Copilot GPT-5.x → codex_responses) get routed correctly.
+(e.g. one served over plugin_dialect) get routed correctly.
 """
 
 from __future__ import annotations
@@ -26,12 +26,12 @@ class TestSlotRuntimeApiMode:
             "model": "gpt-5.5",
             "base_url": "https://api.githubcopilot.com",
             "api_key": "test-key",
-            "api_mode": "codex_responses",
+            "api_mode": "plugin_dialect",
         }
         from agent.moa_loop import _slot_runtime
 
         result = _slot_runtime({"provider": "copilot", "model": "gpt-5.5"})
-        assert result["api_mode"] == "codex_responses"
+        assert result["api_mode"] == "plugin_dialect"
         assert result["base_url"] == "https://api.githubcopilot.com"
         assert result["api_key"] == "test-key"
 

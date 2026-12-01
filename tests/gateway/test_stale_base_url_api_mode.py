@@ -111,7 +111,7 @@ _STALE_MODEL_CFG = {
     "provider": "custom",
     "base_url": "https://old-stale-endpoint.example/v1",
     "api_key": "sk-stale",
-    "api_mode": "anthropic_messages",
+    "api_mode": "plugin_dialect",
 }
 
 

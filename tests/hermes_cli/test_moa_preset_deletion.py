@@ -30,7 +30,7 @@ from hermes_cli.web_routers.models import set_moa_models
 
 def _preset(model: str) -> MoaPresetPayload:
     return MoaPresetPayload(
-        reference_models=[MoaModelSlot(provider="openai-codex", model=model)],
+        reference_models=[MoaModelSlot(provider="deepseek", model=model)],
         aggregator=MoaModelSlot(provider="anthropic", model="claude-opus-5"),
         enabled=True,
     )
@@ -55,17 +55,17 @@ def _three_presets() -> dict:
         "default_preset": "keep_a",
         "presets": {
             "keep_a": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.5"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },
             "doomed": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.6-luna"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.6-luna"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },
             "keep_b": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.7"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.7"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },
@@ -423,7 +423,7 @@ def test_legacy_flat_update_preserves_named_presets_and_valid_default(
 
     payload = {
         "active_preset": "",
-        "reference_models": [MoaModelSlot(provider="openai-codex", model="gpt-5.8")],
+        "reference_models": [MoaModelSlot(provider="deepseek", model="gpt-5.8")],
         "aggregator": MoaModelSlot(provider="anthropic", model="claude-opus-5"),
         "enabled": True,
     }
@@ -439,7 +439,7 @@ def test_legacy_flat_update_preserves_named_presets_and_valid_default(
     assert moa["active_preset"] in moa["presets"]
     assert "default" not in moa["presets"]
     assert moa["presets"]["keep_a"]["reference_models"] == [
-        {"provider": "openai-codex", "model": "gpt-5.8", "enabled": True}
+        {"provider": "deepseek", "model": "gpt-5.8", "enabled": True}
     ]
     assert moa["presets"]["keep_a"]["aggregator"] == {
         "provider": "anthropic", "model": "claude-opus-5"
@@ -463,7 +463,7 @@ def test_legacy_flat_update_with_named_default_and_empty_map_does_not_fail(tmp_p
         MoaConfigPayload(
             default_preset="keep_b",
             presets={},
-            reference_models=[MoaModelSlot(provider="openai-codex", model="gpt-5.8")],
+            reference_models=[MoaModelSlot(provider="deepseek", model="gpt-5.8")],
             aggregator=MoaModelSlot(provider="anthropic", model="claude-opus-5"),
             enabled=True,
         )
@@ -474,5 +474,5 @@ def test_legacy_flat_update_with_named_default_and_empty_map_does_not_fail(tmp_p
     assert set(moa["presets"]) == {"keep_a", "doomed", "keep_b"}
     assert moa["default_preset"] == "keep_a"
     assert moa["presets"]["keep_a"]["reference_models"] == [
-        {"provider": "openai-codex", "model": "gpt-5.8", "enabled": True}
+        {"provider": "deepseek", "model": "gpt-5.8", "enabled": True}
     ]

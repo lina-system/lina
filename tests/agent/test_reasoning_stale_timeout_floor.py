@@ -36,15 +36,7 @@ from __future__ import annotations
 from pathlib import Path
 
 
-
 # ── pure-function resolver ────────────────────────────────────────────────
-
-
-
-
-
-
-
 
 
 def test_nemotron_super_reasoning_floor_matches_existing_super_family():
@@ -84,9 +76,9 @@ def _make_agent(tmp_path: Path, **overrides):
     from run_agent import AIAgent
     kwargs = dict(
         model="gpt-5.5",
-        provider="openai-codex",
+        provider="openrouter",
         api_key="sk-dummy",
-        base_url="https://chatgpt.com/backend-api/codex",
+        base_url="https://openrouter.ai/api/v1",
         quiet_mode=True,
         skip_context_files=True,
         skip_memory=True,
@@ -94,14 +86,6 @@ def _make_agent(tmp_path: Path, **overrides):
     )
     kwargs.update(overrides)
     return AIAgent(**kwargs)
-
-
-
-
-
-
-
-
 
 
 def test_non_reasoning_model_keeps_default(monkeypatch, tmp_path):
@@ -161,13 +145,13 @@ def test_explicit_provider_stale_timeout_wins_over_context_tier_and_reasoning_fl
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_STREAM_STALE_TIMEOUT", raising=False)
-    from agent.chat_completion_helpers import _derive_stream_stale_timeout
+    from agent.chat_completion_helpers import _cloud_stale_timeout_for
 
     api_kwargs = {"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "word " * 60_000}]}
     agent = SimpleNamespace(provider="custom", model="gpt-5.6-sol", base_url="https://api.example.invalid/v1")
 
     _write_config(tmp_path, "providers:\n  custom:\n    stale_timeout_seconds: 60\n")
-    assert _derive_stream_stale_timeout(agent, api_kwargs) == 60.0
+    assert _cloud_stale_timeout_for(agent, api_kwargs) == 60.0
 
     _write_config(tmp_path, "")
-    assert _derive_stream_stale_timeout(agent, api_kwargs) == 600.0
+    assert _cloud_stale_timeout_for(agent, api_kwargs) == 600.0

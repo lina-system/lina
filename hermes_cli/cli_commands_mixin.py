@@ -1371,8 +1371,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                 set_secret_capture_callback(self._secret_capture_callback)
             try:
                 bg_agent = AIAgent(
-                    model=turn_route["model"], acp_command=runtime.get("command"),
-                    acp_args=runtime.get("args"), max_iterations=self.max_turns,
+                    model=turn_route["model"], max_iterations=self.max_turns,
                     **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode",
                                                    "max_tokens")}, enabled_toolsets=self.enabled_toolsets,
                     quiet_mode=True, verbose_logging=False, session_id=task_id, platform="cli",
@@ -1992,10 +1991,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         from cli import CLI_CONFIG, _parse_reasoning_config
         from agent.reasoning_effort import effort_display_label
         raw = _command_arg(cmd)
-        from hermes_cli.codex_runtime_switch import get_current_runtime
-        # The live agent's api_mode, else the configured runtime: ``ultra`` is verbatim on the Codex app-server.
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
-                  getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
+                  getattr(getattr(self, "agent", None), "api_mode", None))
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -2065,16 +2062,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         _persist_display_choice("display.tui_status_indicator", arg, _t("indicator.label"), _t("indicator.note"))
 
     def _handle_fast_command(self, cmd: str):
-        """Handle /fast — toggle fast mode (OpenAI Priority Processing / Anthropic Fast Mode).
+        """Handle /fast — toggle fast mode (OpenAI / xAI Priority Processing).
         Session-scoped by default; ``--global`` persists agent.service_tier to config.yaml
         (parity with /model and /reasoning)."""
         if not self._fast_command_available():
             return _cp(f"  {_t('fast.not_supported')}")
-        # Determine the branding for the current model
         model = getattr(getattr(self, "agent", None), "model", None) or getattr(self, "model", None)
-        anthropic = _probe("hermes_cli.models", "_is_anthropic_fast_model", None, model)
-        feature_name = _t("fast.feature_generic" if anthropic is None
-                          else "fast.feature_anthropic" if anthropic else "fast.feature_openai")
+        feature_name = _t("fast.feature_openai")
         raw = _command_arg(cmd)
         usage = _dim_line(_t("fast.usage"))
         if not raw or raw.lower() == "status":
@@ -2085,7 +2079,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         if arg not in _FAST_TIERS:
             return _cp(_dim_line(_t("shared.unknown_argument", arg=arg)), usage)
         if _FAST_TIERS[arg][0] == "ultrafast":
-            if not _probe("agent.codex_service_tiers", "ultrafast_offered_for", False, self, model):
+            if not _probe("agent.fast_mode", "ultrafast_offered_for", False, self, model):
                 return _cp(_dim_line(_t("fast.ultrafast_not_supported", model=model or "?")), usage)
             feature_name = _t("fast.feature_ultrafast")
         self.service_tier, saved_value = _FAST_TIERS[arg]

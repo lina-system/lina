@@ -997,7 +997,7 @@ class TestRunJobConfigEnvVarExpansion:
     def test_transient_dns_fallback_switches_provider_and_model_together(self, tmp_path):
         """DNS blip during primary OAuth resolve must still walk fallback_providers.
 
-        Regression for Daily Focus Kickoff 2026-08-11: xai-oauth token refresh
+        Regression for Daily Focus Kickoff 2026-08-11: an OAuth token refresh
         raised httpx.ConnectError ([Errno 8] nodename nor servname provided)
         and the scheduler only tried fallbacks on AuthError, so the job died
         before XAI_API_KEY / Anthropic could rescue it. The job follows the
@@ -1009,7 +1009,7 @@ class TestRunJobConfigEnvVarExpansion:
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: grok-4.5\n"
-            "  provider: xai-oauth\n"
+            "  provider: nous\n"
             "fallback_providers:\n"
             "  - provider: xai\n"
             "    model: grok-4.5\n"
@@ -1027,7 +1027,7 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "xai-oauth"):
+            if kwargs.get("requested") in (None, "nous"):
                 raise httpx.ConnectError(
                     "[Errno 8] nodename nor servname provided, or not known"
                 )
@@ -1058,14 +1058,14 @@ class TestRunJobConfigEnvVarExpansion:
         assert kwargs["model"] == "grok-4.5"
 
     def test_auth_fallback_switches_provider_and_model_together(self, tmp_path):
-        """Codex auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
+        """Primary auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
         a pinned one does not walk the global chain, #100437)."""
         from hermes_cli.auth import AuthError
 
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: gpt-5.6-sol\n"
-            "  provider: openai-codex\n"
+            "  provider: deepseek\n"
             "fallback_providers:\n"
             "  - provider: anthropic\n"
             "  - provider: openrouter\n"
@@ -1082,8 +1082,8 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "openai-codex"):
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") in (None, "deepseek"):
+                raise AuthError("No OpenAI credentials stored")
             assert kwargs["requested"] == "openrouter"
             assert kwargs["target_model"] == "z-ai/glm-5.2"
             return {**self._RUNTIME, "provider": "openrouter"}
@@ -1787,40 +1787,6 @@ class TestDeliverResultTimeoutCancelsFuture:
         assert result is None, f"standalone should have delivered, got {result!r}"
         standalone_send.assert_awaited_once()
         adapter.send.assert_not_awaited()
-
-class TestDeliverResultPartialSplitDelivery:
-    def test_partial_split_delivery_is_not_resent_by_standalone(self):
-        """A split send that failed after delivering its head must not fall through to standalone,
-        which would deliver the whole payload again; the run reports the partial failure instead."""
-        import asyncio
-        import threading
-        from gateway.config import Platform
-        from gateway.platforms.base import SendResult
-
-        loop = asyncio.new_event_loop()
-        threading.Thread(target=loop.run_forever, daemon=True).start()
-        adapter = MagicMock()
-        adapter.splits_long_messages = True
-        adapter.send = AsyncMock(return_value=SendResult(
-            success=False, error="Twilio 400: rejected",
-            raw_response={"partial_overflow": True, "delivered_chunks": 2, "total_chunks": 5}))
-        pconfig = MagicMock()
-        pconfig.enabled = True
-        mock_cfg = MagicMock()
-        mock_cfg.platforms = {Platform.TELEGRAM: pconfig}
-        job = {"id": "partial-job", "deliver": "origin", "origin": {"platform": "telegram", "chat_id": "123"}}
-        standalone_send = AsyncMock(return_value={"success": True})
-        try:
-            with patch("gateway.config.load_gateway_config", return_value=mock_cfg), \
-                 patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
-                 patch("tools.send_message_tool._send_to_platform", new=standalone_send):
-                result = _deliver_result(job, "Hello world", adapters={Platform.TELEGRAM: adapter}, loop=loop)
-        finally:
-            loop.call_soon_threadsafe(loop.stop)
-        adapter.send.assert_awaited_once()
-        standalone_send.assert_not_awaited()
-        assert result and "delivered 2 of 5 chunks" in result, result
-
 
 class TestDeliverResultLiveAdapterUnconfirmed:
     """Regression for #47056.

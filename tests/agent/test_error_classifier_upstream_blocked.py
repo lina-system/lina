@@ -20,7 +20,7 @@ class _APIError(Exception):
     "<!doctype html><html><script src='/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page'></script></html>",
 ])
 def test_403_waf_block_is_upstream_blocked_not_auth(body):
-    result = classify_api_error(_APIError(body, 403), provider="openai-api")
+    result = classify_api_error(_APIError(body, 403), provider="deepseek")
     assert result.reason == FailoverReason.upstream_blocked
     assert result.retryable is False and result.should_fallback is True
     assert result.should_rotate_credential is False and result.is_auth is False
@@ -31,4 +31,4 @@ def test_403_waf_block_is_upstream_blocked_not_auth(body):
     ("<html>Enable JavaScript and cookies to continue</html>", 401, FailoverReason.auth),
 ])
 def test_generic_403_and_all_401_keep_auth(body, status, reason):
-    assert classify_api_error(_APIError(body, status), provider="openai-api").reason == reason
+    assert classify_api_error(_APIError(body, status), provider="deepseek").reason == reason

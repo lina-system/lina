@@ -1030,7 +1030,7 @@ class TestCustomProviderCompatibility:
                             "name": "OpenAI Direct",
                             "base_url": "https://api.openai.com/v1",
                             "api_key": "test-key",
-                            "api_mode": "codex_responses",
+                            "api_mode": "plugin_dialect",
                             "model": "gpt-5-mini",
                         }
                     ],
@@ -1049,7 +1049,7 @@ class TestCustomProviderCompatibility:
             "api_key": "test-key",
             "default_model": "gpt-5-mini",
             "name": "OpenAI Direct",
-            "transport": "codex_responses",
+            "transport": "plugin_dialect",
         }
         # custom_providers removed by migration — runtime reads via compat layer
         assert "custom_providers" not in raw
@@ -1069,7 +1069,7 @@ class TestCustomProviderCompatibility:
                             "name": "Kimi Coding Plan",
                             "base_url": "https://api.kimi.example.com/coding",
                             "api_key_env": "KIMI_CODING_API_KEY",
-                            "api_mode": "anthropic_messages",
+                            "api_mode": "plugin_dialect",
                             "model": "kimi-k2.6",
                             "models": model_map,
                             "context_length": 262144,
@@ -1099,7 +1099,7 @@ class TestCustomProviderCompatibility:
         provider = raw["providers"]["kimi-coding-plan"]
         assert provider["api"] == "https://api.kimi.example.com/coding"
         assert provider["key_env"] == "KIMI_CODING_API_KEY"
-        assert provider["transport"] == "anthropic_messages"
+        assert provider["transport"] == "plugin_dialect"
         assert provider["default_model"] == "kimi-k2.6"
         assert provider["models"] == model_map
         assert provider["context_length"] == 262144
@@ -1133,7 +1133,7 @@ class TestCustomProviderCompatibility:
                             "api_key": "test-key",
                             "default_model": "gpt-5-mini",
                             "name": "OpenAI Direct",
-                            "transport": "codex_responses",
+                            "transport": "plugin_dialect",
                         }
                     },
                 }
@@ -1148,7 +1148,7 @@ class TestCustomProviderCompatibility:
         assert compatible[0]["name"] == "OpenAI Direct"
         assert compatible[0]["base_url"] == "https://api.openai.com/v1"
         assert compatible[0]["provider_key"] == "openai-direct"
-        assert compatible[0]["api_mode"] == "codex_responses"
+        assert compatible[0]["api_mode"] == "plugin_dialect"
 
 
     def test_compatible_custom_providers_prefers_base_url_then_url_then_api(self, tmp_path):
@@ -1261,7 +1261,7 @@ class TestDiscordChannelPromptsConfig:
         # File must NOT be a defaults dump — assert specific DEFAULT_CONFIG
         # top-level keys are absent (they should only appear via load_config's
         # deep-merge, not be written to the user's file by migration).
-        for default_key in ("tts", "compression", "security", "whatsapp", "bedrock"):
+        for default_key in ("tts", "compression", "security", "whatsapp"):
             assert default_key not in raw, (
                 f"{default_key} should not be in migrated config file — "
                 f"migration should use read_raw_config() to avoid defaults dump"
@@ -1531,7 +1531,7 @@ class TestMigrationWriteInvariant:
         # neither from per-version seeds nor the catch-all finalizer.
         for default_key in (
             "timezone", "curator", "auxiliary", "tts", "compression",
-            "whatsapp", "bedrock",
+            "whatsapp",
         ):
             assert default_key not in raw, (
                 f"{default_key} was materialised into a lean config by the "
@@ -1740,28 +1740,6 @@ class TestConfigNormalizationDoesNotOverwriteUserValues:
         assert "max_turns" not in result.get("agent", {})
 
 
-
-
-class TestCodexAppServerAutoConfig:
-    """codex_app_server_auto ships a default and survives migration untouched."""
-
-    def _write(self, tmp_path, body):
-        (tmp_path / "config.yaml").write_text(body, encoding="utf-8")
-
-
-    def test_preserves_existing_codex_app_server_auto_value(self, tmp_path):
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            self._write(
-                tmp_path,
-                "_config_version: 31\n"
-                "compression:\n"
-                "  codex_app_server_auto: hermes\n",
-            )
-
-            migrate_config(interactive=False, quiet=True)
-
-            raw = yaml.safe_load((tmp_path / "config.yaml").read_text())
-            assert raw["compression"]["codex_app_server_auto"] == "hermes"
 
 
 class TestIsProviderEnabled:

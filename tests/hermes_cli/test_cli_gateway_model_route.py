@@ -83,7 +83,7 @@ def test_classic_cli_model_switch_reaches_the_gateway_session(monkeypatch):
         with_overrides=lambda **_: SimpleNamespace(user_providers=None, custom_providers=None)))
     monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **_: ModelSwitchResult(
         success=True, new_model="claude-sonnet-4.6", target_provider="anthropic", api_key="sk-ant",
-        base_url="https://api.anthropic.com", api_mode="anthropic_messages", provider_label="Anthropic"))
+        base_url="https://api.anthropic.com", api_mode="plugin_dialect", provider_label="Anthropic"))
     monkeypatch.setattr("hermes_cli.model_switch.resolve_display_context_length", lambda *a, **k: None)
 
     cli_mod.HermesCLI._handle_model_switch(stub, "/model claude-sonnet-4.6 --provider anthropic")

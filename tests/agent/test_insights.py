@@ -537,8 +537,21 @@ class TestEdgeCases:
         # (it still shows platforms section if there's only cli and nothing else)
         # Actually the condition is > 1 platforms OR non-cli, so single cli won't show
 
-    def test_cost_buckets_displayed_in_terminal_format(self, db):
+    def test_cost_buckets_displayed_in_terminal_format(self, db, monkeypatch):
         """#77223: included/estimated/unknown cost buckets surface in terminal."""
+        from decimal import Decimal
+        from types import SimpleNamespace
+
+        import providers
+        from agent.usage_pricing import CostResult
+
+        # A subscription route whose profile reports its usage as included.
+        included = CostResult(amount_usd=Decimal(0), status="included", source="none", label="included",
+                              notes=("subscription-included; no provider invoice for usage",))
+        subscription = SimpleNamespace(get_usage_cost=lambda model, usage: included)
+        real_profile = providers.get_provider_profile
+        monkeypatch.setattr(providers, "get_provider_profile",
+                            lambda name: subscription if name == "acme-subscription" else real_profile(name))
         # Estimated cost session
         db.create_session(session_id="est", source="cli", model="model-a")
         db.update_token_counts(
@@ -551,7 +564,7 @@ class TestEdgeCases:
         db.create_session(session_id="inc", source="cli", model="gpt-5.4-mini")
         db.update_token_counts(
             "inc", input_tokens=200, model="gpt-5.4-mini",
-            billing_provider="openai-codex",
+            billing_provider="acme-subscription",
             estimated_cost_usd=0.0, actual_cost_usd=0.0,
             cost_status="included", cost_source="none", api_call_count=1,
         )

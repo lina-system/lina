@@ -73,7 +73,6 @@ class TestEnvelopeToolPartMarkerSuppression:
     def test_tool_message_not_marked_when_part_markers_off(self):
         decorated = apply_anthropic_cache_control(
             copy.deepcopy(_tool_history()),
-            native_anthropic=False,
             tool_part_markers=False,
         )
         for tool_msg in _tool_messages(decorated):
@@ -86,7 +85,6 @@ class TestEnvelopeToolPartMarkerSuppression:
     def test_breakpoint_reallocates_to_non_tool_message(self):
         decorated = apply_anthropic_cache_control(
             copy.deepcopy(_tool_history()),
-            native_anthropic=False,
             tool_part_markers=False,
         )
         non_tool_marked = [
@@ -99,7 +97,7 @@ class TestEnvelopeToolPartMarkerSuppression:
 
     def test_openrouter_default_keeps_tool_part_marker(self):
         decorated = apply_anthropic_cache_control(
-            copy.deepcopy(_tool_history()), native_anthropic=False
+            copy.deepcopy(_tool_history())
         )
         assert any(_has_part_marker(m) for m in _tool_messages(decorated))
 
@@ -107,21 +105,8 @@ class TestEnvelopeToolPartMarkerSuppression:
         plan = build_prompt_cache_plan(
             _tool_history(),
             [],
-            native_anthropic=False,
             tool_part_markers=False,
         )
         for tool_msg in _tool_messages(plan.messages):
             assert "cache_control" not in tool_msg
             assert not _has_part_marker(tool_msg)
-
-    def test_native_anthropic_layout_unaffected(self):
-        # Native layout relies on the adapter to relocate a top-level marker
-        # onto the tool_result block; the flag must not interfere.
-        decorated = apply_anthropic_cache_control(
-            copy.deepcopy(_tool_history()),
-            native_anthropic=True,
-            tool_part_markers=False,
-        )
-        assert any(
-            "cache_control" in m for m in _tool_messages(decorated)
-        )

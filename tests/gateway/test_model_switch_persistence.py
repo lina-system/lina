@@ -99,7 +99,7 @@ class TestApplySessionModelOverride:
         model, rt = runner._apply_session_model_override(
             sk,
             "anthropic/claude-sonnet-4",
-            {"provider": "anthropic", "api_key": "ant-key", "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages"},
+            {"provider": "anthropic", "api_key": "ant-key", "base_url": "https://api.anthropic.com", "api_mode": "plugin_dialect"},
         )
 
         assert model == "gpt-5.4-turbo"
@@ -113,7 +113,7 @@ class TestApplySessionModelOverride:
         sk = build_session_key(_make_source())
 
         orig_model = "anthropic/claude-sonnet-4"
-        orig_rt = {"provider": "anthropic", "api_key": "key", "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages"}
+        orig_rt = {"provider": "anthropic", "api_key": "key", "base_url": "https://api.anthropic.com", "api_mode": "plugin_dialect"}
 
         model, rt = runner._apply_session_model_override(sk, orig_model, dict(orig_rt))
 
@@ -233,7 +233,7 @@ class TestFallbackEvictionHonorsChannelOverrides:
         ("backing/model", "nous", ("nous/welcome", "backing/model"), False),  # the server's recorded move
         ("chan/model", "nous", None, True),  # a fallback that happens to land on the channel's model
         # The override's provider was unavailable, so this turn ran on the channel's model.
-        ("chan/model", "openai-codex", None, False),
+        ("chan/model", "deepseek", None, False),
     ], ids=["recorded-switch-off-the-session-model", "fallback-onto-the-channel-model", "override-unavailable"])
     def test_a_session_model_override_outranks_the_channel_model(
         self, monkeypatch, agent_model, session_provider, switch, evicted,
@@ -256,8 +256,7 @@ class TestFallbackEvictionHonorsChannelOverrides:
         ) is True
 
     @pytest.mark.parametrize("primary_provider, evicted", [
-        ("anthropic", False),  # native primary: the agent runs the prefix-stripped channel model
-        ("openrouter", True),  # OpenRouter primary that fell back to native Anthropic
+        ("openrouter", True),  # OpenRouter primary that fell back to a native endpoint
     ])
     def test_the_channel_model_is_normalized_for_the_primary_provider(self, monkeypatch, primary_provider, evicted):
         assert self._evicted_after_turn(
@@ -331,7 +330,7 @@ class TestOneTurnNeverPersisted:
                 api_key="sk-test",
                 base_url="https://openrouter.ai/api/v1",
                 api_mode="chat_completions",
-                runtime_capabilities={"openai_native_compaction": True},
+                runtime_capabilities={"proxy_feature": True},
                 provider_label="OpenRouter",
             ),
         )
@@ -378,7 +377,7 @@ class TestOneTurnNeverPersisted:
         # In-memory override installed for the next turn + restore queued...
         assert runner._session_model_overrides[sk]["model"] == "gpt-5.5"
         assert runner._session_model_overrides[sk]["capabilities"] == {
-            "openai_native_compaction": True
+            "proxy_feature": True
         }
         assert sk in runner._pending_one_turn_model_restores
         # ...but NEVER written through to the persistent session store.

@@ -1,9 +1,9 @@
 """Signed-in provider requests that core makes FOR plugins; the token never reaches plugin code.
 
-A plugin that needs the user's subscription sign-in (today: Codex / ChatGPT) must not read, refresh
-or rewrite Hermes's auth store or ``~/.codex/auth.json``. Codex refresh tokens are single-use, so a
-second refresher races Hermes's locked refresh and can sign the user out. Instead the plugin declares
-``requires_auth: [openai-codex]`` in its ``plugin.yaml`` and calls :func:`credentialed_provider_request`.
+A plugin that needs the user's subscription sign-in must not read, refresh or rewrite Hermes's auth
+store. Single-use refresh tokens mean a second refresher races Hermes's locked refresh and can sign the
+user out. Instead the plugin declares ``requires_auth: [<provider>]`` in its ``plugin.yaml`` and calls
+:func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
 status, headers and body.
@@ -42,34 +42,8 @@ class ProviderResponse:
         return _json.loads(self.body)
 
 
-def _codex_auth(url: str) -> tuple[dict[str, str], str]:
-    """``(auth headers, credential base URL)`` from Hermes's own locked-refresh resolver."""
-    from agent.codex_headers import codex_account_headers
-    from agent.turn_failure_copy import oauth_relogin_command
-    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
-    from hermes_cli.auth_constants import AuthError
-
-    try:
-        creds = resolve_codex_runtime_credentials()
-    except AuthError as exc:
-        if not exc.relogin_required:
-            raise
-        creds = {}
-    token = str(creds.get("api_key") or "").strip()
-    if not token:
-        raise ProviderNotSignedIn(
-            f"Not signed in to Codex in Hermes. Run `{oauth_relogin_command('openai-codex')}` "
-            "or sign in to OpenAI Codex under Providers in the Hermes desktop app.")
-    headers = codex_account_headers(token) if url_origin(url)[1] == "chatgpt.com" else {}
-    headers["Authorization"] = f"Bearer {token}"
-    return headers, str(creds.get("base_url") or "")
-
-
-# provider -> (origins its token may be sent to, auth resolver). chatgpt.com is the Codex backend
-# core itself calls; api.openai.com hosts the Realtime client-secret endpoint Codex clients use.
-_PROVIDERS: dict[str, tuple[frozenset, Callable[[str], tuple[dict[str, str], str]]]] = {
-    "openai-codex": (frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)}), _codex_auth),
-}
+# provider -> (origins its token may be sent to, auth resolver).
+_PROVIDERS: dict[str, tuple[frozenset, Callable[[str], tuple[dict[str, str], str]]]] = {}
 
 
 def _plugin_roots() -> set[Path]:

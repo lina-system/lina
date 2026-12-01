@@ -891,7 +891,7 @@ def test_review_fork_receives_configured_reasoning(curator_env, monkeypatch):
     import importlib
     importlib.reload(curator)
     captured = {}
-    cfg = {"model": {"provider": "openai-api", "default": "gpt-4o-mini"}, "agent": {"reasoning_effort": "none"}}
+    cfg = {"model": {"provider": "deepseek", "default": "gpt-4o-mini"}, "agent": {"reasoning_effort": "none"}}
 
     class _StubAgent:
         def __init__(self, *args, **kwargs):
@@ -911,8 +911,8 @@ def test_review_fork_receives_configured_reasoning(curator_env, monkeypatch):
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
     monkeypatch.setattr(
         "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda **kwargs: {"provider": "openai-api", "api_key": "k", "base_url": "https://api.openai.com/v1",
-                          "api_mode": "codex_responses"},
+        lambda **kwargs: {"provider": "deepseek", "api_key": "k", "base_url": "https://api.openai.com/v1",
+                          "api_mode": "chat_completions"},
     )
     monkeypatch.setattr("run_agent.AIAgent", _StubAgent)
 

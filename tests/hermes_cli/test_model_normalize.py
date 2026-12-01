@@ -37,23 +37,6 @@ class TestIssue5211OpenCodeGoDotPreservation:
 # ── Copilot dot preservation (regression) ──────────────────────────────
 
 
-# ── Copilot model-name normalization (issue #6879 regression) ──────────
-
-class TestCopilotModelNormalization:
-    """Copilot requires bare dot-notation model IDs.
-
-    Regression coverage for issue #6879 and the broken Copilot branch
-    that previously left vendor-prefixed Anthropic IDs (e.g.
-    ``anthropic/claude-sonnet-4.6``) and dash-notation Claude IDs (e.g.
-    ``claude-sonnet-4-6``) unchanged, causing the Copilot API to reject
-    the request with HTTP 400 "model_not_supported".
-    """
-
-    def test_openai_codex_still_strips_openai_prefix(self):
-        """Regression: openai-codex must still strip the openai/ prefix."""
-        assert normalize_model_for_provider("openai/gpt-5.4", "openai-codex") == "gpt-5.4"
-
-
 # ── Aggregator providers (regression) ──────────────────────────────────
 
 
@@ -167,12 +150,12 @@ class TestIssue78796NvidiaPrefixRepair:
 
 
 class TestColonProviderPrefixIsStrippedLikeSlash:
-    """Issue #64787: ``-m openai-codex:gpt-5.6-sol`` (Hermes's own ``provider:model`` switch syntax)
-    reached the Codex wire with the prefix attached and got HTTP 400. A matching ``provider:`` prefix
+    """Issue #64787: ``-m zai:glm-5.1`` (Hermes's own ``provider:model`` switch syntax)
+    reached the wire with the prefix attached and got HTTP 400. A matching ``provider:`` prefix
     must normalize exactly like ``provider/``; a later colon (Ollama tags) is never a separator."""
 
     def test_agent_init_strips_colon_prefix_before_the_wire(self, tmp_path, monkeypatch):
-        """Production path: ``AIAgent(model="openai-codex:gpt-5.6-sol", provider="openai-codex")`` —
+        """Production path: ``AIAgent(model="zai:glm-5.1", provider="zai")`` —
         the form that survives ``-m provider:model --provider X``, programmatic construction and
         gateway config — must leave ``agent.model`` without the prefix (agent/agent_init.py)."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -181,14 +164,13 @@ class TestColonProviderPrefixIsStrippedLikeSlash:
         from run_agent import AIAgent
 
         agent = AIAgent(
-            model="openai-codex:gpt-5.6-sol", provider="openai-codex", api_key="sk-dummy",
-            base_url="https://chatgpt.com/backend-api/codex", quiet_mode=True,
+            model="zai:glm-5.1", provider="zai", api_key="sk-dummy",
+            base_url="https://api.z.ai/api/paas/v4", quiet_mode=True,
             skip_context_files=True, skip_memory=True, platform="cli",
         )
-        assert agent.model == "gpt-5.6-sol"
+        assert agent.model == "glm-5.1"
 
     @pytest.mark.parametrize("model,provider,expected", [
-        ("openai:gpt-5.4", "openai-codex", "gpt-5.4"),
         ("zai:glm-5.1", "zai", "glm-5.1"),
         ("custom:qwen3:8b", "custom", "qwen3:8b"),
     ])
@@ -197,7 +179,7 @@ class TestColonProviderPrefixIsStrippedLikeSlash:
 
     @pytest.mark.parametrize("model,provider", [
         ("qwen3:8b", "custom"),            # bare Ollama tag: first colon is not a provider prefix
-        ("anthropic:claude-x", "openai-codex"),  # non-matching prefix passes through untouched
+        ("anthropic:claude-x", "zai"),  # non-matching prefix passes through untouched
     ])
     def test_non_matching_colon_untouched(self, model, provider):
         assert normalize_model_for_provider(model, provider) == model

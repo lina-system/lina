@@ -21,8 +21,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -64,7 +64,7 @@ moa:
     assert result["final_response"] == "aggregator acted"
     assert agent.base_url == "moa://local"
     assert [(c["task"], c["provider"], c["model"]) for c in calls] == [
-        ("moa_reference", "openai-codex", "gpt-5.5"),
+        ("moa_reference", "openrouter", "openai/gpt-5.5"),
         ("moa_aggregator", "openrouter", "anthropic/claude-opus-4.8"),
     ]
     assert calls[1]["tools"] is not None
@@ -97,8 +97,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -158,8 +158,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -203,13 +203,13 @@ moa:
         "restored MoA facade lost its reference_callback relay"
     )
     completions._emit(
-        "moa.reference", index=0, count=1, label="openai-codex/gpt-5.5", text="advice"
+        "moa.reference", index=0, count=1, label="openrouter:openai/gpt-5.5", text="advice"
     )
     completions._emit("moa.aggregating", aggregator="openrouter", ref_count=1)
 
     assert [e[0] for e in events] == ["moa.reference", "moa.aggregating"]
     ref_event = events[0]
-    assert ref_event[1][0] == "openai-codex/gpt-5.5"
+    assert ref_event[1][0] == "openrouter:openai/gpt-5.5"
     assert ref_event[1][1] == "advice"
     assert ref_event[2] == {"moa_index": 0, "moa_count": 1}
 
@@ -233,8 +233,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -564,7 +564,7 @@ def test_run_reference_prepends_advisory_system_prompt(monkeypatch):
     monkeypatch.setattr("agent.moa_loop.call_llm", fake_call_llm)
 
     _label, text, _acct = _run_reference(
-        {"provider": "openai-codex", "model": "gpt-5.5"},
+        {"provider": "openrouter", "model": "openai/gpt-5.5"},
         [{"role": "user", "content": "review this PR"}],
     )
 
@@ -854,16 +854,16 @@ def test_reference_messages_flattens_cache_decorated_content():
 
     plain = [
         {"role": "system", "content": "hermes system prompt"},
-        {"role": "user", "content": "Can we get codex usage resets into hermes?"},
+        {"role": "user", "content": "Can we get usage resets into hermes?"},
     ]
-    decorated = apply_anthropic_cache_control(plain, native_anthropic=False)
+    decorated = apply_anthropic_cache_control(plain)
     # Premise: decoration really converts the user turn to a content-part list.
     assert isinstance(decorated[1]["content"], list)
 
     view = _reference_messages(decorated)
 
     assert view == [
-        {"role": "user", "content": "Can we get codex usage resets into hermes?"}
+        {"role": "user", "content": "Can we get usage resets into hermes?"}
     ]
     # Invariant: decorated and undecorated transcripts produce the SAME
     # advisory view — so decoration can never change what references see,

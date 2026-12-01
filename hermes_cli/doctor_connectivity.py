@@ -6,7 +6,6 @@ print and issue strings to append. No printing inside workers — the caller pri
 
 from __future__ import annotations
 
-from pm import install_hint
 import concurrent.futures
 import errno
 import functools
@@ -42,19 +41,6 @@ def _skip(name: str) -> ProbeResult:
     return ProbeResult(name, [], [])
 
 
-def _has_healthy_oauth_fallback_for_apikey_provider(provider_label: str) -> bool:
-    """True when a failed direct API-key probe is non-blocking because the same provider family's OAuth
-    runtime path is already healthy: the failed row is still shown, but not promoted into the summary."""
-    getter = {"minimax": "get_minimax_oauth_auth_status", "xai": "get_xai_oauth_auth_status"}.get((provider_label or "").strip().lower())
-    if not getter:
-        return False
-    try:
-        from hermes_cli import auth
-        return bool((getattr(auth, getter)() or {}).get("logged_in"))
-    except Exception:
-        return False
-
-
 def _build_apikey_providers_list() -> list:
     """Build the API-key provider health-check list once and cache it.
 
@@ -85,8 +71,8 @@ def _build_apikey_providers_list() -> list:
     ]
     _known_names = {t[0] for t in _static}
     # Providers with a dedicated health check (custom headers/auth): skip their pluggable profiles so
-    # the generic Bearer loop doesn't run a duplicate, broken check (Anthropic needs x-api-key).
-    _dedicated_canonical = {"anthropic", "openrouter", "bedrock"}
+    # the generic Bearer loop doesn't run a duplicate check.
+    _dedicated_canonical = {"openrouter"}
     # Canonical profile names of the static rows, so profiles without a display_name don't duplicate.
     _known_canonical = {
         "zai", "kimi-coding", "stepfun", "kimi-coding-cn", "arcee", "gmi", "deepseek", "huggingface", "nvidia",
@@ -149,31 +135,6 @@ def _probe_openrouter() -> ProbeResult:
     return _row(name, "fail", detail, [issue] if issue else None)
 
 
-def _probe_anthropic() -> ProbeResult:
-    name = "Anthropic API"
-    from hermes_cli.auth import get_anthropic_key
-    key = get_anthropic_key()
-    if not key:
-        return _skip(name)
-    try:
-        import httpx
-        from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
-        from agent.anthropic_credentials import _is_oauth_token
-        is_oauth = _is_oauth_token(key)
-        headers = {"anthropic-version": "2023-06-01", **({"Authorization": f"Bearer {key}", "anthropic-beta": ",".join(_COMMON_BETAS + _OAUTH_ONLY_BETAS)}
-                                                         if is_oauth else {"x-api-key": key})}
-        url = "https://api.anthropic.com/v1/models"
-        r = httpx.get(url, headers=headers, timeout=10)
-        # OAuth subscriptions without 1M context reject with 400 "long context beta is not yet available";
-        # retry once with that beta stripped so doctor doesn't falsely report Anthropic as unreachable.
-        if is_oauth and r.status_code == 400 and "long context beta" in r.text.lower() and "not yet available" in r.text.lower():
-            headers["anthropic-beta"] = ",".join([b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS))
-            r = httpx.get(url, headers=headers, timeout=10)
-    except Exception as e:
-        return _row(name, "warn", f"({e})")
-    return _row(name, *{200: ("ok",), 401: ("fail", "(invalid API key)")}.get(r.status_code, ("warn", "(couldn't verify)")))
-
-
 def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_health_check) -> ProbeResult:
     key = next((k for k in (os.getenv(ev, "") for ev in env_vars) if k), "")
     if not key:
@@ -184,15 +145,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     try:
         import httpx
         base, url, headers = _apikey_request(key, base_env, default_url)
-        if base.rstrip("/").endswith("/anthropic"):
-            # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
-            r = _anthropic_messages_probe(base, key)
-            if r.status_code == 400:  # Anthropic-shaped 400 still proves route + auth (#66756)
-                return _row(pname, "ok", label=label)
-            if r.status_code == 403:
-                return _row(pname, "fail", "(access denied)", [f"Check {env_vars[0]} in .env"], label=label)
-        else:
-            r = httpx.get(url, headers=headers, timeout=10)
+        r = httpx.get(url, headers=headers, timeout=10)
         if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
             r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
@@ -202,36 +155,9 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     return _row(pname, "ok", label=label) if r.status_code == 200 else _row(pname, "warn", f"(HTTP {r.status_code})", label=label)
 
 
-def _anthropic_messages_probe(base: str, key: str):
-    """POST ``<base>/v1/messages`` with ``max_tokens=1`` exactly as the Anthropic adapter would: same
-    auth family (Bearer for Azure Foundry, else x-api-key) and the same ``api-version`` query. Azure
-    Foundry's ``/anthropic`` route 404s on ``GET /models`` even when chat works (#66756)."""
-    import httpx
-    from agent.anthropic_adapter import _base_client_kwargs
-    from agent.anthropic_endpoints import _requires_bearer_auth
-    normalized, kwargs = _base_client_kwargs(base, None)
-    auth = {"Authorization": f"Bearer {key}"} if _requires_bearer_auth(normalized) else {"x-api-key": key}
-    headers = {"anthropic-version": "2023-06-01", "User-Agent": hermes_user_agent(), **auth}
-    model = str(_model_cfg().get("default") or "").strip() or "claude-sonnet-4-5"
-    body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
-    return httpx.post(normalized + "/v1/messages", headers=headers, params=kwargs.get("default_query"), json=body, timeout=10)
-
-
-def _model_cfg() -> dict:
-    try:
-        from hermes_cli.config import load_config_readonly
-        model_cfg = (load_config_readonly() or {}).get("model")
-    except Exception:
-        return {}
-    return model_cfg if isinstance(model_cfg, dict) else {}
-
-
 def _apikey_request(key: str, base_env, default_url) -> tuple:
     """(effective base, models URL, headers) for a generic Bearer-auth probe, with the per-vendor rewrites."""
     base = os.getenv(base_env, "") if base_env else ""
-    # Azure Foundry's base URL is per-resource and normally lives in config (model.base_url), not the env var.
-    if not base and base_env == "AZURE_FOUNDRY_BASE_URL" and str(_model_cfg().get("provider") or "").strip().lower() == "azure-foundry":
-        base = str(_model_cfg().get("base_url") or "").strip()
     # Kimi Code keys (sk-kimi-) → api.kimi.com/coding/v1 (OpenAI-compat surface exposing /models).
     if not base and key.startswith("sk-kimi-"):
         base = "https://api.kimi.com/coding/v1"
@@ -247,84 +173,10 @@ def _apikey_request(key: str, base_env, default_url) -> tuple:
         headers["User-Agent"] = "claude-code/0.1.0"
     # Google's Generative Language API rejects ``Authorization: Bearer <api-key>`` with 401
     # ACCESS_TOKEN_TYPE_UNSUPPORTED (reserved for OAuth 2 tokens); plain keys use ``x-goog-api-key``.
-    if url and (base_url_host_matches(url, "generativelanguage.googleapis.com")
-                or base_url_host_matches(url, "aiplatform.googleapis.com")):
-        from agent.gemini_native_adapter import is_vertex_express_base_url, normalize_gemini_base_url
-        root = url.rsplit("/models", 1)[0]
-        if base_url_host_matches(url, "generativelanguage.googleapis.com") or is_vertex_express_base_url(root):
-            # Normalize guarantees the version segment and completes an explicitly configured express
-            # aiplatform base to the publishers form; the key itself never decides the surface — AQ.
-            # keys exist for both AI Studio and Vertex express mode (#115306). The OAuth Vertex
-            # ``…/endpoints/openapi`` base is OpenAI-compatible and stays exactly as configured.
-            url = normalize_gemini_base_url(root) + "/models"
-            headers.pop("Authorization", None)
-            headers["x-goog-api-key"] = key
+    if url and base_url_host_matches(url, "generativelanguage.googleapis.com"):
+        headers.pop("Authorization", None)
+        headers["x-goog-api-key"] = key
     return base, url, headers
-
-
-def _probe_bedrock() -> ProbeResult:
-    name = "AWS Bedrock"
-    try:
-        from agent.bedrock_adapter import has_aws_credentials, resolve_aws_auth_env_var, resolve_bedrock_region
-    except ImportError:
-        return _skip(name)
-    if not has_aws_credentials():
-        return _skip(name)
-    auth_var, region, label = resolve_aws_auth_env_var(), resolve_bedrock_region(), name.ljust(20)
-    try:
-        import boto3
-        from botocore.config import Config as _BotoConfig
-        # Trim retries so a transient failure doesn't pad the doctor run by 30+ seconds.
-        client = boto3.client("bedrock", region_name=region, config=_BotoConfig(connect_timeout=5, read_timeout=10, retries={"max_attempts": 1}))
-        n = len(client.list_foundation_models().get("modelSummaries", []))
-        return _row(name, "ok", f"({auth_var}, {region}, {n} models)", label=label)
-    except ImportError:
-        hint = ("From the Hermes environment, run: "
-                f"{install_hint('bedrock')}. "
-                "Then restart Hermes.")
-        return _row(name, "warn", "(boto3 not installed)", [hint], label=label)
-    except Exception as e:
-        err_name = type(e).__name__
-        return _row(name, "warn", f"({err_name}: {e})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
-
-
-def _probe_azure_entra() -> ProbeResult:
-    """Probe Azure Foundry Entra ID auth, parallel to ``_probe_bedrock``.
-
-    Skipped unless the active config has ``model.provider: azure-foundry`` AND ``model.auth_mode: entra_id``
-    — we don't probe the token-service / CLI chain for plain API-key Azure. Bounded by a 10s timeout.
-    """
-    name = "Azure Foundry (Entra ID)"
-    label = name.ljust(28)
-    try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
-        model_cfg = cfg.get("model") if isinstance(cfg, dict) else {}
-        if not isinstance(model_cfg, dict):
-            return _skip(name)
-        if [str(model_cfg.get(k) or "").strip().lower() for k in ("provider", "auth_mode")] != ["azure-foundry", "entra_id"]:
-            return _skip(name)
-    except Exception:
-        return _skip(name)
-    try:
-        from agent.azure_identity_adapter import (
-            EntraIdentityConfig, SCOPE_AI_AZURE_DEFAULT, describe_active_credential, has_azure_identity_installed,
-        )
-    except Exception as exc:
-        return _row(name, "warn", f"(adapter import failed: {exc})", [f"Azure Foundry adapter import failed: {exc}"], label=label)
-    if not has_azure_identity_installed():
-        return _row(name, "warn", "(azure-identity not installed)", ["From the Hermes environment, run: "
-                     f"{install_hint('azure-identity')}. "
-                     "Then restart Hermes."], label=label)
-    entra_cfg = model_cfg.get("entra") or {}
-    scope = (str(entra_cfg.get("scope") or "").strip() if isinstance(entra_cfg, dict) else "") or SCOPE_AI_AZURE_DEFAULT
-    info = describe_active_credential(config=EntraIdentityConfig(scope=scope), timeout_seconds=10.0)
-    if info.get("ok"):
-        tag = ", ".join(info.get("env_sources") or []) or "default credential chain"
-        return _row(name, "ok", f"({tag}, scope={scope})", label=label)
-    err = info.get("error") or "credential chain exhausted"
-    hint = info.get("hint") or "Run `az login`, set AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET, or attach a managed identity to this VM."
-    return _row(name, "warn", f"({err})", [f"Azure Foundry Entra: {err}. {hint}"], label=label)
 
 
 def _load_network_config() -> dict:
@@ -414,10 +266,9 @@ def build_probes() -> list:
         _APIKEY_PROVIDERS_CACHE = _build_apikey_providers_list()
     return [
         ("IPv6 route", _probe_ipv6_path),
-        ("OpenRouter API", _probe_openrouter), ("Anthropic API", _probe_anthropic),
+        ("OpenRouter API", _probe_openrouter),
         # functools.partial binds each row's args so every callable keeps its own provider.
         *((row[0], functools.partial(_probe_apikey_provider, *row)) for row in _APIKEY_PROVIDERS_CACHE),
-        ("AWS Bedrock", _probe_bedrock), ("Azure Foundry (Entra ID)", _probe_azure_entra),
         ("GitHub token", _probe_github_token),
     ]
 
@@ -425,22 +276,12 @@ def build_probes() -> list:
 def run_probes(probes: list) -> list:
     """Run every probe in a thread pool; results in submission order.
 
-    Probes are independent HTTP calls (series cost ~5s wall, 2s of it boto3's IMDS lookup);
-    parallel collapses the section to roughly the slowest single probe without changing the output.
+    Probes are independent HTTP calls; parallel collapses the section to roughly the slowest single
+    probe without changing the output.
     """
-    # Disable boto3's EC2 instance-metadata probe (169.254.169.254, multi-second timeout off-EC2). Set on the
-    # parent thread before submitting so it never races a worker; has_aws_credentials() already gates on real creds.
     normalize_proxy_env_vars()  # a bracketed-IPv6 NO_PROXY entry ([::1], Clash Verge/mihomo) makes every bare
     # trust_env client a probe builds raise InvalidURL at construction (#118159) — sanitize once, before any
     # worker runs, so no probe ever reports "(Invalid port: :1])" as provider downtime.
-    _imds_prev = os.environ.get("AWS_EC2_METADATA_DISABLED")
-    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    try:
-        # 8 workers is plenty — each probe is one HTTP call plus a TLS handshake.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="doctor-probe") as ex:
-            return [f.result() for f in [ex.submit(fn) for _, fn in probes]]
-    finally:
-        if _imds_prev is None:
-            os.environ.pop("AWS_EC2_METADATA_DISABLED", None)
-        else:
-            os.environ["AWS_EC2_METADATA_DISABLED"] = _imds_prev
+    # 8 workers is plenty — each probe is one HTTP call plus a TLS handshake.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="doctor-probe") as ex:
+        return [f.result() for f in [ex.submit(fn) for _, fn in probes]]

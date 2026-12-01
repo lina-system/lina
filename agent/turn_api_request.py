@@ -1,7 +1,7 @@
 """Per-attempt request assembly for the conversation turn's retry loop: re-apply the
 reasoning echo pad and prompt-cache decoration for the CURRENT provider (a fallback may
-differ from the primary), build ``api_kwargs``, run the surrogate/ASCII chokepoints, Codex
-preflight, OpenRouter cache bypass, provider per-request headers, the LLM request middleware,
+differ from the primary), build ``api_kwargs``, run the surrogate/ASCII chokepoints, OpenRouter
+cache bypass, provider per-request headers, the LLM request middleware,
 the ``pre_api_request`` hook and the debug dump. Nothing here imports
 ``agent.conversation_loop`` at module level.
 """
@@ -70,13 +70,10 @@ def _fire_pre_api_request_hook(
         if has_hook("pre_api_request"):
             request_messages = api_kwargs.get("messages")
             if not isinstance(request_messages, list):
-                request_messages = api_kwargs.get("input")
-            if not isinstance(request_messages, list):
                 request_messages = api_messages
             # Shallow copies: plugins may retain the lists; deepcopy is costly.
             # ``request_messages``/``conversation_history`` are raw langfuse passthroughs.
-            # Anthropic (``system``) and Responses/Codex (``instructions``) move the system
-            # prompt out of messages; pass it for observability.
+            # Anthropic (``system``) moves the system prompt out of messages; pass it for observability.
             _invoke_hook(
                 "pre_api_request",
                 task_id=effective_task_id,
@@ -140,13 +137,6 @@ def build_request_payload(
     # Messages were scrubbed above; this walk covers the rest of the payload (tool descriptions,
     # extra_body, kwargs strings) — see sanitize_outbound_kwargs for the #50959 rationale.
     sanitize_outbound_kwargs(agent, api_kwargs)
-    if agent.api_mode == "codex_responses":
-        from agent.codex_responses_adapter import drops_replay_item_ids
-
-        api_kwargs = agent._get_transport().preflight_kwargs(
-            api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
-            sanitize_harmony_tokens=agent._is_codex_backend(),
-        )
     # OpenRouter caching replays identical responses, even empty ones; an empty-response
     # retry must bypass the cache.
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():

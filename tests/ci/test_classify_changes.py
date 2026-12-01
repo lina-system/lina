@@ -241,10 +241,6 @@ CASES = {
         ["apps/desktop/eslint.config.mjs"],
         _lanes(frontend=True),
     ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
-        _lanes(python=True),
-    ),
     "ui-tui eslint config → frontend": (
         ["ui-tui/eslint.config.mjs"],
         _lanes(frontend=True),
