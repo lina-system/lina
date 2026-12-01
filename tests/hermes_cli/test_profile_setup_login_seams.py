@@ -166,7 +166,7 @@ def test_profile_device_login_denied_ends_the_session_with_the_profile_message(a
 
 def test_provider_without_device_login_cannot_start_one(acme):
     # A built-in external card is still refused; an unknown id is still unknown.
-    resp = client.post("/api/providers/oauth/claude-code/start", headers=HEADERS)
+    resp = client.post("/api/providers/oauth/qwen-oauth/start", headers=HEADERS)
     assert resp.status_code == 400 and "external CLI" in resp.json()["detail"]
     assert client.post("/api/providers/oauth/no-such-provider/start", headers=HEADERS).status_code == 400
 
