@@ -1,5 +1,4 @@
 {"entry":"rust","build_sha":"0123456789abcdef0123456789abcdef01234567","target":"linux-x64","impl":"python","family":null,"cause":"launcher_switch","home":null,"python_entry":"/opt/lina/.hermes/bin/hermes"}
-{"entry":"rust","build_sha":"0123456789abcdef0123456789abcdef01234567","target":"linux-x64","impl":"python","family":null,"cause":"env","home":null,"python_entry":"/opt/lina/.hermes/bin/hermes"}
 {"entry":"rust","build_sha":"0123456789abcdef0123456789abcdef01234567","target":"linux-x64","impl":"python","family":null,"cause":"default","home":"/home/u/.lina","python_entry":"/opt/lina/.hermes/bin/hermes"}
 {"entry":"rust","build_sha":"0123456789abcdef0123456789abcdef01234567","target":"linux-x64","impl":"python","family":"logs","cause":"default","home":"/home/u/.lina","python_entry":"/opt/lina/.hermes/bin/hermes"}
 {"entry":"rust","build_sha":"0123456789abcdef0123456789abcdef01234567","target":"linux-x64","impl":"python","family":"logs","cause":"selector","home":"/home/u/.lina/profiles/work","python_entry":"/opt/lina/.hermes/bin/hermes"}
