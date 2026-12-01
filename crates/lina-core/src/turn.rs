@@ -382,7 +382,7 @@ async fn call(
         }
     });
     let completion = completion?;
-    for piece in splitter.finish() {
+    for piece in splitter.finish(!completion.calls.is_empty()) {
         take(&mut said, piece, &turn.agent, frames);
     }
     Ok(Reply {
