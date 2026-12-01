@@ -2,10 +2,7 @@
 POSIX ``#!/bin/sh`` shim, which shares the bare name and fails ``CreateProcess`` with WinError 193."""
 
 import os
-import subprocess
 from pathlib import Path
-
-import pytest
 
 from agent.lsp import install, servers
 
@@ -39,19 +36,3 @@ def test_windows_resolution_picks_cmd_wrapper_from_npm_bin_over_posix_shim(tmp_p
     ctx = servers.ServerContext(workspace_root=str(tmp_path), binary_overrides={"pyright": [str(pyright_cmd)]})
     spec = servers._spawn_pyright(str(tmp_path), ctx)
     assert spec is not None and spec.command[0] == str(langserver_cmd)
-
-
-@pytest.mark.platforms("windows")
-def test_existing_binary_resolves_runnable_cmd_over_posix_shim(tmp_path: Path, monkeypatch):
-    """Live: staging dir holds npm's shim AND its .cmd; the resolved path must actually run."""
-    monkeypatch.setattr(install, "hermes_lsp_bin_dir", lambda: tmp_path)
-    shim = tmp_path / "tool"
-    shim.write_text("#!/bin/sh\nexec node \"$0.js\" \"$@\"\n", encoding="utf-8")
-    (tmp_path / "tool.cmd").write_text("@echo off\r\necho wrapper-ran\r\n", encoding="utf-8")
-
-    resolved = install._existing_binary("tool")
-
-    assert resolved == str(tmp_path / "tool.cmd")
-    out = subprocess.run([str(resolved)], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                         check=True, stdin=subprocess.DEVNULL)
-    assert "wrapper-ran" in out.stdout

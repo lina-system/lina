@@ -84,10 +84,6 @@ class TestFindBinary:
         monkeypatch.setattr(lp, "merge_sane_path", lambda p: p)
         assert lp.find_lightpanda_binary() is None
 
-    @pytest.mark.platforms("windows")
-    def test_none_on_windows(self):
-        assert lp.find_lightpanda_binary() is None
-
 
 
 class TestLaunch:

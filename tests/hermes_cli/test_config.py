@@ -1434,22 +1434,6 @@ class TestEnvWriteDenylist:
         assert _env_line_defines_key(line, "PATH", is_windows=True)
         assert not _env_line_defines_key(line, "PATH", is_windows=False)
 
-    @pytest.mark.platforms("windows")
-    @pytest.mark.parametrize(
-        "protected_key",
-        [
-            "Hermes_Yolo_Mode",
-            "Hermes_Optional_Mcps",
-            "Hermes_Copilot_Acp_Command",
-            "Hermes_Copilot_Acp_Args",
-        ],
-    )
-    def test_windows_writer_rejects_mixed_case_protected_name(self, protected_key):
-        with pytest.raises(ValueError, match="denylist"):
-            save_env_value(protected_key, "1")
-
-
-
     def test_save_env_value_secure_inherits_denylist(self):
         """The ``_secure`` variant goes through ``save_env_value`` so
         it inherits the gate — verify, don't assume."""

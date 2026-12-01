@@ -3,8 +3,7 @@
 #139845: an elevated gateway's pipe/process refuses the non-elevated Desktop (``OpenProcess`` err=5).
 #140252: a session-0 S4U boot-task gateway won the control pipe; the interactive Desktop can never
 reach it. Both surfaced as ``Gateway inaccessible (authorization)``, which reads as a credential
-problem. The probe facts and the host fact (``windows=True``) are passed in here, never faked; ``test_refused_owner_windows.py``
-runs the real probes on Windows CI.
+problem. The probe facts and the host fact (``windows=True``) are passed in here, never faked.
 """
 import json
 import subprocess

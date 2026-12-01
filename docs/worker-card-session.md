@@ -106,7 +106,7 @@ worker:
                                  # or [env, HERMES_HOME=<Hermes's root>, /path/to/hermes] for a custom root
   todo_link:            # optional: the owner's to-do record, shaped like card_link
     kind: hermes
-    command: [my-todo]  # `link <to-do> omo:<ID>` after submit --todo; `evidence` and `note` after accept
+    command: [my-todo]  # links the run ID to the to-do after submit --todo; records evidence and note after accept
 ```
 
 A failed to-do command prints one line and fails neither the submit nor the verdict.

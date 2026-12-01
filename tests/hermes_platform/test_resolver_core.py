@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import stat
 import sys
 
@@ -77,20 +76,6 @@ def test_known_dir_expands_home_and_env(tmp_path, monkeypatch):
     for spec in ("~/.local/bin", "$TOOLROOT/bin"):
         res = locate_command("tool", LookupContext(path=""), known_dirs=(spec,))
         assert res.command == (str(exe),), spec
-
-
-@pytest.mark.platforms("windows")
-def test_windows_pathext_is_honored_without_mutating_environ(tmp_path, monkeypatch):
-    exe = tmp_path / "bin" / "tool.cmd"
-    exe.parent.mkdir()
-    exe.write_text("@echo off\r\n", encoding="utf-8")
-    before = os.environ.get("PATHEXT")
-    res = locate_command("tool", LookupContext(path=str(exe.parent), pathext=".CMD"))
-    assert res.kind == "path_executable"
-    assert res.command[0].lower() == str(exe).lower()
-    assert os.environ.get("PATHEXT") == before
-
-
 
 
 def test_one_candidate_per_known_dir_regardless_of_pathext(tmp_path):

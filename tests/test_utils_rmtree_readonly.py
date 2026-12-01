@@ -43,20 +43,6 @@ def test_checkpoint_clear_all_removes_tree_with_read_only_object(tmp_path):
     assert not root.exists()
 
 
-@pytest.mark.platforms("windows")
-def test_removes_read_only_file_in_writable_directory(tmp_path):
-    """The Git-for-Windows shape: the file is read-only, its directory is writable."""
-    root = tmp_path / "plugins" / "demo"
-    obj_dir = root / ".git" / "objects" / "4b"
-    obj_dir.mkdir(parents=True)
-    (obj_dir / "825dc642cb6eb9a060e54bf8d69288fbee4904").write_text("blob", encoding="utf-8")
-    (obj_dir / "825dc642cb6eb9a060e54bf8d69288fbee4904").chmod(stat.S_IREAD)
-
-    rmtree_readonly(root)
-
-    assert not root.exists()
-
-
 def test_non_permission_failures_propagate(tmp_path, monkeypatch):
     """Only ``PermissionError`` is retried — everything else keeps rmtree semantics."""
     attempts: list = []

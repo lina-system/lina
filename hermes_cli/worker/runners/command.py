@@ -13,7 +13,9 @@ worker:
 The CLI runs in the task's ``work/`` with the prompt on stdin (``{prompt_file}``, ``{work}`` and ``{id}`` are
 filled in the argv for CLIs that want them as arguments). Its exit and ``report.md`` are the result: exit 0 is
 ``done``, anything else ``failed``; nothing written to stdout, stderr, ``report.md`` or ``out/`` for the stall
-grace is ``stalled``. A CLI that needs the owner writes ``question.md`` and exits 0: the run waits on a person
+grace is ``stalled``. A CLI still running at ``hard_timeout_s`` is stopped and ends ``stalled``. Fresh output
+does not extend that limit. The end report says the run reached ``hard_timeout_s``. A CLI that needs the owner
+writes ``question.md`` and exits 0: the run waits on a person
 (``waiting_human``) and ``answer`` continues it with ``follow_up_argv`` and the answer on stdin. A follow-up while
 the CLI runs is refused: a CLI has no channel into a running turn.
 
@@ -188,6 +190,14 @@ class CommandRunner:
         code = self._exit_code(handle)
         quiet = time.time() - self._quiet_since(handle)
         if code is None and alive:
+            since = float(handle.data.get("since") or 0)
+            if since and time.time() - since >= float(self.limits.get("hard_timeout_s", 43200.0)):
+                # task imports this package. Importing it back at load cycles.
+                from hermes_cli.worker.task import write_json
+                write_json(handle.task.path(f"wait.{handle.run}.json"),
+                           {"outcome": "timeout", "why": "the run reached hard_timeout_s"})
+                self.stop(handle)
+                return "stalled"
             if quiet >= self._stall_s():
                 self.stop(handle)
                 return "stalled"

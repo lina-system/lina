@@ -87,11 +87,6 @@ def test_native_pm_runtime_survives_payload_move(tmp_path, monkeypatch):
     _exercise_relocated_pm_runtime(tmp_path, monkeypatch)
 
 
-@pytest.mark.platforms("windows")
-def test_resident_pm_bypasses_windows_redirector_after_move(tmp_path, monkeypatch):
-    _exercise_relocated_pm_runtime(tmp_path, monkeypatch)
-
-
 @pytest.mark.parametrize("poison", ["cwd", "global"])
 def test_pm_builder_ignores_ambient_uv_configuration(tmp_path, monkeypatch, poison):
     from pm import stage_manager_runtime

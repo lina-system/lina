@@ -26,11 +26,12 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --root) root=$2; shift ;;
         --path) crate=$2; shift ;;
+        --target-dir) target=$2; shift ;;
     esac
     shift
 done
 [ "${crate##*/}" = lina-store-reader ]
-mkdir -p "$root/bin"
+mkdir -p "$target/release" "$root/bin"
 printf '#!/bin/sh\\nprintf "[]\\\\n"\\n' > "$root/bin/lina-store-reader"
 chmod 755 "$root/bin/lina-store-reader"
 """,
@@ -51,6 +52,46 @@ chmod 755 "$root/bin/lina-store-reader"
     assert binary.is_file()
     process = subprocess.run([binary, "serve"], capture_output=True, check=True, timeout=5)
     assert process.stdout == b"[]\n"
+    assert not (root / "runtime" / "store-reader-target").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_failed_reader_build_still_installs_store_and_says_how_to_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "lina"
+    cargo = tmp_path / "cargo"
+    cargo.write_text(
+        """#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    [ "$1" = --target-dir ] && mkdir -p "$2/release"
+    shift
+done
+exit 101
+""",
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    installed = tmp_path / "store-ready"
+
+    def install_store() -> int:
+        installed.touch()
+        return 0
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(helper_install, "cmd_install", lambda _: 0)
+    monkeypatch.setattr(store, "install_step", install_store)
+    monkeypatch.setattr(lina_services, "install_gateway_step", lambda *, services: 0)
+
+    with pytest.raises(SystemExit) as result:
+        _cmd_install(Namespace(shims=False, role=None, services=False))
+
+    assert result.value.code == 0
+    assert installed.exists()
+    assert "rerun `lina install` to retry" in capsys.readouterr().out
+    assert not (root / "bin" / "lina-store-reader").exists()
+    assert not (root / "runtime" / "store-reader-target").exists()
 
 
 def test_lina_install_without_cargo_still_installs_store(

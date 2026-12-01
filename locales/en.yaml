@@ -1456,7 +1456,7 @@ platform:
       interrupted: "(interrupted)"
       no_reply: "(no reply)"
     attachment_fallback:
-      # Shipped in Spanish before i18n; es.yaml keeps that original text.
+      # Shipped in Spanish before i18n.
       header: "⚠️ I couldn't attach **{filename}**."
       explain: "Google Chat only allows file attachments when the bot has your explicit permission (user OAuth). It's a one-time consent done from this chat."
       activate: "**To enable it:** send `/setup-files` and follow the instructions."
@@ -1509,7 +1509,7 @@ platform:
 
   wecom:
     media:
-      # Shipped in Chinese before i18n; zh.yaml keeps that original text.
+      # Shipped in Chinese before i18n.
       kind_image: "Image"
       kind_video: "Video"
       kind_voice: "Voice message"

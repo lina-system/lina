@@ -167,12 +167,6 @@ def init_plan_prompt(
     state._context_cwd_is_launch_artifact = server._context_cwd_is_launch_artifact(session)
     state.session_cwd = server._session_cwd(session) or None
     state._session_title_hint = str(session.get("pending_title") or "").strip() or None
-    state._platform_hint_overrides = _cfg_dict(cfg, "platform_hints")
-    agent_cfg = _cfg_dict(cfg, "agent")
-    state._tool_use_enforcement = agent_cfg.get("tool_use_enforcement", "auto")
-    state._execution_guidance = agent_cfg.get("execution_guidance", "auto")
-    for key in ("task_completion_guidance", "parallel_tool_call_guidance", "environment_probe", "bot_mode_protocol"):
-        setattr(state, f"_{key}", bool(agent_cfg.get(key, True)))
     # The normal turn prologue can add this authorized tool even on a fresh, unpinned session.
     ensure_message_agent_tool(state)
     return None

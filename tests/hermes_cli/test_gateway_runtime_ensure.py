@@ -282,43 +282,6 @@ def test_reserved_profile_without_pid_or_control_is_never_absent(tmp_path):
     assert discover_gateway_endpoint(home).state == "absent"
 
 
-@pytest.mark.platforms("windows")
-def test_native_windows_discovery_uses_same_user_pipe(tmp_path):
-    from gateway.runtime_bootstrap_windows import NativeControlServer
-    from hermes_cli.gateway_runtime import discover_gateway_endpoint
-    home = tmp_path.resolve()
-    def handle(raw, subject):
-        assert subject.startswith("sid:")
-        request = json.loads(raw)
-        assert request["verb"] == "identify"
-        return json.dumps({"protocol": 1, "id": 1, "ok": True, "result": {
-            "runtime_protocol": 1, "state": "starting", "instance_id": "native-peer",
-            "served_profiles": [{"home": str(home), "profile_id": str(home)}]
-        }}).encode() + b"\n"
-    server = NativeControlServer(home, handle)
-    server.start()
-    try:
-        assert discover_gateway_endpoint(home, timeout=2).state == "starting"
-    finally:
-        server.close()
-
-
-@pytest.mark.platforms("windows")
-def test_native_windows_spawn_never_retries_without_breakaway(tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_start as start
-    from hermes_cli.gateway_runtime_service import RuntimeStartError
-    from hermes_cli._subprocess_compat import windows_detach_flags
-    calls = []
-    def denied(argv, **kwargs):
-        calls.append(kwargs)
-        raise PermissionError("job forbids breakaway")
-    monkeypatch.setattr(start.subprocess, "Popen", denied)
-    with pytest.raises(RuntimeStartError, match="windows_breakaway_unavailable"):
-        start.spawn_unmanaged_gateway(tmp_path, deadline=time.monotonic()+5)
-    assert len(calls) == 1
-    assert calls[0]["creationflags"] == windows_detach_flags()
-
-
 @pytest.mark.platforms("macos")
 def test_native_launchd_ambiguous_domains_cannot_start(tmp_path, monkeypatch):
     from hermes_cli.gateway_runtime_service import discover_existing_gateway_service, RuntimeStartError

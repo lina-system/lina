@@ -13,6 +13,14 @@ def _drain(peer):
     return frames
 
 
+async def _settled_seq(peer):
+    # The idle snapshot follows completion on the fanout thread, after the drain task returns.
+    frame = None
+    while frame is None or frame['type'] != 'message.complete':
+        frame = (await asyncio.to_thread(peer.frames.get, True, 5))['params']
+    return (await asyncio.to_thread(peer.frames.get, True, 5))['params']['seq']
+
+
 @pytest.mark.asyncio
 async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_path, monkeypatch):
     from gateway.config import GatewayConfig, Platform
@@ -52,7 +60,7 @@ async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_
 
     attached = await old.resume(ref, {})
     await turn('one')
-    seen = _drain(dropped)[-1]['seq']
+    seen = await _settled_seq(dropped)
     # The reconnect: the replay is answered on the new socket before its resume rebinds it.
     replay = (await new.dispatch({'id': 1, 'method': 'session.events.since', 'params': {
         'session_id': 'chat', 'replay_epoch': attached['replay_epoch'], 'last_sequence': seen}}))['result']

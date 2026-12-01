@@ -1169,7 +1169,7 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         # The detached updater (spawned by the app, NOT by us) now runs
         # `hermes update` + desktop rebuild + relaunch. Which updater depends
         # on the installed checkout, and BOTH are production paths:
-        #   * checkouts shipping scripts/desktop-update.ps1 -> that script,
+        #   * checkouts shipping scripts/desktop-update/windows.ps1 -> that script,
         #     which writes .hermes-update-result.json on every exit;
         #   * older checkouts -> the staged hermes-setup.exe --update flow,
         #     which does NOT write the result JSON.

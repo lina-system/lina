@@ -150,6 +150,20 @@ class Hub:
         return job
 
 
+    def _seat(self, runner: str, spec: dict, named: str | None) -> str | None:
+        """The seat a run of *runner* takes (lina#1017): *named*, else its block's default; None for a runner
+        without seats, which refuses a named one."""
+        from hermes_cli import lina_runner_seats
+        pin = lina_runner_seats.pin_for(runner, spec)
+        if (pin is None or not pin.seats) and not named:
+            return None
+        try:
+            if pin is None:
+                raise lina_runner_seats.SeatError(f"runner {runner} has no seats")
+            return lina_runner_seats.seat_of(pin, named)
+        except lina_runner_seats.SeatError as exc:
+            raise HubError(str(exc)) from exc
+
     def make_job(self, brief: Path, opts: dict, group: str | None, tid: str | None = None) -> dict:
         agent = opts["bot"]
         tid = tid or self.store.new_id(agent)
@@ -163,6 +177,8 @@ class Hub:
         spec = runners.specs(self.worker).get(runner)
         if spec is None:
             raise HubError(f"no runner {runner!r} (configured: {', '.join(runners.specs(self.worker))})")
+        seat = self._seat(runner, spec, opts.get("seat"))
+        spec = {**spec, "seat": seat} if seat else spec
         access = opts.get("access", "workspace-write")
         ceiling = self.worker.get("access", {}).get(agent, "workspace-write")
         if access not in ACCESS or ceiling not in ACCESS:
@@ -180,7 +196,7 @@ class Hub:
         job = {"id": tid, "bot": agent, "topic": opts["topic"], "host": None, "fixed_host": opts.get("host"),
                "repo": opts.get("repo"), "branch": branch, "mode": opts["mode"], "access": access,
                "run_access": {"1": access}, "brief": str(brief),
-               "todo": opts.get("todo"), "runner": runner, "runner_spec": spec,
+               "todo": opts.get("todo"), "runner": runner, "runner_spec": spec, "seat": seat,
                "model": model.as_dict() if model else None, "created": time.time(), "runs": 1, "notified": [],
                "extra": opts.get("note"), "dry_notify": bool(opts.get("dry_notify")), "inputs": opts["inputs"],
                "prompt": first_prompt(opts["mode"], brief.read_text(encoding="utf-8-sig"), branch)
@@ -192,7 +208,7 @@ class Hub:
                "base_branch": opts.get("base_branch")}
         self.store.save(job)
         self.store.receipt(tid, "submitted", bot=agent, topic=job["topic"], mode=job["mode"], runner=runner,
-                           model=job["model"], brief=str(brief), repo=job["repo"], group=group, grant=grant,
+                           seat=seat, model=job["model"], brief=str(brief), repo=job["repo"], group=group, grant=grant,
                            card=job["card"], input_id=f"{tid}.1", settings=decision.settings, access=access,
                            request_key=job["request_key"])
         if decision.fallback:
@@ -272,7 +288,8 @@ class Hub:
             transport.refresh(timeout=90)
         if transport.reason:  # the hello failed: the node's modes are not known, it is not shown to be old
             raise HubError(transport.reason)
-        if why := bidding.missing_access(transport.descriptor, job.get("access")):
+        if why := bidding.missing_access(transport.descriptor, job.get("access")) or \
+                bidding.missing_seat(transport.descriptor, job.get("runner_spec")):
             raise HubError(f"{dev.name} {why}")
         device_job = {key: job.get(key) for key in ("id", "mode", "access", "runner", "runner_spec", "model", "repo", "branch",
                                                      "next_notes_rule", "base_branch")}

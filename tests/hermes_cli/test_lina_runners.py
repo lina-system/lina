@@ -370,6 +370,40 @@ def test_status_reads_the_active_install_not_the_link_name(world):
     assert "missing" in rows["grok"]["installed_why"]
 
 
+@pytest.mark.platforms("posix")
+def test_agy_below_its_ready_floor_reports_the_installed_version_and_floor(tmp_path, monkeypatch):
+    runner = lina_runners.pins(root=tmp_path, moved=False)["agy"]
+    entry = lina_runners.entry_path(tmp_path, runner, runner.version)
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f"#!{sys.executable}\nprint('agy 1.5.3')\n")
+    entry.chmod(0o755)
+    lina_deps.set_current(tmp_path, runner.version, lina_runners.vendor_dir(tmp_path, runner))
+    monkeypatch.setattr(lina_runners, "read_sign_in", lambda root, pin: ("signed_in", None))
+
+    row = lina_runners.row(tmp_path, runner, path="")
+
+    assert (row["installed"], row["ready"], row["why"]) == (
+        "1.5.3", False, "installed 1.5.3 is below the 1.5.20 floor")
+    assert "not ready: installed 1.5.3 is below the 1.5.20 floor" in lina_runners.render([row])[0]
+
+
+@pytest.mark.platforms("posix")
+def test_cursor_agent_that_answers_as_grok_is_not_a_cursor_cli(tmp_path, monkeypatch):
+    runner = lina_runners.pins(root=tmp_path, moved=False)["cursor-agent"]
+    entry = lina_runners.entry_path(tmp_path, runner, runner.version)
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f"#!{sys.executable}\nprint('grok 2.0.6')\n")
+    entry.chmod(0o755)
+    lina_deps.set_current(tmp_path, runner.version, lina_runners.vendor_dir(tmp_path, runner))
+    monkeypatch.setattr(lina_runners, "read_sign_in", lambda root, pin: ("signed_in", None))
+
+    row = lina_runners.row(tmp_path, runner, path="")
+
+    assert (row["installed"], row["ready"], row["why"]) == (
+        None, False, "found grok 2.0.6, not a Cursor CLI version")
+    assert "not ready: found grok 2.0.6, not a Cursor CLI version" in lina_runners.render([row])[0]
+
+
 def test_the_shipped_pins_carry_a_version_and_integrity_for_every_runner():
     table = lina_runners.pins()
     assert {"codex", "claude", "grok", "dsh", "cursor-agent", "agy", "claude-agent-acp", "codex-acp"} <= set(table)

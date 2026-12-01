@@ -148,21 +148,17 @@ def _project_route(state, model, runtime, cfg) -> bool:
 
 
 def _project_request_policy(state, server, overrides, cfg) -> bool:
-    from agent.agent_init import _apply_display_config, _cfg_dict, _normalize_run_budget_seconds
+    from agent.agent_init import _apply_display_config
     from agent.fast_mode import BOUNDED_MODES
+    from agent.session_runtime import apply_session_runtime
 
     reasoning = overrides.get("reasoning_config_override")
     state.reasoning_config = reasoning if reasoning is not None else server._load_reasoning_config(state.model)
     tier = overrides.get("service_tier_override")
     state.service_tier = tier if tier is not None else server._load_service_tier()
-    section = _cfg_dict(cfg, "agent")
-    state.run_budget_seconds = _normalize_run_budget_seconds(section.get("run_budget_seconds"))
+    apply_session_runtime(state, cfg)
     if state.service_tier in BOUNDED_MODES or state.run_budget_seconds is not None:
         return False
-    try:
-        state._api_max_retries = max(1, int(section.get("api_max_retries", 3)))
-    except (TypeError, ValueError):
-        state._api_max_retries = 3
     routing = server._load_provider_routing()
     state.providers_allowed = routing.get("only")
     state.providers_ignored = routing.get("ignore")

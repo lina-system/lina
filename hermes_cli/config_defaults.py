@@ -851,7 +851,7 @@ DEFAULT_CONFIG = {
         "focus_saved_tool_progress": "all",
         "skin": "default",
         # UI language for static messages (approval prompts, some gateway slash replies); not agent
-        # responses/logs/tool outputs. en, zh, ja, de, es, fr, tr, uk; unknown → en.
+        # responses/logs/tool outputs. en, ko; unknown → en.
         "language": "en",
         # TUI busy indicator: kaomoji | emoji | unicode (braille) | ascii. `/indicator <style>`.
         "tui_status_indicator": "kaomoji",
@@ -2302,6 +2302,10 @@ DEFAULT_CONFIG = {
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
     },
+    # Which side runs a command typed as `lina`. The Rust entry reads these itself, before Python starts;
+    # `hermes` always runs Python. impl: python (default) or rust. rust_families: `<family>: python` keeps
+    # one command family on Python under impl: rust. No family runs on Rust yet.
+    "cli": {"impl": "python", "rust_families": {}},
 
     "doctor": {
         # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.

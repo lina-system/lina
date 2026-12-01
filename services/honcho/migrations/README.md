@@ -27,17 +27,10 @@ with as little friction as possible. Every revision in `versions/` follows these
   serialized too. A second migrator waits up to `DB_MIGRATION_LOCK_WAIT_SECONDS`
   (default 300), then fails and reports the pid that holds the lock.
 - **One head.** `scripts/check_alembic_heads.py` fails when the migration graph has more
-  than one head. It runs as a pre-push hook and in the Static Analysis workflow against
-  the PR's merge ref. That ref is only as fresh as the last CI run, so rebase onto
-  current `main` and let the check pass again before a migration PR merges.
-- **The previous release has to run on the new schema.** Every revision needs a test in
-  `tests/alembic/` (`uv run python scripts/run_alembic_tests.py`). The Compatibility
-  Matrix workflow then runs the previous release image and the candidate side by side on
-  the candidate's schema, with its backfills both half done and finished, and fails if
-  either image cannot read what the other wrote. When you add a write path or a
-  backfill, add a scenario for it in `tests/compat_matrix/` (see its README).
+  than one head.
+- **Revision hooks.** `tests/alembic/` keeps the hooks of revision `a5f8da8f6d23` only
+  (`uv run python scripts/run_alembic_tests.py <changed files>`).
 
-Maintainers take care of batching migrations into releases, declaring the compatibility
-floor in `migrations/compat.toml`, and applying the revision graph to the shared and
-dedicated databases. Don't edit `compat.toml` in a migration PR. Expect a migration PR to
-wait for the next migration release.
+Maintainers take care of batching migrations into releases and applying the revision
+graph to the shared and dedicated databases. Expect a migration PR to wait for the next
+migration release.

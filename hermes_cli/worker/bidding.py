@@ -195,6 +195,16 @@ def missing_access(descriptor: dict | None, access: str | None) -> str | None:
     return None if access in modes else f"does not enforce access {access} (update the node)"
 
 
+def missing_seat(descriptor: dict | None, runner_spec: dict | None) -> str | None:
+    """Why the node cannot be given a run on a seat (lina#1017): its hello does not say it starts seats, so it would
+    run the CLI without the seat's settings. None when no seat is asked or the node takes seats."""
+    from hermes_cli.worker.protocol import SEATS
+    seat = (runner_spec or {}).get("seat")
+    if not seat or ((descriptor or {}).get("capabilities") or {}).get(SEATS):
+        return None
+    return f"does not start runner seats ({seat}; update the node)"
+
+
 def takes_runner_spec(descriptor: dict | None) -> bool:
     """Whether the node's hello says its ``probe`` builds a runner from the hub's spec (lina#337)."""
     from hermes_cli.worker.protocol import PROBE_SPEC
@@ -222,7 +232,7 @@ def probe_all(candidates: list[Device], worker_root: Path, *, repo: str | None, 
         found = with_node_facts(reply.json() or {"error": "no answer"}, contact.descriptor, dev.name, worker_root)
         if runner_spec and not sends and str(found.get("why") or "").startswith("no runner "):
             found = {**found, "why": f"{found['why']}; {dev.name} does not take the hub's runner spec (update the node)"}
-        why = missing_access(contact.descriptor, access)
+        why = missing_access(contact.descriptor, access) or missing_seat(contact.descriptor, runner_spec)
         return {**found, "protocol_error": True, "reason": f"{dev.name} {why}"} if why else found
 
     if not candidates:

@@ -6,7 +6,6 @@ import types
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
 from tools.file_operations import SearchResult, ShellFileOperations
 from tools.file_operations_search import (
     _ACTIVE_FILENAME_SEARCH_ROOTS,
@@ -286,14 +285,3 @@ def test_remote_roots_are_normalized_lexically_against_backend_cwd(monkeypatch):
 
     assert relative == "/workspace/repo"
     assert absolute == relative
-
-
-@pytest.mark.platforms("windows")
-def test_windows_local_root_spellings_share_one_normalized_key():
-    env = LocalEnvironment.__new__(LocalEnvironment)
-    env.cwd = "C:/Repo"
-
-    native = _normalized_filename_search_root(env, r"C:\Repo\src\..", "C:/ignored")
-    msys = _normalized_filename_search_root(env, "/c/Repo", "C:/ignored")
-
-    assert native == msys

@@ -19,10 +19,6 @@ def test_stamp_uses_built_commit_even_with_dispatch_sha_and_refuses_mismatch(tmp
         dest = repo / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, dest)
-    # commit_build/distance -> versioning -> semver import each other; copy the
-    # whole package so a new sibling import cannot break the fixture.
-    shutil.copytree(ROOT / 'scripts/releases', repo / 'scripts/releases',
-                    ignore=shutil.ignore_patterns('__pycache__'))
 
     def git(*args):
         return subprocess.run(['git', *args], cwd=repo, check=True, capture_output=True,

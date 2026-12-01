@@ -7,9 +7,6 @@ inputs:
   packages:
     description: Comma-separated extra PM tools to install beyond the toolchain roots (e.g. ffmpeg). Rides the tools cache like npm/uv.
     default: ''
-  archive-inputs:
-    description: Use protected R2 credentials to preserve and retrieve the selected toolchain before installation.
-    default: 'false'
   extras:
     description: 'JSON runtime extras: omit for tools; [] installs core. Used as test coverage extras with test-environment.'
     default: ''
@@ -121,18 +118,6 @@ runs:
       with:
         path: ${{ steps.prepare.outputs.store }}
         key: setup-pm-tools-v1-${{ steps.prepare.outputs.target }}-${{ inputs.toolchain }}${{ steps.prepare.outputs.extra-packages }}-${{ hashFiles('pm/**', '.github/actions/setup-pm/**', 'scripts/ci/setup_toolchain.py', '!**/__pycache__/**') }}-${{ inputs.cache-suffix }}
-
-    - name: Preserve and retrieve the pinned toolchain
-      if: inputs.archive-inputs == 'true'
-      shell: bash
-      env:
-        _PM_ACTION: ${{ github.action_path }}
-        _PM_BOOTSTRAP: ${{ steps.prepare.outputs.bootstrap-python }}
-        _PM_TOOLCHAIN: ${{ inputs.toolchain }}
-        _PM_PACKAGES: ${{ inputs.packages }}
-      run: |
-        "$_PM_BOOTSTRAP" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" archive-inputs \
-          --toolchain "$_PM_TOOLCHAIN" --packages "$_PM_PACKAGES" --home "$HERMES_HOME"
 
     - name: Install and verify tools through PM
       id: install

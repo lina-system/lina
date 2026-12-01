@@ -2,6 +2,7 @@
 
 Regression for #55 and #57, merged with Codex P1 findings on their head commits.
 Regression for #180: a pull request that merges during the ``--all`` sweep gets no status.
+Regression for #1314: a clean second review of the same head clears the first review's P1.
 """
 
 import importlib.util
@@ -31,14 +32,21 @@ def _badge(priority: int, title: str) -> str:
             "<!-- codex-code-review-finding:v1 -->")
 
 
-def _review(commit: str) -> dict[str, Any]:
-    return {"id": 1, "user": BOT, "commit_id": commit, "state": "COMMENTED",
+def _review(commit: str, rid: int = 1) -> dict[str, Any]:
+    return {"id": rid, "user": BOT, "commit_id": commit, "state": "COMMENTED",
+            "submitted_at": "2026-12-01T09:25:59Z",
             "body": "<!-- codex-review-receipt:v1 -->\n### 💡 Codex Review"}
 
 
-def _finding(cid: int, commit: str, priority: int, title: str) -> dict[str, Any]:
+def _finding(cid: int, commit: str, priority: int, title: str, review: int = 1) -> dict[str, Any]:
     return {"id": cid, "user": BOT, "commit_id": HEAD, "original_commit_id": commit,
+            "pull_request_review_id": review,
             "path": "plugins/memory/honcho/client.py", "line": 10, "body": _badge(priority, title)}
+
+
+def _no_major(commit: str, created: str = "2026-12-01T09:36:00Z") -> dict[str, Any]:
+    return {"id": 4, "user": BOT, "created_at": created, "updated_at": created,
+            "body": f"Codex Review: Didn't find any major issues. Bravo.\n\n**Reviewed commit:** `{commit[:10]}`"}
 
 
 def _summary(commit: str, status: str = "completed", findings: bool = False) -> dict[str, Any]:
@@ -58,7 +66,8 @@ CASES = {
     "completed head summary with an older P2": (
         [], [_finding(5, OLD, 2, "Minor")], [_summary(HEAD, findings=True)], "success"),
     "completed head summary with an older P2 and a head P1": (
-        [], [_finding(5, OLD, 2, "Minor"), _finding(6, HEAD, 1, "Gate attribution")],
+        [_review(OLD), _review(HEAD, rid=2)],
+        [_finding(5, OLD, 2, "Minor"), _finding(6, HEAD, 1, "Gate attribution", review=2)],
         [_summary(HEAD, findings=True)], "failure"),
     "older P2 without a summary for the head": (
         [], [_finding(5, OLD, 2, "Minor")], [_summary(OLD, findings=True)], "pending"),
@@ -68,6 +77,9 @@ CASES = {
     "P2 only on the head": (
         [_review(HEAD)], [_finding(6, HEAD, 2, "Preserve driver resolution")],
         [_summary(HEAD, findings=True)], "success"),
+    "first review P1, second review of the same head clean": (
+        [_review(HEAD)], [_finding(6, HEAD, 1, "Gate attribution")],
+        [_summary(HEAD, findings=True), _no_major(HEAD)], "success"),
     "no major issues comment naming the head": (
         [], [], [{"id": 3, "user": BOT, "updated_at": "2026-11-02T02:00:00Z",
                   "body": f"Codex Review: Didn't find any major issues (reviewed {HEAD[:10]})."}], "success"),

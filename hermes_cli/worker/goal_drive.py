@@ -1130,8 +1130,8 @@ class Drive:
 
     def _brief_opts(self, job: dict, node: str, aid: str) -> dict:
         return {"briefs": [job["brief"]], "mode": job["mode"], "topic": job.get("topic"), "todo": job.get("todo"),
-                "bot": job["bot"], "runner": job["runner"], "model": _model(job.get("model")),
-                "access": job.get("access", "workspace-write"), "repo": job.get("repo"), "host": node,
+                "bot": job["bot"], "runner": job["runner"], "seat": job.get("seat"),
+                "model": _model(job.get("model")), "access": job.get("access", "workspace-write"), "repo": job.get("repo"), "host": node,
                 "card": {"task": job["card"]["task"], "board": job["card"].get("board")},
                 "inputs": list(job.get("inputs") or []), "wait": None, "request_key": aid,
                 "base_branch": self._pushed_base(job), "note": f"goal drive: moved from {job['id']}"}

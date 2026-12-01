@@ -66,7 +66,7 @@ def npm_command(node: str) -> list[str]:
 def build(repo: Path, tag: str | None, variant: str, builder_args: list[str],
           commit_build: str | None = None) -> None:
     from scripts.bundles.desktop_prepare import BuildRequest, prepare
-    from scripts.releases.bundle_env import decode
+    from scripts.bundles.bundle_env import decode
     request = BuildRequest.create(repo, tag=tag, commit=commit_build, variant=variant,
                                   work=repo / ".build/desktop-job", cache=repo / ".cache/desktop-inputs",
                                   bundle_env=decode(os.environ.get("HERMES_BUNDLE_ENV_JSON", "")))
@@ -166,7 +166,7 @@ def main() -> None:
             build_prepared(args.prepared, builder_args, args.variant)
         else:
             from scripts.bundles.desktop_prepare import BuildRequest, prepare
-            from scripts.releases.bundle_env import decode
+            from scripts.bundles.bundle_env import decode
             request = BuildRequest.create(args.repo, tag=args.tag, commit=args.commit_build,
                                           variant=args.variant or "bundled",
                                           work=args.work or args.repo / ".build/desktop-job",

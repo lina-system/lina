@@ -215,28 +215,43 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
 
 
 def _persist_live_session_runtime(session: dict | None, *, runtime=None) -> None:
-    """Persist active session runtime so future resumes restore the same footer."""
-    live = _live_session_agent_db(session, runtime=runtime)
-    if live is None:
+    """Persist active session runtime so future resumes restore the same footer.
+
+    Between turns a native plan has no borrowed database. Open the session's
+    own store for that write; the launch database is a different profile.
+    """
+    agent = runtime if runtime is not None else (session or {}).get("agent")
+    session_key = str((session or {}).get("session_key") or "").strip()
+    if agent is None or not session_key or not session:
         return
-    agent, session_key, db = live
-    try:
-        row = db.get_session(session_key) or {}
-        model_config = _runtime_model_config(agent, _parse_model_config(row.get("model_config")))
-        if isinstance(composer_profile := session.get("composer_override_profile"), dict):
-            model_config["composer_override_profile"] = composer_profile
-        elif "composer_override_profile" in session:
-            model_config.pop("composer_override_profile", None)
-        if (tier_override := session.get("create_service_tier_override")) is not None:
-            # agent.service_tier is None for explicit normal; without this the distinction is erased on every persist.
-            model_config["service_tier"] = tier_override or "normal"
-        model = str(model_config.get("model") or "").strip()
-        if hasattr(db, "update_session_meta"):
-            db.update_session_meta(session_key, json.dumps(model_config), model or None)
-        elif model and hasattr(db, "update_session_model"):
-            db.update_session_model(session_key, model)
-    except Exception:
-        logger.debug("failed to persist live session runtime", exc_info=True)
+
+    def store(db) -> None:
+        try:
+            row = db.get_session(session_key) or {}
+            model_config = _runtime_model_config(agent, _parse_model_config(row.get("model_config")))
+            if isinstance(composer_profile := session.get("composer_override_profile"), dict):
+                model_config["composer_override_profile"] = composer_profile
+            elif "composer_override_profile" in session:
+                model_config.pop("composer_override_profile", None)
+            if (tier_override := session.get("create_service_tier_override")) is not None:
+                # agent.service_tier is None for explicit normal; without this the distinction is erased on every persist.
+                model_config["service_tier"] = tier_override or "normal"
+            model = str(model_config.get("model") or "").strip()
+            if hasattr(db, "update_session_meta"):
+                db.update_session_meta(session_key, json.dumps(model_config), model or None)
+            elif model and hasattr(db, "update_session_model"):
+                db.update_session_model(session_key, model)
+        except Exception:
+            logger.debug("failed to persist live session runtime", exc_info=True)
+
+    owned = getattr(agent, "_session_db", None)
+    if owned is not None:
+        store(owned)
+        return
+    with _session_db(session) as db:
+        if db is not None:
+            store(db)
+
 
 def _load_approval_mode() -> str:
     """Effective ``approvals.mode`` via the gate's own ``_get_approval_mode`` (a raw re-read missed the
