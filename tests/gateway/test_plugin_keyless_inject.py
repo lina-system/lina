@@ -58,43 +58,43 @@ def register(ctx):
 '''
 
 
-def _probe_plugin(home, log):
-    plugin = home / 'plugins' / 'probe-inj'
+def _probe_plugin(bundled, log):
+    plugin = bundled / 'probe-inj'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text("name: probe-inj\nversion: '1.0'\n")
     (plugin / '__init__.py').write_text(_PLUGIN % str(log))
 
 
 @contextmanager
-def keyless_gateway(tmp_path, *, isolation=None, beta=False):
-    """A real daemon whose profile loads the probe plugin (``allow_gateway_injection`` granted):
-    ``(desc, home, work, log, peer)``. ``beta`` also serves profile ``beta`` (multiplexed) with its own
-    copy of the plugin, noting to ``beta.jsonl``."""
+def keyless_gateway(tmp_path, *, beta=False):
+    """A real daemon whose profile loads the probe plugin from a bundled root (``allow_gateway_injection``
+    granted): ``(desc, home, work, log, peer)``. ``beta`` also serves profile ``beta`` (multiplexed),
+    which enables the same plugin."""
     root = Path(__file__).resolve().parents[2]
     home, user, work = tmp_path / 'state', tmp_path / 'user', tmp_path / 'work'
     home.mkdir(mode=0o700)
     user.mkdir()
     work.mkdir()
     log = tmp_path / 'inject.jsonl'
-    _probe_plugin(home, log)
+    bundled = tmp_path / 'bundled'
+    _probe_plugin(bundled, log)
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
-    plugins = {'enabled': ['probe-inj'], 'entries': {'probe-inj': {'allow_gateway_injection': True}},
-               **({'isolation': isolation} if isolation else {})}
+    plugins = {'enabled': ['probe-inj'], 'entries': {'probe-inj': {'allow_gateway_injection': True}}}
     profile = {'model': {'provider': 'custom', 'default': 'plugin-model', 'base_url': url},
                'auxiliary': {'title_generation': {'enabled': False}}, 'plugins': plugins}
     (home / 'config.yaml').write_text(json.dumps({'gateway': {'multiplex_profiles': beta}, **profile}))
     if beta:
         (home / 'profiles' / 'beta').mkdir(parents=True)
         (home / 'profiles' / 'beta' / 'config.yaml').write_text(json.dumps(profile))
-        _probe_plugin(home / 'profiles' / 'beta', tmp_path / 'beta.jsonl')
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
+               OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
+               HERMES_BUNDLED_PLUGINS=str(bundled))
     try:
         with daemon(root, home, env, barrier=False) as (proc, desc):
             yield desc, home, work, log, peer
@@ -139,13 +139,11 @@ def gateway_log(home):
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize('isolation', [None, 'host'])
-def test_a_key_less_inject_goes_to_the_session_the_plugin_is_working_for(tmp_path, isolation):
+def test_a_key_less_inject_goes_to_the_session_the_plugin_is_working_for(tmp_path):
     """Rule 1, with two classic CLI sessions (and a TUI one) attached: a plugin command, a ``pre_command``
     hook fired for a session and a hook in a session's turn each land in that session only, once, as a
-    queued input; in the plugin host too (the forwarded call keeps its caller). A keyed inject is
-    unchanged: accepted for the gateway's keyed path, which never falls back to the calling session."""
-    with keyless_gateway(tmp_path, isolation=isolation) as (_desc, home, work, log, peer):
+    queued input. A keyed inject is unchanged: accepted for the gateway's keyed path, which never falls back to the calling session."""
+    with keyless_gateway(tmp_path) as (_desc, home, work, log, peer):
         wire = _Wire(home, _desc)
         try:
             cli1, cli2, tui = (wire.call('session.create', request_id=f'r1-{source}-{n}', source=source, toolsets=[],

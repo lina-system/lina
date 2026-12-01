@@ -24,19 +24,7 @@ class Candidates:
     dirs: Sequence[Path]
 
 
-@dataclass(frozen=True)
-class Selection:
-    """Publish a proposed plugin enablement with the members it implies."""
-    data: Mapping
-
-
-@dataclass(frozen=True)
-class StagedUpdate:
-    """Publish a staged plugin tree over its install."""
-    data: Mapping
-
-
-PluginInput = Members | Candidates | Selection | StagedUpdate
+PluginInput = Members | Candidates
 
 
 def encode(plugins: PluginInput | None) -> dict | None:
@@ -48,10 +36,7 @@ def encode(plugins: PluginInput | None) -> dict | None:
             return {"kind": "members", "sources": [[str(Path(key).absolute()), str(Path(source).absolute())]
                                                     for key, source in plugins.dirs.items()]}
         return {"kind": "members", "paths": [str(Path(path).absolute()) for path in plugins.dirs]}
-    if isinstance(plugins, Candidates):
-        return {"kind": "candidates", "paths": [str(Path(path).absolute()) for path in plugins.dirs]}
-    kind = "selection" if isinstance(plugins, Selection) else "staged"
-    return {"kind": kind, "data": dict(plugins.data)}
+    return {"kind": "candidates", "paths": [str(Path(path).absolute()) for path in plugins.dirs]}
 
 
 def decode(value: dict | None) -> PluginInput | None:
@@ -64,8 +49,4 @@ def decode(value: dict | None) -> PluginInput | None:
         return Members([Path(path) for path in value["paths"]])
     if kind == "candidates":
         return Candidates([Path(path) for path in value["paths"]])
-    if kind == "selection":
-        return Selection(value["data"])
-    if kind == "staged":
-        return StagedUpdate(value["data"])
     raise ValueError(f"unknown plugin input kind: {kind!r}")

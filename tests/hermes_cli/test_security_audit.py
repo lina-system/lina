@@ -7,7 +7,6 @@ is exercised in the E2E test embedded in PR validation, not here.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,21 +15,6 @@ from hermes_cli import security_audit as sa
 
 
 # ─── Parsers ──────────────────────────────────────────────────────────────────
-
-
-class TestRequirementsParser:
-    def test_extracts_pinned_versions(self):
-        text = "requests==2.20.0\nflask==2.0.1\n"
-        assert sa._parse_requirements(text) == [
-            ("requests", "2.20.0"),
-            ("flask", "2.0.1"),
-        ]
-
-    def test_skips_comments_and_options(self):
-        text = "# comment\n-r other.txt\n--index-url https://x\nflask==2.0.1\n"
-        assert sa._parse_requirements(text) == [("flask", "2.0.1")]
-
-
 
 
 class TestMCPComponentExtraction:
@@ -49,23 +33,6 @@ class TestMCPComponentExtraction:
 
     def test_empty_args(self):
         assert sa._extract_mcp_component("x", "npx", []) is None
-
-
-# ─── Plugin discovery ─────────────────────────────────────────────────────────
-
-
-class TestPluginDiscovery:
-    def test_reads_requirements_txt(self, tmp_path: Path):
-        plugin = tmp_path / "plugins" / "myplugin"
-        plugin.mkdir(parents=True)
-        (plugin / "requirements.txt").write_text("requests==2.20.0\n")
-        components = sa._discover_plugins(tmp_path)
-        assert len(components) == 1
-        assert components[0].name == "requests"
-        assert components[0].source == "plugin:myplugin"
-
-    def test_skips_when_no_plugins_dir(self, tmp_path: Path):
-        assert sa._discover_plugins(tmp_path) == []
 
 
 # ─── OSV severity extraction ──────────────────────────────────────────────────
@@ -124,10 +91,9 @@ class TestVenvDiscovery:
 
 class TestRunAudit:
 
-    def test_findings_sorted_by_severity_desc(self, tmp_path: Path):
-        plugin = tmp_path / "plugins" / "p"
-        plugin.mkdir(parents=True)
-        (plugin / "requirements.txt").write_text("alpha==1.0.0\nbeta==2.0.0\n")
+    def test_findings_sorted_by_severity_desc(self):
+        components = [sa.Component(name=name, version=version, ecosystem="PyPI", source="venv")
+                      for name, version in (("alpha", "1.0.0"), ("beta", "2.0.0"))]
 
         def fake_batch(comps):
             return {
@@ -143,9 +109,7 @@ class TestRunAudit:
 
         with patch.object(sa, "_osv_query_batch", side_effect=fake_batch), \
              patch.object(sa, "_osv_fetch_details", side_effect=fake_details):
-            findings = sa.run_audit(
-                skip_venv=True, skip_plugins=False, skip_mcp=True, hermes_home=tmp_path
-            )
+            findings = sa.run_audit(components=components)
         assert len(findings) == 2
         # CRITICAL must come first
         assert findings[0].vuln.osv_id == "CRIT-1"
@@ -161,7 +125,6 @@ class TestExitCodes:
 
         defaults = {
             "skip_venv": True,
-            "skip_plugins": True,
             "skip_mcp": True,
             "json": False,
             "fail_on": "critical",
@@ -173,15 +136,13 @@ class TestExitCodes:
 
 
 
-    def test_unknown_fail_on_value_exits_two(self, tmp_path: Path, monkeypatch, capsys):
-        monkeypatch.setattr(sa, "get_hermes_home", lambda: str(tmp_path))
+    def test_unknown_fail_on_value_exits_two(self, capsys):
         code = sa.cmd_security_audit(self._build_args(fail_on="garbage"))
         assert code == 2
         err = capsys.readouterr().err
         assert "fail-on" in err.lower()
 
-    def test_json_output_shape(self, tmp_path: Path, monkeypatch, capsys):
-        monkeypatch.setattr(sa, "get_hermes_home", lambda: str(tmp_path))
+    def test_json_output_shape(self, monkeypatch, capsys):
         fake_comp = sa.Component(
             name="pkg", version="1.0", ecosystem="PyPI", source="venv"
         )

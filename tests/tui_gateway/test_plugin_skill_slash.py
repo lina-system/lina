@@ -16,7 +16,8 @@ def test_plugin_skills_reach_tui_slash_menu_and_stack_per_profile(tmp_path, monk
 
     homes = {"alpha": tmp_path / "profile-a", "beta": tmp_path / "profile-b"}
     for label, home in homes.items():
-        plugin = home / "plugins" / f"probe-{label}"
+        home.mkdir()
+        plugin = tmp_path / "bundled" / f"probe-{label}"
         plugin.mkdir(parents=True)
         (plugin / "plugin.yaml").write_text(f"name: probe-{label}\nversion: 0.1.0\n", encoding="utf-8")
         (plugin / "__init__.py").write_text(
@@ -30,6 +31,7 @@ def test_plugin_skills_reach_tui_slash_menu_and_stack_per_profile(tmp_path, monk
         (home / "config.yaml").write_text(f"plugins:\n  enabled: [probe-{label}]\n", encoding="utf-8")
 
     monkeypatch.setenv("HERMES_HOME", str(homes["alpha"]))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     plugins._reset_plugin_managers_for_tests()
     try:
         for label in ("alpha", "beta", "alpha"):

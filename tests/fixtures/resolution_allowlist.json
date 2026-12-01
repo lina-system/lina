@@ -298,11 +298,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/plugins_cmd.py",
-    "symbol": "_resolve_git_executable",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/profiles.py",
     "symbol": "create_wrapper_script",
     "kind": "bare_which"
@@ -401,11 +396,6 @@
   {
     "path": "pm/shell.py",
     "symbol": "bash",
-    "kind": "bare_which"
-  },
-  {
-    "path": "pm/workspace.py",
-    "symbol": "install_node_sidecar",
     "kind": "bare_which"
   },
   {

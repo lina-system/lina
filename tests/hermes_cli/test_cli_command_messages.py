@@ -12,13 +12,6 @@ from types import SimpleNamespace
 
 # ── skills hub ────────────────────────────────────────────────────────────────────────────────
 
-# ── plugins ───────────────────────────────────────────────────────────────────────────────────
-
-def test_plugin_clone_failure_leads_with_next_steps_and_escapes_git_output():
-    from hermes_cli.plugins_cmd import _clone_failure_message
-    msg = _clone_failure_message("https://github.com/acme/nope", "fatal: repository '[x]' not found")
-    assert "\\[x]" in msg  # Rich markup escaped so the raw git text renders verbatim
-
 # ── MCP ───────────────────────────────────────────────────────────────────────────────────────
 
 # ── cron ──────────────────────────────────────────────────────────────────────────────────────

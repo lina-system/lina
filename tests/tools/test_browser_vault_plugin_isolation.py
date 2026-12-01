@@ -1,14 +1,14 @@
 """Isolation contract for plugin-registered browser-vault login backends.
 
 A password-manager plugin (``ctx.register_login_backend``) shares the ``browser_vault`` tool with the
-built-in Hermes vault, 1Password and Bitwarden. These tests load real plugins from a temp
-``HERMES_HOME`` through the plugin manager and drive the real tool through the tool registry; only the
+built-in Hermes vault, 1Password and Bitwarden. These tests load real plugins from a temp bundled
+plugins root through the plugin manager and drive the real tool through the tool registry; only the
 browser's CDP boundary (page origin, input inspection, the secret eval) is faked. Every rule is one test:
 
 1. a plugin backend only ever sees handles in its own ``<name>:`` namespace;
 2. it receives the handle and nothing else: no fill-context arguments, no master password;
 3. built-in names and handle prefixes are reserved, and a backend name cannot be taken over;
-4. it is off until ``vault.<name>.enabled: true``, refused in the plugin host, and origin-checked before
+4. it is off until ``vault.<name>.enabled: true``, and origin-checked before
    its ``fill_context`` is entered (fill and one-time code alike), then again inside it;
 5. its secret values never reach a tool result (the transcript) or the logs, and are redacted.
 """
@@ -115,22 +115,12 @@ class Backend(LoginBackend):
 
 
 def _write_plugin(home, dirname, body, register):
-    plugin = home / "plugins" / dirname
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    plugin = get_bundled_plugins_dir() / dirname
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(f"name: {dirname}\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(body + "\n\ndef register(ctx):\n" + register, encoding="utf-8")
-    _record_verified_install(home, dirname)
-
-
-def _record_verified_install(home, dirname):
-    """The installer-owned record a catalog install at tier ``verified`` leaves (login backends need one)."""
-    path = home / "plugins" / ".install-metadata.json"
-    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sha = "a" * 40
-    records[dirname] = {"source": f"https://github.com/example/{dirname}", "revision": sha, "pinned": True,
-                        "catalog": {"name": dirname, "repo": f"https://github.com/example/{dirname}",
-                                    "tier": "verified", "pin": sha, "sha": sha}}
-    path.write_text(json.dumps(records), encoding="utf-8")
 
 
 def _write_config(home, plugins, vault):
@@ -150,6 +140,7 @@ def vault_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     token = set_hermes_home_override(home)
     managers = []
     local = get_vault_store().add_item("login", "Local", {"identifier_type": "email", "identifier": "me@example.com",
@@ -306,10 +297,7 @@ def test_builtin_namespaces_are_reserved_and_backend_names_cannot_be_taken_over(
     assert json.loads(_vault({"action": "fill", "handle": local.id}))["backend"] == "local"
 
 
-def test_plugin_backend_is_off_until_enabled_refused_in_host_and_origin_checked(vault_home, page):
-    from hermes_cli.plugin_host_child import RemotePluginContext
-    from hermes_cli.plugin_host_wire import PluginHostUnsupported
-
+def test_plugin_backend_is_off_until_enabled_and_origin_checked(vault_home, page):
     home, local, load = vault_home
     _write_plugin(home, "alpha_vault", _RECORDING_BACKEND.format(
         name="alpha", needs_unlock=False, spoof=local.id, secret=SECRET), "    ctx.register_login_backend(Backend())\n")
@@ -329,10 +317,6 @@ def test_plugin_backend_is_off_until_enabled_refused_in_host_and_origin_checked(
     page.origin = ORIGIN
     assert json.loads(_vault({"action": "fill", "handle": "alpha:1"}))["success"] is True
     assert len(page.secret_evals) == 1 and json.dumps(ORIGIN) in page.secret_evals[0]
-
-    remote = RemotePluginContext(None, "alpha_vault", {"ctx_methods": ["register_login_backend"]})
-    with pytest.raises(PluginHostUnsupported):
-        remote.register_login_backend(alpha)
 
 
 def test_plugin_secrets_never_reach_tool_results_or_logs(vault_home, page, caplog, monkeypatch):

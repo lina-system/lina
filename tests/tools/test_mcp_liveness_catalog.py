@@ -22,14 +22,12 @@ def _decl(tmp_path):
 
 
 def test_hidden_declared_server_appears_in_listing_and_empty_summary(tmp_path, monkeypatch):
-    from hermes_cli import agent_plugins
     from tools.tool_search import ToolSearchConfig, dispatch_tool_search
     from tools.tool_search_catalog import build_catalog_listing_with_form
 
     server = "example-hidden"
     tool_name = "mcp__example-hidden__inspect"
     declaration.register(server, _decl(tmp_path))
-    monkeypatch.setattr(agent_plugins, "liveness_for", lambda name: {"kind": "static"}, raising=False)
     registry.register(
         name=tool_name,
         toolset=f"mcp-{server}",

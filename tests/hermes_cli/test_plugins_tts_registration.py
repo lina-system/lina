@@ -1,7 +1,7 @@
 """Tests for PluginContext.register_tts_provider() (issue #30398).
 
-Exercises the plugin context hook end-to-end: drops a fake plugin into
-``$HERMES_HOME/plugins/``, runs ``PluginManager().discover_and_load()``,
+Exercises the plugin context hook end-to-end: drops a fake plugin into a
+temp bundled plugins root, runs ``PluginManager().discover_and_load()``,
 and asserts the registration result.
 
 Mirrors the structure of
@@ -58,15 +58,16 @@ def _enable(hermes_home: Path, name: str) -> None:
 class TestRegisterTTSProvider:
     """End-to-end: a fake plugin registers via the hook, ends up in the registry."""
 
-    def test_accepts_valid_provider(self):
+    def test_accepts_valid_provider(self, tmp_path, monkeypatch):
         from hermes_cli.plugins import PluginManager
 
         from agent import tts_registry
         tts_registry._reset_for_tests()
 
         hermes_home = Path(os.environ["HERMES_HOME"])
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
         _write_plugin(
-            hermes_home / "plugins",
+            tmp_path / "bundled",
             "my-tts-plugin",
             register_body=(
                 "from agent.tts_provider import TTSProvider\n"
@@ -90,7 +91,7 @@ class TestRegisterTTSProvider:
 
         tts_registry._reset_for_tests()
 
-    def test_rejects_non_provider(self, caplog):
+    def test_rejects_non_provider(self, caplog, tmp_path, monkeypatch):
         """A plugin that passes a non-TTSProvider gets a warning, no exception."""
         from hermes_cli.plugins import PluginManager
 
@@ -98,8 +99,9 @@ class TestRegisterTTSProvider:
         tts_registry._reset_for_tests()
 
         hermes_home = Path(os.environ["HERMES_HOME"])
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
         _write_plugin(
-            hermes_home / "plugins",
+            tmp_path / "bundled",
             "bad-tts-plugin",
             register_body="ctx.register_tts_provider('not a provider')",
         )
@@ -116,7 +118,7 @@ class TestRegisterTTSProvider:
 
         tts_registry._reset_for_tests()
 
-    def test_rejects_builtin_shadow(self, caplog):
+    def test_rejects_builtin_shadow(self, caplog, tmp_path, monkeypatch):
         """A plugin trying to register a name colliding with a built-in is silently
         rejected by the underlying registry — both with a registry-level warning
         AND with the registry remaining empty (plugin still loads OK).
@@ -127,8 +129,9 @@ class TestRegisterTTSProvider:
         tts_registry._reset_for_tests()
 
         hermes_home = Path(os.environ["HERMES_HOME"])
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
         _write_plugin(
-            hermes_home / "plugins",
+            tmp_path / "bundled",
             "shadow-tts-plugin",
             register_body=(
                 "from agent.tts_provider import TTSProvider\n"

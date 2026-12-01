@@ -20,7 +20,7 @@ pytestmark = pytest.mark.platforms("linux")
 
 
 def _install_recorder(home: Path, *hooks: str) -> None:
-    plugin = home / "plugins" / "hook-recorder"
+    plugin = home / "bundled" / "hook-recorder"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(
         'name: hook-recorder\nversion: "0.1.0"\ndescription: Hook recorder fixture\n',
@@ -62,7 +62,8 @@ def _session_hooks(home: Path, workspace: Path, binary: Path, implementation: st
         del config["custom_providers"]
         path.write_text(json.dumps(config), encoding="utf-8")
         try:
-            with gateway(home, binary, {}, PROCESS_STORE.app_dsn(), FIXTURE_SECRETS) as client:
+            with gateway(home, binary, {"HERMES_BUNDLED_PLUGINS": str(home / "bundled")},
+                         PROCESS_STORE.app_dsn(), FIXTURE_SECRETS) as client:
                 gateway_pid = client.process.pid
                 client.rpc("session.create", cwd=str(workspace))
                 _submit(client, "Reply to this.")
@@ -120,7 +121,8 @@ def test_turn_loop_hook_keeps_the_turn_on_python(
     with loopback_model((Reply(text="Done."),)) as model:
         _config(home, workdir, model.url, "rust")
         _install_recorder(home, hook)
-        with gateway(home, rust_binary, {}, store_dsn, FIXTURE_SECRETS) as client:
+        with gateway(home, rust_binary, {"HERMES_BUNDLED_PLUGINS": str(home / "bundled")}, store_dsn,
+                     FIXTURE_SECRETS) as client:
             client.rpc("session.create", cwd=str(workdir))
             submission = client.rpc("prompt.submit", session_id=SID, text="Reply to this.")
             assert _event(client, "message.complete")["payload"]["status"] == "complete"

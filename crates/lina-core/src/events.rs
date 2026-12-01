@@ -11,7 +11,7 @@ use crate::store::{AgentId, EventRow, Store, StoreError, Transaction};
 use crate::turn;
 
 /// Appends wait for each other until commit, so `seq` order is commit order and a reader never skips a row.
-const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.events', 0))";
+pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.events', 0))";
 
 const APPEND: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('talk', 'message', $1)";
 

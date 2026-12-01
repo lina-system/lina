@@ -197,7 +197,7 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
-    # A session-start notice (the project plugins this gateway does not load).
+    # A session-start notice (the client environment this gateway did not apply).
     config_warning: str | None = None
 
 

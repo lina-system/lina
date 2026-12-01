@@ -110,7 +110,6 @@ def test_failed_web_build_does_not_skip_the_tui(tmp_path, monkeypatch, capsys):
     built = []
     monkeypatch.setattr("hermes_cli.main_install_repair._install_configured_features_missing_deps", lambda root: None)
     monkeypatch.setattr("hermes_cli.update_stage.publish_stage", lambda text: None)
-    monkeypatch.setattr("hermes_cli.memory_provider_migration.migrate_all_homes", lambda: None)
     monkeypatch.setattr(source_build, "source_frontends", lambda root: ("web", "ui-tui"))
     monkeypatch.setattr(source_build, "source_build_env", lambda **kw: {"PATH": ""})
     monkeypatch.setattr(source_build, "prepare_source_dependencies", lambda *a, **kw: None)
@@ -135,8 +134,8 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from hermes_cli import update_windows_acl
     monkeypatch.setattr(update_windows_acl, "repair_windows_home_acl", lambda: calls.append("repair_windows_home_acl"))
-    for name in ("_verify_and_restore_state_dbs_post_update", "_invalidate_live_plugin_catalog_caches",
-                 "_print_bundled_skills_sync_report", "_sync_profiles_after_update"):
+    for name in ("_verify_and_restore_state_dbs_post_update", "_print_bundled_skills_sync_report",
+                 "_sync_profiles_after_update"):
         monkeypatch.setattr(maint, name, lambda name=name: calls.append(name))
     monkeypatch.setattr("hermes_cli.gitlock.fetch_full_commit_graph", lambda *a, **kw: False)
     monkeypatch.setattr("hermes_cli.model_catalog.seed_cache_from_checkout", lambda root: False)

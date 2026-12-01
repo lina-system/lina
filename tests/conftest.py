@@ -420,9 +420,8 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # extras tests override this var in both directions.
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
 
-    # 5. Reset plugin singleton so tests don't leak plugins from
-    #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
-    #    singleton might still be cached from a previous test).
+    # 5. Reset the plugin singleton: a manager cached by a previous test
+    #    (built for its HERMES_HOME and bundled dir) must not leak forward.
     try:
         import hermes_cli.plugins as _plugins_mod
         monkeypatch.setattr(_plugins_mod, "_plugin_manager", None)

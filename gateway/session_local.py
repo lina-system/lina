@@ -191,25 +191,6 @@ def profile_env_scope(home=None):
         reset_secret_scope(token)
 
 
-def project_plugins_warning(policy):
-    """The plain notice for a session whose client opted into project plugins (its forwarded
-    ``HERMES_ENABLE_PROJECT_PLUGINS``) in a folder that has some: the gateway never loads them."""
-    from pathlib import Path
-    from utils import is_truthy_value
-    # The client's folder is a path on this host only for a client the gateway proved local.
-    env = policy.client_env() if policy is not None and not policy.client_env_remote else None
-    folder = Path(policy.cwd) / '.hermes' / 'plugins' if env else None
-    if not env or not is_truthy_value(env.get('HERMES_ENABLE_PROJECT_PLUGINS')) or not folder.is_dir():
-        return None
-    try:
-        if not any(folder.iterdir()):
-            return None
-    except OSError:  # an unlistable folder skips the optional notice, never the session
-        return None
-    return (f'project plugins in {folder} are not loaded: the gateway that runs Hermes sessions does not '
-            'load ./.hermes/plugins, so HERMES_ENABLE_PROJECT_PLUGINS has no effect here.')
-
-
 def create_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                          client_local=False):
     """Stage, commit and publish a local session inline (synchronous callers)."""
@@ -333,8 +314,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raise RuntimeStoreError('invalid_params', field='skills',
                                 detail='the caller must render -s skills before minting the session')
     policy = replace(policy, skills_prompt=skills_prompt)
-    if warning := project_plugins_warning(policy):
-        logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}
     policy = bind_launch_key(authority, sid, policy, params.get("api_key"), config_secrets=private_secrets,
                              owner_key=client_key is None,  # an overlapping exact retry takes the held one
@@ -460,10 +439,9 @@ def local_session_info(authority, ref):
         import json
         info['launch_request'] = json.loads(policy.request_json)
         from agent.session_client_env import NOT_LOCAL_WARNING
-        # Session-start notices main's TUI already renders as ``config_warning``.
-        notices = (project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None)
-        if warning := ' '.join(filter(None, notices)):
-            info['config_warning'] = warning
+        # Session-start notice main's TUI already renders as ``config_warning``.
+        if policy.client_env_remote:
+            info['config_warning'] = NOT_LOCAL_WARNING
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
     return info
 

@@ -125,17 +125,6 @@ def read_python_declaration(plugin_dir: Path) -> PythonDeclaration:
     native = native_manifest_file(plugin_dir)
     files = [native] if native is not None else []
     manifest = read_native_manifest(native) if native is not None else {}
-    if native is None:
-        portable = plugin_dir / "plugin.json"
-        try:
-            portable.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            from hermes_cli.agent_plugins import read_agent_plugin_manifest
-
-            manifest, _diagnostics = read_agent_plugin_manifest(plugin_dir)
-            files.append(portable)
     project = plugin_dir / "pyproject.toml"
     try:
         text = project.read_text(encoding="utf-8-sig")

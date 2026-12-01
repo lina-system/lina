@@ -46,7 +46,7 @@ def test_memory_provider_skill_prune_only_touches_the_active_home(homes, monkeyp
     a, b = homes
     _reset_plugin_managers_for_tests()
     mem._REGISTERED_MEMORY_PROVIDER_SKILLS.clear()
-    skill_dir = a / "plugins" / "provA" / "skills" / "maint"
+    skill_dir = a.parent / "provA" / "skills" / "maint"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("---\nname: maint\ndescription: x\n---\nbody\n", encoding="utf-8")
     try:

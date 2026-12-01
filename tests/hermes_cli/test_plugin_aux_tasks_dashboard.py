@@ -6,9 +6,9 @@ Settings → Models page enumerated only the built-in ``_AUX_TASK_SLOTS``: ``GET
 /api/model/auxiliary`` never listed the task, ``POST /api/model/set`` rejected it with
 ``unknown auxiliary task``, ``__reset__`` skipped it and the stale-pin nudge ignored it.
 
-These tests load real plugins from temp homes through ``PluginManager`` discovery (no fake
-registry) and cover the profile seam: one ``hermes serve`` process, two profiles with their own
-plugins and their own config. Regression for #40880 / #129189.
+These tests load real plugins from a temp bundled root through ``PluginManager`` discovery (no
+fake registry) and cover the profile seam: one ``hermes serve`` process, two profiles that enable
+their own plugins in their own config. Regression for #40880 / #129189.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from fastapi import HTTPException
 
 import hermes_cli.plugins as plugins_mod
 from agent.auxiliary_client import _get_auxiliary_task_config
-from hermes_cli.plugins import PluginManager
 from hermes_cli.web_server_config import (
     _AUX_TASK_SLOTS, _apply_aux_assignment_sync, _apply_model_assignment_sync, _aux_task_slots,
     _stale_aux_pins,
@@ -29,8 +28,8 @@ from hermes_cli.web_server_config import (
 from hermes_cli.web_server_profiles import _profile_scope
 
 
-def _write_plugin(home: Path, name: str, register_call: str) -> None:
-    plugin_dir = home / "plugins" / name
+def _write_plugin(bundled: Path, name: str, register_call: str) -> None:
+    plugin_dir = bundled / name
     plugin_dir.mkdir(parents=True)
     # JSON is valid YAML; keeps the test free of a yaml dependency.
     (plugin_dir / "plugin.yaml").write_text(
@@ -39,8 +38,7 @@ def _write_plugin(home: Path, name: str, register_call: str) -> None:
 
 
 def _write_home(home: Path, plugins: dict, compression_model: str) -> None:
-    for name, call in plugins.items():
-        _write_plugin(home, name, call)
+    home.mkdir(parents=True)
     (home / "config.yaml").write_text(json.dumps({
         "plugins": {"enabled": list(plugins)},
         "auxiliary": {"compression": {"provider": "openrouter", "model": compression_model}},
@@ -55,16 +53,18 @@ _ALPHA = ("register_auxiliary_task('alpha_task', display_name='Alpha side model'
 
 @pytest.fixture
 def two_profile_homes(tmp_path, monkeypatch):
-    """Process home ``a`` (plugins side + alpha) and named profile ``b`` (plugin side only), each
-    with its own ``auxiliary.compression`` model."""
+    """Process home ``a`` (plugins side + alpha enabled) and named profile ``b`` (plugin side only),
+    each with its own ``auxiliary.compression`` model."""
+    bundled = tmp_path / "bundled"
+    _write_plugin(bundled, "side", _SIDE)
+    _write_plugin(bundled, "alpha_plugin", _ALPHA)
     home_a = tmp_path / ".hermes"
     home_b = home_a / "profiles" / "b"
     _write_home(home_a, {"side": _SIDE, "alpha_plugin": _ALPHA}, "vendor/model-a")
     _write_home(home_b, {"side": _SIDE}, "vendor/model-b")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home_a))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "empty-bundled")
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     plugins_mod._reset_plugin_managers_for_tests()
     yield home_a, home_b
     plugins_mod._reset_plugin_managers_for_tests()

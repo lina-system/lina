@@ -33,7 +33,10 @@ def test_actual_agent_tool_round_never_loads_plugins_in_safe_worker(tmp_path, mo
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         home = Path(os.environ['HERMES_HOME'])
         mode = os.environ['PROBE_MODE']
-        plugin = home / 'plugins' / 'sentinel'
+        # Only bundled plugins load; the root keeps 'plugins' in its path for the audit below.
+        bundled = home / 'bundled' / 'plugins'
+        os.environ['HERMES_BUNDLED_PLUGINS'] = str(bundled)
+        plugin = bundled / 'sentinel'
         plugin.mkdir(parents=True)
         (plugin / 'plugin.yaml').write_text('name: sentinel\nversion: 1.0.0\nkind: standalone\n')
         (plugin / '__init__.py').write_text("from pathlib import Path\nimport os\nPath(os.environ['HERMES_HOME'], 'plugin-executed').touch()\ndef register(ctx): pass\n")

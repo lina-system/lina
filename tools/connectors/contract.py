@@ -26,6 +26,12 @@ class Actor(str, Enum):
     clock = "clock"
 
 
+class InstallPhase(str, Enum):
+    """The slow step of a ``manage_catalog`` install, as an id; the card words it in its own language."""
+
+    downloading = "downloading"
+
+
 class SettleReason(str, Enum):
     all_resolved = "all_resolved"
     continue_ = "continue"
@@ -33,14 +39,14 @@ class SettleReason(str, Enum):
     interrupt = "interrupt"
 
 
-KINDS: tuple[str, ...] = ("connector", "mcp", "plugin", "skill")
+KINDS: tuple[str, ...] = ("connector", "mcp", "skill")
 
 RESOLVED_STATES = frozenset({TargetState.connected, TargetState.skipped})
 # A failed catalog row is done as well: the host already ran the install and the row carries the
 # reason. Counting it as open held the model's turn until the deadline while nobody clicked. Try
 # again still works while another row keeps the operation open, and the failed row keeps its state
 # and reason when the operation settles.
-_RESOLVED_BY_KIND = {kind: RESOLVED_STATES | {TargetState.failed} for kind in ("plugin", "skill")}
+_RESOLVED_BY_KIND = {"skill": RESOLVED_STATES | {TargetState.failed}}
 
 
 def resolves(kind: str, state: TargetState) -> bool:
@@ -64,10 +70,9 @@ TRANSITIONS: dict[tuple[str, TargetState], dict[TargetState, Actor]] = {
 }
 # ``manage_catalog`` rows install like an MCP entry: approve starts the host's install, the install
 # worker witnesses ``connected``, Try again re-runs a failed row.
-for _kind in ("plugin", "skill"):
-    for (_k, _from), _edges in list(TRANSITIONS.items()):
-        if _k == "mcp":
-            TRANSITIONS[(_kind, _from)] = dict(_edges)
+for (_k, _from), _edges in list(TRANSITIONS.items()):
+    if _k == "mcp":
+        TRANSITIONS[("skill", _from)] = dict(_edges)
 
 
 def allowed(kind: str, current: TargetState, to: TargetState) -> Optional[Actor]:

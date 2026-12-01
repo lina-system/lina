@@ -109,6 +109,7 @@ class TestWebServerEndpoints:
         from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
         monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", get_hermes_home() / "state.db")
+        self._monkeypatch = monkeypatch
 
         self.client = TestClient(app)
         self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
@@ -331,45 +332,23 @@ class TestDesktopHostRendezvousIsolation:
     """Desktop pool children have a private lifecycle, not a host ownership role."""
 
     def test_desktop_backend_does_not_claim_the_host_serve_record(self, monkeypatch, tmp_path):
-        """A Desktop child must not block a separately supervised public dashboard, yet a
-        terminal `hermes plugins install` on a Desktop-only box must still find it (#119644):
-        it publishes under its OWN role, which the attach ladder never reads."""
-        import io
-        import urllib.request
+        """A Desktop child must not block a separately supervised public dashboard: it publishes
+        under its OWN role, which the attach ladder never reads."""
         from gateway import host_rendezvous as hr
         from hermes_cli import web_server
         from hermes_cli.main_dashboard import _host_backend_attachment
-        from hermes_cli.plugins_activation import notify_serve_backend
 
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
         monkeypatch.setenv("HERMES_DESKTOP", "1")
         monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "desktop-spawn-token")
         monkeypatch.setattr(web_server, "_SESSION_TOKEN", "desktop-spawn-token")
         monkeypatch.setattr(hr, "cleanup_on_exit", lambda role: None)
-        dialed = []
-
-        class _Reply(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def _fake_urlopen(request, timeout=None):
-            dialed.append((request.full_url, request.get_header("X-hermes-session-token")))
-            return _Reply(b'{"ok": true}')
-
-        monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
         try:
             web_server._publish_host_rendezvous("127.0.0.1", 9231)
 
             # Not a host owner: the supervised public dashboard's attach ladder sees nobody.
             assert hr.read_record(hr.ROLE_SERVE) is None
             assert _host_backend_attachment() is None
-            # ...but a terminal `hermes plugins install` still lights up its open chats.
-            assert notify_serve_backend("demo", tmp_path) == {"ok": True}
-            assert dialed == [("http://127.0.0.1:9231/api/dashboard/agent-plugins/activate",
-                               "desktop-spawn-token")]
         finally:
             hr.clear_record(hr.ROLE_DESKTOP_SERVE)
             hr.release_host_lock(hr.ROLE_DESKTOP_SERVE)

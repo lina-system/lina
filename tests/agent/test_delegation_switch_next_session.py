@@ -2,7 +2,7 @@
 
 A session routes on the backend its ``delegate_task`` schema was built from, so routing and schema switch
 together. Real AIAgent turns against a recording fake provider, a real delegation backend plugin discovered from
-a temp HERMES_HOME and the real session DB: each test reads the schema Hermes actually sent and the backend a
+a temp bundled plugins dir and the real session DB: each test reads the schema Hermes actually sent and the backend a
 task with no choice routes on.
 """
 
@@ -26,12 +26,11 @@ def options_backend(monkeypatch):
     from hermes_cli.plugins import PluginManager
 
     home = Path(os.environ["HERMES_HOME"])
-    plugin_dir = home / "plugins" / "probe-options"
+    bundled = home.parent / "bundled"
+    plugin_dir = bundled / "probe-options"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "probe-options", "version": "1.0"}))
     (plugin_dir / "__init__.py").write_text(PROBE_PLUGIN)
-    bundled = home.parent / "bundled"
-    bundled.mkdir()
     (bundled / "delegation").symlink_to(REPO_PLUGINS / "delegation", target_is_directory=True)
     monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     srv = FakeLLMServer([]).__enter__()

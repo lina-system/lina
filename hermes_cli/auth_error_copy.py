@@ -138,8 +138,8 @@ def provider_setup_failure_lines(exc: BaseException, *, retry_command: str = "he
 
 
 def unknown_provider_hint(provider_name: str) -> str:
-    """Hint for an ``Unknown provider`` error from the resolver: the install line of a provider that left
-    core for a plugin, the replacement for a removed provider, else the config issues that cause it."""
+    """Hint for an ``Unknown provider`` error from the resolver: the sentence for a provider that left
+    core, the replacement for a removed provider, else the config issues that cause it."""
     from hermes_cli.left_core_migration import provider_install_hint
     if moved := provider_install_hint(provider_name):
         return moved

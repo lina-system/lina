@@ -448,10 +448,9 @@ def test_live_temp_home_fixture_plugin_routes_and_hardline_stays_core_owned(
     from tools import approval
 
     home = tmp_path / "hermes-home"
-    plugin_dir = home / "plugins" / "fixture-approval"
-    bundled = tmp_path / "empty-bundled"
+    bundled = tmp_path / "bundled"
+    plugin_dir = bundled / "fixture-approval"
     plugin_dir.mkdir(parents=True)
-    bundled.mkdir()
     (plugin_dir / "plugin.yaml").write_text(
         yaml.safe_dump(
             {

@@ -388,9 +388,8 @@ def _no_auth_provider_message(host: str) -> str:
                 "The 'basic' dashboard-auth plugin is in "
                 "plugins.disabled but dashboard.basic_auth is "
                 "configured.\n"
-                "Remove 'basic' from plugins.disabled (or run "
-                "`hermes plugins enable basic`), then restart the "
-                "dashboard.\n\n"
+                "Remove 'basic' from plugins.disabled, then restart "
+                "the dashboard.\n\n"
             ) + fix_hint
     except Exception:
         pass
@@ -580,8 +579,8 @@ def _publish_host_rendezvous(host: str, port: int) -> None:
     # Desktop shell) are loopback, random-port and per-profile. Recording one as the HOST owner
     # made a later independently supervised `dashboard --host 0.0.0.0 --port N` refuse behind
     # the private child on every restart (#119824): the attach/refuse ladder reads ROLE_SERVE
-    # only. They still publish under their own role so `hermes plugins install` from a terminal
-    # can reach the backend hosting the open chats on a Desktop-only box (#119644).
+    # only. They still publish under their own role so a terminal command can reach the backend
+    # hosting the open chats on a Desktop-only box (#119644).
     from gateway import host_rendezvous as hr
 
     desktop_child = is_desktop_owned_backend()

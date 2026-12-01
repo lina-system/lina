@@ -66,7 +66,7 @@ ROLE_GATEWAY = "gateway"
 ROLE_SERVE = "serve"
 #: A Desktop-owned pool child (loopback, random port, per-profile lifecycle). It is NOT a host
 #: owner — the attach/refuse ladder reads ``ROLE_SERVE`` only, so a supervised public dashboard
-#: never stands down behind it (#119824) — but ``hermes plugins install`` from a terminal still
+#: never stands down behind it (#119824) — but a command run from a terminal still
 #: has to reach the backend hosting the open chats (#119644), and this record + 0600 token is
 #: how it dials one on a Desktop-only box.
 ROLE_DESKTOP_SERVE = "desktop-serve"

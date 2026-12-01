@@ -543,42 +543,6 @@ def _check_store_reader(should_fix: bool, f: Finding) -> None:
         report(reason)
 
 
-def _plugin_provenance_rows(plugins_dir) -> list:
-    """Report local provenance using the update checker's admission rules."""
-    from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance
-    from hermes_cli.plugins_updates import check_local_provenance
-
-    if plugins_dir is None or not Path(plugins_dir).is_dir():
-        return [("info", "No plugins directory yet (nothing to check provenance for)", "")]
-    try:
-        provenances = plugins_provenance(Path(plugins_dir))
-    except (OSError, ValueError, RuntimeError) as exc:
-        return [("warn", "Plugin provenance could not be read", str(exc))]
-    rows = []
-    for provenance in provenances:
-        result = check_local_provenance(provenance)
-        detail = result.needs_fixing or result.reason
-        if result.needs_fixing or provenance.klass is ProvenanceClass.DRIFT:
-            rows.append(("warn", f"Plugin '{provenance.name}': {detail}", ""))
-        elif provenance.klass is ProvenanceClass.MANUAL:
-            rows.append(("info", f"Plugin '{provenance.name}' installed manually", detail))
-        elif provenance.klass is ProvenanceClass.SELF_CLONED:
-            rows.append(("info", f"Plugin '{provenance.name}': self-cloned", detail))
-        else:
-            rows.append(("ok", f"Plugin '{provenance.name}': provenance in good standing", detail))
-    return rows or [("info", "No provenanced plugins found", "")]
-
-
-@doctor_check("")
-def _check_update_provenance(should_fix: bool, f: Finding) -> None:
-    """Inspect local plugin update provenance without network or writes."""
-    from hermes_constants import get_hermes_home
-
-    printers = {"warn": check_warn, "ok": check_ok, "info": lambda text, detail: check_info(f"{text} {detail}".rstrip())}
-    for kind, text, detail in _plugin_provenance_rows(get_hermes_home() / "plugins"):
-        printers[kind](text, detail)
-
-
 def _gh_authenticated() -> bool:
     """Check if gh CLI is authenticated via token file or device flow.
 
@@ -622,13 +586,13 @@ def _check_skills_hub(should_fix: bool, f: Finding) -> None:
                    ("No GITHUB_TOKEN", f"(60 req/hr rate limit — set in {_DHH}/.env for better rates)"))
 
 
-# provider -> (checker, ImportError row, ImportError issue, label for "check failed"); every provider
-# still bundled or catalog-installed uses the generic check.
+# provider -> (checker, ImportError row, ImportError issue, label for "check failed"); every bundled
+# provider uses the generic check.
 _MEMORY_PROVIDER_CHECKS: dict = {}
 
 
 def _memory_provider_generic(name: str) -> None:
-    """Generic check for every memory provider (honcho, hindsight, mem0, openviking, ...)."""
+    """Generic check for every bundled memory provider."""
     from plugins.memory import load_memory_provider
     _provider = load_memory_provider(name)
     if _provider and _provider.is_available():
@@ -636,10 +600,7 @@ def _memory_provider_generic(name: str) -> None:
     elif _provider:
         check_warn(f"{name} configured but not available", "run: hermes memory status")
     else:
-        from plugins.memory import find_provider_dir
-        from hermes_cli.memory_provider_migration import catalog_install_hint
-        hint = catalog_install_hint(name, category="memory") if find_provider_dir(name) is None else None
-        check_warn(f"{name} plugin not found", f"run: {hint or 'hermes memory setup'}")
+        check_warn(f"{name} plugin not found", "run: hermes memory setup")
 
 
 @doctor_check()
@@ -649,11 +610,6 @@ def _check_memory_provider(should_fix: bool, f: Finding) -> None:
     name = _doctor_memory_config(HERMES_HOME).get("provider", "")
     if is_core_memory_provider(name):
         check_ok("Built-in memory active", "(no external provider configured — this is fine)")
-        return
-    from plugins.memory import parked_provider_notice
-    if parked_provider_notice(name):
-        check_warn(f"{name} is turned off", "(plugins.disabled lists it, so built-in memory is used)")
-        f.manual_issues.append(f"Memory provider '{name}' is turned off — run: hermes plugins enable {name}")
         return
     checker, missing_row, missing_issue, label = _MEMORY_PROVIDER_CHECKS.get(name, (None, None, None, name))
     try:
@@ -720,7 +676,7 @@ def _check_plugins_disabled_by_update(should_fix: bool, f: Finding) -> None:
         reason = entry.get("reason", "") if isinstance(entry, dict) else ""
         check_warn(f"{name} is off", f"({reason})" if reason else "")
         f.manual_issues.append(f"Plugin '{name}' was turned off by an update; a later update retries it, "
-                               f"or run: hermes plugins enable {name}")
+                               "or remove it from plugins.disabled in config.yaml")
 
 
 @doctor_check("")  # best-effort: an unreadable config is the config check's finding
@@ -735,8 +691,8 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
     for name in both:
         check_warn(f"{name} will not load", "(plugins.disabled wins)")
         f.manual_issues.append(f"Plugin '{name}' is in both plugins.enabled and plugins.disabled, so it is off. "
-                               f"Turn it on with `hermes plugins enable {name}` (a memory provider also needs "
-                               f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
+                               "Turn it on by removing it from plugins.disabled (a memory provider also needs "
+                               "memory.provider set), or keep it off by removing it from plugins.enabled")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

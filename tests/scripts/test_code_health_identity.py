@@ -6,15 +6,14 @@ positive case sits next to the control that must keep failing (copies never inhe
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scripts.code_health.ts_measure import pinned_typescript, resolve_typescript
-from tests.scripts.test_code_health import _LEGACY, _SWALLOW, REPO, _commit, _git, _repo, _verdict
+from scripts.code_health.ts_measure import resolve_typescript
+from tests.scripts.test_code_health import _LEGACY, _SWALLOW, _commit, _git, _repo, _verdict
 
 _EDITED = _LEGACY.replace("return 7\n", "return 77\n")  # one constant changed, CC still 22
 # Same name and CC as _LEGACY, unrelated body: a new function reusing a deleted name.
@@ -137,9 +136,7 @@ def _ts_base(tmp_path: Path, files: dict[str, str | None]) -> tuple[Path, str]:
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
     repo, _ = _repo(tmp_path)
-    # The repo's pin; the measurer resolves (or installs) it into the user cache.
-    lock = {"packages": {"node_modules/typescript": {"version": pinned_typescript(REPO)}}}
-    return repo, _commit(repo, {**files, "package-lock.json": json.dumps(lock)})
+    return repo, _commit(repo, files)
 
 
 def _ifs(n: int, k: int = 0, indent: str = "    ") -> str:
@@ -252,9 +249,6 @@ def test_typescript_install_uses_repo_npmrc_and_fails_cleanly(tmp_path, monkeypa
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "package-lock.json").write_text(
-        json.dumps({"packages": {"node_modules/typescript": {"version": pinned_typescript(REPO)}}}),
-        encoding="utf-8")
     # An unreachable registry and an empty npm cache: only the repo's .npmrc can say so.
     (repo / ".npmrc").write_text(
         f"registry=http://127.0.0.1:9/\nfetch-retries=0\ncache={tmp_path / 'npm-cache'}\nmin-release-age=14\n",
