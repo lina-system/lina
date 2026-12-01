@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import late
-from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
 from hermes_cli.web_server_memory import (
     _coerce_bool, _field_default, _field_is_set, _field_value, _field_visible, _load_memory_provider, _memory_provider_manifest, _memory_provider_setup_info, _memory_provider_setup_manifest, _normalize_memory_provider_schema, _read_memory_provider_existing_values, _require_memory_provider_ready, _run_setup_command,
 )
@@ -123,8 +122,7 @@ def _read_flat_json(provider: ProviderConfigSchema) -> dict[str, Any]:
 
 
 def _honcho_resolvers(name: str):
-    """Host-block resolvers of provider *name*'s own ``client`` module, wherever the provider is
-    installed (bundled or ``$HERMES_HOME/plugins/``)."""
+    """Host-block resolvers of bundled provider *name*'s own ``client`` module."""
     from plugins.memory import import_provider_module
 
     client = import_provider_module(name, "client")
@@ -542,7 +540,6 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
             with _value_errors_as_http("Failed to persist memory provider setup values for %s", name,
                                        passthrough_http=False):
                 _write_memory_provider_config_values(name, provider, body.values)
-        _invalidate_plugins_hub_cache()
         return _install_memory_provider_setup(name)
 
     return await scoped_to_thread(profile, _run)
@@ -561,7 +558,6 @@ async def update_memory_provider_config(
             if declared is None:
                 raise _unknown_provider(name)
             _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
-            _invalidate_plugins_hub_cache()
             return {"ok": True}
         provider = _load_memory_provider(name)
         if provider is None:
@@ -572,7 +568,6 @@ async def update_memory_provider_config(
             config = load_config()
             _memory_section(config)["provider"] = name
             save_config(config)
-        _invalidate_plugins_hub_cache()
         return {"ok": True, "active": name}
 
     with _value_errors_as_http("PUT /api/memory/providers/%s/config failed", name):

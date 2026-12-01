@@ -207,9 +207,8 @@ class _CatalogValues:
         return value in self.extra or value in self.values()
 
 
-# A provider that moved from plugins/memory/ to the plugin catalog keeps its public name; any other
-# third-party provider reports as "plugin".
-MEMORY_PROVIDERS = _CatalogValues("plugin_catalog_names", extra=_bundled_memory_providers() | {"builtin", "plugin"})
+# A bundled memory provider keeps its public name; any other provider reports as "plugin".
+MEMORY_PROVIDERS = _CatalogValues(extra=_bundled_memory_providers() | {"builtin", "plugin"})
 
 # ---- decision-data taxonomies ----------------------------------------------------------------
 SESSION_DURATION_BUCKETS = frozenset({"lt_1m", "1m_to_5m", "5m_to_30m", "30m_to_2h", "2h_to_8h", "gte_8h"})
@@ -257,7 +256,7 @@ AUX_TASKS = _CatalogValues("aux_task_names", extra=frozenset({"none", "other"}))
 SLASH_COMMANDS = _CatalogValues("slash_command_names", extra=frozenset({"plugin", "skill", "unknown"}))
 SKILL_NAMES = _CatalogValues("bundled_skill_names", extra=frozenset({"custom"}))
 EXTENSION_NAMES = _CatalogValues(
-    "bundled_skill_names", "mcp_catalog_names", "plugin_catalog_names", extra=frozenset({"custom"})
+    "bundled_skill_names", "mcp_catalog_names", extra=frozenset({"custom"})
 )
 DISPLAY_LANGUAGES = _CatalogValues("display_languages", extra=frozenset({"other"}))
 # ---- v4 model ----
@@ -291,7 +290,7 @@ DELEGATION_DEPTHS = frozenset({"1", "2", "3", "gte_4"})
 DELEGATION_MODES = frozenset({"background", "foreground"})
 EXECUTION_KINDS = frozenset({"browser", "code", "terminal"})
 # Browser backend labels: tools/browser_{lightpanda,session_cdp,session_cloud}.py plus the bundled cloud
-# providers in plugins/browser/. ``camofox`` (now the catalog plugin) and ``extension`` (the removed
+# providers in plugins/browser/. ``camofox`` (now outside LINA) and ``extension`` (the removed
 # browser-extension control) stay as legacy values: removing a shipped schema value breaks older relays.
 BROWSER_BACKENDS = frozenset({
     "browser-use", "browserbase", "camofox", "cdp", "extension", "firecrawl", "lightpanda", "local", "other",
@@ -308,9 +307,9 @@ PLATFORM_HEALTH_MARK = PLATFORM_HEALTH_METRIC = "hermes.platform.health"
 PLATFORM_DELIVERY_MARK = PLATFORM_DELIVERY_METRIC = "hermes.platform.delivery"
 REPLY_LATENCY_MARK = REPLY_LATENCY_METRIC = "hermes.gateway.reply_latency"
 CRON_RUN_MARK = CRON_RUN_METRIC = "hermes.cron.run"
-# Plugin platforms are named only when Nous ships them (plugins/platforms/) or the installer proved a
-# plugin-catalog install (shared_metrics_catalog.platform_metric_name); every other one is ``plugin``.
-_PLATFORM_CATALOGS = ("bundled_platform_names", "catalog_platform_names")
+# Plugin platforms are named only when Nous ships them (plugins/platforms/,
+# shared_metrics_catalog.platform_metric_name); every other one is ``plugin``.
+_PLATFORM_CATALOGS = ("bundled_platform_names",)
 GATEWAY_PLATFORMS = _CatalogValues(*_PLATFORM_CATALOGS, extra=_CORE_GATEWAY_PLATFORMS)
 
 
@@ -425,8 +424,8 @@ FEATURE_DISABLED_NAME_MAX_LENGTH = 64
 # ---- end v5 signals ----
 
 # ---- iuf c1 ----
-# Why an extension install failed, named at each failure exit of the three emitters
-# (hermes_cli/skills_hub.py::_install_skill, hermes_cli/plugins_cmd_install.py::recorded_install,
+# Why an extension install failed, named at each failure exit of the emitters
+# (hermes_cli/skills_hub.py::_install_skill,
 # hermes_cli/mcp_catalog.py::recorded_catalog_install / record_mcp_install); ``none`` on success.
 # A raised exception with no class of its own is classified by its TYPE: network / permission /
 # filesystem_error, anything else ``exception:<Type>``, which keeps only the ``exception`` prefix
@@ -1591,8 +1590,8 @@ def task_start_fields(kwargs: dict[str, Any]) -> dict[str, str]:
 
 
 def gateway_platform(kwargs: dict[str, Any], surface: str | None = None) -> str:
-    """The messaging platform for a gateway task: core, bundled or proven catalog plugin platforms
-    by name, every other plugin platform anonymous."""
+    """The messaging platform for a gateway task: core and bundled platforms by name, every
+    other plugin platform anonymous."""
     if (surface or execution_surface(kwargs)) != "gateway":
         return "none"
     name = adapter_platform(kwargs.get("platform"))
@@ -1732,7 +1731,7 @@ _TOOL_CATEGORY_PREFIXES = (
     ("mcp", "mcp"),
     ("browser", "browser"),
     (("image", "tts", "video", "vision"), "media"),
-    ("homeassistant", "home_automation"),  # the homeassistant catalog plugin's toolset
+    ("homeassistant", "home_automation"),  # the former homeassistant plugin's toolset
     (("discord", "email", "feishu", "hermes-yuanbao", "slack", "sms"), "communication"),
 )
 

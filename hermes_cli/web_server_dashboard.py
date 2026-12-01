@@ -1,4 +1,4 @@
-"""Dashboard UI assets: SPA mount, theme normalisation/bootstrap CSS, dashboard-plugin discovery and the plugins-hub merge.
+"""Dashboard UI assets: SPA mount, theme normalisation/bootstrap CSS, dashboard-plugin discovery and API mounts.
 """
 
 import asyncio
@@ -8,9 +8,8 @@ import json
 import os
 import sys
 import threading
-import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -19,10 +18,10 @@ from starlette import status
 from starlette._utils import get_route_path
 from starlette.requests import HTTPConnection
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import parse_qsl
 
 from hermes_cli.config import cfg_get, get_process_hermes_home
-from utils import env_var_enabled
 
 # Serve assets with explicit MIME types: the host's map (on Windows the
 # registry can map .js -> text/plain) must not decide the Content-Type of
@@ -615,46 +614,11 @@ def _safe_plugin_api_relpath(api_field: Any, *, dashboard_dir: Path) -> Optional
 
 
 def _dashboard_plugin_search_dirs() -> list[tuple]:
-    """``(root, source)`` pairs to scan, in priority order (first name wins).
-
-    User dashboard plugins are a dashboard-owned asset (like theme YAML): resolved from the
-    process launch home so they don't vanish when a request is scoped to another profile.
-    When the process itself is profile-scoped (``HERMES_HOME=<root>/profiles/<name>``) the
-    launch home has no ``plugins/`` — user plugins live in the hermes root — so the default
-    root is scanned too; profile-local plugins stay authoritative over same-named root ones.
-    The project source is gated on shared truthy semantics (``1``/``true``/``yes``/``on``):
-    a bare non-empty check let ``=0``/``=false`` silently enable it (GHSA-5qr3-c538-wm9j).
-    """
+    """``(root, source)`` pairs to scan, in priority order (first name wins): the bundled plugins."""
     from hermes_cli.plugins import get_bundled_plugins_dir
-    from hermes_constants import get_default_hermes_root
 
     bundled_root = get_bundled_plugins_dir()
-    # User dashboard plugins are a dashboard-owned asset (same category as theme YAML): resolve them from
-    # the process launch home so they don't vanish when a request is scoped to another profile via a
-    # context-local HERMES_HOME override (e.g. embedded /chat under --open-profile). #87197: when the
-    # process itself is profile-scoped (``--profile <name>`` sets ``HERMES_HOME=<root>/profiles/<name>``),
-    # the launch home is the profile directory, which has no ``plugins/`` — user plugins are installed in
-    # the hermes root (``~/.hermes/plugins``). Scan the default root as well (``get_default_hermes_root()``
-    # unwraps ``<root>/profiles/<name>`` → ``<root>`` and returns a custom ``HERMES_HOME`` unchanged when it
-    # *is* the root), mirroring how ``hermes_cli.plugins`` resolves plugin install locations. The
-    # ``seen_names`` dedupe below keeps profile-local plugins (if any) authoritative over same-named root
-    # plugins.
-    user_plugin_roots = [get_process_hermes_home() / "plugins"]
-    root_plugins = get_default_hermes_root() / "plugins"
-    if root_plugins.resolve(strict=False) != user_plugin_roots[0].resolve(strict=False):
-        user_plugin_roots.append(root_plugins)
-    search_dirs = [(d, "user") for d in user_plugin_roots]
-    search_dirs += [(bundled_root / "memory", "bundled"), (bundled_root, "bundled")]
-    # GHSA-5qr3-c538-wm9j (#29156): the previous ``os.environ.get(...)`` check treated *any* non-empty
-    # string as truthy, so ``=0``, ``=false``, and ``=no`` — all of which the agent loader and operators
-    # correctly read as "disabled" — silently *enabled* the untrusted project source in the web server.
-    # Combined with the absolute-path RCE primitive on the manifest's ``api`` field (now patched below),
-    # this turned the opt-in into a sticky always-on switch. Use the shared truthy semantics (``1`` /
-    # ``true`` / ``yes`` / ``on``) so the gate matches ``hermes_cli/plugins.py`` and the documented user
-    # contract.
-    if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
-        search_dirs.append((Path.cwd() / ".hermes" / "plugins", "project"))
-    return search_dirs
+    return [(bundled_root / "memory", "bundled"), (bundled_root, "bundled")]
 
 
 def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path, source: str) -> dict[str, Any]:
@@ -698,12 +662,11 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
     }
 
 
-def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
-    """Scan ``<plugins root>/*/dashboard/manifest.json`` across user, bundled and (opt-in)
-    project plugin sources — same three sources as ``hermes_cli.plugins`` — or ``search_dirs``."""
+def _discover_dashboard_plugins() -> list:
+    """Scan ``<bundled plugins root>/*/dashboard/manifest.json``."""
     plugins = []
     seen_names: set = set()
-    for plugins_root, source in (_dashboard_plugin_search_dirs() if search_dirs is None else search_dirs):
+    for plugins_root, source in _dashboard_plugin_search_dirs():
         try:
             if not plugins_root.is_dir():
                 continue
@@ -732,219 +695,10 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
-def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in p.items() if not k.startswith("_")}
-
-
-_PLUGINS_HUB_CACHE_TTL_SECONDS = 5.0
-_plugins_hub_cache: dict[str, dict[str, Any]] = {}
-_plugins_hub_cache_expires_at: dict[str, float] = {}
-_plugins_hub_cache_lock = threading.Lock()
-
-
-def _invalidate_plugins_hub_cache() -> None:
-    with _plugins_hub_cache_lock:
-        _plugins_hub_cache.clear()
-        _plugins_hub_cache_expires_at.clear()
-
-
-_plugins_hub_probe_inflight: set = set()
-_plugins_hub_probe_lock = threading.Lock()
-
-
-def _schedule_check_fn_probe(fn) -> Optional[threading.Thread]:
-    """Warm a cold ``check_fn`` verdict off the request path.
-
-    The hub read path only consumes cached availability; the only other warmer is the
-    tool-schema build, which a dashboard-only session never runs — so a cold cache would
-    report ``auth_required=False`` forever. Daemon-thread probe, deduplicated per function;
-    the short hub TTL surfaces the verdict on the next fetch. Returns ``None`` when a probe
-    for *fn* is already in flight.
-    """
-    with _plugins_hub_probe_lock:
-        if fn in _plugins_hub_probe_inflight:
-            return None
-        _plugins_hub_probe_inflight.add(fn)
-
-    def _probe():
-        try:
-            from tools.registry import _check_fn_cached
-
-            _check_fn_cached(fn)
-        except Exception:
-            pass
-        finally:
-            with _plugins_hub_probe_lock:
-                _plugins_hub_probe_inflight.discard(fn)
-
-    thread = threading.Thread(target=_probe, name="plugins-hub-checkfn-probe", daemon=True)
-    thread.start()
-    return thread
-
-
-def _plugin_login_command(name: str) -> str:
-    """A plugin that left core with its own login command (``hermes spotify login``), else ``hermes auth <name>``."""
-    from hermes_cli.left_core_migration import LEFT_CORE
-    return next((f"hermes {f.cli} login" for f in LEFT_CORE if f.plugin == name and f.cli), f"hermes auth {name}")
-
-
-def _plugin_auth_hint(name: str, provides_tools: list) -> tuple:
-    """``(auth_required, auth_command)`` from last-known cached tool availability only.
-
-    A missing cache entry is "unknown": schedule a background probe rather than probing
-    inline (which would starve the root event loop), so the short hub TTL picks it up.
-    """
-    try:
-        from tools.registry import get_cached_check_fn_result, registry
-        for tname in provides_tools:
-            entry = registry.get_entry(tname)
-            if not entry or not entry.check_fn:
-                continue
-            cached_result = get_cached_check_fn_result(entry.check_fn)
-            if cached_result is None:
-                _schedule_check_fn_probe(entry.check_fn)
-            elif cached_result is False:
-                return True, _plugin_login_command(name)
-    except Exception:
-        pass
-    return False, ""
-
-
-def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set) -> str:
-    """enabled / disabled / inactive for a plugin's name+key alias set (disabled wins)."""
-    return "disabled" if aliases & disabled_set else "enabled" if aliases & enabled_set else "inactive"
-
-
-def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
-    """Agent discovery + dashboard manifests + provider picker metadata.
-
-    IMPORTANT: powers a dashboard request path, so it must stay read-only and cheap — never
-    execute tool ``check_fn`` probes here (imports, auth/network checks would starve the root
-    event loop). Only cached availability is consumed and the payload is memoized briefly to
-    collapse the dashboard's bursty duplicate fetches.
-    """
-    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
-    from hermes_cli.web_server import _get_dashboard_plugins
-    from hermes_cli.config import get_hermes_home, load_config
-    from hermes_constants import hermes_home_key
-
-    cache_key = hermes_home_key(get_hermes_home())
-    now = time.monotonic()
-    if not force_refresh:
-        with _plugins_hub_cache_lock:
-            cached = _plugins_hub_cache.get(cache_key)
-            if cached is not None and now < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
-                return cached
-
-    started_at = time.monotonic()
-    from hermes_cli.plugins_cmd import (
-        _category_active_names,
-        _discover_all_plugins,
-        _get_current_context_engine,
-        _get_current_memory_provider,
-        _discover_context_engines,
-        _get_disabled_set,
-        _get_enabled_set,
-        _plugin_status,
-        _read_manifest as _read_plugin_manifest_at,
-    )
-    from hermes_cli.plugins_cmd_catalog import removed_annotation
-    from hermes_cli.plugin_catalog import resolved_removed_entries
-
-    dashboard_list = _get_dashboard_plugins()
-    dash_by_name = {str(p["name"]): p for p in dashboard_list}
-    disabled_set = _get_disabled_set()
-    enabled_set = _get_enabled_set()
-    hidden_plugins: list = cfg_get(load_config(), "dashboard", "hidden_plugins", default=[]) or []
-    plugins_root_resolved = (get_hermes_home() / "plugins").resolve()
-    rows: list[dict[str, Any]] = []
-
-    # One kill-list resolution for the whole rebuild: resolving per row costs a live-catalog
-    # fetch per installed plugin when the catalog host is slow or unreachable.
-    removed_entries = resolved_removed_entries()
-    active = _category_active_names()
-
-    for name, version, description, source, dir_str, key in _discover_all_plugins():
-        # Same verdict as `hermes plugins list` / the TUI hub: name+key aliases for the lists, bundled
-        # backends/platforms/providers and the live memory provider count as enabled without a list
-        # entry (#73131, #82898).
-        runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active)
-        if runtime_status == "not enabled":
-            runtime_status = "inactive"
-
-        dir_path = Path(dir_str)
-        dm = dash_by_name.get(name)
-        try:
-            dir_path.resolve().relative_to(plugins_root_resolved)
-            under_user_tree = True
-        except ValueError:
-            under_user_tree = False
-        can_remove_update = source in {"user", "git"} and under_user_tree and dir_path.is_dir()
-
-        provides_tools = _read_plugin_manifest_at(dir_path).get("provides_tools") or []
-        auth_required, auth_command = _plugin_auth_hint(name, provides_tools) if provides_tools else (False, "")
-
-        rows.append({
-            "name": name,
-            "version": version or "",
-            "description": description or "",
-            "source": source,
-            "runtime_status": runtime_status,
-            "has_dashboard_manifest": dm is not None or (dir_path / "dashboard" / "manifest.json").exists(),
-            "dashboard_manifest": _strip_dashboard_manifest(dm) if dm else None,
-            "path": dir_str,
-            "can_remove": can_remove_update,
-            "can_update_git": can_remove_update and (dir_path / ".git").exists(),
-            "auth_required": auth_required,
-            "auth_command": auth_command,
-            "user_hidden": name in hidden_plugins,
-            "removed_reason": removed_annotation(name, dir_str, removed_entries),
-        })
-
-    agent_names = {r["name"] for r in rows}
-    orphan_dashboard = [_strip_dashboard_manifest(p) for p in dashboard_list if str(p["name"]) not in agent_names]
-    memory_providers = _discover_memory_provider_statuses()
-    try:
-        context_engines = [{"name": n, "description": desc} for n, desc in _discover_context_engines()]
-    except Exception:
-        context_engines = []
-
-    payload = {
-        "plugins": rows,
-        "orphan_dashboard_plugins": orphan_dashboard,
-        "providers": {
-            "memory_provider": _normalize_memory_provider_name(_get_current_memory_provider()),
-            "memory_options": memory_providers,
-            "context_engine": _get_current_context_engine(),
-            "context_options": context_engines,
-        },
-    }
-    duration = time.monotonic() - started_at
-    if duration >= 0.25:
-        _log.info(
-            "plugins/hub rebuilt in %.3fs (plugins=%d memory_options=%d)", duration, len(rows), len(memory_providers)
-        )
-    with _plugins_hub_cache_lock:
-        _plugins_hub_cache[cache_key] = payload
-        _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
-    return payload
-
-
-def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disabled_set: set) -> Optional[str]:
-    """Why a plugin's backend ``api`` must NOT be imported, or None when it may be.
-
-    User plugins must be in ``plugins.enabled`` and not ``plugins.disabled`` before their
-    Python runs (GHSA-mcfc-hp25-cjv7); bundled plugins are trusted but respect an explicit
-    disable; project plugins (``./.hermes/plugins/``) ship with the CWD and are
-    attacker-controlled when opening a malicious repo — never auto-imported (GHSA-5qr3-c538-wm9j).
-    """
-    source, plugin_name = plugin.get("source"), plugin.get("name", "")
-    if source in ("user", "bundled") and plugin_name in disabled_set:
-        return "explicitly disabled"
-    if source == "user" and plugin_name not in enabled_set:
-        return "not in plugins.enabled"
-    return None
+def _plugin_api_mount_skip_reason(plugin: dict[str, Any], disabled_set: set) -> Optional[str]:
+    """Why a plugin's backend ``api`` must NOT be imported, or None when it may be: bundled plugins
+    are trusted but respect an explicit ``plugins.disabled`` (GHSA-mcfc-hp25-cjv7)."""
+    return "explicitly disabled" if plugin.get("name", "") in disabled_set else None
 
 
 @contextmanager
@@ -962,28 +716,25 @@ def _launch_profile_scope():
         reset_hermes_home_override(token)
 
 
-def _plugin_enable_sets_here() -> tuple[set, set]:
-    """``(plugins.enabled, plugins.disabled)`` of the active profile scope from one cached read-only
-    config read: the gates run on the event loop for every plugin request and upgrade."""
+def _plugin_disabled_set_here() -> set:
+    """``plugins.disabled`` of the active profile scope from one cached read-only config read: the
+    gates run on the event loop for every plugin request and upgrade."""
     from hermes_cli.config import load_config_readonly
     try:
         config = load_config_readonly()
-    except Exception:  # health: allow BLE001 -- an unreadable config grants no consent (empty sets), as plugins_cmd reads it
+    except Exception:  # health: allow BLE001 -- an unreadable config disables nothing (an empty set)
         config = {}
-    enabled, disabled = (cfg_get(config, "plugins", key, default=[]) for key in ("enabled", "disabled"))
-    return (set(enabled) if isinstance(enabled, list) else set(),
-            set(disabled) if isinstance(disabled, list) else set())
+    disabled = cfg_get(config, "plugins", "disabled", default=[])
+    return set(disabled) if isinstance(disabled, list) else set()
 
 
 def _plugin_consent_withheld(plugin: dict[str, Any]) -> bool:
     """Whether a request must not reach ``plugin``'s backend or assets (#46435, GHSA-mcfc-hp25-cjv7).
 
-    ``plugin`` is the active scope's own copy (a secondary profile's plugins are discovered under
-    its home and run in its plugin host, :mod:`hermes_cli.web_server_plugin_profiles`), so the
-    profile the request acts for decides alone: a native ticket's profile, a ``?profile=``
+    The profile the request acts for decides alone: a native ticket's profile, a ``?profile=``
     selection, else the launch profile (#134889, PLG-3).
     """
-    return _plugin_api_mount_skip_reason(plugin, *_plugin_enable_sets_here()) is not None
+    return _plugin_api_mount_skip_reason(plugin, _plugin_disabled_set_here()) is not None
 
 
 def _plugin_api_name(scope) -> str:
@@ -997,16 +748,28 @@ async def _plugin_api_request_refused(name: str) -> bool:
     """The runtime gate for one ``/api/plugins/<name>/`` request, HTTP and WebSocket alike.
 
     :func:`_mount_plugin_api_routes` gates at import time; a plugin disabled while the server runs
-    keeps its router mounted until restart, so every request is checked again. An unknown name
-    counts as a user plugin (safe default: refused).
+    keeps its router mounted until restart, so every request is checked again. An unknown name is
+    refused.
     """
     from hermes_cli.web_server import _get_dashboard_plugins
-    from hermes_cli.web_server_plugin_profiles import rescanned_plugin, secondary_profile_home
     plugin = next((p for p in _get_dashboard_plugins() if p.get("name") == name), None)
-    home = secondary_profile_home()
-    if plugin is None and home is not None:  # installed since the last scan (rate-limited per name)
-        plugin = await asyncio.to_thread(rescanned_plugin, home, name)  # a disk scan: off the event loop
-    return _plugin_consent_withheld(plugin or {"name": name, "source": "user"})
+    return plugin is None or _plugin_consent_withheld(plugin)
+
+
+@contextmanager
+def plugin_request_scope(scope) -> Iterator[None]:
+    """Bind a plugin request's ``?profile=`` selection for its routing decision (the route
+    dependency binds it again for the handler). An unknown profile binds nothing: the route
+    dependency answers it as for any other route."""
+    from hermes_cli.web_server_profiles import _config_profile_scope, _is_current_profile
+    profile = dict(parse_qsl(scope.get("query_string", b"").decode("latin-1"))).get("profile")
+    with ExitStack() as stack:
+        if not _is_current_profile(profile):
+            try:
+                stack.enter_context(_config_profile_scope(profile))
+            except HTTPException as exc:
+                _log.debug("Plugin request for profile %r left unscoped: %s", profile, exc.detail)
+        yield
 
 
 class PluginApiWebSocketGate:
@@ -1020,23 +783,20 @@ class PluginApiWebSocketGate:
     answer whether the plugin is disabled, unknown, or the credential was refused.
 
     A Desktop's native grant is the exception: it names the profile the socket acts for, so it is
-    redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile. A
-    secondary profile's socket to a plugin its own host serves is answered here too (PLG-3).
+    redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile.
     """
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        from hermes_cli.web_server_plugin_profiles import plugin_request_scope, refuse_secondary_plugin_socket
         name = _plugin_api_name(scope) if scope["type"] == "websocket" else ""
         if not name:
             await self.app(scope, receive, send)
             return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
-                if not await refuse_secondary_plugin_socket(scope, receive, send, name):
-                    await self.app(scope, receive, send)
+                await self.app(scope, receive, send)
                 return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
@@ -1079,125 +839,54 @@ async def _plugin_route_secret_scope(conn: HTTPConnection, profile: Optional[str
     a sync yield-dependency's setup and teardown run on different threadpool threads, so the
     scope token would be reset in a foreign context; sync handlers still see the scope because
     ``run_in_threadpool`` copies the request context into the worker."""
-    from hermes_cli.web_server_plugin_profiles import in_process_router_refused
     from hermes_cli.web_server_profiles import _config_profile_scope, _is_current_profile
     name = _plugin_api_name(conn.scope)
     with _config_profile_scope(profile):
-        # The plugin must not run on a profile that disabled it (#134889), and this router is the
-        # launch profile's copy: a secondary profile reaches it only for bundled plugins (PLG-3).
-        if (not _is_current_profile(profile) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
+        # The plugin must not run on a profile that disabled it (#134889).
+        if not _is_current_profile(profile) and await _plugin_api_request_refused(name):
             if conn.scope["type"] == "websocket":
                 raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
             raise HTTPException(status_code=404, detail="Plugin not found")
         yield
 
 
-def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
-    """``plugins.isolation: host``: the plugin's router runs in the requesting profile's plugin host;
-    this process only forwards each ``/api/plugins/<name>/`` request to it (auth and the profile
-    scope still apply here first). Responses are buffered: streaming and websockets need in-process."""
-    name = plugin["name"]
-
-    async def forward(request: Request, path: str = "") -> Response:
-        # Resolve the plugin again in the REQUESTING profile (the route is mounted once, from the
-        # launch profile): gated by its own plugins.enabled, served by its own host. The copy is
-        # still the launch profile's (discovery scans only the launch home and the root).
-        target = await asyncio.to_thread(_hosted_plugin_for_request, name)
-        if target is None:
-            return JSONResponse({"detail": f"plugin {name!r} is not enabled in this profile"}, status_code=404)
-        host, dashboard_dir, api_file = target
-        from hermes_cli.web_server_plugin_profiles import run_hosted_request
-        query, headers = request.url.query, [(k, v) for k, v in request.headers.items() if k.lower() != "host"]
-        body = await request.body()
-        from hermes_cli.plugin_host_http_auth import admitted_for_sensitive_route
-        authenticated = admitted_for_sensitive_route(request)
-        return await run_hosted_request(host.home, name, lambda timeout: host.asgi_request(
-            name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
-            timeout=timeout, authenticated=authenticated))
-
-    app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
-                      methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-                      dependencies=[Depends(_plugin_route_secret_scope)])
-    _log.info("Mounted plugin API routes via the plugin host: /api/plugins/%s/", name)
-
-
-def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
-    """``(plugin host, dashboard dir, api file)`` for plugin ``name`` in the active profile, or None
-    when that profile has no enabled user copy of it."""
-    from hermes_cli.plugins import get_plugin_manager
-    from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
-    for plugin in _discover_dashboard_plugins():
-        if plugin.get("name") != name or not plugin.get("_api_file") or plugin.get("source") != "user":
-            continue
-        if _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
-            return None
-        return get_plugin_manager()._plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
-    return None
-
-
 def _mount_plugin_api_routes():
-    """Import and mount backend API routes from plugins that declare them.
+    """Import and mount backend API routes from the plugins that declare them.
 
     Each plugin's ``api`` file must expose a ``router`` (FastAPI APIRouter), mounted under
-    ``/api/plugins/<name>/``. See ``_plugin_api_mount_skip_reason`` for the trust gates.
-
-    Backend import is restricted to ``bundled`` and ``user`` sources. Project plugins
-    (``./.hermes/plugins/``) ship with the CWD and are therefore attacker-controlled in any threat model
-    where the user opens a malicious repo; they can extend the dashboard UI via static JS/CSS but their
-    Python ``api`` file is never auto-imported by the web server. See GHSA-5qr3-c538-wm9j (#29156).
-    Additionally, user plugins must be explicitly enabled via the ``plugins.enabled`` allow-list in
-    config.yaml before their backend code is imported. Without this gate, an installed-but-not-enabled
-    plugin's Python code would execute at dashboard startup — a code execution vector that bypasses the
-    user's intent. (#46435, GHSA-mcfc-hp25-cjv7)
+    ``/api/plugins/<name>/``. A plugin in ``plugins.disabled`` is not imported
+    (``_plugin_api_mount_skip_reason``).
     """
     from hermes_cli.web_server import _get_dashboard_plugins, app
-    try:
-        from hermes_cli.plugins_cmd import _get_enabled_set, _get_disabled_set
-        enabled_set = _get_enabled_set()
-        disabled_set = _get_disabled_set()
-    except Exception:
-        enabled_set = set()
-        disabled_set = set()
-
+    disabled_set = _plugin_disabled_set_here()
     for plugin in _get_dashboard_plugins():
         with _plugin_api_mount_lock:
-            _mount_one_plugin_api(app, plugin, enabled_set, disabled_set)
+            _mount_one_plugin_api(app, plugin, disabled_set)
     _register_plugin_api_fallback(app)
 
 
 def _try_hot_mount_plugin_api(name: str) -> bool:
     """Mount plugin ``name``'s backend API on the running app; True when new routes went live.
 
-    A plugin installed or enabled after server start had no route until restart: the startup
-    sweep is the only other caller of ``_mount_one_plugin_api``. Discovery is re-run (the plugin
-    dir may not have existed at startup) and the decision is the launch profile's, exactly as at
-    startup (its enable sets and its ``plugins.isolation``), so a plugin the launch profile did not
-    enable is never imported or forwarded (#134889); a secondary profile's request (its grant or a
-    ``?profile=`` selection) may mount only its own bundled copy, by its own lists (PLG-3). New
+    A plugin taken out of ``plugins.disabled`` after server start had no route until restart: the
+    startup sweep is the only other caller of ``_mount_one_plugin_api``. The requesting profile's
+    ``plugins.disabled`` decides (its grant, a ``?profile=`` selection, else the launch profile;
+    #134889, PLG-3); the import itself runs in the launch profile's scope, as at startup. New
     routes are spliced in just ahead of the hot-mount fallback, which sits before the SPA
     catch-all: appended at the end they would land behind ``/{full_path:path}`` and every GET
     would keep missing them.
     """
     if not name or any(c in name for c in "/\\{}") or name == "..":
         return False
-    from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     from hermes_cli.web_server import _get_dashboard_plugins, app
-    from hermes_cli.web_server_plugin_profiles import plugin_api_path, secondary_plugin, secondary_profile_home
-    # A secondary profile reaches this router only for its own bundled copy (Hermes code), and its
-    # own lists decide that one (PLG-3).
-    secondary, own, requester_sets = secondary_profile_home() is not None, secondary_plugin(name), _plugin_enable_sets_here()
+    disabled_set = _plugin_disabled_set_here()
     with _launch_profile_scope(), _plugin_api_mount_lock:
-        enabled_set, disabled_set = _get_enabled_set(), _get_disabled_set()
         if _plugin_api_mounted(app, name):  # a mounted plugin's unknown subpath: no disk rescan
             return False
         plugin = next((p for p in _get_dashboard_plugins(force_rescan=True) if p.get("name") == name), None)
-        if secondary:
-            if own is None or own.get("source") != "bundled" or plugin_api_path(plugin) != plugin_api_path(own):
-                return False
-            enabled_set, disabled_set = requester_sets
         routes = app.router.routes
         before = len(routes)
-        if plugin is None or not _mount_one_plugin_api(app, plugin, enabled_set, disabled_set):
+        if plugin is None or not _mount_one_plugin_api(app, plugin, disabled_set):
             return False
         fresh, rest = routes[before:], routes[:before]
         at = next((i for i, r in enumerate(rest) if getattr(r, "endpoint", None) is _plugin_api_hot_mount), len(rest))
@@ -1232,7 +921,6 @@ class _PluginApiHotMount:
 
     async def __call__(self, scope, receive, send) -> None:
         from hermes_cli.web_server import app
-        from hermes_cli.web_server_plugin_profiles import plugin_request_scope
         name = str(scope.get("path_params", {}).get("name", ""))
         with plugin_request_scope(scope):  # a ``?profile=`` selection decides its own cold mount (PLG-3)
             mounted = await asyncio.to_thread(_try_hot_mount_plugin_api, name)
@@ -1256,7 +944,7 @@ def _register_plugin_api_fallback(app) -> None:
                          include_in_schema=False)
 
 
-def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disabled_set: set) -> bool:
+def _mount_one_plugin_api(app, plugin: dict[str, Any], disabled_set: set) -> bool:
     """Mount one plugin's backend API routes on ``app`` if its trust gates pass.
 
     Returns True when routes were added. Callers must hold ``_plugin_api_mount_lock``.
@@ -1268,22 +956,9 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if _plugin_api_mounted(app, plugin.get("name", "")):
         return False
-    skip = _plugin_api_mount_skip_reason(plugin, enabled_set, disabled_set)
+    skip = _plugin_api_mount_skip_reason(plugin, disabled_set)
     if skip:
         _log.debug("Plugin %s: skipping API mount (%s)", plugin.get("name", ""), skip)
-        return False
-    if plugin.get("source") not in ("bundled", "project"):
-        from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-        if isolation_mode() == ISOLATION_HOST:
-            _mount_hosted_plugin_api(app, plugin, api_file_name)
-            return True
-    if plugin.get("source") == "project":
-        _log.warning(
-            "Plugin %s: ignoring backend api=%s (project plugins may "
-            "not auto-import Python code; move the plugin to "
-            "~/.hermes/plugins/ if you trust it)",
-            plugin["name"], api_file_name,
-        )
         return False
     dashboard_dir = Path(plugin["_dir"])
     api_path = dashboard_dir / api_file_name
@@ -1325,6 +1000,6 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         )
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
         return True
-    except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
+    except Exception as exc:  # health: allow BLE001 -- executes plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
         return False

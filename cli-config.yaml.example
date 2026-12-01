@@ -58,15 +58,6 @@ attachments:
   storage: "hermes-home"
 
 # =============================================================================
-# Plugin Installation
-# =============================================================================
-plugins:
-  # Deadline for each Git clone, fetch or checkout during plugin install. Default: 300
-  # seconds. Subdirectory installs download only that folder.
-  # Raise this for large repositories or slow connections. Maximum: 3600.
-  clone_timeout_seconds: 300
-
-# =============================================================================
 # Model Configuration
 # =============================================================================
 model:
@@ -504,20 +495,7 @@ terminal:
 #   #   - "SETUID"
 
 # -----------------------------------------------------------------------------
-# OPTION 4: Singularity/Apptainer container (the official `singularity` plugin)
-# Commands run in a Singularity container (common in HPC environments)
-# Great for: HPC clusters, shared compute environments
-# Install it first: hermes plugins install singularity
-# -----------------------------------------------------------------------------
-# terminal:
-#   backend: "singularity"
-#   cwd: "/workspace"  # Path INSIDE the container (default: /root)
-#   timeout: 180
-#   lifetime_seconds: 300
-#   singularity_image: "docker://nousresearch/hermes-sandbox:desktop"
-
-# -----------------------------------------------------------------------------
-# OPTION 5: Modal cloud execution
+# OPTION 4: Modal cloud execution
 # Commands run on Modal's cloud infrastructure
 # Great for: GPU access, scalable compute, serverless execution
 # -----------------------------------------------------------------------------
@@ -529,7 +507,7 @@ terminal:
 #   modal_image: "nousresearch/hermes-sandbox:desktop"
 
 # -----------------------------------------------------------------------------
-# OPTION 6: Daytona cloud execution
+# OPTION 5: Daytona cloud execution
 # Commands run in Daytona cloud sandboxes
 # Great for: Cloud dev environments, persistent workspaces, team collaboration
 # Requires: pip install daytona, DAYTONA_API_KEY env var

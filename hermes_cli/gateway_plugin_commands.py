@@ -156,7 +156,7 @@ def run_skill(cli, base_cmd, rest):
 
 
 def toolsets(cli):
-    """``([(key, label, description)], {portable MCP server})`` the gateway's plugins provide for this
+    """``[(key, label, description)]`` toolsets the gateway's plugins provide for this
     profile (``plugins.list``), or None off the gateway (this process's own registry applies). An older
     gateway or a failed read gives none, never a local scan. Read once per gateway life."""
     from hermes_cli.gateway_side import connection_for
@@ -171,12 +171,11 @@ def toolsets(cli):
         reply = connection.call("plugins.list") or {}
     except GatewayClientError as exc:
         logger.debug("plugins.list unavailable: %s", exc)
-        return [], set()
+        return []
     rows = [(str(r.get("key")), str(r.get("label") or r.get("key")), str(r.get("description") or ""))
             for r in reply.get("toolsets") or [] if isinstance(r, dict) and isinstance(r.get("key"), str)]
-    found = (rows, {str(n) for n in reply.get("portable_mcp_servers") or [] if isinstance(n, str)})
-    cli._gateway_plugin_toolsets = (boundary, found)
-    return found
+    cli._gateway_plugin_toolsets = (boundary, rows)
+    return rows
 
 
 def names(cli):

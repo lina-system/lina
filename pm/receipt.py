@@ -1,6 +1,6 @@
 """pm sync receipts: the machine-readable surface for venv operations.
 
-Every pm venv sync — startup, plugin install, update rebuild — writes a
+Every pm venv sync — startup, lazy extra, update rebuild — writes a
 receipt with the SAME schema the updater's receipts use
 (hermes_cli.update_receipt), into the same
 ``<HERMES_HOME>/logs/update_receipts/`` dir with a ``kind`` field
@@ -22,7 +22,7 @@ Two hazards of ContextVar state are handled explicitly:
   receipt. ``begin`` therefore returns the ContextVar token; passing it
   to ``finalize(..., token=...)`` restores the OUTER receipt instead of
   discarding it. The ambient no-token begin→finalize stays as-is (the
-  existing linear consumers — pm sync, the plugin-check cadence).
+  existing linear consumer — pm sync).
 
 Correlation: ``begin`` stamps the receipt with the ambient update
 correlation id (derived from the open update receipt's own identity in
@@ -130,7 +130,7 @@ def _receipt_dir() -> Path:
 
 
 def begin(kind: str) -> contextvars.Token:
-    """Start recording a sync. ``kind``: 'sync' | 'update' | 'plugin-check'.
+    """Start recording a sync. ``kind``: 'sync' | 'update'.
     Returns the ContextVar token — pass it to ``finalize(token=...)`` when
     this begin nests inside an outer begin in the same context, so the
     outer receipt survives the inner finalize.
@@ -181,16 +181,6 @@ def record_feature_list(extras: Optional[list[str]]) -> None:
 
 def record_platform(platform_id: str) -> None:
     _record(lambda r: r.__setitem__("platform", platform_id))
-
-
-def record_plugin_checks(results: list) -> None:
-    """Plugin update-check results (the cadence's receipt section).
-    Each item is a plugins_updates.CheckResult.to_json() dict."""
-    _record(
-        lambda r: r.__setitem__(
-            "plugin_checks", [r.to_json() if hasattr(r, "to_json") else r for r in results]
-        )
-    )
 
 
 def record_warning(message: str) -> None:

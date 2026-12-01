@@ -12,7 +12,7 @@ import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pm.environment import PythonEnvironment
@@ -211,7 +211,6 @@ def _is_member_candidate(plugin_dir: Path) -> bool:
 
 
 def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
-                           installing: Path | None = None,
                            skip_invalid_secondary: bool = False) -> list[tuple[Path, str, Path]]:
     """``(home plugins dir, selection key, plugin dir)`` for every selected plugin, in config order.
 
@@ -220,38 +219,34 @@ def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
     from pm.plugins_state import enabled_plugins_ordered
 
     selection = enabled_plugins_ordered(
-        proposed_home=proposed_home, enabled=enabled, disabled=disabled, installing=installing,
+        proposed_home=proposed_home, enabled=enabled, disabled=disabled,
         skip_invalid_secondary=skip_invalid_secondary,
     )
     entries = []
     for plugins_dir, names in selection.items():
         for name in names:
-            plugin_dir = selected_plugin_dir(plugins_dir, name, installing=installing)
+            plugin_dir = selected_plugin_dir(name)
             if plugin_dir is not None:
                 entries.append((plugins_dir, name, plugin_dir))
     return entries
 
 
-def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None = None) -> Path | None:
-    """The tree a home's selection key names: its own plugins dir first, then core's, else None."""
+def selected_plugin_dir(name: str) -> Path | None:
+    """The bundled tree a selection key names under core's ``plugins/``, else None."""
     from pm.plugins_state import _is_directory
 
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts:
         raise InstallError("venv", f"invalid plugin key: {name}")
-    plugin_dir = plugins_dir / relative
-    if installing is not None and plugin_dir.resolve() == installing.resolve():
-        return plugin_dir
-    if not _is_directory(plugin_dir):
-        plugin_dir = paths.repo_root() / "plugins" / relative
+    plugin_dir = paths.repo_root() / "plugins" / relative
     return plugin_dir if _is_directory(plugin_dir) else None
 
 
 def enabled_plugin_dirs(*, proposed_home=None, enabled=None, disabled=None,
-                        installing: Path | None = None, skip_invalid_secondary: bool = False) -> list[Path]:
+                        skip_invalid_secondary: bool = False) -> list[Path]:
     """Resolve the effective plugin selection without filtering dependency declarations."""
     entries = enabled_plugin_entries(proposed_home=proposed_home, enabled=enabled, disabled=disabled,
-                                     installing=installing, skip_invalid_secondary=skip_invalid_secondary)
+                                     skip_invalid_secondary=skip_invalid_secondary)
     return list(dict.fromkeys(plugin_dir for _plugins_dir, _name, plugin_dir in entries))
 
 
@@ -354,53 +349,6 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path) -> Path:
         encoding="utf-8",
     )
     return member
-
-
-def install_node_sidecar(
-    plugin_dir: Path,
-    *,
-    explicit: bool = False,
-) -> Optional[str]:
-    """Install plugin-local dependencies using PM's paired npm/Node context.
-
-    Explicit user consent permits acquisition even when on-demand installs
-    are disabled. Returns None on success, otherwise a diagnostic.
-    """
-    package_json = plugin_dir / "package.json"
-    if not package_json.is_file():
-        return None  # nothing to install
-
-    import pm
-    from pm.install import lazy_installs_allowed
-
-    # Tool availability does not authorize mutation of the sidecar itself.
-    if not explicit and not lazy_installs_allowed():
-        return "lazy installs are disabled — run `hermes plugins install` and approve Node dependencies"
-
-    # a lockfile means reproducible `npm ci`; plain `npm install` otherwise
-    install_cmd = ["ci"] if (plugin_dir / "package-lock.json").is_file() else ["install"]
-    try:
-        runner = pm.ensure("npm", explicit=explicit)
-        # Resolve inside the composed context, including npm.cmd on Windows;
-        # CreateProcess does not search a child's replacement PATH itself.
-        npm = shutil.which("npm", path=runner.env.get("PATH", ""))
-        if npm is None:
-            return "npm is missing from the prepared PM environment"
-        proc = runner.run(
-            [npm, *install_cmd, "--no-audit", "--no-fund"],
-            cwd=str(plugin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=900,
-        )
-    except Exception as exc:
-        return f"npm {install_cmd[0]} failed to run: {exc}"
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-300:]
-        return f"npm {install_cmd[0]} exited {proc.returncode}: {tail}"
-    return None
 
 
 def lock_and_sync(

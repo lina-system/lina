@@ -238,10 +238,10 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
     # region (agent/vertex_adapter.py build_vertex_base_url), not a fixed host.
     ("vertex", "Google Vertex AI", "", (), "", "vertex"),
     ("azure-foundry", "Azure Foundry", "", ("AZURE_FOUNDRY_API_KEY",), "AZURE_FOUNDRY_BASE_URL"))
-from hermes_cli.auth_plugin_providers import HomeScopedRegistry  # mirrored rows are read per home
-PROVIDER_REGISTRY: dict[str, ProviderConfig] = HomeScopedRegistry(
+from hermes_cli.auth_plugin_providers import PluginMirrorRegistry  # plugin rows mirrored on first read
+PROVIDER_REGISTRY: dict[str, ProviderConfig] = PluginMirrorRegistry(
     (p.id, p) for p in (r if isinstance(r, ProviderConfig) else _api_key_provider(*r) for r in _REGISTRY_ROWS))
-# The rows above, before any plugin touches the dict (a user plugin may override these; #48450).
+# The rows above, before any plugin touches the dict.
 BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 
 # ``hermes_cli.config`` discovers model-provider plugins while importing, and a plugin may read this

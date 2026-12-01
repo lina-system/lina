@@ -53,14 +53,6 @@ def _plugin_streams(backend: str) -> bool:
     return _plugin_env_flag(backend, "supports_streams") is True
 
 
-def _plugin_host_isolated() -> bool:
-    # Under host isolation a plugin's environment object reaches Hermes as an opaque placeholder, so its
-    # exec_prefix() is unreachable. (No bundled plugin backend declares supports_streams, so bundled
-    # plugins, which stay in-process, are not a case here.)
-    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    return isolation_mode() == ISOLATION_HOST
-
-
 def resolve() -> Placement:
     # Backend first (env only): a local terminal IS the gateway host whatever the setting says, and that is
     # the common case — it must not cost a config load (this runs on every browser / cua-driver spawn).
@@ -73,13 +65,7 @@ def resolve() -> Placement:
     if backend in _STREAM_BACKENDS:
         return Placement(TERMINAL, backend)
     if _plugin_streams(backend):
-        if not _plugin_host_isolated():
-            return Placement(TERMINAL, backend)
-        return Placement(REFUSED, backend, (
-            f"terminal.backend is {backend}, a plugin that runs in the plugin host (plugins.isolation: host), "
-            f"and the host cannot hand its sandbox's exec channel to Hermes, so the screen cannot follow it. "
-            f"Set plugins.isolation: in_process, or bot_desktop.placement: gateway to run the desktop on the "
-            f"gateway host."))
+        return Placement(TERMINAL, backend)
     reason = (f"terminal.backend is {backend}, which cannot host a screen yet, and running the desktop on the "
               f"gateway host would put the agent's screen, browser and computer_use outside the sandbox you chose "
               f"for it. Set bot_desktop.placement: gateway to allow that explicitly.")

@@ -1,5 +1,5 @@
-"""Plugin loading: directory/entry-point module import, deferred bundled platforms, portable packages,
-dependency/config-schema warnings. Mixed into :class:`hermes_cli.plugins.PluginManager`.
+"""Plugin loading: directory module import, deferred bundled platforms, dependency/config-schema
+warnings. Mixed into :class:`hermes_cli.plugins.PluginManager`.
 
 Origin-internal names (``PluginContext``, ``LoadedPlugin``, ``_PLUGINS_DEBUG`` …) are imported lazily
 through ``hermes_cli.plugins`` so tests that patch them on the origin keep working.
@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import importlib
-import importlib.metadata
 import importlib.util
 import logging
 import re
@@ -22,10 +21,9 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
 
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
-from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
-from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
+from hermes_cli.plugins_manifest import PluginManifest, manifest_key, validate_config_schema
 from hermes_cli.plugins_state import _plugin_settings_entry
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -47,8 +45,6 @@ _MAX_ABANDONED_LOADERS = 8
 _LOADER_THREAD_PREFIX = "plugin-load:"  # names each deadline-bounded load worker; the re-arm guard matches it
 _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
-# Guards creating a manager's plugin host, so concurrent first callers share one host process.
-_PLUGIN_HOST_CREATE_LOCK = threading.Lock()
 # PluginContexts of the outermost deadline-bounded load; set only inside its worker.
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
@@ -236,8 +232,7 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     """What PM installs into Hermes's environment for this plugin: its declaration read the way
     admission reads it (``pm.plugin_declarations.read_python_declaration`` — an authored
     ``pyproject.toml`` first, then ``python_dependencies`` / ``pip_dependencies``; nothing for a
-    ``python_runtime: external`` sidecar). A plugin with no directory (an entry point) has only its
-    manifest list."""
+    ``python_runtime: external`` sidecar). A manifest with no directory has only its manifest list."""
     path = getattr(manifest, "path", None)
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
@@ -266,7 +261,7 @@ def installed_in_selected_environment(requirements: list[str]) -> bool:
     """Whether every one of *requirements* is in the dependency environment PM currently selects.
 
     Activation is a boot decision (``pm.environments.activate_dependencies``): a gateway or dashboard
-    that was running when ``hermes plugins enable`` committed a new generation keeps the old one. A
+    that was running when PM committed a new generation keeps the old one. A
     requirement it cannot import that the selected generation carries therefore needs a restart, not
     a repair. False when unknown."""
     try:
@@ -282,11 +277,9 @@ def installed_in_selected_environment(requirements: list[str]) -> bool:
 class PluginLoaderMixin:
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
         """Subscribe to "a discovery sweep loaded plugins this process did not have": fires from INSIDE
-        :meth:`discover_and_load` (never emitted by an install RPC) with one
+        :meth:`discover_and_load` with one
         ``{name, key, activated_now, deferred}`` summary per NEWLY loaded plugin — every plugin at boot,
-        just the newcomer after a mid-run ``hermes plugins install/enable``, Desktop / dashboard /
-        ``plugins.manage`` install-enable-update, a tool-triggered force re-discovery or the gateway's
-        ``reload-plugins`` verb (all of which run ``discover_plugins(force=True)``; a non-forced call
+        just the newcomer after a forced re-discovery (``discover_plugins(force=True)``; a non-forced call
         short-circuits on ``_discovered`` and never fires). See
         :func:`hermes_cli.plugins_activation.plugin_activation_summary` for the payload: ``activated_now``
         (gateway commands/transforms/hooks/callbacks, live at once) vs ``deferred`` (``tools``/``prompt``
@@ -357,7 +350,7 @@ class PluginLoaderMixin:
             failed = next((p.manifest for p in self._plugins.values()
                            if p.error and not p.enabled and p.manifest.kind == "platform"
                            and self._platform_name_from_manifest(p.manifest) == platform_name), None)
-            # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
+            # Re-gate: a placeholder (disabled, not enabled) or a requires_hermes mismatch
             # carries the same error-set shape as a failed load but must never be imported.
             if failed is None or requires_hermes_error(failed) or gate_manifest(
                     failed, _get_disabled_plugins(), _get_enabled_plugins()).action not in ("defer", "load"):
@@ -552,9 +545,6 @@ class PluginLoaderMixin:
             "Loading plugin '%s' (source=%s, kind=%s, path=%s)",
             plugin_key, manifest.source, manifest.kind, manifest.path,
         )
-        if manifest.portable:
-            self._load_portable_plugin(manifest, loaded)
-            return
         # requires_hermes gate: skip cleanly (no import, no traceback) on a version mismatch.
         from hermes_cli.plugins_manifest import requires_hermes_error
         reason = requires_hermes_error(manifest)
@@ -567,35 +557,21 @@ class PluginLoaderMixin:
         module_name = self._policy_module_name(manifest)
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
-        in_host = self._runs_in_plugin_host(manifest)
 
         def _import_and_register() -> bool:
             """Import + register() — the part a plugin controls, so the part the deadline covers."""
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
-                self._plugin_host().load(manifest, ctx, module_name=module_name,
-                                         entrypoint=manifest.source not in {"user", "project"})
-                return True
             # Reuse a deferred platform's already-imported package so its body doesn't run twice.
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
-            if module is None and manifest.source in {"user", "project", "bundled"}:
+            if module is None:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
                 module = self._load_directory_module(manifest, module_name=module_name)
-            elif module is None:
-                module = self._load_entrypoint_module(manifest)
-            register_fn = None
-            if module is not None and not isinstance(module, types.ModuleType) and callable(module):
-                # An entry point declared as ``module:function`` resolves to the function object itself via
-                # ``ep.load()``, not its module (#72052).
-                register_fn = module
-                module = sys.modules.get(getattr(register_fn, "__module__", ""))
             loaded.module = module
-            if register_fn is None:
-                register_fn = getattr(module, "register", None)
+            register_fn = getattr(module, "register", None)
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
@@ -652,24 +628,6 @@ class PluginLoaderMixin:
                 logger.warning("Plugin '%s' declares provides_locales %r but %s has no %s.yaml",
                                manifest.name, lang_id, locales_dir, lang_id)
 
-    def _runs_in_plugin_host(self, manifest: PluginManifest) -> bool:
-        """``plugins.isolation: host`` sends every non-bundled Python plugin to the profile's host."""
-        from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-        return manifest.source != "bundled" and isolation_mode() == ISOLATION_HOST
-
-    def _plugin_host(self) -> Any:
-        """This manager's plugin host (one process per profile home), created on first use. Creation
-        is atomic, so concurrent first callers share one host (which starts its process once); a
-        failed creation stores nothing, and the next caller tries again."""
-        host = getattr(self, "_plugin_host_instance", None)
-        if host is None:
-            from hermes_cli.plugin_host import PluginHost
-            with _PLUGIN_HOST_CREATE_LOCK:
-                host = getattr(self, "_plugin_host_instance", None)
-                if host is None:
-                    host = self._plugin_host_instance = PluginHost(self)
-        return host
-
     def _track_tool_override_policy(self, manifest: PluginManifest, module_name: str) -> None:
         """Install the plugin's tool-override policy in tools.registry as a ledger-owned lease."""
         from hermes_cli.plugins import PluginContext
@@ -715,60 +673,6 @@ class PluginLoaderMixin:
             sum(1 for c in self._cli_commands if c in _keys("cli_command")),
         )
 
-    def _load_portable_plugin(self, manifest: PluginManifest, loaded: LoadedPlugin) -> None:
-        """Load validated portable components without importing Python code."""
-        from hermes_cli.plugins import PluginContext
-        lookup_key = manifest_key(manifest)
-        try:
-            from hermes_cli.agent_plugins import load_agent_plugin
-            package = load_agent_plugin(
-                Path(manifest.path), get_hermes_home() / "plugin-data" / manifest.data_namespace)
-            ctx = PluginContext(manifest, self)
-            for diagnostic in package.diagnostics:
-                logger.warning("Agent Plugin '%s' [%s]: %s", lookup_key, diagnostic.scope, diagnostic.message)
-            for skill in package.skills:
-                try:
-                    ctx.register_skill(skill.name, skill.skill_md, skill.description, skill.frontmatter)
-                except Exception as exc:
-                    logger.warning("Agent Plugin '%s' skill '%s' skipped: %s", lookup_key, skill.name, exc)
-            from hermes_cli.agent_plugins import _clear_liveness, _set_liveness
-            from hermes_platform import declaration
-            registered: list[str] = []
-            try:
-                for server_name, config in package.mcp_servers.items():
-                    internal_name = portable_mcp_server_name(lookup_key, server_name)
-                    if internal_name in self._portable_mcp_servers:
-                        logger.warning("Agent Plugin '%s' MCP server '%s' skipped: name already taken by plugin '%s'; rename one server",
-                                       lookup_key, internal_name, self._portable_mcp_server_plugins.get(internal_name, "?"))
-                        continue
-                    self._portable_mcp_servers[internal_name] = dict(config)
-                    self._portable_mcp_server_plugins[internal_name] = lookup_key
-                    server_decl = package.server_declarations.get(server_name)
-                    if server_decl is not None:
-                        declaration.register(internal_name, server_decl.declaration)
-                        _set_liveness(internal_name, server_decl.liveness)
-                    registered.append(internal_name)
-                for internal_name in registered:
-                    def release(name: str = internal_name) -> None:
-                        self._portable_mcp_servers.pop(name, None)
-                        self._portable_mcp_server_plugins.pop(name, None)
-                        declaration.unregister(name)
-                        _clear_liveness(name)
-
-                    self._track_registration(manifest, "portable_mcp", internal_name, release)
-                loaded.enabled = True
-            except BaseException:
-                for internal_name in registered:
-                    self._portable_mcp_servers.pop(internal_name, None)
-                    self._portable_mcp_server_plugins.pop(internal_name, None)
-                    declaration.unregister(internal_name)
-                    _clear_liveness(internal_name)
-                raise
-        except (Exception, SystemExit) as exc:
-            loaded.error = _load_error_text(exc)
-            logger.warning("Agent Plugin '%s' disabled: %s", lookup_key, loaded.error)
-        self._plugins[lookup_key] = loaded
-
     def _directory_module_name(self, manifest: PluginManifest) -> str:
         """Profile-safe import namespace for a directory plugin: the bare ``hermes_plugins.<slug>`` for the
         first scope that claims it, a ``__home_<digest>`` suffix for any other scope."""
@@ -782,10 +686,6 @@ class PluginLoaderMixin:
 
     def _policy_module_name(self, manifest: PluginManifest) -> str:
         """Return the module prefix whose callbacks inherit plugin policy."""
-        if manifest.source == "entrypoint" and manifest.path:
-            module_name = str(manifest.path).partition(":")[0].strip()
-            if module_name:
-                return module_name
         return self._directory_module_name(manifest)
 
     def _load_directory_module(
@@ -824,11 +724,3 @@ class PluginLoaderMixin:
             _evict_modules(module_name)
             raise
         return module
-
-    def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:
-        """Load a pip-installed plugin via its entry-point reference: the module for a bare ``module`` target,
-        the referenced attribute (normally ``register``) for the ``module:function`` form."""
-        for ep in _select_entry_point_group(importlib.metadata.entry_points(), ENTRY_POINTS_GROUP):
-            if ep.name == manifest.name:
-                return ep.load()
-        raise ImportError(f"Entry point '{manifest.name}' not found in group '{ENTRY_POINTS_GROUP}'")

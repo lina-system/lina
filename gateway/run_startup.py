@@ -37,34 +37,10 @@ from typing import Any, Dict, Optional, Tuple
 logger = logging.getLogger("gateway.run")
 
 
-def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> None:
-    """Install the catalog plugin of every feature that left core (Home Assistant) *home* uses, in
-    *home*'s runtime scope (its config, secrets and allow_lazy_installs); once per process per home.
-    Blocking: call it off the event loop."""
-    from gateway.run import _profile_runtime_scope
-    from hermes_cli.left_core_migration import recover_at_startup
-    with _profile_runtime_scope(Path(home), hydrate_secrets=hydrate_secrets):
-        recover_at_startup(gateway_start=True)
-
-
-def recover_left_core_at_gateway_start() -> None:
-    """Left-core migration for the homes whose platform config the runner loads first: the launch
-    home and the default root (the multiplex primary; a named launcher is then served as a
-    secondary). Every secondary runs :func:`recover_left_core_in` before its plugins are discovered,
-    so a platform plugin it gets starts its adapter in the same gateway start."""
-    from hermes_cli.left_core_migration import recover_at_startup
-    from hermes_constants import get_default_hermes_root, get_hermes_home
-    recover_at_startup(gateway_start=True)
-    root = Path(get_default_hermes_root())
-    if root.resolve() != Path(get_hermes_home()).resolve():
-        recover_left_core_in(root)
-
-
-
 def _own_policy_envs(platform) -> Optional[tuple]:
     """``(dm_policy_env, group_policy_env, allow_all_env)`` for a platform that declares
     ``own_policy_env``, else None. The live entry wins; a bundled platform whose entry is absent
-    (plugin disabled, safe mode) or lacks the field (a user plugin overriding it) falls back to the
+    (plugin disabled, safe mode) or lacks the field falls back to the
     names its ``gateway_env.AUTHZ`` declares, so the startup refusal never weakens."""
     from gateway.platform_env import authz_field
     from gateway.platform_registry import platform_registry
@@ -1007,17 +983,16 @@ class GatewayStartupMixin:
                 logger.warning("Run `hermes doctor` on the gateway host for full remediation steps.")
 
     def _start_log_retired_session_reset(self) -> None:
-        """Warn per served profile whose config still declares an idle/daily ``session_reset``,
-        unless the plugin that honours it is enabled. Never raises."""
+        """Warn per served profile whose config still declares an idle/daily ``session_reset``.
+        Never raises."""
         with _log_suppressed(logging.DEBUG, "retired session_reset check failed", exc_info=True):
             from gateway.config_loader import read_yaml_layers
             from hermes_cli.profiles import profiles_to_serve
-            from hermes_cli.session_reset_retirement import format_notice, reset_plugin_enabled, retired_reset_policy
+            from hermes_cli.session_reset_retirement import format_notice, retired_reset_policy
             hits = [(name, found) for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
                     if (found := retired_reset_policy(read_yaml_layers(home)))]
-            if hits and not reset_plugin_enabled():
-                for name, (path, mode) in hits:
-                    logger.warning("Profile %s: %s", name, format_notice(path, mode))
+            for name, (path, mode) in hits:
+                logger.warning("Profile %s: %s", name, format_notice(path, mode))
 
     def _start_log_systemd_timing_alignment(self) -> None:
         """Warn when systemd's TimeoutStopSec does not cover the drain window (a unit file from before
@@ -1106,8 +1081,6 @@ class GatewayStartupMixin:
         # lazily imports run_agent, so model_tools' discover_plugins() side-effect may not have run.
         with _log_suppressed(logging.WARNING, "plugin discovery failed at gateway startup", exc_info=True):
             from hermes_cli.plugins import discover_plugins
-            from hermes_cli.plugins_cmd_remove import sweep_pending_plugin_deletes
-            sweep_pending_plugin_deletes()  # trees a previous life still held when they were uninstalled
             discover_plugins()
         # Relay entrypoints share the effective profile opt-out, including when a
         # deployment injects a URL. No URL or explicitly disabled -> no side effects.

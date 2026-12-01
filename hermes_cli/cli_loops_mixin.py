@@ -279,28 +279,14 @@ class CLILoopsMixin:
             self._reload_skills()
 
     def _cmd_plugins(self, cmd_original: str):
-        from hermes_constants import display_hermes_home
         try:
-            # Discover from disk (bundled + user) like `hermes plugins list`, so
-            # installed-but-not-enabled plugins show up; the plugin manager only knows
-            # *loaded* plugins and made fresh installs look like "nothing installed".
+            # Discover from disk like `hermes plugins list`, so opt-in plugins that are not enabled show
+            # up too; the plugin manager only knows *loaded* plugins.
             from hermes_cli.plugins_cmd import (
                 _discover_all_plugins, _get_disabled_set, _get_enabled_set, _plugin_status)
             entries = _discover_all_plugins()
             enabled = _get_enabled_set()
             disabled = _get_disabled_set()
-
-            # `/plugins` is a quick glance: user plugins only, bundled ones summarized
-            # on one line (full catalog behind `hermes plugins list`).
-            user_entries = [e for e in entries if e[3] != "bundled"]
-            bundled_count = len(entries) - len(user_entries)
-            if not user_entries:
-                print(t("cli.plugins.none_installed"))
-                print(f"  {t('cli.plugins.install_hint')}")
-                print(f"  {t('cli.plugins.drop_dir_hint', path=f'{display_hermes_home()}/plugins/')}")
-                if bundled_count:
-                    print(f"  {t('cli.plugins.bundled_available', count=bundled_count)}")
-                return
             from hermes_cli import gateway_plugin_commands
             loaded = gateway_plugin_commands.loaded(self)  # the gateway's; None off the gateway
             if loaded is None:
@@ -309,9 +295,9 @@ class CLILoopsMixin:
                     loaded = {p["name"]: p for p in get_plugin_manager().list_plugins()}
                 except Exception:
                     loaded = {}
-            print(t("cli.plugins.user_plugins_header", count=len(user_entries)))
-            for name, version, _desc, source, _dir, key in sorted(user_entries):
-                state = _plugin_status(name, enabled, disabled, key=key)
+            print(t("cli.plugins.plugins_header", count=len(entries)))
+            for name, version, _desc, _source, _dir, key in sorted(entries):
+                state = _plugin_status(name, enabled, disabled, key=key, dir_path=_dir)
                 info = loaded.get(name) or {}
                 bits = [f"{info[k]} {t(f'cli.plugins.count_noun_{k}')}" for k in ("tools", "hooks", "commands") if info.get(k)]
                 glyph = {"enabled": "✓", "disabled": "✗"}.get(state, "○")
@@ -320,8 +306,6 @@ class CLILoopsMixin:
                 label = "" if state == "enabled" else f" [{state}]"
                 error = f" — {info['error']}" if info.get("error") else ""
                 print(f"  {glyph} {name}{ver}{label}{detail}{error}")
-            if bundled_count:
-                print(f"  {t('cli.plugins.bundled_more', count=bundled_count)}")
             print(f"  {t('cli.plugins.enable_disable_hint')}")
         except Exception as e:
             print(t("cli.plugins.system_error", error=e))

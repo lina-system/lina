@@ -1,17 +1,15 @@
 """Hermes Plugin System — discovers, loads, and manages plugins.
 
-Sources, later overriding earlier on key collision: bundled ``<repo>/plugins/<name>/`` (``memory/``
-and ``context_engine/`` have their own discovery), user ``~/.hermes/plugins/<name>/``, project
-``./.hermes/plugins/<name>/`` (opt-in via ``HERMES_ENABLE_PROJECT_PLUGINS``), and pip packages in
-the ``hermes_agent.plugins`` entry-point group. A directory plugin needs a ``plugin.yaml`` manifest
-and an ``__init__.py`` exposing ``register(ctx)``. Plugins register callbacks for ``VALID_HOOKS``
+Only bundled plugins load: ``<repo>/plugins/<name>/`` (``memory/`` and ``context_engine/`` have their
+own discovery). A plugin needs a ``plugin.yaml`` manifest and an ``__init__.py`` exposing
+``register(ctx)``. Plugins register callbacks for ``VALID_HOOKS``
 (core fires ``invoke_hook(name, **kwargs)``) and tools via ``PluginContext.register_tool()``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import importlib.metadata
+import importlib
 import json
 import logging
 import os
@@ -35,14 +33,12 @@ from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
-    _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
-    manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order,
-    validate_config_schema,
+    _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, manifest_key, parse_manifest_file,
+    resolve_plugin_load_order, validate_config_schema,
 )
 from hermes_cli.plugins_discovery import (
-    ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
-    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, resolve_manifest_winners,
-    scan_directory,
+    _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests, gate_manifest,
+    plugin_discovery_suppressed, resolve_manifest_winners, scan_directory, warn_ignored_user_plugins,
 )
 from hermes_cli.plugins_loader import (
     PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -207,7 +203,6 @@ VALID_HOOKS: set[str] = {
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
 SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
 
-_env_enabled = env_var_enabled  # imported by plugins/memory
 _UNSET = object()
 
 
@@ -282,7 +277,7 @@ class PluginContext(PluginCapabilityCtxMixin):
     @cached_property
     def state(self) -> PluginState:
         """This plugin's profile-scoped durable JSON state facade."""
-        return PluginState(self.plugin_id, self.manifest.data_namespace)
+        return PluginState(self.plugin_id)
 
     @cached_property
     def platform_actions(self):
@@ -809,25 +804,6 @@ class PluginContext(PluginCapabilityCtxMixin):
         logger.debug("Plugin %s registered platform: %s", self.manifest.name, name)
         return handle
 
-    def register_slack_action_handler(
-        self, action_id: Any, callback: Callable,
-    ) -> PluginRegistration:
-        """Register a Slack Block Kit action handler, wired into ``slack_bolt.AsyncApp`` at connect.
-        ``action_id`` is anything ``slack_bolt.App.action()`` accepts; ``callback`` is
-        ``async def handler(ack, body, action)`` (``await ack()`` within 3s). Raises ``ValueError`` for
-        a non-callable callback or empty ``action_id``."""
-        if not callable(callback):
-            raise self._refuse("a Slack action handler with a non-callable callback")
-        if action_id is None or (isinstance(action_id, str) and not action_id.strip()):
-            raise self._refuse("a Slack action handler with an empty action_id")
-        entry = (action_id, callback, self.manifest.name)
-        handlers = self._manager._slack_action_handlers
-        handlers.append(entry)
-        handle = self._track("slack_action_handler", repr(action_id),
-                             lambda: self._manager._remove_identity(handlers, entry))
-        logger.debug("Plugin %s registered Slack action handler: %s", self.manifest.name, action_id)
-        return handle
-
     def register_platform_handler(self, platform: str, factory: Callable) -> None:
         """Register ``factory(native, adapter)``, invoked at ``connect()`` before/as the core handlers
         register (``adapter`` read-only). ``native``: telegram PTB ``Application``, discord
@@ -1098,8 +1074,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._context_engine = None  # Set by a plugin via register_context_engine()
         # Manager-local registries keyed by name (see the matching ``PluginContext.register_*``):
         # plugins, hooks, middleware, CLI + slash commands, prompt sections, skills (qualified name ->
-        # metadata), portable MCP servers, auxiliary tasks, approval transports, Slack action handlers
-        # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
+        # metadata), auxiliary tasks, approval transports, platform handler factories (lowercase
+        # platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
         self._hooks: dict[str, list[Callable]] = {}
         # Fallback hooks registered by a memory provider before general discovery.
@@ -1112,11 +1088,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._system_prompt_sections: dict[str, PluginSystemPromptSection] = {}
         self._plugin_skills: dict[str, dict[str, Any]] = {}
         self._automation_blueprints: dict[str, Any] = {}  # "<plugin>:<key>" -> AutomationBlueprint
-        self._portable_mcp_servers: dict[str, dict[str, Any]] = {}
-        self._portable_mcp_server_plugins: dict[str, str] = {}
         self._aux_tasks: dict[str, dict[str, Any]] = {}
         self._approval_transports: dict[str, Any] = {}
-        self._slack_action_handlers: list[tuple] = []
         self._platform_handler_factories: dict[str, list[tuple]] = {}
         # Process-owned discovery listeners (``on_plugin_loaded``); never cleared by unload().
         self._plugin_loaded_listeners: list[Callable] = []
@@ -1324,15 +1297,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""
         manifests: list[PluginManifest] = self._collect_directory_manifests()
-        # Entry points are separate from the directory scan: the startup MCP probe must not import
-        # or register them.
-        # An installed directory plugin keeps its identity when its own pip dependency also ships an
-        # entry point under the same name (the pyproject wrapper shape): the directory is what the
-        # user installed, carries catalog provenance and is what update/remove act on.
-        directory_keys = {manifest_key(m) for m in manifests}
-        ep_manifests = [m for m in self._scan_entry_points() if manifest_key(m) not in directory_keys]
-        logger.debug("  entrypoints: %d manifest(s)", len(ep_manifests))
-        manifests.extend(ep_manifests)
+        warn_ignored_user_plugins()
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         stale_relay_keys = legacy_relay_plugin_keys(enabled)
@@ -1341,9 +1306,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                            "remove it and configure a standard user or system Relay plugins.toml, or use %s "
                            "for an explicit user-file override",
                            ", ".join(stale_relay_keys), RELAY_PLUGINS_CONFIG_ENV)
-        # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
-        # bundled key from another directory (resolve_manifest_winners); gate the winners, then
-        # load survivors in requires_plugins order (see resolve_plugin_load_order).
+        # Gate every manifest, then load survivors in requires_plugins order (see
+        # resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled)}
         for lookup_key in resolve_plugin_load_order(to_load):
@@ -1405,48 +1369,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Directory manifests in full-discovery order (see :func:`collect_directory_manifests`)."""
         return collect_directory_manifests()
 
-    def has_enabled_portable_mcp(self, raw_config: Mapping[str, Any]) -> bool:
-        """Probe enabled portable MCP packages without loading plugins (shares the full-discovery
-        manifest collection so precedence/gating cannot diverge)."""
-        if _env_enabled("HERMES_SAFE_MODE"):
-            return False
-        plugins_config = raw_config.get("plugins")
-        if not isinstance(plugins_config, dict):
-            return False
-
-        def _names(value: Any) -> set[str]:
-            return {v for v in value if isinstance(v, str)} if isinstance(value, list) else set()
-
-        enabled = _names(plugins_config.get("enabled"))
-        disabled = _names(plugins_config.get("disabled", []))
-        if not enabled:
-            return False
-        for lookup_key, manifest in {manifest_key(m): m for m in self._collect_directory_manifests()}.items():
-            names = {lookup_key, manifest.name}
-            if not manifest.portable or names & disabled or not names & enabled:
-                continue
-            try:  # lazy: this is a startup probe, keep agent_plugins unimported unless needed
-                from hermes_cli.agent_plugins import _discover_mcp
-                if _discover_mcp(Path(manifest.path), get_hermes_home() / "plugin-data"
-                                 / (manifest.data_namespace or lookup_key), [], create_data=False):
-                    return True
-            except (OSError, RuntimeError, ValueError):
-                continue  # fail closed on an unreadable package; full discovery reports it
-        return False
-
     def _scan_directory(
         self, path: Path, source: str, skip_names: Optional[set[str]] = None,
     ) -> list[PluginManifest]:
         """Read manifests under *path* (see :func:`scan_directory`)."""
         return scan_directory(path, source, skip_names=skip_names)
-
-    def _scan_entry_points(self) -> list[PluginManifest]:
-        """Read installed plugin entry points (see :func:`discover_entrypoint_manifests`)."""
-        return discover_entrypoint_manifests()
-
-    def get_slack_action_handlers(self) -> list[tuple]:
-        """``(action_id, callback, plugin_name)`` tuples for the Slack adapter to wire at connect."""
-        return list(self._slack_action_handlers)
 
     def get_platform_handler_factories(self, platform: str) -> list[tuple]:
         """``(factory, plugin_name)`` tuples for one platform; adapters call ``factory(native,
@@ -1491,16 +1418,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def list_automation_blueprints(self) -> list[Any]:
         """Plugin-registered ``AutomationBlueprint``s, sorted by key."""
         return [bp for _key, bp in sorted(self._automation_blueprints.items())]
-
-    def has_portable_mcp_servers(self) -> bool:
-        return bool(self._portable_mcp_servers)
-
-    def get_portable_mcp_servers(self) -> dict[str, dict[str, Any]]:
-        """Return a defensive copy of enabled portable MCP server configs."""
-        return {name: dict(config) for name, config in self._portable_mcp_servers.items()}
-
-    def get_portable_mcp_server_plugins(self) -> dict[str, str]:
-        return dict(self._portable_mcp_server_plugins)
 
     def remove_plugin_skill(self, qualified_name: str) -> None:
         """Remove a stale registry entry (silently ignores missing keys)."""
@@ -1675,12 +1592,6 @@ def _reset_plugin_managers_for_tests() -> None:
         logger.debug("dashboard-auth registry clear failed", exc_info=True)
 
 
-def has_enabled_agent_plugin_mcp(raw_config: Mapping[str, Any]) -> bool:
-    """Whether config enables a portable package with MCP servers (manifest-only scan on a fresh
-    manager; imports nothing, mutates no registry)."""
-    return PluginManager().has_enabled_portable_mcp(raw_config)
-
-
 def discover_plugins(force: bool = False) -> None:
     """Discover and load all plugins (idempotent; ``force=True`` rescans). Joins an in-flight
     background discovery instead of racing a second scan."""
@@ -1737,15 +1648,11 @@ def _plugin_toolset_keys_cache_path() -> Path:
 
 
 def _persist_plugin_toolset_keys() -> None:
-    """Persist discovered plugin toolset keys + portable MCP names (best-effort)."""
+    """Persist discovered plugin toolset keys (best-effort)."""
     try:
         from utils import atomic_json_write
         keys = sorted({ts_key for ts_key, _, _ in get_plugin_toolsets()})
-        try:
-            portable = sorted(get_plugin_manager().get_portable_mcp_servers())
-        except Exception:
-            portable = []
-        atomic_json_write(_plugin_toolset_keys_cache_path(), {"toolset_keys": keys, "portable_mcp": portable}, indent=None, mode=0o600)
+        atomic_json_write(_plugin_toolset_keys_cache_path(), {"toolset_keys": keys}, indent=None, mode=0o600)
     except Exception:
         logger.debug("plugin toolset key persist failed", exc_info=True)
 
@@ -1772,11 +1679,6 @@ def get_plugin_toolset_keys_nowait() -> set[str]:
     launch's persisted set while a background scan runs (callers only EXCLUDE these keys, so a stale
     set is harmless and self-heals), else block via discover_plugins()."""
     return _nowait_plugin_set("toolset_keys", lambda _m: {ts_key for ts_key, _, _ in get_plugin_toolsets()})
-
-
-def get_portable_mcp_server_names_nowait() -> set[str]:
-    """Portable MCP server names; same contract as :func:`get_plugin_toolset_keys_nowait`."""
-    return _nowait_plugin_set("portable_mcp", lambda m: set(m.get_portable_mcp_servers()))
 
 
 def _delivery_manager() -> PluginManager:

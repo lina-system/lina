@@ -1,11 +1,11 @@
 """The provider-profile entries of ``OPTIONAL_ENV_VARS``: descriptive metadata that reads no config.
 
 They used to come from ``list_providers()`` while ``hermes_cli.config`` imported, and provider
-discovery reads config (``plugins.enabled``, ``plugins.isolation``): the launch profile's config in
-a process serving several profiles, and a deadlock with a config backend whose own load imports
-``hermes_cli.auth``. Now the bundled providers' entries are built from :func:`providers.bundled_profiles`
-(no config, no discovery) on the table's first read, and discovery's completion hook adds the
-process-wide plugin providers it registered.
+discovery reads config (``plugins.enabled``): the launch profile's config in a process serving
+several profiles, and a deadlock with a config backend whose own load imports ``hermes_cli.auth``.
+Now the bundled providers' entries are built from :func:`providers.bundled_profiles` (no config, no
+discovery) on the table's first read, and discovery's completion hook adds the non-bundled providers
+registered since.
 """
 from __future__ import annotations
 
@@ -62,11 +62,9 @@ def _provider_entries() -> dict:
 
 
 def sync_registered_providers() -> None:
-    """Provider discovery's completion hook: add the env vars of process-wide plugin providers it
-    registered (entry points enabled in config). Reads the process-wide registry and its source
-    record as they stand: never config, never discovery. Not ``provider_source()``: that one is
-    profile-aware and scans the bound home's plugin dirs, whose isolation check reads config.
-    ``$HERMES_HOME`` plugins (per profile) are not process-wide and are left out."""
+    """Provider discovery's completion hook: add the env vars of the non-bundled providers in the
+    process-wide registry (registered at runtime, outside discovery). Reads the registry and its
+    source record as they stand: never config, never discovery."""
     import providers
     from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
     sources = dict(providers._SOURCES)

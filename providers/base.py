@@ -504,9 +504,8 @@ class ProviderProfile:
         Returning ``None`` (the default) is always safe — the caller falls
         through to its existing construction path.
 
-        This is the hook that lets a provider ship *outside* this tree: with it,
-        a profile registered from ``~/.hermes/plugins/model-providers/`` or a
-        pip entry point can supply its own transport without any core edit. See
+        This is the hook that lets a bundled provider plugin supply its own
+        transport without any core edit. See
         ``website/docs/developer-guide/model-provider-plugin.md``.
         """
         return None
@@ -638,8 +637,7 @@ class ProviderProfile:
     def seed_pool_credentials(self, *, suppressed_sources: frozenset[str],
                               explicitly_configured: bool) -> list[dict] | None:
         """Pool rows ``{source, access_token, base_url, label}`` this provider seeds itself; skip any source in
-        ``suppressed_sources`` (``hermes auth remove``). Plain data, so it crosses ``plugins.isolation: host``.
-        Overriding it replaces generic env seeding (that loop would overwrite exchanged tokens with the raw env
+        ``suppressed_sources`` (``hermes auth remove``). Overriding it replaces generic env seeding (that loop would overwrite exchanged tokens with the raw env
         value), so an override returns ``[]`` for none; only the base implementation keeps generic env seeding."""
         return None
 

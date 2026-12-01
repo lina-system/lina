@@ -11,22 +11,7 @@ from typing import Any, Dict, Mapping
 
 def server_configs_with_sources(config_servers: Mapping[str, dict]) -> tuple[dict[str, dict], dict[str, str | None]]:
     servers = {name: dict(cfg) for name, cfg in config_servers.items() if isinstance(cfg, dict)}
-    plugins: dict[str, str | None] = {name: None for name in servers}
-    try:
-        from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        from tools.mcp_tool_config import _filter_suspicious_mcp_servers
-
-        discover_plugins()
-        manager = get_plugin_manager()
-        portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
-        owners = manager.get_portable_mcp_server_plugins()
-        for name, cfg in portable.items():
-            if name not in servers:
-                servers[name] = dict(cfg)
-                plugins[name] = owners.get(name)
-    except Exception:
-        pass
-    return servers, plugins
+    return servers, {name: None for name in servers}
 
 
 def summarize_server(name: str, cfg: dict, plugin: str | None = None) -> dict[str, Any]:

@@ -1,8 +1,7 @@
-"""Context engine plugin discovery: bundled ``plugins/context_engine/<name>/`` then user
-``$HERMES_HOME/plugins/<name>/`` (bundled wins on collision) → ``ContextEngine``. Separate from the
-general plugin system: ``context.engine`` in config.yaml names the active engine (default
-``"compressor"``, the built-in ContextCompressor), so a user-installed engine needs no
-``plugins.enabled`` entry to be selectable."""
+"""Context engine plugin discovery: bundled ``plugins/context_engine/<name>/`` → ``ContextEngine``.
+Separate from the general plugin system: ``context.engine`` in config.yaml names the active engine
+(default ``"compressor"``, the built-in ContextCompressor), so an engine needs no ``plugins.enabled``
+entry to be selectable."""
 
 from __future__ import annotations
 
@@ -21,39 +20,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CONTEXT_ENGINE_PLUGINS_DIR = Path(__file__).parent
-# Synthetic parent package for user-installed engines (keeps them out of the bundled namespace).
-_USER_NAMESPACE = "_hermes_user_context_engine"
 # Engine names a config may still use for a bundled engine. ``lcm`` is LCM-X's pre-rename name; LCM-X itself
 # accepts it and warns that the config should say ``lcm-x`` (plugin_identity.identity_migration_notice).
 _ENGINE_ALIASES = {"lcm": "lcm-x"}
-# The engines this process loaded in-process, per profile home key: a forced plugin discovery (an install or
-# enable in a running gateway) unloads every registration, and cached agents never rerun the loader.
+# The engines this process loaded in-process, per profile home key: a forced plugin discovery unloads every
+# registration, and cached agents never rerun the loader.
 _LOADED_ENGINE_DIRS: dict[str, dict[str, Path]] = {}
 
 
-def _is_context_engine_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the context engine contract."""
-    init_file = path / "__init__.py"
-    try:
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
-    except OSError:
-        return False
-    return "register_context_engine" in source or "ContextEngine" in source
-
-
 def _iter_engine_dirs() -> list[tuple[str, Path]]:
-    """``(name, path)`` for bundled then user engines; bundled wins on collisions."""
-    dirs = [(child.name, child) for child in _loader.iter_plugin_dirs(_CONTEXT_ENGINE_PLUGINS_DIR)]
-    seen = {name for name, _ in dirs}
-    user_dir = _loader.user_plugins_dir()
-    if user_dir:
-        dirs.extend((child.name, child) for child in _loader.iter_plugin_dirs(user_dir)
-                    if child.name not in seen and _is_context_engine_dir(child))
-    return dirs
+    """``(name, path)`` for each bundled engine."""
+    return [(child.name, child) for child in _loader.iter_plugin_dirs(_CONTEXT_ENGINE_PLUGINS_DIR)]
 
 
 def discover_context_engines() -> list[tuple[str, str, bool]]:
-    """Return ``[(name, description, is_available), ...]`` for every bundled and user engine. Probing
+    """Return ``[(name, description, is_available), ...]`` for every bundled engine. Probing
     registers nothing: only the selected engine's load puts hooks, skills and prompt sections in the home."""
     return [(name, _loader.read_plugin_description(child),
              _loader.probe_availability(lambda c=child: _load_engine_from_dir(c, register=False)))
@@ -61,21 +42,16 @@ def discover_context_engines() -> list[tuple[str, str, bool]]:
 
 
 def find_engine_dir(name: str) -> Optional[Path]:
-    """Resolve an engine name (or a legacy alias of a bundled engine) to its directory, bundled first."""
-    name = _ENGINE_ALIASES.get(name, name)
-    bundled = _CONTEXT_ENGINE_PLUGINS_DIR / name
-    if bundled.is_dir():
-        return bundled
-    user_dir = _loader.user_plugins_dir()
-    user = user_dir / name if user_dir else None
-    return user if user and user.is_dir() and _is_context_engine_dir(user) else None
+    """Resolve an engine name (or a legacy alias of a bundled engine) to its directory."""
+    bundled = _CONTEXT_ENGINE_PLUGINS_DIR / _ENGINE_ALIASES.get(name, name)
+    return bundled if bundled.is_dir() else None
 
 
 def load_context_engine(name: str) -> Optional[ContextEngine]:
     """Load a ContextEngine instance by name; None if not found or it fails to load."""
     engine_dir = find_engine_dir(name)
     if engine_dir is None:
-        logger.debug("Context engine '%s' not found in bundled or user plugins", name)
+        logger.debug("Context engine '%s' not found in bundled plugins", name)
         return None
     return _loader.load_named(
         name, engine_dir, _load_engine_from_dir, kind="Context engine", noun="engine", logger=logger
@@ -87,16 +63,8 @@ def _load_engine_from_dir(engine_dir: Path, register: bool = True) -> Optional[C
     ``register=False`` (an availability probe) ``register(ctx)`` gets a context that keeps only the engine."""
     from agent.context_engine import ContextEngine
     name = engine_dir.name
-    is_bundled = engine_dir.parent == _CONTEXT_ENGINE_PLUGINS_DIR
-    module_name = f"plugins.context_engine.{name}" if is_bundled else f"{_USER_NAMESPACE}.{name}"
-    from hermes_cli.plugin_isolation import user_plugin_host
-    host = None if is_bundled else user_plugin_host()
-    if host is not None:
-        return host.load_instance(engine_dir, module_name=module_name, capture="register_context_engine",
-                                  base_ref="agent.context_engine:ContextEngine")
     mod = _loader.load_plugin_module(
-        module_name, engine_dir, parents=("plugins", "plugins.context_engine"), logger=logger,
-        synthetic_namespace=None if is_bundled else _USER_NAMESPACE)
+        f"plugins.context_engine.{name}", engine_dir, parents=("plugins", "plugins.context_engine"), logger=logger)
     if not mod:
         return None
     if not register:
