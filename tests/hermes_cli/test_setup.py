@@ -173,10 +173,6 @@ def test_modal_setup_persists_direct_mode_when_user_chooses_their_own_account(tm
     assert config["terminal"]["modal_mode"] == "direct"
 
 
-# test_setup_slack_* moved to tests/gateway/test_slack_plugin_setup.py — the
-# _setup_slack wizard migrated to the slack plugin's interactive_setup (#41112).
-
-
 def test_vercel_setup_configures_access_token_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _clear_vercel_env(monkeypatch)

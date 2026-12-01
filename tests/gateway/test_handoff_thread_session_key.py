@@ -33,9 +33,9 @@ from gateway.session import SessionSource, build_session_key
 
 
 def _organic_discord_thread_key(thread_id: str, parent_id: str, user_id: str) -> str:
-    """Key the Discord adapter produces for a message typed inside a thread.
+    """Key a thread-capable adapter produces for a message typed inside a thread.
 
-    Mirrors plugins/platforms/discord/adapter.py _handle_message: chat_id is
+    chat_id is
     the thread's own id, chat_type is "thread", thread_id is the thread id,
     parent_chat_id is the parent channel.
     """
