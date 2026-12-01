@@ -16,6 +16,8 @@ pub enum Reply {
     /// Each chunk streamed as its own chat-completions delta, then a finish, then the usage event
     /// when there is one, then `[DONE]`.
     Stream(Vec<String>, Option<Value>),
+    /// Each chunk streamed as its own delta, then the reply stays open with no end.
+    Hold(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +42,7 @@ impl Magpie {
         let recorded = Arc::clone(&requests);
         std::thread::spawn(move || {
             let mut replies = VecDeque::from(replies);
+            let mut held = Vec::new();
             for socket in listener.incoming() {
                 // A client that went away before its request was read uses no reply.
                 let Ok((socket, request)) = socket.and_then(read_request) else {
@@ -53,7 +56,9 @@ impl Magpie {
                     )
                 });
                 // A client that went away mid-reply must not stop the next one.
-                let _ = write_reply(socket, reply);
+                if let Ok(Some(open)) = write_reply(socket, reply) {
+                    held.push(open);
+                }
             }
         });
         Self { address, requests }
@@ -108,8 +113,22 @@ fn read_line(reader: &mut BufReader<TcpStream>) -> io::Result<String> {
     Ok(line)
 }
 
-fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<()> {
+/// The socket of a reply that stays open.
+fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStream>> {
     let (status, content_type, parts) = match reply {
+        Reply::Hold(chunks) => {
+            // No length, so the body runs until the connection ends.
+            write!(
+                socket,
+                "HTTP/1.1 200 Mock\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )?;
+            for chunk in chunks {
+                let event = json!({"choices": [{"index": 0, "delta": {"content": chunk}}]});
+                write!(socket, "data: {event}\n\n")?;
+                socket.flush()?;
+            }
+            return Ok(Some(socket));
+        }
         Reply::Status(status, body) => (status, "application/json", vec![body]),
         Reply::Stream(chunks, usage) => {
             let mut events: Vec<Value> = chunks
@@ -135,5 +154,5 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<()> {
         socket.write_all(part.as_bytes())?;
         socket.flush()?;
     }
-    Ok(())
+    Ok(None)
 }
