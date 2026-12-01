@@ -1,7 +1,6 @@
 """LIVE Windows E2E for background-executor spawn parity (#70716 / PR salvage).
 
-Runs ONLY on a real Windows host (the on-demand ``windows-venv-e2e.yml``
-lane). The systemd cgroup-isolation feature for local background executors
+Runs ONLY on a real Windows host. The systemd cgroup-isolation feature for local background executors
 must be a strict no-op on Windows: jobs spawn exactly as before, output is
 captured, exit codes are correct, and no systemd code path is ever reached
 — even when the process claims gateway identity.
