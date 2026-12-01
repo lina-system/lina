@@ -1,5 +1,8 @@
-//! The app's talk route and events socket: the token, the handlers and their errors in the contract's `Error` shape.
+//! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
+//! the errors in the contract's `Error` shape.
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
@@ -21,14 +24,16 @@ use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::Mutex;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use url::form_urlencoded;
+use uuid::Uuid;
 
 use crate::events;
-use crate::frames::Envelope;
+use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
-use crate::turn::{self, Admission, History};
+use crate::turn::{self, Admission, History, Turn};
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
@@ -45,16 +50,20 @@ struct App {
     store: Store,
     model: Magpie,
     token: String,
+    /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
+    waiting: Mutex<HashMap<Uuid, VecDeque<Waiting>>>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
 }
+
+/// A turn that waits, with the channel of its response's frames.
+type Waiting = (Turn, UnboundedSender<Frame>);
 
 enum Refusal {
     Unauthorized,
     Empty,
     TooLong,
     UnknownAgent(AgentId),
-    Busy,
     Store,
 }
 
@@ -88,11 +97,6 @@ impl IntoResponse for Refusal {
                 "unknown_agent",
                 format!("no agent {}", agent.as_str()),
             ),
-            Self::Busy => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "busy",
-                "a turn of this conversation is still running".to_owned(),
-            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -115,6 +119,7 @@ pub async fn serve(
         store,
         model,
         token,
+        waiting: Mutex::default(),
         home,
     });
     let router = Router::new()
@@ -194,18 +199,7 @@ async fn talk(
     if message.chars().count() > MAX_CHARS {
         return Err(Refusal::TooLong);
     }
-    let agent = AgentId::new(agent);
-    let turn = match turn::admit(&app.store, &agent, words)
-        .await
-        .map_err(Refusal::store)?
-    {
-        Admission::Admitted(turn) => turn,
-        Admission::UnknownAgent => return Err(Refusal::UnknownAgent(agent)),
-        Admission::Busy => return Err(Refusal::Busy),
-    };
-    let envelope = Envelope::new(turn.conversation.to_string(), turn.id.to_string());
-    let (frames, receiver) = mpsc::unbounded_channel();
-    tokio::spawn(async move { turn::run(&app.store, &app.model, &app.home, turn, frames).await });
+    let (receiver, envelope) = enqueue(&app, AgentId::new(agent), words).await?;
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
@@ -222,6 +216,54 @@ async fn talk(
         Sse::new(events).keep_alive(keepalive),
     )
         .into_response())
+}
+
+/// Admits a turn and queues it behind the earlier turns of its conversation, starting the conversation's task when it
+/// has none. The lock is held from before the admission to the push, so a queue's order is `seq` order.
+async fn enqueue(
+    app: &Arc<App>,
+    agent: AgentId,
+    words: &str,
+) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
+    let mut waiting = app.waiting.lock().await;
+    let turn = match turn::admit(&app.store, &agent, words)
+        .await
+        .map_err(Refusal::store)?
+    {
+        Admission::Admitted(turn) => turn,
+        Admission::UnknownAgent => return Err(Refusal::UnknownAgent(agent)),
+    };
+    let envelope = Envelope::new(turn.conversation.to_string(), turn.id.to_string());
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let _ = frames.send(Frame::TalkStarted {
+        agent: turn.agent.as_str().to_owned(),
+        session_id: turn.conversation.to_string(),
+        message_id: turn.message.clone(),
+    });
+    let conversation = turn.conversation;
+    match waiting.entry(conversation) {
+        Entry::Occupied(mut queue) => queue.get_mut().push_back((turn, frames)),
+        Entry::Vacant(entry) => {
+            entry.insert(VecDeque::from([(turn, frames)]));
+            tokio::spawn(work(Arc::clone(app), conversation));
+        }
+    }
+    Ok((receiver, envelope))
+}
+
+/// Runs a conversation's turns one at a time, in `seq` order. It finds its queue empty and removes it under the lock
+/// admission holds until its push, so a turn admitted as the task ends finds no entry and starts a new task.
+async fn work(app: Arc<App>, conversation: Uuid) {
+    loop {
+        let mut waiting = app.waiting.lock().await;
+        let next = waiting.get_mut(&conversation).and_then(VecDeque::pop_front);
+        let Some((turn, frames)) = next else {
+            waiting.remove(&conversation);
+            return;
+        };
+        drop(waiting);
+        turn::run(&app.store, &app.model, &app.home, turn, frames).await;
+    }
 }
 
 async fn history(

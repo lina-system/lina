@@ -158,8 +158,8 @@ these columns and tables, except that two Python paths read `memory.messages.tur
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty` and `workdir` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
-| `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app`, the owner's one app conversation with the agent |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty` and `workdir` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `reviewer` (default false) marks an agent that only gives verdicts on runs. `lina_app` reads its own agent's row and cannot write it |
+| `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app` (the owner's conversation with the agent), `goal` (the conversation of one goal) or `part` (an agent's conversation in a goal it does not own). The partial unique index `conversations_one_app` allows one `app` conversation for each agent |
 | `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
 | `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
 | `memory.tool_calls` | one tool call of a round, by conversation and call id, with its turn and state: `staged`, `done` or `unknown`. Its result is the call's tool row in `memory.messages` |
@@ -210,13 +210,62 @@ as `complete` or `failed`: `{source: "talk", kind: "message", id: <agent>}`. It 
 has no `agent_id`, because the owner's app reads every agent's changes; `lina_app` can read and add rows but not
 change or remove them.
 
+### The work record
+
+Migration `0039_work_record.sql` adds the one work record of the Rust core: goals, their tasks and runs, waits and
+machines. The tables have no `agent_id` and no row-level security, because every agent reads the same work.
+
+| Table | What it holds |
+| --- | --- |
+| `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
+| `work.goals` | one goal of an owner, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes` |
+| `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, optional reviewer, the `after` list of tasks it waits for, state `planned`, `done` or `dropped` |
+| `work.parts` | the conversation of an agent that takes part in a goal it does not own |
+| `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `reviewing`, `unjudged`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first five states |
+| `work.artifacts` | a file a run produced: name, sha256 and size |
+| `work.waits` | one thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `waits_once` allows one open wait for each `once_key` |
+| `work.corrections` | a correction the person gave an agent, about a goal or task |
+| `work.retros` | what worked and what failed, written when a goal is done |
+| `work.schedules` | one scheduled prompt of an agent: cron, time zone, state `on` or `off` and the next time it is due |
+| `work.fires` | one time a schedule fired, and the turn it started |
+
+Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
+caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
+then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
+no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
+same transaction: `{source: "work", kind: goal|task|run|wait|machine, id: <the row's uuid>}`. A change to a goal or
+to one of its tasks, runs or waits also sets the goal's `changed_at` and resets `wake_tries` to 0. The store holds
+only the sha256 of a machine's join code and token.
+
+The work functions run in `Store::shared`: one transaction on a `lina_app` connection with no `lina.agent_id` set.
+It commits and rolls back as `Store::scoped` does; every table with the agent policy shows no row in it.
+
+Three views read the record; `lina_app` can select from each:
+
+- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The owner
+  has the move when a run of the goal is `unjudged`, or when nothing is pending: no run is `queued`, `running`,
+  `checking` or `reviewing`, no wait of the goal is open and no task is ready to start. The reading is `done` or
+  `stopped` when the goal is in that state; `stuck` when the owner has the move and the goal was woken 3 times or
+  more with no change; `running` when the owner has the move; `waiting` otherwise. The detail of `running` and
+  `stuck` is what the owner has to do (`plan`, `judge: <task>` or `decide what is next`); of `waiting`, one line for
+  each pending thing; of `stopped`, the reason.
+- `work.person_waits` lists every open wait, by keeper, then by the time it was opened.
+- `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
+  dropped task).
+
+`lina_app` can read, add and change these rows but not delete them. The older singular tables (`work.goal`,
+`work.run`, ...) are untouched; they go with the Python work module. `work.schedules`, `work.fires`,
+`work.artifacts`, `work.corrections` and `work.parts` have no writer yet.
+
 ### How a turn is stored
 
 The system prompt is assembled when the conversation is created and never changes after: the base text
 (`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
-prompt plus the stored messages of the conversation, in order: every owner's message, every row of a complete turn,
-and every row of the turn that is running. A turn row starts `running` and ends `complete` or `failed`; a second
-message while one turn runs is answered `429 busy`. The owner's message is written when the turn starts and stays
+prompt plus the stored messages of the conversation up to the turn's own, in order: every owner's message, every row
+of a complete turn, and every row of the turn that is running. The message of a turn that waits behind it is not in
+the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
+before it has ended, and ends `complete` or `failed`. A message that arrives while a turn runs is answered
+`talk.started` at once, and its turn runs next. The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
