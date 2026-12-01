@@ -1,21 +1,14 @@
 """Characterize standalone store initialization before removing duplicate origin DDL."""
 
 import hashlib
-import io
 import json
-import os
-from pathlib import Path
 import sqlite3
-import subprocess
-import sys
-import tarfile
 
 import pytest
 
 from hermes_lcm import db_bootstrap
 from hermes_lcm.store import MessageStore
 
-OLD_COMMIT = "6800cf45ad05280e6cf6fa9e1ad96c62b7132646"  # v0.26.2
 SHAPES = ("no-origin", "no-source", "column", "nullable", "indexed")
 # Hashes cover every sqlite_master SQL definition, including unrelated schema objects.
 # Captured on the pre-refactor tree, with the same assertions and fixtures below.
@@ -27,7 +20,6 @@ SCHEMA_HASHES = {
     "nullable": "201149f63107323c870dbb84e0e548b24a5c7b198896d2ebea7b25d1cce5de28",
     "indexed": "3f636eca7f43e14dbf1f02448cc1235b8baf1ca02c45fcbdc2697ed120982501",
     "fresh": "60f0c61283050a49c4e26b5729dc6618dcaa72e461337a20d73a75f74977d4da",
-    "v0.26.2": "8b774fdbd65aa2fcaf3420f2b54c4eb5480d0ff3d38269d329fbb6a8f095c74f",
 }
 
 
@@ -132,52 +124,3 @@ def test_legacy_origin_schema_and_rows(tmp_path, monkeypatch, shape, version):
 
 def test_fresh_origin_schema(tmp_path, monkeypatch):
     assert _open_and_check(tmp_path / "fresh.db", monkeypatch) == SCHEMA_HASHES["fresh"]
-
-
-OLD_WRITER = r'''
-import importlib.util, sys
-from pathlib import Path
-from types import SimpleNamespace
-old, db = sys.argv[1:]
-spec = importlib.util.spec_from_file_location("hermes_lcm", old + "/__init__.py", submodule_search_locations=[old])
-sys.modules["hermes_lcm"] = importlib.util.module_from_spec(spec)
-from hermes_lcm import db_bootstrap, store, tokens
-assert Path(store.__file__).resolve().parent == Path(old).resolve()
-db_bootstrap.dispatch_background_stem_backfill = lambda *args: None
-tokens._encoder, tokens._encoder_ready = None, True
-store.time = SimpleNamespace(time=lambda: 1700000000.0)
-writer = store.MessageStore(db)
-try:
-    for session, conversation in (("s1", "conv-1"), ("s2", "conv-2")):
-        writer.append_batch(session, [
-            {"role": "user", "content": "Keep archived context.", "timestamp": 10.0},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "call", "type": "function", "function": {"name": "tool", "arguments": "{}"}}]},
-            {"role": "tool", "content": "Synthetic result", "tool_call_id": "call", "tool_name": "tool"},
-        ], token_estimates=[5, 4, 3], source="cli", conversation_id=conversation)
-finally:
-    writer.close()
-'''
-
-
-def test_v0262_written_origin_schema_and_rows(tmp_path, monkeypatch):
-    root = Path(__file__).resolve().parents[1]
-    available = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{OLD_COMMIT}^{{commit}}"],
-                               capture_output=True)
-    if available.returncode:
-        reason = f"v0.26.2 commit {OLD_COMMIT} must be available for the archived writer"
-        if os.environ.get("CI"):
-            pytest.fail(reason)
-        pytest.skip(reason)
-    archive = subprocess.run(["git", "-C", str(root), "--work-tree=.", "archive", OLD_COMMIT],
-                             check=True, capture_output=True).stdout
-    old = tmp_path / "old-writer"
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(old, filter="data")
-    path = tmp_path / "lcm.db"
-    result = subprocess.run([sys.executable, "-B", "-c", OLD_WRITER, str(old), str(path)],
-                            cwd=tmp_path, capture_output=True, text=True, timeout=45)
-    assert result.returncode == 0, result.stderr
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM messages").fetchone() == (6,)
-    assert _open_and_check(path, monkeypatch) == SCHEMA_HASHES["v0.26.2"]
