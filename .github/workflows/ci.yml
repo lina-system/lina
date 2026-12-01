@@ -3,8 +3,8 @@ name: CI
 # LINA CI (docs/ci.md). One workflow, one run per pull request or push, after the upstream
 # ci.yaml orchestrator: `detect` classifies the diff once (scripts/ci/classify_changes.py) and
 # the lanes a change cannot affect do not start a runner. A manual run has no diff, so every
-# lane runs (the classifier fails open). A push to dev forces the Linux-shard and Catalog
-# outputs false, so those jobs do not start. The merge queue already ran them on that commit.
+# lane runs (the classifier fails open). A push to dev forces the Linux-shard outputs
+# false, so those jobs do not start. The merge queue already ran them on that commit.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -51,10 +51,6 @@ jobs:
       macos: ${{ steps.classify.outputs.macos }}
       # The Rust job does not read this output. A push still forces it false so the shards stay off.
       rust: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.rust }}
-      # A catalog-only diff turns `python` off and this lane on; without the
-      # output here the catalog job below never starts (the `rust` lane shipped
-      # dead exactly this way).
-      catalog: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.catalog }}
       # A pull request head's changed paths when its shards run only the tests they select.
       head_diff: ${{ steps.classify.outputs.head_diff }}
     steps:
@@ -206,44 +202,6 @@ jobs:
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
-  catalog:
-    # A diff made only of catalog entry data (plugin-catalog/*.yaml) turns `python` off in
-    # detect and `catalog` on, so the Linux slices above never see it. This is the lane that
-    # reads those files: the test set is discovered by scripts/ci/catalog_test_files.py, not
-    # listed, so a new test that reads the catalog joins by existing. Without this job such a
-    # PR runs no test at all (issue #74); it is the job upstream catalog-tests.yml ran.
-    name: Catalog tests
-    needs: detect
-    if: needs.detect.outputs.catalog == 'true'
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'catalog') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-
-      - name: Set up locked Python and test dependencies
-        uses: ./.github/actions/setup-pm
-        with:
-          extras: '[]'
-          test-environment: 'true'
-          prune-python-cache: true
-
-      - name: Run the catalog tests
-        env:
-          OPENROUTER_API_KEY: ""
-          OPENAI_API_KEY: ""
-          NOUS_API_KEY: ""
-        run: |
-          set -euo pipefail
-          mapfile -t FILES < <(python3 scripts/ci/catalog_test_files.py)
-          # run_tests.sh with no path runs the whole suite, so an empty discovery must fail the
-          # lane instead of quietly turning it into a full-suite run (or a no-op).
-          [ "${#FILES[@]}" -gt 0 ] || { echo "::error::catalog discovery selected no test files"; exit 1; }
-          echo "Catalog test files (${#FILES[@]}):"; printf '  %s\n' "${FILES[@]}"
-          scripts/run_tests.sh --provides node,gh "${FILES[@]}"
-
-      - name: Check the checkout is clean
-        uses: ./.github/actions/check-clean-worktree
-
   machine-needs:
     # Docker, systemd and tmux exist on GitHub's ubuntu-24.04 image and not on the project's
     # runners, where the slices skip the tests that declare them with needs(). This job runs
@@ -290,30 +248,25 @@ jobs:
 
   linux-result:
     # Required check: one stable name for the ruleset. Green when every slice passed, or when
-    # detect found no change the Python suite can see (docs and prose only). Also holds the
-    # catalog lane: a catalog-only diff skips the slices, so folding that job in here is what
-    # makes its tests gate the merge instead of only running. The machine-needs job is held
-    # here the same way, on the slices' condition.
+    # detect found no change the Python suite can see (docs and prose only). The machine-needs
+    # job is held here too, on the slices' condition.
     name: Python tests (Linux)
-    needs: [detect, linux, catalog, machine-needs]
+    needs: [detect, linux, machine-needs]
     if: always()
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'linux-result') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
-      - name: Every Linux slice and catalog test passed or was not needed
+      - name: Every Linux slice passed or was not needed
         env:
           DETECT: ${{ needs.detect.result }}
           PYTHON: ${{ needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true' }}
           RESULT: ${{ needs.linux.result }}
-          CATALOG: ${{ needs.detect.outputs.catalog }}
-          CATALOG_RESULT: ${{ needs.catalog.result }}
           NEEDS_RESULT: ${{ needs.machine-needs.result }}
         run: |
-          echo "detect: $DETECT, python lane: $PYTHON, linux slices: $RESULT, machine needs: $NEEDS_RESULT, catalog lane: $CATALOG, catalog tests: $CATALOG_RESULT"
+          echo "detect: $DETECT, python lane: $PYTHON, linux slices: $RESULT, machine needs: $NEEDS_RESULT"
           test "$DETECT" = success
           if [ "$PYTHON" = true ]; then test "$RESULT" = success; else test "$RESULT" = skipped; fi
           if [ "$PYTHON" = true ]; then test "$NEEDS_RESULT" = success; else test "$NEEDS_RESULT" = skipped; fi
-          if [ "$CATALOG" = true ]; then test "$CATALOG_RESULT" = success; else test "$CATALOG_RESULT" = skipped; fi
 
   macos:
     # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs.

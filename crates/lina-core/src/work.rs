@@ -1,0 +1,93 @@
+//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits and machines. These functions
+//! are its only writer. Each takes the caller's transaction, so a caller composes several changes and a message in one
+//! commit, then calls [`Store::appended`](crate::store::Store::appended). Each change leaves one state for another
+//! with one guarded statement; from the wrong state it changes nothing and returns false or None, never an error. Each
+//! row it inserts or moves appends one event with source `work` in the same transaction.
+
+mod goal;
+mod machine;
+mod plan;
+mod read;
+mod run;
+mod wait;
+
+use uuid::Uuid;
+
+use crate::events;
+use crate::store::{StoreError, Transaction};
+
+pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
+pub use machine::{machine_invite, machine_join, machine_remove};
+pub use plan::{NewTask, TaskKind, plan_change};
+pub use read::{PersonWait, Reading, Stand, person_waits, stand};
+pub use run::{
+    Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
+    run_queue, run_verdict,
+};
+pub use wait::{EndedBy, NewWait, wait_close, wait_open};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalId(pub Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskId(pub Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunId(pub Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitId(pub Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineId(pub Uuid);
+
+/// The token of one claim of a run; only its holder may end the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim(pub Uuid);
+
+/// The `kind` of a work event: the table of the row that changed.
+#[derive(Clone, Copy)]
+enum Kind {
+    Goal,
+    Task,
+    Run,
+    Wait,
+    Machine,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Goal => "goal",
+            Kind::Task => "task",
+            Kind::Run => "run",
+            Kind::Wait => "wait",
+            Kind::Machine => "machine",
+        }
+    }
+}
+
+const EVENT: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('work', $1, $2)";
+
+const TOUCH: &str = "UPDATE work.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+
+/// The first statement of every change. Writers queue here before any row write, so they never deadlock on lock
+/// order, `seq` order is commit order, and counters such as the next task `n` are read after the last writer committed.
+async fn lock(transaction: &Transaction<'_>) -> Result<(), StoreError> {
+    transaction.execute(events::LOCK, &[]).await?;
+    Ok(())
+}
+
+async fn event(transaction: &Transaction<'_>, kind: Kind, id: Uuid) -> Result<(), StoreError> {
+    transaction
+        .execute(EVENT, &[&kind.as_str(), &id.to_string()])
+        .await?;
+    Ok(())
+}
+
+/// Marks a goal changed by a change to one of its tasks, runs or waits: `changed_at` is the `since` of its reading, and
+/// a change ends a run of wakes that changed nothing.
+async fn touch(transaction: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    transaction.execute(TOUCH, &[&goal.0]).await?;
+    Ok(())
+}

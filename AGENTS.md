@@ -42,8 +42,8 @@ resolution, config, security and I/O changes; salvage by cherry-pick so authorsh
 non-secret config (`.env` is secrets only, behaviour goes in `config.yaml`); a new core tool when
 terminal + file or a skill already does the job; `offset`/`limit` pagination on instructional tools;
 "fixes" that destroy the feature they secure; outbound telemetry without an opt-in gate;
-change-detector tests; plugins that touch core files; third-party products in the core tree (ship a
-standalone plugin repo).
+change-detector tests; plugins that touch core files; third-party products in the core tree (ship it
+outside LINA, e.g. an MCP server).
 
 **Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
 isolation is often the design (profiles are islands on purpose), an absence can be load-bearing,

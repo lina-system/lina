@@ -40,12 +40,6 @@ Lanes:
 * ``rust``        — ``cargo test`` for the Tauri bootstrap installer. ``.rs``
   lives under ``apps/``, so without this lane a Rust change matched ``frontend``
   and only the TypeScript matrix ran.
-* ``catalog``     — the plugin-catalog tests (catalog-tests.yml). A diff made
-  only of catalog entry data (``plugin-catalog/*.yaml``, ``contributors/emails/``)
-  runs this lane INSTEAD of the Python suite: those files are data that a known
-  set of tests reads, so a one-entry PR need not run 23k tests on three OSes.
-  ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
-  any other file in the diff brings the full Python suite back.
 * ``macos``       — LINA's macOS-marked tests (ci.yml ``Python tests (macOS)``). Not from
   :func:`classify`: :func:`macos_lane` sets it. A pull request or merge-queue entry runs it
   for a path under ``helper/``, ``crates/lina-turn-host/`` or ``.github/``, a path whose
@@ -92,8 +86,7 @@ must never skip one a change could break:
   ``tests/website/test_generate_llms_txt.py`` asserts every page reaches it.
 * A cross-language fixture (``_SHARED_FIXTURE_CONSUMERS``) selects the test
   lanes of every consumer that reads it: the update-marker corpus runs pytest,
-  cargo, vitest and the Windows hand-off tests, not only ``python``; the plugin
-  component-detection cases run pytest and vitest.
+  cargo, vitest and the Windows hand-off tests, not only ``python``.
 """
 
 from __future__ import annotations
@@ -144,13 +137,7 @@ _PY_RELEVANT_CONTRACT_FILES = {
     "apps/desktop/src/lib/desktop-slash-registry.json",
     # tests/tui_gateway/test_show_reasoning_display_gate.py (card-tool names vs the gateway lifecycle set)
     "apps/desktop/src/lib/tool-render-class.ts",
-    # tests/website/test_catalog_rules_mirror.py (docs page mirrors the canonical rules)
-    "plugin-catalog/README.md",
 }
-
-# Catalog entry data: read by the catalog tests and the Plugin Catalog CI
-# admission gate, executed by nothing. Same set that gate allows in an entry PR.
-_CATALOG_DATA = ("plugin-catalog/", "contributors/emails/")
 
 # Supply-chain scan: files that can execute code at install/import time.
 _HELPER_PATHS = ("helper/",)
@@ -198,10 +185,6 @@ _SHARED_FIXTURE_CONSUMERS: dict[str, tuple[str, ...]] = {
     "tests/fixtures/update_marker_corpus.json": (
         "tests/hermes_cli/test_update_marker_corpus.py",  # Python: update_lock
         "tests/scripts/desktop_update/test_desktop_update_posix_marker_corpus.py",  # marker.sh
-    ),
-    # Which halves a plugin folder ships: the gateway's and native Desktop's inspectors.
-    "tests/fixtures/plugin_component_detection.json": (
-        "tests/hermes_cli/test_plugins_cmd_inspect.py",  # Python: detect_components
     ),
 }
 # What a fixture inherits from its consumers: the lanes that run them as tests.
@@ -264,17 +247,12 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/_subprocess_compat.py",  # update git env, process-tree kill, PM git exposure
     "hermes_cli/local_runtime/processes.py",  # bounded probes' spawn_server/job custody
     "agent/deadline.py",  # bounded probes' process-tree timeout cleanup
-    # migrate_all_homes' second-hop provider/profile decisions, run on every update. Its
-    # plugin-install branch (plugins_cmd, plugins_cmd_install) runs only for a home whose
-    # configured memory provider left core; no update journey's home has one, so those
-    # modules stay with the unit lane (tests/ci/test_update_transitive_routing.py).
     "agent/memory_provider.py",
     "pm/plugins_state.py",
     "pm/install.py",  # also sealed()/lazy_installs_allowed(): every update's default-tool install
     "hermes_cli/desktop_build_lock.py",
     "hermes_cli/desktop_build_reuse.py",  # source_build keeps the packaged app when no input changed
     "hermes_cli/desktop_release_holders.py",  # main_desktop names/closes a holder of release/ on a failed swap
-    "hermes_cli/memory_provider_migration.py",
     "hermes_cli/left_core_migration.py",  # source_build migrates plugins that left core
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
@@ -301,7 +279,6 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/_startup_fast.py",
     "hermes_cli/_parser.py",
     "hermes_cli/gateway_multiplex_mode.py",
-    "hermes_cli/plugin_catalog.py",
     "hermes_cli/steward.py",
     "hermes_cli/observability/shared_metrics_update.py",
     "hermes_cli/main_install_repair.py",
@@ -454,10 +431,6 @@ def _py_irrelevant(p: str) -> bool:
     )
 
 
-def _is_catalog_data(p: str) -> bool:
-    return p.startswith(_CATALOG_DATA) and p not in _PY_RELEVANT_CONTRACT_FILES
-
-
 def _py_test_only(p: str) -> bool:
     """Is ``p`` inside the test suite (never shipped / imported by the product)?
 
@@ -511,10 +484,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     lane on.
     """
     files = [f.strip() for f in files if f.strip()]
-    catalog = any(_is_catalog_data(f) for f in files)
-    code = [f for f in files if not _is_catalog_data(f)]
-    python = any(not _py_irrelevant(f) for f in code)
-    python_prod = any(not _py_irrelevant(f) and not _py_test_only(f) for f in code)
+    python = any(not _py_irrelevant(f) for f in files)
+    python_prod = any(not _py_irrelevant(f) and not _py_test_only(f) for f in files)
     frontend = any(
         f.startswith(_FRONTEND) or f in _ROOT_NPM or f in _FRONTEND_FILES
         or f.startswith("tests-js/")
@@ -541,7 +512,6 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "desktop_updater": any(_is_desktop_updater(f) for f in files),
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
-        "catalog": catalog,
         # LINA: helper/macos (LINA Helper) runs its Swift and native checks on macOS.
         "helper": any(f.startswith(_HELPER_PATHS) for f in files),
         # Every detect output needs a key here. main() replaces this with macos_lane().
@@ -567,7 +537,6 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["desktop_updater"] = True
         ret["rust"] = True
         ret["remote_backends"] = True
-        ret["catalog"] = True
         ret["helper"] = True
         ret["macos"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))

@@ -1,0 +1,370 @@
+//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running;
+//! every other change goes through [`move_run`].
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, touch};
+use crate::store::{AgentId, StoreError, Transaction};
+
+/// The `judged_by` of a run the core judged itself.
+const CORE: &str = "core";
+
+/// Only while the task is planned and its goal open; the conflict on runs_one_live refuses a second live run.
+const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, started_by, tool)
+    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM work.runs WHERE task_id = t.task_id), $3, $4, $5
+    FROM work.tasks t JOIN work.goals g USING (goal_id)
+    WHERE t.task_id = $2 AND t.state = 'planned' AND g.state = 'open'
+    ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','reviewing','unjudged') DO NOTHING
+    RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
+
+/// The oldest queued run this machine may take: the design's claim statement.
+const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
+        lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
+    WHERE r.run_id = (
+        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
+        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND (q.tool IS NULL OR q.tool = ANY ($2))
+          AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
+        ORDER BY q.state_at
+        FOR UPDATE OF q SKIP LOCKED LIMIT 1)
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, (SELECT goal_id FROM work.tasks WHERE task_id = r.task_id)";
+
+/// No state but `running` holds a claim, so every move clears it with its lease.
+const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
+        cause = coalesce($4, r.cause), judged_by = coalesce($5, r.judged_by),
+        exit_code = coalesce($6, r.exit_code), memo = coalesce($7, r.memo), head = coalesce($8, r.head)
+    FROM work.tasks t
+    WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
+      AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
+    RETURNING t.task_id, t.goal_id";
+
+const REVIEWED: &str =
+    "SELECT t.reviewer IS NOT NULL FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.run_id = $1";
+
+const TASK_DONE: &str = "UPDATE work.tasks SET state = 'done', state_at = now()
+    WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Queued,
+    Running,
+    Checking,
+    Reviewing,
+    Unjudged,
+    Proven,
+    Accepted,
+    Rejected,
+    Cancelled,
+}
+
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            State::Queued => "queued",
+            State::Running => "running",
+            State::Checking => "checking",
+            State::Reviewing => "reviewing",
+            State::Unjudged => "unjudged",
+            State::Proven => "proven",
+            State::Accepted => "accepted",
+            State::Rejected => "rejected",
+            State::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartedBy {
+    Plan,
+    Rule,
+    Owner,
+}
+
+impl StartedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            StartedBy::Plan => "plan",
+            StartedBy::Rule => "rule",
+            StartedBy::Owner => "owner",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NewRun<'a> {
+    pub brief: &'a str,
+    pub started_by: StartedBy,
+    /// The coding tool the run must use; None lets the machine that claims it choose.
+    pub tool: Option<&'a str>,
+}
+
+/// What a runner was given with its claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub run: RunId,
+    pub claim: Claim,
+    pub task: TaskId,
+    pub brief: String,
+    pub tool: Option<String>,
+}
+
+/// The claim holder's end report.
+#[derive(Clone, Copy, Debug)]
+pub struct End<'a> {
+    /// How the tool ended: exit, timeout or stopped.
+    pub cause: &'a str,
+    pub exit_code: Option<i32>,
+    pub memo: Option<&'a str>,
+    /// The commit the runner pushed.
+    pub head: Option<&'a str>,
+}
+
+/// What the core's own check of an ended run found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check<'a> {
+    Proven,
+    Rejected(&'a str),
+    Unjudged(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Accepted,
+    Rejected,
+}
+
+/// One change of a run's state, applied by [`move_run`].
+struct Move<'a> {
+    leaves: &'a [State],
+    enters: State,
+    cause: Option<&'a str>,
+    judged_by: Option<&'a str>,
+    /// Moves the run only under this claim.
+    claim: Option<Claim>,
+    /// Moves the run only when its lease ran out.
+    lapsed: bool,
+    end: Option<&'a End<'a>>,
+}
+
+impl<'a> Move<'a> {
+    fn new(leaves: &'a [State], enters: State) -> Self {
+        Move {
+            leaves,
+            enters,
+            cause: None,
+            judged_by: None,
+            claim: None,
+            lapsed: false,
+            end: None,
+        }
+    }
+}
+
+/// The one UPDATE of a run's state but the claim. Records the change and returns the run's task, or None when the run
+/// was not in a state the change leaves.
+async fn move_run(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    change: Move<'_>,
+) -> Result<Option<TaskId>, StoreError> {
+    let leaves: Vec<&str> = change.leaves.iter().map(|state| state.as_str()).collect();
+    let Some(row) = transaction
+        .query_opt(
+            MOVE,
+            &[
+                &run.0,
+                &leaves,
+                &change.enters.as_str(),
+                &change.cause,
+                &change.judged_by,
+                &change.end.and_then(|end| end.exit_code),
+                &change.end.and_then(|end| end.memo),
+                &change.end.and_then(|end| end.head),
+                &change.claim.map(|claim| claim.0),
+                &change.lapsed,
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    event(transaction, Kind::Run, run.0).await?;
+    touch(transaction, GoalId(row.get(1))).await?;
+    Ok(Some(TaskId(row.get(0))))
+}
+
+/// Cancels a queued or running run, for a stopped goal or a dropped task; the caller holds the events lock.
+pub(super) async fn cancel(transaction: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
+    move_run(
+        transaction,
+        run,
+        Move::new(&[State::Queued, State::Running], State::Cancelled),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The task of a proven or accepted run is done.
+async fn task_done(transaction: &Transaction<'_>, task: TaskId) -> Result<(), StoreError> {
+    if let Some(row) = transaction.query_opt(TASK_DONE, &[&task.0]).await? {
+        event(transaction, Kind::Task, task.0).await?;
+        touch(transaction, GoalId(row.get(0))).await?;
+    }
+    Ok(())
+}
+
+/// Queues the task's next attempt, while the task is planned, its goal open and it has no live run.
+pub async fn run_queue(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+    new: NewRun<'_>,
+) -> Result<Option<RunId>, StoreError> {
+    lock(transaction).await?;
+    let run = RunId(Uuid::new_v4());
+    let Some(row) = transaction
+        .query_opt(
+            QUEUE,
+            &[
+                &run.0,
+                &task.0,
+                &new.brief,
+                &new.started_by.as_str(),
+                &new.tool,
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    event(transaction, Kind::Run, run.0).await?;
+    touch(transaction, GoalId(row.get(0))).await?;
+    Ok(Some(run))
+}
+
+/// Gives the machine the oldest queued run it may take with one of `tools`, under a new claim held for `lease`.
+pub async fn run_claim(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let claimed = Claimed {
+        run: RunId(row.get(0)),
+        claim: Claim(row.get(1)),
+        task: TaskId(row.get(2)),
+        brief: row.get(3),
+        tool: row.get(4),
+    };
+    event(transaction, Kind::Run, claimed.run.0).await?;
+    touch(transaction, GoalId(row.get(5))).await?;
+    Ok(Some(claimed))
+}
+
+/// Moves a running run to checking with the end report, only under `claim`; a stale claim changes nothing.
+pub async fn run_end(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    end: End<'_>,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = Move {
+        cause: Some(end.cause),
+        claim: Some(claim),
+        end: Some(&end),
+        ..Move::new(&[State::Running], State::Checking)
+    };
+    Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// Rejects a running run whose lease ran out: its machine was lost.
+pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = Move {
+        cause: Some("lost"),
+        judged_by: Some(CORE),
+        lapsed: true,
+        ..Move::new(&[State::Running], State::Rejected)
+    };
+    Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// Applies the core's check: a proven run goes to its task's reviewer, or with none is proven and its task done; a
+/// rejected one is rejected; an unjudged one, checked or reviewed, waits for the owner.
+pub async fn run_check(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    check: Check<'_>,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = match check {
+        Check::Proven => {
+            let reviewed = transaction
+                .query_opt(REVIEWED, &[&run.0])
+                .await?
+                .is_some_and(|row| row.get(0));
+            if reviewed {
+                Move::new(&[State::Checking], State::Reviewing)
+            } else {
+                Move {
+                    judged_by: Some(CORE),
+                    ..Move::new(&[State::Checking], State::Proven)
+                }
+            }
+        }
+        Check::Rejected(cause) => Move {
+            cause: Some(cause),
+            judged_by: Some(CORE),
+            ..Move::new(&[State::Checking], State::Rejected)
+        },
+        Check::Unjudged(cause) => Move {
+            cause: Some(cause),
+            ..Move::new(&[State::Checking, State::Reviewing], State::Unjudged)
+        },
+    };
+    let proven = change.enters == State::Proven;
+    let Some(task) = move_run(transaction, run, change).await? else {
+        return Ok(false);
+    };
+    if proven {
+        task_done(transaction, task).await?;
+    }
+    Ok(true)
+}
+
+/// A reviewer's or the owner's verdict on a reviewing or unjudged run, with a note; accepted makes its task done.
+pub async fn run_verdict(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    by: &AgentId,
+    verdict: Verdict,
+    note: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let enters = match verdict {
+        Verdict::Accepted => State::Accepted,
+        Verdict::Rejected => State::Rejected,
+    };
+    let change = Move {
+        cause: Some(note),
+        judged_by: Some(by.as_str()),
+        ..Move::new(&[State::Reviewing, State::Unjudged], enters)
+    };
+    let Some(task) = move_run(transaction, run, change).await? else {
+        return Ok(false);
+    };
+    if verdict == Verdict::Accepted {
+        task_done(transaction, task).await?;
+    }
+    Ok(true)
+}

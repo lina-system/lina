@@ -47,7 +47,6 @@ DEFAULT = {
     "desktop_updater": True,
     "rust": True,
     "remote_backends": True,
-    "catalog": True,
     "helper": True,
     "macos": True,
 }
@@ -55,7 +54,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, helper=False, macos=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, helper=False, macos=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -82,7 +81,6 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "desktop_updater": desktop_updater,
         "rust": rust,
         "remote_backends": remote_backends,
-        "catalog": catalog,
         "helper": helper,
         "macos": macos,
     }
@@ -279,10 +277,6 @@ CASES = {
         ["apps/desktop/eslint.config.mjs"],
         _lanes(frontend=True),
     ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
-        _lanes(python=True),
-    ),
     "ui-tui eslint config → frontend": (
         ["ui-tui/eslint.config.mjs"],
         _lanes(frontend=True),
@@ -406,19 +400,6 @@ CASES = {
     "image tests → docker": (
         ["tests/docker/test_image_smoke.py"],
         _lanes(python=True, python_prod=False, scan=True, docker=True),
-    ),
-    # Catalog entry data runs the catalog tests INSTEAD of the Python suite.
-    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True)),
-    "catalog entry + email map → catalog only": (
-        ["plugin-catalog/foo.yaml", "contributors/emails/a@example.com"],
-        _lanes(catalog=True),
-    ),
-    # The rules README is mirrored by a docs-page test, so it keeps the suite.
-    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True)),
-    # Any code next to the entry brings the full suite back.
-    "catalog entry + code → python and catalog": (
-        ["plugin-catalog/foo.yaml", "agent/display.py"],
-        _lanes(python=True, scan=True, catalog=True),
     ),
     "LINA Helper source → helper": (
         ["helper/macos/app/Sources/HelperApp/main.swift"], _lanes(python=True, helper=True)),
@@ -606,13 +587,3 @@ def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp
     monkeypatch.setattr(_mod.subprocess, "run", lambda *a, **k: failed)
     event.write_text(json.dumps({"pull_request": {"number": 7, "labels": [{"name": "run-e2e"}]}}), encoding="utf-8")
     assert pull_request_labels() == ["run-e2e"]
-
-
-def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
-    """A catalog-only PR runs only the lane's discovered files, so a test that
-    reads the real ``plugin-catalog/`` must be among them."""
-    spec = importlib.util.spec_from_file_location("catalog_test_files", _REPO / "scripts/ci/catalog_test_files.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    files = set(mod.catalog_test_files())
-    assert "tests/hermes_cli/test_plugin_catalog.py" in files
