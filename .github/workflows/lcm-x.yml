@@ -101,12 +101,12 @@ jobs:
           test-environment: 'true'
 
       - name: Add LCM-X's own test dependencies
-        # The versions upstream's ci.yml installs (ruff for the maintainability report); numpy at LINA's pin.
+        # The versions upstream's ci.yml installs; numpy at LINA's pin.
         # tiktoken is a LINA dependency, but LCM-X's suite is calibrated on its character estimate (upstream's
         # ci.yml installs no tiktoken) and with it the counts would depend on a network fetch of the BPE file.
         # tests/plugins/context_engine covers the engine in LINA's own environment.
         run: |
-          uv pip install --python "$HERMES_PYTHON" pytest-xdist==3.8.0 hypothesis==6.141.1 numpy==2.5.4 ruff==0.15.13
+          uv pip install --python "$HERMES_PYTHON" pytest-xdist==3.8.0 hypothesis==6.141.1 numpy==2.5.4
           uv pip uninstall --python "$HERMES_PYTHON" tiktoken
 
       - name: Run LCM-X's suite
@@ -118,7 +118,7 @@ jobs:
           LCM_REAL_HERMES_PYTHON: ${{ env.HERMES_PYTHON }}
           LCM_REAL_HERMES_SRC: ${{ github.workspace }}
         run: |
-          export PATH="$(dirname "$HERMES_PYTHON"):$PATH"  # the ruff installed above
+          export PATH="$(dirname "$HERMES_PYTHON"):$PATH"  # the test interpreter first, for subprocesses
           deselect=()
           while IFS= read -r line; do
             id="${line%%#*}"; id="${id%"${id##*[![:space:]]}"}"
@@ -183,14 +183,14 @@ jobs:
           test-environment: 'true'
 
       - name: Add LCM-X's own test dependencies
-        # The versions upstream's ci.yml installs (ruff for the maintainability report); numpy at LINA's pin.
+        # The versions upstream's ci.yml installs; numpy at LINA's pin.
         # tiktoken is a LINA dependency, but LCM-X's suite is calibrated on its character estimate (upstream's
         # ci.yml installs no tiktoken) and with it the counts would depend on a network fetch of the BPE file.
         # tests/plugins/context_engine covers the engine in LINA's own environment.
         # pytest-timeout: a test that hangs on the store (a trigger returning NULL, an implicit BEGIN left open, a
         # connection never closed: each met while porting) fails with its own stack instead of the job's limit.
         run: |
-          uv pip install --python "$HERMES_PYTHON" pytest-xdist==3.8.0 hypothesis==6.141.1 numpy==2.5.4 ruff==0.15.13 \
+          uv pip install --python "$HERMES_PYTHON" pytest-xdist==3.8.0 hypothesis==6.141.1 numpy==2.5.4 \
             pytest-timeout==2.4.0
           uv pip uninstall --python "$HERMES_PYTHON" tiktoken
 
@@ -203,7 +203,7 @@ jobs:
           LCM_REAL_HERMES_PYTHON: ${{ env.HERMES_PYTHON }}
           LCM_REAL_HERMES_SRC: ${{ github.workspace }}
         run: |
-          export PATH="$(dirname "$HERMES_PYTHON"):$PATH"  # the ruff installed above
+          export PATH="$(dirname "$HERMES_PYTHON"):$PATH"  # the test interpreter first, for subprocesses
           deselect=()
           while IFS= read -r line; do
             id="${line%%#*}"; id="${id%"${id##*[![:space:]]}"}"

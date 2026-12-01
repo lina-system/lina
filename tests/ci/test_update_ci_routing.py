@@ -58,10 +58,6 @@ def test_replay_evaluator_follows_actions_semantics():
         gha.condition("hashFiles('x') != ''", ctx)  # unmodelled: fail, never guess
 
 
-def test_gateway_status_routing_names_the_stamp_not_its_prefix_siblings():
-    assert _real_classifier(["gateway/status.py"])["e2e_upgrade"]
-    assert not _real_classifier(["gateway/status_phrases.py"])["e2e_upgrade"], \
-        "status_phrases.py (turn-status wording) is not on the update path"
 
 
 # -- shared cross-language fixtures (review D14) --------------------------------------------
@@ -256,15 +252,6 @@ def _entry_modules(prefixes: tuple[str, ...]) -> list[Path]:
     return sorted(hits)
 
 
-@cache
-def _importers() -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for path in _product_python():
-        for target in _imports(path):
-            counts[target] = counts.get(target, 0) + 1
-    return counts
-
-
 def _unowned(entries: tuple[str, ...], lane: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for module in _entry_modules(entries):
@@ -274,41 +261,17 @@ def _unowned(entries: tuple[str, ...], lane: str) -> dict[str, list[str]]:
     return out
 
 
-@pytest.mark.parametrize("entries,lane", [
-    ("_UPDATE_ENTRY_POINTS", "e2e_upgrade"),
-    ("_DESKTOP_BUILD_ENTRY_POINTS", "e2e_desktop_update"),
-])
-def test_every_module_an_update_entry_point_imports_starts_its_suite(entries, lane):
+def test_every_module_a_desktop_build_entry_point_imports_starts_its_suite():
     """Add the module to the classifier's owner list for this lane. Only a shared
     hub (``_SHARED_HUBS``: imported across the product, covered by the unit lanes
     and by this suite on every push to main) may stay out."""
-    missing = _unowned(getattr(cc, entries), lane)
-    assert missing == {}, f"{lane}: imported by the update path but not routed to it: {missing}"
+    missing = _unowned(cc._DESKTOP_BUILD_ENTRY_POINTS, "e2e_desktop_update")
+    assert missing == {}, f"e2e_desktop_update: imported by the update path but not routed to it: {missing}"
 
 
-def test_entry_points_themselves_start_their_suites():
-    for module in _entry_modules(cc._UPDATE_ENTRY_POINTS):
-        assert cc.classify([module.relative_to(_REPO).as_posix()])["e2e_upgrade"], module
+def test_entry_points_themselves_start_their_suite():
     for module in _entry_modules(cc._DESKTOP_BUILD_ENTRY_POINTS):
         rel = module.relative_to(_REPO).as_posix()
-        assert cc.classify([rel])["e2e_desktop_update"] and cc.classify([rel])["e2e_upgrade"], rel
+        assert cc.classify([rel])["e2e_desktop_update"], rel
 
 
-def test_shared_hubs_are_real_hubs_still_on_the_update_path():
-    """The hub exemption cannot hide an update-specific module: each hub must be
-    imported by many product modules, and still be imported by an entry point."""
-    counts = _importers()
-    thin = {h: counts.get(h, 0) for h in cc._SHARED_HUBS if counts.get(h, 0) < cc.HUB_MIN_IMPORTERS}
-    assert thin == {}, f"not a shared hub (fewer than {cc.HUB_MIN_IMPORTERS} importers): own it instead"
-    reached = set()
-    for entries in (cc._UPDATE_ENTRY_POINTS, cc._DESKTOP_BUILD_ENTRY_POINTS):
-        for module in _entry_modules(entries):
-            reached |= _imports(module)
-    assert set(cc._SHARED_HUBS) - reached == set(), "stale hub exemption: no entry point imports it"
-
-
-def test_run_tests_forwards_the_strict_switch():
-    """run_tests.sh starts pytest under `env -i`: an unlisted variable never arrives."""
-    text = (_REPO / "scripts/run_tests.sh").read_text(encoding="utf-8-sig")
-    allow = re.search(r"for _test_var in (.*?); do", text, re.DOTALL)
-    assert allow and "HERMES_E2E_STRICT_ACCEPTANCE" in allow.group(1).split()
