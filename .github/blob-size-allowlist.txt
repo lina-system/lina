@@ -15,8 +15,7 @@ apps/desktop/packaging/dmg-volume.icns
 # at this size; every subtree pull that changes one adds it again, so they are judged by upstream.
 services/honcho/uv.lock
 
-# LCM-X, a squashed git subtree of electricsheephq/lcm-x (docs/lcm-x.md). Upstream ships these at this size,
-# and engine.py, the golden traces and test_lcm_engine.py change in most intakes and fork patches.
+# LCM-X (docs/lcm-x.md). These files are over 500 KiB and change with the engine.
 plugins/context_engine/lcm-x/engine.py
 plugins/context_engine/lcm-x/tests/fixtures/assembly_trace.json
 plugins/context_engine/lcm-x/tests/fixtures/backfill_trace.json

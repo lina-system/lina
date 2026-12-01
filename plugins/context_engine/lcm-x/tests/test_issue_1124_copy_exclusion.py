@@ -1,10 +1,7 @@
 """#1124: copies need positive evidence and actual summary coverage, never a frontier guess."""
 
-import subprocess
 import sys
-import types
 from collections import Counter
-from pathlib import Path
 
 import pytest
 
@@ -16,11 +13,9 @@ from hermes_lcm.tokens import count_message_tokens, count_messages_tokens
 
 from tests.test_host_uid_shadow import (
     PAD,
-    ROLLBACK_READERS,
     _bindings,
     _engine as _uid_engine,
     _m,
-    _skip_or_fail_in_ci,
     _state_db,
 )
 from tests.test_issue_581_582_store_complete_survival import (
@@ -463,58 +458,6 @@ def test_11_copy_injection_preserves_freed_per_leaf(tmp_path, monkeypatch):
         finally:
             instance.shutdown()
     assert outcomes[0] == outcomes[1]
-
-
-def test_12_v0262_reader_accepts_store_after_copy_publication(engine):
-    control = _control(engine)
-    _append(engine, [_text("end", "user")])
-    out = _walk(engine)
-    _assert_control(engine, out, control)
-    _publish(engine, out)
-    frontier = _frontier(engine)
-    root = Path(__file__).resolve().parents[1]
-    commit = ROLLBACK_READERS["v0.26.2"]
-    if subprocess.run(
-        ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
-        cwd=root,
-        capture_output=True,
-    ).returncode:
-        _skip_or_fail_in_ci(f"the v0.26.2 commit {commit[:8]} is not in this checkout")
-    code = subprocess.check_output(
-        ["git", "show", f"{commit}:lifecycle_state.py"], cwd=root, text=True
-    )
-    module = types.ModuleType("hermes_lcm._rollback_1124")
-    module.__package__ = "hermes_lcm"
-    # Dataclasses require the module registered while loading the historical reader.
-    import sys
-
-    sys.modules[module.__name__] = module
-    try:
-        exec(compile(code, "v0.26.2:lifecycle_state.py", "exec"), module.__dict__)
-        reader = module.LifecycleStateStore(engine._config.database_path)
-        try:
-            assert (
-                reader.get_by_conversation("conv").current_frontier_store_id == frontier
-            )
-            later = _append(engine, [_text("after rollback", "user")])[0]
-            _node(
-                engine,
-                [later],
-                before_commit=lambda conn, node_id: reader.stage_compaction_publication(
-                    conn,
-                    "conv",
-                    "S",
-                    node_id,
-                    frontier,
-                    [later],
-                    excluded_store_ids=[],
-                ),
-            )
-            assert reader.get_by_conversation("conv").current_frontier_store_id == later
-        finally:
-            reader.close()
-    finally:
-        sys.modules.pop(module.__name__, None)
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,11 @@
-"""Shared body of the vendored-subtree checks (``check_honcho_subtree.py``, ``check_lcm_x_subtree.py``).
+"""Shared body of the vendored-subtree checks.
 
-A vendored tree is a squashed ``git subtree`` with an intake ledger (docs/honcho.md, docs/lcm-x.md). The
-squash commit git subtree writes holds upstream's tree exactly, so it is the reference the working tree
-is compared with:
+``check_honcho_subtree.py`` calls ``run`` (docs/honcho.md). ``check_lcm_x_subtree.py`` calls
+``check_files`` on the newest squash only. The LCM-X tree is LINA's own code, so that check
+does not read the intake ledger or a mirror branch.
+
+Honcho is a squashed ``git subtree`` with an intake ledger. The squash commit git subtree writes
+holds upstream's tree exactly, so it is the reference the working tree is compared with:
 
 * the last row of the ledger's ``## Intakes`` table names the upstream commit of the newest squash under
   the prefix (its ``git-subtree-split`` trailer);

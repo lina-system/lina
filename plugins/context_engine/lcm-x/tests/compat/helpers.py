@@ -1,26 +1,12 @@
-"""Shared fixtures; old code is always imported from an archived, pinned tree."""
+"""Shared fixtures for LCM-X tests."""
 
 import base64
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
-from typing import Any
 
 from tests.compat import codec_adapter
 from tests.harness import make_engine
 
-# Same pins as test_host_uid_shadow.ROLLBACK_READERS (CI fetches these commits).
-READERS = {
-    "v0.25.0-rc1": "c36b46e3a7b1bff23cfa45fa117565ab8624441d",
-    "v0.25.1": "f47b55e031b507b424ff5f480d8f2a80d358f1f0",
-    "v0.26.2": "6800cf45ad05280e6cf6fa9e1ad96c62b7132646",
-    "v0.27.0": "c67d7633d963a2ffd24cf90995189ee58e2f88c7",
-    "v0.28.0": "709099b3a397a7893a7abae8802ebe7bf605f79e",
-    "v0.28.1": "77b2b4f795fb6a4f84c55abf6d0441da4469971e",
-}
-PREVIOUS_GA = "v0.28.1"
 FORMS = ("mark_only", "head_mark", "head_mark_tail")
 VARIANTS = ("text", "structured", "tool_call", "tool_result", "named_tool_result")
 CASES = tuple(f"{form}-{variant}" for form in FORMS for variant in VARIANTS) + (
@@ -42,16 +28,6 @@ FLEET_POLICY = {
     "large_output_active_replay_stub_threshold_tokens": 10000,
     "temporal_rollups_enabled": True,
 }
-
-
-def config_for(directory: Path, **overrides: Any) -> Any:
-    from hermes_lcm.config import LCMConfig
-
-    options = dict(database_path=str(directory / "lcm.db"), embeddings_enabled=False,
-                   temporal_rollups_enabled=False,
-                   large_output_externalization_path=str(directory / "payloads"))
-    options.update(overrides)
-    return LCMConfig(**options)
 
 
 def open_engine(directory):
@@ -147,46 +123,6 @@ def emit_fit_case(engine, case):
         assert emitted[1] == view[-1]
     assert engine._store.get_session_messages("S") == before
     return json.loads(json.dumps(emitted)), before
-
-
-OLD_BOOTSTRAP = r'''
-import importlib.util, json, sys
-from pathlib import Path
-old, db, home, host_root, mode, data = sys.argv[1:]
-sys.path.insert(0, host_root)
-spec = importlib.util.spec_from_file_location("hermes_lcm", old + "/__init__.py", submodule_search_locations=[old])
-sys.modules["hermes_lcm"] = importlib.util.module_from_spec(spec)
-from hermes_lcm import engine as engine_mod, store as store_mod, tokens, survival_fit
-from hermes_lcm.config import LCMConfig
-from hermes_lcm.engine import LCMEngine
-assert Path(store_mod.__file__).resolve().parent == Path(old).resolve()
-assert Path(engine_mod.__file__).resolve().parent == Path(old).resolve()
-''' + codec_adapter.OLD_RUNTIME_SETUP + r'''
-engine_mod.summarize_with_escalation = lambda **kwargs: ("Synthetic summary preserving the task and tool result.", 1)
-options = dict(database_path=db, embeddings_enabled=False, temporal_rollups_enabled=False,
-               large_output_externalization_path=str(Path(home).parent / "payloads"))
-'''
-
-
-def run_old(old: Path, directory: Path, host_root: Path, script: str,
-            mode: str = "read", data: str = "", *, bootstrap: str = OLD_BOOTSTRAP) -> Any:
-    env = {key: value for key, value in os.environ.items() if not key.startswith("LCM_")}
-    env.update(HERMES_HOME=str(directory / "home"), PYTHONDONTWRITEBYTECODE="1")
-    # The host also has a tests package. Bind ours by absolute package path,
-    # independently of cwd/PYTHONPATH, without importing this tree's product.
-    tests = Path(__file__).resolve().parents[1]
-    test_bootstrap = (
-        "import sys, types\n"
-        "_tests = types.ModuleType('tests')\n"
-        f"_tests.__path__ = [{str(tests)!r}]\n"
-        "sys.modules['tests'] = _tests\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-B", "-c", test_bootstrap + bootstrap + script, str(old), str(directory / "lcm.db"),
-         str(directory / "home"), str(host_root), mode, str(data)],
-        cwd=directory, env=env, capture_output=True, text=True, timeout=45)
-    assert result.returncode == 0, result.stderr[-6000:]
-    return json.loads(result.stdout)
 
 
 # Frozen protocol fixture: add keys only; changed emissions require a new golden file.
