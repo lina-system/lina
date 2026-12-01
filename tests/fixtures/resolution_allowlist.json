@@ -218,11 +218,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/local_runtime/hardware.py",
-    "symbol": "_nvidia_smi_path",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/macos_signing.py",
     "symbol": "sign_managed_python",
     "kind": "bare_which"
