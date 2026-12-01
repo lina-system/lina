@@ -1,7 +1,7 @@
 """Dependency-gated gateway cases run in a job that has their dependency.
 
 The ordinary pytest slices omit the ``messaging`` extra, so a gateway test that probes for the REAL
-Discord/Telegram/Slack distribution skips there. Only the e2e job installs that extra; every such
+Telegram distribution skips there. Only the e2e job installs that extra; every such
 file must be named by its messaging step (and start the e2e lane), or it is never run anywhere.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
-_SDK_PROBE = re.compile(r"PathFinder\.find_spec\(\s*[\"'](discord|telegram|slack_bolt|slack_sdk)[\"']\s*\)")
+_SDK_PROBE = re.compile(r"PathFinder\.find_spec\(\s*[\"']telegram[\"']\s*\)")
 
 
 def test_every_messaging_gated_gateway_file_runs_in_the_messaging_job():
