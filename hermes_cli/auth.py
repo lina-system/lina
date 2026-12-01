@@ -212,8 +212,6 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
     ("xiaomi", "Xiaomi MiMo", "https://api.xiaomimimo.com/v1", ("XIAOMI_API_KEY",), "XIAOMI_BASE_URL"),
     ("tencent-tokenhub", "Tencent TokenHub", "https://tokenhub.tencentmaas.com/v1", ("TOKENHUB_API_KEY",),
      "TOKENHUB_BASE_URL"),
-    ("tencent-tokenplan", "Tencent TokenPlan", "https://api.lkeap.cloud.tencent.com/plan/anthropic",
-     ("TOKENPLAN_API_KEY",), "TOKENPLAN_BASE_URL"),
     ("ollama-cloud", "Ollama Cloud", DEFAULT_OLLAMA_CLOUD_BASE_URL, ("OLLAMA_API_KEY",), "OLLAMA_BASE_URL"))
 from hermes_cli.auth_plugin_providers import HomeScopedRegistry  # mirrored rows are read per home
 PROVIDER_REGISTRY: dict[str, ProviderConfig] = HomeScopedRegistry(
@@ -1375,7 +1373,6 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "mimo": "xiaomi", "xiaomi-mimo": "xiaomi",
     "tencent": "tencent-tokenhub", "tokenhub": "tencent-tokenhub",
     "tencent-cloud": "tencent-tokenhub", "tencentmaas": "tencent-tokenhub",
-    "tokenplan": "tencent-tokenplan", "tencent-lkeap": "tencent-tokenplan",
     "go": "opencode-go", "opencode-go-sub": "opencode-go",
     "kilo": "kilocode", "kilo-code": "kilocode", "kilo-gateway": "kilocode",
     "lmstudio": "lmstudio", "lm-studio": "lmstudio", "lm_studio": "lmstudio",
