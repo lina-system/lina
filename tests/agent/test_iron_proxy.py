@@ -6,9 +6,7 @@ config + mappings I/O), the subprocess lifecycle
 docker backend's egress arg builder.
 
 PM acquisition has real loopback/worker coverage in test_security_consumers.
-Live network and the real ``iron-proxy`` binary are NEVER touched.  See
-``tests/agent/test_iron_proxy_e2e.py`` (gated behind a marker) for the real-binary
-smoke test.
+Live network and the real ``iron-proxy`` binary are NEVER touched.
 """
 
 from __future__ import annotations
