@@ -57,7 +57,8 @@ def reported_success(cp: subprocess.CompletedProcess) -> bool:
 def n1_tag() -> str:
     """N-1: the newest LINA release tag strictly before HEAD."""
     tag = H.previous_release(H.WORKTREE)
-    assert tag, f"no LINA release tag ({H.RELEASE_TAG_GLOB}) before HEAD; fetch tags"
+    if not tag:
+        pytest.skip(H.NO_RELEASE_REASON)
     return tag
 
 

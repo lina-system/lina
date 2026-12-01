@@ -392,7 +392,7 @@ class HandoffProperties:
     @pytest.fixture(scope="class")
     def fleet(self):
         if self.column == "n1" and not X.refs().base:
-            pytest.skip("no release tag reachable (shallow checkout)")
+            pytest.skip(H.NO_RELEASE_REASON)
         base = os.environ.get("TMPDIR") or tempfile.gettempdir()
         root = Path(tempfile.mkdtemp(prefix="ho", dir=base))  # short: AF_UNIX paths under $HERMES_HOME
         try:

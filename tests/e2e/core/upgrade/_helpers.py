@@ -60,6 +60,9 @@ if COMMAND not in ("lina", "hermes"):
 # LINA release tags: v<major>.<minor>.<patch>-<channel>.<YYYYMMDD>.<n> (v0.0.1-alpha.20261102.1).
 # Upstream Hermes' CalVer tags (v2026.9.14) have no '-' and never match.
 RELEASE_TAG_GLOB = "v[0-9]*.[0-9]*.[0-9]*-*.[0-9]*.[0-9]*"
+# Every journey that starts from release N-1 skips with this reason when there is none; never an
+# assert or an error, so a checkout without tags (or before the first release) reads as a skip.
+NO_RELEASE_REASON = f"no LINA release tag ({RELEASE_TAG_GLOB}) reachable before HEAD; fetch tags"
 
 
 def previous_release(repo: Path, rev: str = "HEAD~1") -> str | None:
@@ -283,7 +286,7 @@ def describe_base(repo: Path = WORKTREE) -> str:
     """The one line a run reports about the release its upgrade journey starts from."""
     tag = previous_release(repo)
     if tag is None:
-        return f"upgrade base: none (no LINA release tag {RELEASE_TAG_GLOB} before HEAD; the upgrade journey skips)"
+        return f"upgrade base: none ({NO_RELEASE_REASON}; the upgrade journeys skip)"
     return f"upgrade base: {tag}, command: {COMMAND}"
 
 

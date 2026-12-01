@@ -33,7 +33,7 @@ def _refuse_git_transport(inst: X.Install) -> str:
 @pytest.mark.parametrize("column", ["n1", "head"])
 def test_refused_fetch_leaves_the_running_gateway_alone(root, column):
     if column == "n1" and not X.refs().base:
-        pytest.skip("no release tag reachable (shallow checkout)")
+        pytest.skip(H.NO_RELEASE_REASON)
     with FakeLLMServer(default_text="still here") as srv, X.cell(column, root, srv.base_url) as inst:
         before = X.start_gateway(inst)
         installed = inst.sha()

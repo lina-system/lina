@@ -135,7 +135,7 @@ def migrated(tmp_path_factory, provider):
     the ``[messaging]`` extra (Telegram, Discord, Slack SDKs) the main-era docs installed, then
     updated to HEAD."""
     if not _refs().base_tag:
-        pytest.skip("no release tag reachable before HEAD (fetch tags)")
+        pytest.skip(H.NO_RELEASE_REASON)
     leg = make_leg(tmp_path_factory.mktemp("pm-legacy") / "leg", None)
     no_cfg = leg.root / "uv-config"
     uv_env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "UV_NO_CONFIG", "UV_CONFIG_FILE")}

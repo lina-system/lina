@@ -122,7 +122,7 @@ def _refs() -> _Refs:
 def _upgrade_prerequisites(request) -> None:
     refs = _refs()
     if not refs.base_tag:
-        pytest.skip(f"no LINA release tag ({H.RELEASE_TAG_GLOB}) reachable before HEAD; fetch tags")
+        pytest.skip(H.NO_RELEASE_REASON)
     if _real_uv() is None:
         pytest.skip("uv required to build the N-1 venv")
     request.config.get_terminal_writer().line(f"upgrade base: {refs.base_tag}, command: {H.COMMAND}")

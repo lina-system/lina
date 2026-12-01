@@ -54,3 +54,11 @@ def test_no_lina_tag_before_head_means_no_base(repo):
     _commit(repo, "v0.0.1-alpha.20261102.1")  # HEAD itself is not before HEAD
 
     assert H.previous_release(repo) is None
+
+
+def test_a_git_journey_without_a_previous_release_skips_with_the_reason(monkeypatch):
+    from tests.e2e.core.upgrade.git import _git_world as G
+
+    monkeypatch.setattr(H, "previous_release", lambda *_: None)
+    with pytest.raises(pytest.skip.Exception, match="no LINA release tag"):
+        G.n1_tag()
