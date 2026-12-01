@@ -134,14 +134,10 @@ jobs:
             exit 1
           fi
 
-      - name: Build Rust turn host for compute-host parity and rollback tests
+      - name: Build the Rust turn host, store reader and lina entry for the parity tests
         run: |
           rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --locked --package lina-turn-host
-
-      - name: Build Rust reader for memory search and store parity tests
-        run: |
-          cargo +1.100.0 build --locked --package lina-store-reader
+          cargo +1.100.0 build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
           reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
           echo "$reader_bin" >> "$GITHUB_PATH"
@@ -289,6 +285,14 @@ jobs:
             ls -la "$SHAREDIR/extension" || true
             exit 1
           }
+
+      - name: Build the Rust lina entry for the entry parity tests
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --locked --package lina-cli
+
+      - name: Run the lina entry's Rust tests
+        run: cargo +1.100.0 test --locked --package lina-cli
 
       - name: Run macOS tests
         shell: bash
