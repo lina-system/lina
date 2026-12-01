@@ -28,11 +28,9 @@ class TestCliTurnRoutePool:
             model="gpt-5.4",
             api_key="sk-test",
             base_url=None,
-            provider="openai-codex",
+            provider="openrouter",
             requested_provider="my-named-provider",
-            api_mode="codex_responses",
-            acp_command=None,
-            acp_args=[],
+            api_mode="chat_completions",
             _credential_pool=fake_pool,
             service_tier=None,
         )
@@ -64,9 +62,9 @@ class TestGatewayTurnRoutePool:
         runtime_kwargs = {
             "api_key": "***",
             "base_url": None,
-            "provider": "openai-codex",
-            "requested_provider": "openai-codex",
-            "api_mode": "codex_responses",
+            "provider": "openrouter",
+            "requested_provider": "openrouter",
+            "api_mode": "chat_completions",
             "command": None,
             "args": [],
             "credential_pool": fake_pool,
@@ -76,7 +74,7 @@ class TestGatewayTurnRoutePool:
         route = bound("test message", "gpt-5.4", runtime_kwargs)
 
         assert route["runtime"]["credential_pool"] is fake_pool
-        assert route["runtime"]["requested_provider"] == "openai-codex"
+        assert route["runtime"]["requested_provider"] == "openrouter"
 
 
 # ---------------------------------------------------------------------------

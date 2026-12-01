@@ -21,7 +21,7 @@ def _base_payload(**overrides) -> MoaConfigPayload:
         presets={
             "default": MoaPresetPayload(
                 reference_models=[
-                    MoaModelSlot(provider="openai-codex", model="gpt-5.5"),
+                    MoaModelSlot(provider="deepseek", model="gpt-5.5"),
                 ],
                 aggregator=MoaModelSlot(provider="openrouter", model="anthropic/claude-opus-4.8"),
                 max_tokens=4096,
@@ -46,7 +46,7 @@ class TestSetMoaModelsPreservesUndeclaredKeys:
                 "presets": {
                     "default": {
                         "reference_models": [
-                            {"provider": "openai-codex", "model": "gpt-5.5"},
+                            {"provider": "deepseek", "model": "gpt-5.5"},
                         ],
                         "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
                         "max_tokens": 4096,

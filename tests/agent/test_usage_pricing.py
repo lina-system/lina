@@ -55,15 +55,13 @@ def models_dev_registry(monkeypatch):
 
 
 @pytest.mark.parametrize(("provider", "base_url", "model", "expected"), [
-    ("openai-api", "https://api.openai.com/v1", "gpt-5-nano", ("estimated", Decimal("0.455"))),
     ("openai", "", "gpt-5-nano", ("estimated", Decimal("0.455"))),
     ("xai", "https://api.x.ai/v1", "grok-4.3", ("estimated", Decimal("3.95"))),
     # The vendor's list price needs the vendor's own API: same provider name on
-    # someone else's host, a downgraded origin, a subscription route or a custom
-    # endpoint keep ``unknown`` rather than inheriting it.
+    # someone else's host, a downgraded origin or a custom endpoint keep
+    # ``unknown`` rather than inheriting it.
     ("xai", "https://grok-relay.example.com/v1", "grok-4.3", ("unknown", None)),
     ("xai", "http://api.x.ai/v1", "grok-4.3", ("unknown", None)),
-    ("xai-oauth", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
     ("custom", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
 ])
 def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev_registry, provider, base_url, model, expected):
@@ -94,8 +92,6 @@ def test_normalize_usage_reads_deepseek_native_cache_hit_tokens():
     assert normalized.output_tokens == 400
 
 
-
-
 def test_normalize_usage_openai_reads_top_level_anthropic_cache_fields():
     """Some OpenAI-compatible proxies (OpenRouter, Vercel AI Gateway, Cline) expose
     Anthropic-style cache token counts at the top level of the usage object when
@@ -123,22 +119,6 @@ def test_normalize_usage_openai_reads_top_level_anthropic_cache_fields():
     # input_tokens = prompt_total - cache_read - cache_write = 1000 - 500 - 300 = 200
     assert normalized.input_tokens == 200
     assert normalized.output_tokens == 200
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_bundled_pricing_skips_endpoint_metadata(monkeypatch):
@@ -183,8 +163,6 @@ def test_unknown_model_falls_back_to_endpoint_metadata(monkeypatch):
     assert entry.output_cost_per_million == Decimal(2)
 
 
-
-
 def test_deepseek_deprecated_aliases_price_as_flash():
     """Invariant: deepseek-v4-flash / deepseek-chat / deepseek-reasoner are retired aliases
     served by the current Flash model — they must bill at identical rates to the
@@ -199,115 +177,6 @@ def test_deepseek_deprecated_aliases_price_as_flash():
         assert (
             entry.cache_read_cost_per_million == flash.cache_read_cost_per_million
         ), alias
-
-
-
-
-def test_bedrock_claude_rows_all_carry_cache_pricing():
-    """Invariant: every Bedrock Claude pricing row must carry cache-read AND
-    cache-write rates, otherwise a cached session prices as ``unknown``.
-
-    Bedrock Claude routes through the AnthropicBedrock SDK and injects
-    cache_control, so cached tokens are always reported — the pricing layer
-    must be able to value them.  See #50295.
-    """
-    from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
-
-    claude_rows = [
-        (prov, model)
-        for (prov, model) in _OFFICIAL_DOCS_PRICING
-        if prov == "bedrock" and "claude" in model
-    ]
-    assert claude_rows, "expected at least one bedrock Claude pricing row"
-    for key in claude_rows:
-        entry = _OFFICIAL_DOCS_PRICING[key]
-        assert entry.input_cost_per_million is not None, key
-        assert entry.cache_read_cost_per_million is not None, key
-        assert entry.cache_write_cost_per_million is not None, key
-        # Cache reads are cheaper than fresh input; cache writes cost more.
-        assert entry.cache_read_cost_per_million < entry.input_cost_per_million, key
-        assert entry.cache_write_cost_per_million > entry.input_cost_per_million, key
-
-
-
-
-
-
-def test_bedrock_versioned_inference_profile_resolves_to_bare_pricing():
-    """Bedrock profile IDs may include the provider's dated version suffix.
-
-    The pricing table intentionally uses shorter model-family IDs, so the
-    lookup needs a longest-prefix fallback after stripping the region scope.
-    """
-    bare = get_pricing_entry("anthropic.claude-sonnet-4-6", provider="bedrock")
-    assert bare is not None
-
-    for model in (
-        "us.anthropic.claude-sonnet-4-6-20250514-v1:0",
-        "global.anthropic.claude-sonnet-4-6-20250514-v1:0",
-    ):
-        scoped = get_pricing_entry(model, provider="bedrock")
-        assert scoped is not None, model
-        assert scoped.input_cost_per_million == bare.input_cost_per_million
-        assert scoped.output_cost_per_million == bare.output_cost_per_million
-        assert scoped.cache_read_cost_per_million == bare.cache_read_cost_per_million
-        assert scoped.cache_write_cost_per_million == bare.cache_write_cost_per_million
-
-
-
-
-
-
-def test_bedrock_claude_cached_session_estimates_cost_not_unknown():
-    """A Bedrock Claude session with cache hits must produce a dollar estimate,
-    not ``unknown`` — the user-visible symptom in #50295.
-    """
-    bedrock_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
-    usage = SimpleNamespace(
-        input_tokens=55,
-        output_tokens=7113,
-        cache_read_input_tokens=1369379,
-        cache_creation_input_tokens=42135,
-    )
-    canonical = normalize_usage(usage, provider="bedrock", api_mode="anthropic_messages")
-    assert canonical.cache_read_tokens == 1369379
-    assert canonical.cache_write_tokens == 42135
-
-    result = estimate_usage_cost(
-        "us.anthropic.claude-opus-4-6",
-        canonical,
-        provider="bedrock",
-        base_url=bedrock_url,
-    )
-    assert result.status == "estimated"
-    assert result.amount_usd is not None
-
-
-@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5"])
-@pytest.mark.parametrize("scope", ["", "us.", "global."])
-def test_bedrock_claude_opus_5_prices_like_direct_anthropic(bare, scope):
-    """Regression for #100848: Bedrock bills Claude at Anthropic's per-token
-    rates, so a Bedrock Opus 5 / 5.5 session must price from the snapshot at
-    the direct-Anthropic rates instead of falling through to ``unknown``."""
-    direct = get_pricing_entry(bare, provider="anthropic")
-    scoped = get_pricing_entry(f"{scope}anthropic.{bare}", provider="bedrock")
-    assert direct is not None and scoped is not None
-    assert scoped.source == "official_docs_snapshot"
-    for field in ("input", "output", "cache_read", "cache_write"):
-        attr = f"{field}_cost_per_million"
-        assert getattr(scoped, attr) == getattr(direct, attr), attr
-
-
-def test_static_bedrock_catalog_claude_models_price_from_snapshot():
-    """Every Claude id Hermes offers in the offline Bedrock picker must price
-    from the official snapshot; a missing row records $0 / ``unknown``."""
-    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-
-    claude_ids = [m for m in _PROVIDER_MODELS["bedrock"] if "anthropic.claude" in m]
-    assert claude_ids
-    for model in claude_ids:
-        entry = get_pricing_entry(model, provider="bedrock")
-        assert entry is not None and entry.source == "official_docs_snapshot", model
 
 
 def test_fireworks_router_fast_tier_prices_distinctly():
@@ -329,23 +198,12 @@ def test_fireworks_router_fast_tier_prices_distinctly():
     assert fast.output_cost_per_million > standard.output_cost_per_million
 
 
-
-
-
-
-
-
-
-
-
-
 def test_google_and_vertex_routes_share_official_pricing_snapshot():
-    """Direct Gemini, Vertex, and Vertex's OpenAI-compatible hostname must
-    all normalize to the Google official-pricing route.
+    """Direct Gemini and Vertex's OpenAI-compatible hostname must both
+    normalize to the Google official-pricing route.
     """
     routes = (
         resolve_billing_route("model", provider="gemini"),
-        resolve_billing_route("google/model", provider="vertex"),
         resolve_billing_route(
             "google/model",
             provider="custom",
@@ -360,7 +218,7 @@ def test_google_and_vertex_routes_share_official_pricing_snapshot():
 def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypatch):
     """Every ``google/gemini-*-flash`` model curated for the OpenRouter and Nous
     pickers must also bill through the Google official-docs snapshot on the
-    direct Gemini and Vertex routes — a model pickable via the aggregators but
+    direct Gemini route — a model pickable via the aggregators but
     ``unknown`` to Google-route accounting is a catalog/pricing drift.
     """
     from hermes_cli.models_catalog_static import OPENROUTER_MODELS, _PROVIDER_MODELS
@@ -376,17 +234,10 @@ def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypat
     for model in flash:
         bare = model.split("/", 1)[1]
         gemini = estimate_usage_cost(bare, usage, provider="gemini")
-        vertex = estimate_usage_cost(model, usage, provider="vertex")
         assert gemini.status == "estimated", (model, gemini.status)
         assert gemini.source == "official_docs_snapshot", model
-        assert vertex.amount_usd == gemini.amount_usd, model
         # Direct-route models the picker offers must also be pickable directly.
         assert bare in _PROVIDER_MODELS["gemini"], model
-        assert model in _PROVIDER_MODELS["vertex"], model
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -415,7 +266,6 @@ class TestFormatCostLabel:
         assert format_cost_label(Decimal("1.23")) == "~$1.23"
 
 
-
     def test_below_4dp_floor_never_reads_zero(self):
         """Amounts below $0.00005 must not render as '~$0.0000' (#79220).
 
@@ -427,35 +277,6 @@ class TestFormatCostLabel:
         # Exact boundary: $0.00005 rounds to 0.0000 under ROUND_HALF_EVEN
         # and must also take the fallback.
         assert format_cost_label(Decimal("0.00005")) == "~$<0.0001"
-
-
-
-# ---------------------------------------------------------------------------
-# Subscription-included cost notes
-# ---------------------------------------------------------------------------
-
-
-class TestSubscriptionIncludedNotes:
-    """Subscription-included costs should carry a note clarifying no invoice."""
-
-    def test_included_cost_has_note(self):
-        """estimate_usage_cost for subscription-included route includes a note."""
-        # openai-codex is subscription_included
-        usage = CanonicalUsage(
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read_tokens=0,
-            cache_write_tokens=0,
-            reasoning_tokens=0,
-        )
-        result = estimate_usage_cost(
-            "gpt-5.4-mini",
-            usage,
-            provider="openai-codex",
-        )
-        assert result.status == "included"
-        assert result.amount_usd == Decimal(0)
-        assert len(result.notes) > 0
 
 
 def test_normalize_usage_reads_kimi_top_level_cached_tokens():
@@ -518,43 +339,8 @@ def test_usage_without_any_cache_fields_still_normalizes():
     assert normalized.input_tokens == 500
 
 
-def test_normalize_usage_handles_dict_shaped_usage():
-    """Regression test for #74314: when the Responses API returns usage as a
-    plain dict (e.g. from a middleware/proxy that deserialises JSON to dict
-    instead of a typed SDK object), normalize_usage() must read the same
-    token counts as it would from an attribute-style object.
-
-    Before this fix, getattr() on a dict silently returned 0 for every field,
-    so token counts and cost appeared as zero for dict-shaped usage.
-    """
-    # Same payload as both a dict and a SimpleNamespace
-    payload = {
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "input_tokens_details": {"cached_tokens": 60, "cache_creation_tokens": 10},
-    }
-    ns = SimpleNamespace(
-        input_tokens=100,
-        output_tokens=20,
-        input_tokens_details=SimpleNamespace(cached_tokens=60, cache_creation_tokens=10),
-    )
-
-    dict_result = normalize_usage(payload, api_mode="codex_responses")
-    ns_result = normalize_usage(ns, api_mode="codex_responses")
-
-    assert dict_result.input_tokens == ns_result.input_tokens, f"input_tokens: dict={dict_result.input_tokens} vs ns={ns_result.input_tokens}"
-    assert dict_result.output_tokens == ns_result.output_tokens, f"output_tokens: dict={dict_result.output_tokens} vs ns={ns_result.output_tokens}"
-    assert dict_result.cache_read_tokens == ns_result.cache_read_tokens, f"cache_read: dict={dict_result.cache_read_tokens} vs ns={ns_result.cache_read_tokens}"
-    assert dict_result.cache_write_tokens == ns_result.cache_write_tokens, f"cache_write: dict={dict_result.cache_write_tokens} vs ns={ns_result.cache_write_tokens}"
-    # Sanity: values must be non-zero (the whole point of the bug)
-    assert dict_result.input_tokens > 0
-    assert dict_result.cache_read_tokens > 0
-
-
 def test_normalize_usage_handles_dict_openai_chat_completions():
-    """Dict-shaped usage must also work in the default (OpenAI chat-completions)
-    branch, not just the codex_responses branch.
-    """
+    """Dict-shaped usage must work in the default (OpenAI chat-completions) branch."""
     payload = {
         "prompt_tokens": 500,
         "completion_tokens": 100,
@@ -638,30 +424,11 @@ def test_normalize_usage_mapping_anthropic_fields():
         "output_tokens_details": {"reasoning_tokens": 7},
     }
 
-    normalized = normalize_usage(usage, provider="anthropic", api_mode="anthropic_messages")
+    normalized = normalize_usage(usage, provider="anthropic", api_mode="plugin_dialect")
 
     assert normalized.cache_read_tokens == 50
     assert normalized.cache_write_tokens == 10
     assert normalized.reasoning_tokens == 7
-
-
-def test_normalize_usage_mapping_codex_fields():
-    usage = {
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "input_tokens_details": {
-            "cached_tokens": 60,
-            "cache_creation_tokens": 10,
-        },
-        "output_tokens_details": {"reasoning_tokens": 5},
-    }
-
-    normalized = normalize_usage(usage, provider="openai-codex", api_mode="codex_responses")
-
-    assert normalized.input_tokens == 30
-    assert normalized.cache_read_tokens == 60
-    assert normalized.cache_write_tokens == 10
-    assert normalized.reasoning_tokens == 5
 
 
 def test_normalize_usage_clamps_negative_counters():
@@ -698,39 +465,6 @@ def test_normalize_usage_clamps_inconsistent_cache_total():
 
     assert normalized.input_tokens == 0
     assert normalized.prompt_tokens == 130
-
-
-def test_normalize_usage_codex_responses_reads_cache_write_tokens():
-    """GPT-5.6+ explicit prompt caching reports cache writes as
-    input_tokens_details.cache_write_tokens (billed at 1.25x), per OpenAI's
-    documented Responses API schema. Before this fix, the codex_responses
-    branch only read the undocumented `cache_creation_tokens` name and always
-    normalized cache writes to 0."""
-    usage = SimpleNamespace(
-        input_tokens=2006,
-        output_tokens=400,
-        input_tokens_details=SimpleNamespace(cached_tokens=1920, cache_write_tokens=50),
-    )
-
-    normalized = normalize_usage(usage, provider="openai", api_mode="codex_responses")
-
-    assert normalized.cache_read_tokens == 1920
-    assert normalized.cache_write_tokens == 50
-    assert normalized.input_tokens == 2006 - 1920 - 50
-
-
-def test_normalize_usage_codex_responses_falls_back_to_cache_creation_tokens():
-    """If cache_write_tokens is absent, fall back to the legacy
-    cache_creation_tokens name rather than reporting 0."""
-    usage = SimpleNamespace(
-        input_tokens=1000,
-        output_tokens=100,
-        input_tokens_details=SimpleNamespace(cached_tokens=200, cache_creation_tokens=80),
-    )
-
-    normalized = normalize_usage(usage, provider="openai", api_mode="codex_responses")
-
-    assert normalized.cache_write_tokens == 80
 
 
 def test_normalize_usage_reads_qwen_flat_cached_tokens():
@@ -872,32 +606,5 @@ def _anthropic_usage(speed=None):
     payload = {"input_tokens": 100_000, "output_tokens": 10_000, "cache_read_input_tokens": 200_000, "cache_creation_input_tokens": 50_000}
     if speed:
         payload["speed"] = speed
-    return normalize_usage(payload, provider="anthropic", api_mode="anthropic_messages")
+    return normalize_usage(payload, provider="anthropic", api_mode="plugin_dialect")
 
-
-def test_anthropic_fast_mode_responses_price_from_the_fast_rate_row():
-    from agent.model_metadata import _ANTHROPIC_FAST_MODE_MODELS
-    from agent.usage_pricing import _ANTHROPIC_FAST_MODE_PRICING
-
-    # Every model the fast-mode gate sends ``speed`` to has a fast rate and a standard rate.
-    assert set(_ANTHROPIC_FAST_MODE_PRICING) == set(_ANTHROPIC_FAST_MODE_MODELS)
-    for model in _ANTHROPIC_FAST_MODE_MODELS:
-        standard_entry = get_pricing_entry(model, provider="anthropic")
-        assert standard_entry is not None
-        fast = estimate_usage_cost(model, _anthropic_usage("fast"), provider="anthropic")
-        standard = estimate_usage_cost(model, _anthropic_usage(), provider="anthropic")
-        assert fast.pricing_version == _ANTHROPIC_FAST_MODE_PRICING[model].pricing_version
-        assert standard.pricing_version == standard_entry.pricing_version
-        assert fast.amount_usd > standard.amount_usd
-        # A response the API reports as standard speed is billed like one without the field.
-        assert estimate_usage_cost(model, _anthropic_usage("standard"), provider="anthropic").amount_usd == standard.amount_usd
-    # Vendor-prefixed, dotted ids price from the same fast row.
-    assert estimate_usage_cost("anthropic/claude-opus-5.5", _anthropic_usage("fast"), provider="anthropic").amount_usd == (
-        estimate_usage_cost("claude-opus-5-5", _anthropic_usage("fast"), provider="anthropic").amount_usd
-    )
-
-
-def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
-    result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
-    assert result.amount_usd is None
-    assert result.status == "unknown"

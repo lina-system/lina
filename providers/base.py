@@ -162,9 +162,8 @@ class ProviderProfile:
     env_vars: tuple = ()
     base_url: str = ""
     models_url: str = ""  # explicit models endpoint; falls back to {base_url}/models
-    auth_type: str = "api_key"   # api_key|oauth_device_code|oauth_external|external_process|aws_sdk|plugin-defined
-    # None preserves transport defaults (external-process clients default to non-streaming).
-    # True opts a streaming-capable process client in; False disables streaming for this provider.
+    auth_type: str = "api_key"   # api_key|oauth_device_code|oauth_external|plugin-defined
+    # False disables streaming for this provider; None and True keep the streaming default.
     supports_streaming: bool | None = field(default=None, kw_only=True)
     supports_health_check: bool = True  # False → doctor skips /models probe for this provider
     # False → fetch_models returns None without a network call (catalog comes from an SDK/subprocess).
@@ -211,24 +210,10 @@ class ProviderProfile:
     # other providers (including an unregistered fallback) get ordinary details only.
     native_reasoning_details_type: str | None = None
 
-    # ── External-process providers (auth_type="external_process") ──
-    # An agent CLI driven over stdio (ACP) rather than an HTTP endpoint. These
-    # describe how to launch it; hermes_cli/auth.py's
-    # resolve_external_process_provider_credentials() reads them instead of
-    # hardcoding one vendor's binary. Env vars are checked in order and win
-    # over the static defaults, so an operator can point at a custom build.
-    process_command: str = ""            # default binary, e.g. "kimchi"
-    process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
-    process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
-    process_args_env_var: str = ""       # env override for argv (shlex-split)
-
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.
     # Only agentic models that support tool calling should appear here.
     fallback_models: tuple = ()
-    # model_aliases: short name -> id in fallback_models, for providers whose catalog is not
-    # in models.dev (external processes); `/model <alias>` resolves here before core guessing.
-    model_aliases: dict = field(default_factory=dict)
 
     # hostname: base hostname for URL→provider reverse-mapping in model_metadata.py
     # e.g. "api.gmi-serving.com". Derived from base_url when empty.
@@ -491,13 +476,11 @@ class ProviderProfile:
 
         Most providers speak OpenAI-compatible HTTP and want the shared
         ``openai.OpenAI`` client the core builds — they inherit this and return
-        ``None``. A provider whose wire protocol is not HTTP at all (the ACP
-        subprocess shims) or which needs a native SDK overrides this and
-        returns its own client object.
+        ``None``. A provider whose wire protocol is not OpenAI-compatible HTTP
+        overrides this and returns its own client object.
 
         ``client_kwargs`` is the same mapping the core would have passed to
-        ``openai.OpenAI`` (``api_key``, ``base_url``, ``command``, ``args``,
-        timeouts, headers…). Unknown keys must be tolerated: the core adds to
+        ``openai.OpenAI`` (``api_key``, ``base_url``, timeouts, headers…). Unknown keys must be tolerated: the core adds to
         this mapping over time, so an override should accept ``**kwargs`` and
         pick what it needs rather than enumerate.
 
@@ -509,16 +492,6 @@ class ProviderProfile:
         pip entry point can supply its own transport without any core edit. See
         ``website/docs/developer-guide/model-provider-plugin.md``.
         """
-        return None
-
-    def setup_status(self, **kwargs: Any) -> dict[str, Any] | None:
-        """External-process providers: ``{available, logged_in, plan, detail, login_command}`` from the
-        CLI itself so setup can gate on login. ``None`` = nothing to report beyond executable presence."""
-        return None
-
-    def discover_models(self, **kwargs: Any) -> list[dict[str, Any]] | None:
-        """External-process providers: the account's live picker as ``[{id, label, note}]`` without
-        any inference request; ``None`` falls back to ``fallback_models``."""
         return None
 
     def fetch_models(
@@ -664,25 +637,15 @@ class ProviderProfile:
         """User-facing lines explaining an endpoint's hard rejection of *any* route (pure); default none."""
         return ()
 
-    def external_auth_evidence(self) -> tuple[bool, str | None] | None:
-        """Subprocess-free ``(verified, source)`` login evidence for an external CLI; None = binary resolves."""
-        return None
-
     def missing_credentials_hint(self) -> str | None:
         """One sentence appended to every "No usable credentials found" surface (runtime resolution, CLI and
         Desktop readiness), e.g. the provider's own sign-in command; None = the generic message alone."""
         return None
 
-    # ── Lane L3: Responses-route quirks and message-level reasoning carriers ───
+    # ── Lane L3: message-level reasoning carriers ───
     # Every field and hook below applies only on hosts the profile declares in ``hostnames``;
     # the defaults are the generic wire. Hot path: answers must be pure and cheap (no I/O). A hook that
     # raises is logged once and answers the default for the rest of the session (provider_route_hooks).
-    responses_replay_item_ids: bool = True  # replayed Responses ``message`` items keep their ``id``
-    responses_prompt_cache_key: bool = True  # the Responses body carries ``prompt_cache_key``
-    responses_issuer_kind: str = ""  # persisted stamp for encrypted reasoning minted here ("" = URL-derived)
-    responses_trusts_completed_status: bool = True  # False: a reasoning-only ``completed`` response continues
-    responses_native_compaction: bool = True  # False: never send ``context_management``
-    responses_profile_reasoning: bool = False  # True: ``reasoning`` = ``reasoning_payload`` + summary, no ``include``
     message_carrier_opaque: str = ""  # top-level assistant key of an opaque reasoning blob (latest streamed wins)
     message_carrier_text: str = ""  # top-level assistant key of readable reasoning text (streamed parts concatenate)
     replays_tool_call_signatures: bool = False  # tool calls keep Gemini ``extra_content`` signatures (by provider name)

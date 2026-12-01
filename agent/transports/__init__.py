@@ -1,5 +1,5 @@
 """Transport registry for provider response normalization.
-    transport = get_transport("anthropic_messages")
+    transport = get_transport("chat_completions")
     result = transport.normalize_response(raw_response)"""
 
 import contextlib
@@ -15,7 +15,7 @@ from agent.transports.types import (
 
 _REGISTRY: dict = {}
 _discovered: bool = False
-_TRANSPORT_MODULES = ("anthropic", "codex", "chat_completions", "bedrock")
+_TRANSPORT_MODULES = ("chat_completions",)
 
 
 def register_transport(api_mode: str, transport_cls: type) -> None:

@@ -1,8 +1,8 @@
 """Carry a sync OpenAI client's credential and configured headers onto its async rebuild.
 
 ``_to_async_client`` recreates ``AsyncOpenAI`` from a resolved sync client. Two things do not
-live on ``.api_key`` / the header set it recomputes: a per-request token provider (``key_cmd``,
-Entra ID — the SDK parks the callable in ``_api_key_provider`` and leaves ``.api_key`` empty, so
+live on ``.api_key`` / the header set it recomputes: a per-request token provider (``key_cmd``
+— the SDK parks the callable in ``_api_key_provider`` and leaves ``.api_key`` empty, so
 an ``auth_headers`` built from the snapshot is ``{}`` and the request carries NO Authorization at
 all) and the ``default_headers`` the client was constructed with (a named provider's
 ``extra_headers``). See #109595.

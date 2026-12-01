@@ -229,7 +229,7 @@ def test_fresh_session_agent_flushed_failed_turn_is_closed(tmp_path):
                 event=MessageEvent(text="reset the password", source=source, message_id="m-1"),
                 source=source, session_entry=entry, session_key=entry.session_key, agent_result=failed,
                 agent_messages=[], prepared=runner._PreparedTurn([], "", "reset the password", None, None, None, sid, "o"),
-                response="x", agent_failed_early=True, hidden_reasoning_incomplete=False,
+                response="x", agent_failed_early=True,
                 is_context_overflow_failure=False,
             )
         rows = [m for m in db.get_messages(sid) if m["role"] != "session_meta"]
@@ -281,7 +281,7 @@ def test_failed_turn_whose_tail_is_a_tool_row_is_closed(tmp_path):
                 source=source, session_entry=entry, session_key=entry.session_key, agent_result=failed,
                 agent_messages=failed["messages"],
                 prepared=runner._PreparedTurn([], "", "reset the password", None, None, None, sid, "o"),
-                response="x", agent_failed_early=True, hidden_reasoning_incomplete=False,
+                response="x", agent_failed_early=True,
                 is_context_overflow_failure=False,
             )
         rows = [m for m in db.get_messages(sid) if m["role"] != "session_meta"]

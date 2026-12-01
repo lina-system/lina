@@ -7,8 +7,8 @@ turn or one refresh interval behind.
 
 Slots are keyed per profile home AND per account: one process may serve many profiles, and a
 provider may have a pool of credentials whose usage must not contaminate each other. A fetcher
-that can identify its account (a decoded Codex JWT principal) dedupes several credentials of one
-account onto a single slot; fetchers that cannot get one slot per credential, never a
+that can identify its account (``AccountUsageSnapshot.identity``) dedupes several credentials of
+one account onto a single slot; fetchers that cannot get one slot per credential, never a
 provider-wide singleton. The legacy provider slot (``identity_id=None``) remains the single-account
 gauge: a per-turn or ``/usage`` fetch still lands there, so non-pooled chips are unchanged.
 """
@@ -67,20 +67,13 @@ def has_account_usage(provider: str) -> bool:
 def _identity_id_for(provider: str, entry: Any) -> str:
     """Stable non-secret account id of one pool entry, for slot keys and wire ``accounts[].id``.
 
-    A trusted decoded identity (Codex JWT principal) wins: several credentials of one account
-    share a slot, so the account is counted once. Without one, the entry's token fingerprint
-    stands in — same token ⇒ same account, and a replaced token never reuses the old quota.
-    A metadata-only row (no token) falls back to the entry id: nothing better is knowable.
+    The entry's token fingerprint stands in for the account — same token ⇒ same account, and a
+    replaced token never reuses the old quota. A metadata-only row (no token) falls back to the
+    entry id: nothing better is knowable.
     """
     token = str(getattr(entry, "runtime_api_key", "") or "").strip()
     if not token:
         return f"entry:{getattr(entry, 'id', '')}"
-    if provider == "openai-codex":
-        from agent.credential_pool import _codex_principal_identity
-
-        principal = _codex_principal_identity(token)
-        if principal:
-            return f"codex:{principal[0]}:{principal[1]}"
     import hashlib
 
     return f"fp:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
@@ -195,8 +188,7 @@ def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[thread
     ``{"provider", "identity_id", "base_url", "api_key"}`` — the live credentials to read.
 
     One worker thread fetches all due entries serially (no thread storm for a 10-credential
-    pool), read-only: a 401 or any other failure is reported, never repaired by rotating or
-    refreshing the credential. Throttled per account slot, failures included."""
+    pool). Throttled per account slot, failures included."""
     due: list[dict] = []
     now = time.monotonic()
     for request in requests:
@@ -225,7 +217,7 @@ def _refresh_entries(requests: list[dict]) -> None:
         try:
             fetch_account_usage(
                 provider, base_url=request.get("base_url"), api_key=request.get("api_key"),
-                read_only=True, identity_id=request["identity_id"],
+                identity_id=request["identity_id"],
             )
         finally:
             _release_refresh(key)

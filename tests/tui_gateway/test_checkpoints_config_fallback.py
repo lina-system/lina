@@ -99,15 +99,15 @@ class TestMakeAgentCheckpointsFallback:
         monkeypatch.delenv("HERMES_DESKTOP_TERMINAL", raising=False)
         monkeypatch.setattr(
             server, "_load_cfg",
-            lambda: {**cfg, "model": {"default": "gpt-5.5", "provider": "openai-codex"}},
+            lambda: {**cfg, "model": {"default": "gpt-5.5", "provider": "deepseek"}},
         )
         monkeypatch.setattr(
             "hermes_cli.runtime_provider.resolve_runtime_provider",
             lambda requested=None, target_model=None: {
-                "provider": "openai-codex",
-                "base_url": "https://chatgpt.com/backend-api/codex",
+                "provider": "deepseek",
+                "base_url": "https://api.openai.com/v1",
                 "api_key": "token",
-                "api_mode": "codex_responses",
+                "api_mode": "chat_completions",
                 "credential_pool": None,
             },
         )

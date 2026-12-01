@@ -146,7 +146,7 @@ def hygiene_no_commit_reason(agent) -> str:
     """Name WHY a hygiene compression left the session id unchanged with no in-place commit.
     The terminal ``else`` used to blame "no session_db on the hygiene agent" for every route into it,
     but that is one of several causes (#71097): an attempt that ABORTED before any commit boundary
-    (lock skip, transient cooldown, summary timeout, codex thread interrupted) leaves
+    (lock skip, transient cooldown, summary timeout) leaves
     ``_last_compression_attempt_in_place`` at ``None``; a DB-less agent is only the case when
     ``_session_db`` really is missing. Read the per-attempt signals the compressor sets, in that order."""
     if not bool(getattr(agent, "_last_compression_attempt_recorded", False)):
@@ -304,7 +304,7 @@ class GatewayTurnMixin(GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, Gateway
                 response = f"{response}\n\n{_footer_line}"
             await self._hmwa_post_turn_hooks(hook_ctx, agent_result, response)
 
-            agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
+            agent_failed_early, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
             if agent_failed_early and not is_context_overflow_failure:
@@ -316,7 +316,6 @@ class GatewayTurnMixin(GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, Gateway
                 event=event, source=source, session_entry=session_entry, session_key=session_key,
                 agent_result=agent_result, agent_messages=agent_messages, prepared=prepared,
                 response=response, agent_failed_early=agent_failed_early,
-                hidden_reasoning_incomplete=hidden_reasoning_incomplete,
                 is_context_overflow_failure=is_context_overflow_failure,
             )
             await self._record_room_silence_decision(
@@ -1432,9 +1431,9 @@ class GatewayTurnMixin(GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, Gateway
                         return False
             return True
         # Exact-text match against what the consumer DURABLY delivered (commentary, segments, and the
-        # visible prefix only once a real send landed) — safe without the ``previewed`` flag. The codex
-        # app-server bridge delivers the final agentMessage through the commentary path and never sets
-        # response_previewed (#74248 / #80519); gating on the flag re-sent every such reply. Mismatching
+        # visible prefix only once a real send landed) — safe without the ``previewed`` flag. A final
+        # delivered through the commentary path never sets response_previewed (#74248 / #80519); gating
+        # on the flag re-sent every such reply. Mismatching
         # commentary still returns False, so a distinct final answer is never suppressed (#65919). Draft
         # frames are ephemeral and must not count: after draft streaming + a failed finalize send this
         # predicate must stay False so the fallback final send still fires (#51828 / #33793).

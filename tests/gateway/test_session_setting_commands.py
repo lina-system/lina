@@ -112,7 +112,7 @@ def test_local_session_settings_run_the_messaging_handlers_and_read_back_through
         _exec('voice on', 'voice on'), _exec('voice status', 'voice status'), _exec('voice off', 'voice off'),
         _exec('approvals smart', 'approvals smart'), _get('get approvals', 'approvals.mode'),
         _exec('personality', 'personality'), _exec('personality concise', 'personality concise'),
-        _exec('codex-runtime', 'codex-runtime'), _exec('fast', 'fast'),
+        _exec('fast', 'fast'),
     ]
     out, home, config = _run(tmp_path, steps)
     saved = _yaml(home)
@@ -149,7 +149,6 @@ def test_local_session_settings_run_the_messaging_handlers_and_read_back_through
     assert 'smart' in out['approvals smart'] and out['get approvals']['value'] == 'smart', out
     assert saved['approvals']['mode'] == 'smart' and saved['display']['personality'] == 'concise'
     assert 'concise' in out['personality'] and 'concise' in out['personality concise'], out
-    assert 'openai_runtime' in out['codex-runtime'], out['codex-runtime']
     # /fast on a custom endpoint: the handler's own refusal, not unsupported_command.
     assert '/fast' in out['fast'] and not out['fast'].startswith('ERR:'), out['fast']
     assert saved['model'] == config['model']

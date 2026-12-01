@@ -1335,7 +1335,7 @@ def _get_usage(agent) -> dict:
         usage.update(context_usage_fields(comp))
         usage["compressions"] = getattr(comp, "compression_count", 0) or 0
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
-    # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
+    # data (no latency samples yet; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):
         # Mirrors the classic CLI bar (cli.py _get_status_bar_snapshot / PR #98250): hit =
         # session_cache_read_tokens / session_prompt_tokens (CanonicalUsage.prompt_tokens = input +
@@ -1474,11 +1474,7 @@ def _fast_tier_applies(agent, model: str, provider: str, *, route_known: bool, t
     report Fast there either. ``route_known`` is False while a switch is pending: the agent's base URL still
     belongs to the old route."""
     from hermes_cli.models import resolve_fast_mode_overrides
-    base_url = None
-    if route_known and agent is not None:
-        if getattr(agent, "api_mode", None) == "anthropic_messages":
-            base_url = getattr(agent, "_anthropic_base_url", None)
-        base_url = base_url or getattr(agent, "base_url", None)
+    base_url = getattr(agent, "base_url", None) if route_known and agent is not None else None
     try:
         return resolve_fast_mode_overrides(model, provider=provider or None, base_url=base_url, tier=tier) is not None
     except Exception:

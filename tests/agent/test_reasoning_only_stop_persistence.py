@@ -182,33 +182,6 @@ def test_genuine_reasoning_only_answer_with_tools_still_promotes_on_first_call(l
 SUMMARY = "The user asks for 391's factors; checking divisibility by 17 gives 23."
 
 
-def test_anthropic_signed_thinking_only_stop_continues_instead_of_promoting(loop_agent):
-    """Claude 4.7+/5.x thinking arrives as a ``display: "summarized"`` block written by a separate
-    summarizer model. A thinking-only ``end_turn`` must take the empty-response continuation, not
-    return the summary as the answer; the next call's text is the answer."""
-    from types import SimpleNamespace
-
-    def _anthropic(*blocks):
-        return SimpleNamespace(content=list(blocks), stop_reason="end_turn", stop_details=None,
-                               model="claude-opus-5-5", usage=None)
-
-    loop_agent.api_mode = "anthropic_messages"
-    loop_agent.provider = "anthropic"
-    thinking_only = _anthropic(SimpleNamespace(type="thinking", thinking=SUMMARY, signature="sig-abc"))
-    answer = _anthropic(SimpleNamespace(type="text", text="391 = 17 x 23."))
-    with (
-        patch.object(loop_agent, "_interruptible_api_call", side_effect=[thinking_only, answer]),
-        patch.object(loop_agent, "_interruptible_streaming_api_call", side_effect=[thinking_only, answer]),
-        patch.object(loop_agent, "_persist_session"),
-        patch.object(loop_agent, "_save_trajectory"),
-        patch.object(loop_agent, "_cleanup_task_resources"),
-    ):
-        result = loop_agent.run_conversation("factor 391")
-
-    assert result["final_response"] == "391 = 17 x 23."
-    assert result["api_calls"] == 2
-
-
 def test_native_claude_carrier_thinking_only_stop_continues_instead_of_promoting(loop_agent):
     """Same contract for a chat_completions plugin replaying native Claude turns through a
     ``<provider>.native_assistant`` reasoning_details carrier (claude-subscription-directsdk)."""

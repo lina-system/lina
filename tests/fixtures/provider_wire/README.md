@@ -47,9 +47,7 @@ Every `api_mode` directory has these files.
 ```
 
 `input` is what the turn hands the request builder: the model, the messages in the stored
-(OpenAI chat) row shape, and the tools in OpenAI function form. A mode may add keys of its own:
-`anthropic_messages` reads `route` (`"native"` builds the client as for Anthropic's own API instead
-of a third-party relay, which changes thinking replay) and `reasoning_config`.
+(OpenAI chat) row shape, and the tools in OpenAI function form. A mode may add keys of its own.
 
 The loopback base URL is spelled `http://127.0.0.1:<PORT>` everywhere in a fixture, because the
 replay port changes every run. Replace it with the real base URL in `input` before sending, and
@@ -64,7 +62,7 @@ requests (capability or catalog probes) are not part of a fixture.
 |---|---|
 | `method` | HTTP method. |
 | `path` | Path and query, as sent. |
-| `headers` | Lowercased names, sorted. Credential headers (`authorization`, `x-api-key`, `api-key`, `cookie`, `proxy-authorization`, `x-amz-security-token`) keep their scheme word and have the value replaced by `<SECRET>`. Headers set by the HTTP client library or the clock are left out: `host`, `content-length`, `connection`, `accept-encoding`, `user-agent`, `x-amz-date`, `amz-sdk-*`, `x-amz-user-agent` and `x-stainless-*`. |
+| `headers` | Lowercased names, sorted. Credential headers (`authorization`, `x-api-key`, `api-key`, `cookie`, `proxy-authorization`) keep their scheme word and have the value replaced by `<SECRET>`. Headers set by the HTTP client library or the clock are left out: `host`, `content-length`, `connection`, `accept-encoding`, `user-agent` and `x-stainless-*`. |
 | `body` | The request body parsed as JSON. Compare it as JSON, not as bytes. A body that is not JSON is `{"base64": "..."}`. |
 
 `response`:

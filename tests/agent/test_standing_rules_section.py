@@ -119,17 +119,16 @@ def test_session_store_without_goal_registry_or_message_store_reads_rules_from_o
 
 
 def test_modes_without_the_api_content_sidecar_never_get_a_rules_notice(monkeypatch):
-    # MoA and codex_app_server turns never stamp api_content, so a notice sent once could not be read
+    # MoA turns never stamp api_content, so a notice sent once could not be read
     # back from the transcript and would be announced again on every later turn.
     from agent import standing_rules_section as rules
     from agent.system_prompt import restore_plugin_prompt_sections
 
     line = "- all (2026-01-01): Show both units."
     monkeypatch.setattr(rules, "read_rule_lines", lambda agent: (line,))
-    for extra in ({"provider": "moa"}, {"api_mode": "codex_app_server"}):
-        agent = SimpleNamespace(_cached_system_prompt="You are helpful.", **extra)
-        restore_plugin_prompt_sections(agent, agent._cached_system_prompt)
-        assert rules.standing_rules_note(agent, []) == ""
+    agent = SimpleNamespace(_cached_system_prompt="You are helpful.", provider="moa")
+    restore_plugin_prompt_sections(agent, agent._cached_system_prompt)
+    assert rules.standing_rules_note(agent, []) == ""
     agent = SimpleNamespace(_cached_system_prompt="You are helpful.", provider="anthropic", api_mode="chat_completions")
     restore_plugin_prompt_sections(agent, agent._cached_system_prompt)
     assert line in rules.standing_rules_note(agent, [])
@@ -140,14 +139,13 @@ def test_oversized_rules_in_modes_without_a_notice_keep_whole_rules_and_name_the
 
     lines = tuple(f"- all (2026-01-01): Rule {i:02}. " + "Use a short sentence. " * 4 for i in range(40))
     monkeypatch.setattr(rules, "read_rule_lines", lambda agent: lines)
-    for extra in ({"provider": "moa"}, {"api_mode": "codex_app_server"}):
-        section, = rules.render_standing_rules_section(SimpleNamespace(**extra))
-        text = section.content
-        assert len(text) <= 4000
-        assert "next user message" not in text and "standing_rule tool" in text
-        shown = [line for line in lines if line in text]
-        assert shown and len(shown) < len(lines) and list(lines[:len(shown)]) == shown
-        assert f"{len(shown)} of 40 lines shown" in text
+    section, = rules.render_standing_rules_section(SimpleNamespace(provider="moa"))
+    text = section.content
+    assert len(text) <= 4000
+    assert "next user message" not in text and "standing_rule tool" in text
+    shown = [line for line in lines if line in text]
+    assert shown and len(shown) < len(lines) and list(lines[:len(shown)]) == shown
+    assert f"{len(shown)} of 40 lines shown" in text
 
 
 def test_each_notice_supersedes_an_earlier_update_for_a_rule_that_was_never_frozen(monkeypatch):

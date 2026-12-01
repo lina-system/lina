@@ -38,8 +38,6 @@ def _current_runtime(cli) -> dict:
         "provider": cli.provider,
         "requested_provider": getattr(cli, "requested_provider", cli.provider),
         "api_mode": cli.api_mode,
-        "command": cli.acp_command,
-        "args": list(cli.acp_args or []),
         "credential_pool": getattr(cli, "_credential_pool", None)}
 
 
@@ -47,7 +45,7 @@ def _route_signature(model, runtime: dict) -> tuple:
     """Hashable identity of (model, routing) used to detect when the agent must be rebuilt."""
     return (
         model, runtime.get("provider"), runtime.get("requested_provider"), runtime.get("base_url"),
-        runtime.get("api_mode"), runtime.get("command"), tuple(runtime.get("args") or ()))
+        runtime.get("api_mode"))
 
 
 def _cooldown_cause(entry) -> str:
@@ -244,9 +242,9 @@ def _resume_panel_colors() -> tuple:
 
 
 def _retire_agent(cli) -> None:
-    """Drop ``cli.agent`` so the next turn rebuilds it, releasing its LLM clients first: the Codex
-    app-server child (and MCP descendants) belongs to the instance, so ``self.agent = None`` alone
-    orphans it for the CLI process lifetime (#72548). Session tool state is kept (soft release)."""
+    """Drop ``cli.agent`` so the next turn rebuilds it, releasing its LLM clients first so
+    ``self.agent = None`` alone does not orphan them for the CLI process lifetime (#72548). Session
+    tool state is kept (soft release)."""
     agent = cli.agent
     if agent is not None and hasattr(agent, "release_clients"):
         agent.release_clients()
@@ -260,30 +258,26 @@ class CLIAgentSetupMixin:
         """Re-resolve provider credentials before agent use so key rotation / token
         refresh are picked up without restarting the CLI. False on auth failure."""
         from cli import ChatConsole, logger
-        from hermes_cli.runtime_provider import (
-            deferred_token_mint, format_runtime_provider_error, resolve_runtime_provider)
+        from hermes_cli.runtime_provider import format_runtime_provider_error, resolve_runtime_provider
         _primary_exc = None
         runtime = None
         _model_at_entry = self.model
         self._credentials_rate_limited = False
         self._credentials_terminal = False
-        # The gateway session runs the turn and mints its own short-lived OAuth token (Vertex); this
-        # process only routes, so it must not run a second JWT exchange per launch.
-        with deferred_token_mint():
-            try:
-                # target_model: the ladder's model-keyed rungs (Zen/Go api_mode, per-model
-                # api_mode) must see the model this CLI will actually send, not config's `default`,
-                # or `hermes -m mimo-v2.5 --provider opencode-go` resolves an api_mode/base_url the
-                # sent model cannot use (#112600).
-                runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
-                    explicit_base_url=self._explicit_base_url, target_model=self.model or None)
-            except Exception as exc:
-                _primary_exc = exc
-            if _primary_exc is not None:
-                runtime = self._resolve_fallback_runtime(_primary_exc)
-                if runtime is not None:
-                    _primary_exc = None
+        try:
+            # target_model: the ladder's model-keyed rungs (Zen/Go api_mode, per-model
+            # api_mode) must see the model this CLI will actually send, not config's `default`,
+            # or `hermes -m mimo-v2.5 --provider opencode-go` resolves an api_mode/base_url the
+            # sent model cannot use (#112600).
+            runtime = resolve_runtime_provider(
+                requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                explicit_base_url=self._explicit_base_url, target_model=self.model or None)
+        except Exception as exc:
+            _primary_exc = exc
+        if _primary_exc is not None:
+            runtime = self._resolve_fallback_runtime(_primary_exc)
+            if runtime is not None:
+                _primary_exc = None
         if runtime is None:
             from hermes_cli.auth import AuthError, is_rate_limited_auth_error
             self._credentials_rate_limited = bool(_primary_exc) and is_rate_limited_auth_error(_primary_exc)
@@ -300,9 +294,8 @@ class CLIAgentSetupMixin:
         base_url = runtime.get("base_url")
         resolved_provider = runtime.get("provider", "openrouter")
         resolved_routing = (
-            resolved_provider, runtime.get("api_mode", self.api_mode), runtime.get("command"),
-            list(runtime.get("args") or []))
-        # A callable api_key is a bearer-token provider (Azure Entra ID): the OpenAI SDK
+            resolved_provider, runtime.get("api_mode", self.api_mode))
+        # A callable api_key is a bearer-token provider (key_cmd): the OpenAI SDK
         # invokes it per request, so skip string validation / placeholder substitution.
         if not callable(api_key) and not (isinstance(api_key, str) and api_key):
             if _keyless_custom_base(base_url):
@@ -324,8 +317,8 @@ class CLIAgentSetupMixin:
             print(f"\n{t('cli.startup.empty_base_url')}")
             return False
         credentials_changed = api_key != self.api_key or base_url != self.base_url
-        routing_changed = resolved_routing != (self.provider, self.api_mode, self.acp_command, self.acp_args)
-        self.provider, self.api_mode, self.acp_command, self.acp_args = resolved_routing
+        routing_changed = resolved_routing != (self.provider, self.api_mode)
+        self.provider, self.api_mode = resolved_routing
         self._credential_pool = runtime.get("credential_pool")
         self._provider_source = runtime.get("source")
         self.api_key = api_key
@@ -353,8 +346,7 @@ class CLIAgentSetupMixin:
             except Exception:
                 pass
 
-        # Normalize model for the resolved provider (e.g. swap non-Codex models on openai-codex).
-        # Fixes #651.
+        # Normalize model for the resolved provider. Fixes #651.
         model_changed = self._normalize_model_for_provider(resolved_provider)
 
         # Startup resolved reasoning_config for the launch model; whichever path above moved
@@ -429,12 +421,11 @@ class CLIAgentSetupMixin:
         """``(ready, error)``: *error* is the exception that stopped resolution — raised, or
         swallowed by the "auto" ladder and stamped on a keyless fallback — ``None`` when a provider
         resolved (usable or merely keyless). Never prints or mutates CLI state."""
-        from hermes_cli.runtime_provider import deferred_token_mint, resolve_runtime_provider
+        from hermes_cli.runtime_provider import resolve_runtime_provider
         try:
-            with deferred_token_mint():  # a readiness probe never needs a live token
-                runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
-                    explicit_base_url=self._explicit_base_url)
+            runtime = resolve_runtime_provider(
+                requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                explicit_base_url=self._explicit_base_url)
         except Exception as exc:
             return False, exc
         if not isinstance(runtime, dict):
@@ -697,8 +688,7 @@ class CLIAgentSetupMixin:
                 model=effective_model, api_key=runtime.get("api_key"),
                 base_url=runtime.get("base_url"), provider=runtime.get("provider"),
                 requested_provider=runtime.get("requested_provider"),
-                api_mode=runtime.get("api_mode"), acp_command=runtime.get("command"),
-                acp_args=runtime.get("args"), credential_pool=runtime.get("credential_pool"),
+                api_mode=runtime.get("api_mode"), credential_pool=runtime.get("credential_pool"),
                 max_iterations=self.max_turns,
                 run_budget_seconds=getattr(self, "run_budget_seconds", None),
                 enabled_toolsets=self.enabled_toolsets, disabled_toolsets=self.disabled_toolsets,

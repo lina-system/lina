@@ -156,8 +156,8 @@ def _same_visible_content(left: dict, right: dict, right_text: str) -> bool:
 
 def _tool_call_ids(message: dict) -> frozenset:
     """Pairing ids of an assistant row's tool calls, keyed the way the pre-call sanitizer
-    keys them (``call_id`` before ``id``, composite ``call|item`` split): Codex rows carry
-    ``id=fc_…`` AND ``call_id=call_…`` and their results pair on the latter."""
+    keys them (``call_id`` before ``id``, composite ``call|item`` split): rows recorded on the removed
+    Codex route carry ``id=fc_…`` AND ``call_id=call_…`` and their results pair on the latter."""
     return frozenset(filter(None, map(coalesce_tool_call_id, message.get("tool_calls") or ())))
 
 

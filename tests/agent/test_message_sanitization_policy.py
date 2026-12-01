@@ -404,14 +404,12 @@ class TestPerProviderReasoningEcho:
             "api_key": "sk-test",
             "client_kwargs": {"api_key": "sk-test", "base_url": "https://gw.example.com/v1"},
             "use_prompt_caching": True,
-            "use_native_cache_layout": False,
             "reasoning_echo_flag": True,  # snapshot saved by switch_model
         }
         agent._transport_cache = {}
         agent.client = None
         agent._client_kwargs = {"api_key": "sk-fallback", "base_url": "https://fallback.com/v1"}
         agent._use_prompt_caching = False
-        agent._use_native_cache_layout = False
         agent.api_mode = "chat_completions"
         agent.api_key = "sk-fallback"
         agent.model = "fallback-model"

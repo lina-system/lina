@@ -180,9 +180,9 @@ def record_response_usage(
     if getattr(compressor, "_context_probed", False):
         ctx = compressor.context_length
         if getattr(compressor, "_context_probe_persistable", False):
-            from agent.model_metadata import save_provider_context_length
+            from agent.model_metadata import save_context_length
 
-            save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider)
+            save_context_length(agent.model, agent.base_url, ctx)
             agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
         compressor._context_probed = False
         compressor._context_probe_persistable = False
@@ -224,12 +224,6 @@ def record_response_usage(
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident,
     )
-    # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
-    if agent.session_api_calls == 1 and (agent.provider or "") == "nous":
-        with suppress(Exception):
-            from agent.nous_wire import maybe_switch_wire_after_first_response
-            maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
-
     cost_args = (agent, aggregator_usage, canonical_usage, _moa_client, _moa_ref_cost)
     if deferred_costs is None:
         _record_response_cost(*cost_args)

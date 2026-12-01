@@ -29,8 +29,6 @@ def _session(config_context_length=PIN):
         context_compressor=compressor,
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
-        codex_responses_native_compaction=False,
-        codex_responses_compact_threshold=200_000,
     )
     return {"agent": agent, "session_key": "session-pin"}, compressor
 

@@ -1,12 +1,12 @@
 """Regression tests for #120020: a settings-only ``providers.<slug>`` block must not
 reroute model validation into the custom-endpoint branch.
 
-Repro: ``providers.openai-codex: {request_timeout_seconds: 3600}`` (no
-``base_url``/``url``/``api``) made ``_validate_switch`` remap ``openai-codex``
-to ``custom:openai-codex`` purely on ``pdef.source == "user-config"``. The
-custom branch probes ``GET {base_url}/models`` on the Codex backend (no listing
-available to clients), gets ``models=None``, and hard-rejects because
-``codex_responses`` is not in its soft-accept set — every assignment path
+Repro: ``providers.<slug>: {request_timeout_seconds: 3600}`` (no
+``base_url``/``url``/``api``) made ``_validate_switch`` remap ``<slug>``
+to ``custom:<slug>`` purely on ``pdef.source == "user-config"``. The
+custom branch probes ``GET {base_url}/models`` on a backend with no listing
+available to clients, gets ``models=None``, and hard-rejects instead of the
+built-in static-catalog verdict — every assignment path
 (``/model --provider``, desktop Settings, onboarding confirm) failed.
 
 Hermetic: credentials, aliasing, and (where noted) the network probe are
@@ -20,10 +20,10 @@ from hermes_cli.model_switch import switch_model
 _SETTINGS_ONLY = {"request_timeout_seconds": 3600, "stale_timeout_seconds": 300}
 _WITH_ENDPOINT = {"base_url": "https://example.com/v1", "request_timeout_seconds": 3600}
 
-_RUNTIME_CODEX = {
+_RUNTIME_MINIMAX = {
     "api_key": "test-key",
-    "base_url": "https://chatgpt.com/backend-api/codex",
-    "api_mode": "codex_responses",
+    "base_url": "https://api.minimax.io/v1",
+    "api_mode": "chat_completions",
 }
 
 _ACCEPTED = {"accepted": True, "persist": True, "recognized": True, "message": None}
@@ -42,14 +42,14 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
          patch("hermes_cli.model_switch.get_model_info", return_value=None), \
          patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_CODEX)):
+               return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(
             raw_input=raw_input,
-            current_provider="openai-codex",
-            current_model="gpt-5.4",
+            current_provider="minimax",
+            current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="openai-codex",
+            explicit_provider="minimax",
             user_providers=user_providers,
             custom_providers=[],
         )
@@ -57,27 +57,27 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
 
 
 def test_settings_only_block_keeps_builtin_validation_routing():
-    """Settings-only block: validation must run as ``openai-codex``, not
-    ``custom:openai-codex``."""
-    result, validate = _run("gpt-5.6-luna", {"openai-codex": dict(_SETTINGS_ONLY)})
+    """Settings-only block: validation must run as ``minimax``, not
+    ``custom:minimax``."""
+    result, validate = _run("MiniMax-M3", {"minimax": dict(_SETTINGS_ONLY)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "openai-codex"
+    assert validate.call_args[0][1] == "minimax"
 
 
 def test_endpoint_block_still_routes_custom_validation():
     """A block declaring its own endpoint stays on the custom branch (pins the
     legit case the guard must not break)."""
-    result, validate = _run("gpt-5.6-luna", {"openai-codex": dict(_WITH_ENDPOINT)})
+    result, validate = _run("MiniMax-M3", {"minimax": dict(_WITH_ENDPOINT)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "custom:openai-codex"
+    assert validate.call_args[0][1] == "custom:minimax"
 
 
-def test_settings_only_block_codex_switch_succeeds_without_listing():
-    """End-to-end shape of the issue: listing-less Codex backend (probe yields
+def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
+    """End-to-end shape of the issue: listing-less backend (probe yields
     no ``/models``) + settings-only block must soft-accept via the built-in
     static catalog path (#16172 / #19729), not hard-reject via custom."""
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
@@ -85,27 +85,27 @@ def test_settings_only_block_codex_switch_succeeds_without_listing():
          patch("hermes_cli.model_switch.normalize_model_for_provider",
                side_effect=lambda model, provider: model), \
          patch("hermes_cli.models.provider_model_ids",
-               return_value=["gpt-5.5", "gpt-5.4", "gpt-5.3-codex"]), \
+               return_value=["MiniMax-M2.7", "MiniMax-M2.5"]), \
          patch("hermes_cli.models.probe_api_models",
                return_value={"models": None,
-                             "probed_url": "https://chatgpt.com/backend-api/codex/models",
+                             "probed_url": "https://api.minimax.io/v1/models",
                              "suggested_base_url": None}), \
          patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
          patch("hermes_cli.model_switch.get_model_info", return_value=None), \
          patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_CODEX)):
+               return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(
-            raw_input="gpt-5.6-luna",
-            current_provider="openai-codex",
-            current_model="gpt-5.4",
+            raw_input="MiniMax-M3",
+            current_provider="minimax",
+            current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="openai-codex",
-            user_providers={"openai-codex": dict(_SETTINGS_ONLY)},
+            explicit_provider="minimax",
+            user_providers={"minimax": dict(_SETTINGS_ONLY)},
             custom_providers=[],
         )
 
     assert result.success is True
-    assert result.new_model == "gpt-5.6-luna"
-    assert result.target_provider == "openai-codex"
+    assert result.new_model == "MiniMax-M3"
+    assert result.target_provider == "minimax"

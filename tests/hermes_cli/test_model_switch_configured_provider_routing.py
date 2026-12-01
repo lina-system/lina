@@ -2,17 +2,17 @@
 model declared in user/custom provider config to that provider instead of
 leaving it on the current provider and soft-accepting it.
 
-Repro: with the current provider set to ``openai-codex``, typing
-``/model qwen3.5-4b`` (a model the user declares under ``providers.<slug>`` or
-``custom_providers``) showed ``Provider: OpenAI Codex`` — because typed
+Repro: with the current provider set to a single-vendor provider (``xai``),
+typing ``/model qwen3.5-4b`` (a model the user declares under ``providers.<slug>`` or
+``custom_providers``) showed that provider — because typed
 detection only consulted static catalogs / OpenRouter, never the user's
-configured provider model lists, so the name stayed on Codex and was
-soft-accepted as an unknown hidden Codex model.
+configured provider model lists, so the name stayed on the current provider and was
+soft-accepted as an unknown hidden model.
 
 The fix adds an exact-match configured-provider detection step in
 ``switch_model`` that runs before ``detect_provider_for_model`` and before
 common-path validation.  These tests pin its precedence rules and prove the
-deliberately-supported Codex hidden-model soft-accept (#16172 / #19729) is left
+deliberately-supported hidden-model soft-accept (#16172 / #19729) is left
 intact when nothing in config matches.
 
 Hermetic: the model-resolution chain is fully mocked (no network), mirroring
@@ -27,14 +27,14 @@ from hermes_cli.model_switch import switch_model
 
 _ACCEPTED = {"accepted": True, "persist": True, "recognized": True, "message": None}
 _REJECTED = {"accepted": False, "persist": False, "recognized": False, "message": "not found"}
-# What validate_requested_model returns for an unknown id on openai-codex: it
+# What validate_requested_model returns for an unknown id on xai: it
 # soft-accepts with a "may be a hidden model" note (#16172 / #19729).
-_CODEX_SOFT_ACCEPT = {
+_STATIC_SOFT_ACCEPT = {
     "accepted": True,
     "persist": True,
     "recognized": False,
     "message": (
-        "Note: `gpt-5.9-codex-hidden` was not found in the OpenAI Codex model "
+        "Note: `grok-hidden-preview` was not found in the xAI model "
         "listing. It may still work if your account has access to a newer or "
         "hidden model ID."
     ),
@@ -98,8 +98,8 @@ def test_default_model_only_declaration_routes():
     }
     result = _run_switch(
         raw_input="qwen3.5-4b",
-        current_provider="openai-codex",
-        current_model="gpt-5.4",
+        current_provider="xai",
+        current_model="grok-4",
         user_providers=user_providers,
     )
     assert result.success is True, result.error_message
@@ -109,21 +109,21 @@ def test_default_model_only_declaration_routes():
 
 
 
-def test_xai_oauth_soft_accept_preserved_when_no_match():
-    """The xai-oauth hidden-model soft-accept (sibling of openai-codex) is also
-    a no-op when config declares no matching model."""
+def test_xai_soft_accept_preserved_when_no_match():
+    """The xai hidden-model soft-accept is a no-op when config declares
+    no matching model."""
     user_providers = {
         "local-ollama": {"base_url": "http://x/v1", "models": ["some-other-model"]},
     }
     result = _run_switch(
         raw_input="grok-hidden-preview",
-        current_provider="xai-oauth",
+        current_provider="xai",
         current_model="grok-4",
         user_providers=user_providers,
-        validation=_CODEX_SOFT_ACCEPT,
+        validation=_STATIC_SOFT_ACCEPT,
     )
     assert result.success is True, result.error_message
-    assert result.target_provider == "xai-oauth"
+    assert result.target_provider == "xai"
 
 
 
@@ -182,7 +182,7 @@ def test_legacy_duplicate_of_same_endpoint_collapses_by_identity():
 
 
 @pytest.mark.parametrize("delta", [
-    {"key_env": "OTHER_KEY"}, {"api_mode": "anthropic_messages"}, {"base_url": "https://backup.example/v1"},
+    {"key_env": "OTHER_KEY"}, {"api_mode": "plugin_dialect"}, {"base_url": "https://backup.example/v1"},
 ], ids=["credential", "protocol", "endpoint"])
 def test_same_named_legacy_row_with_different_identity_stays_ambiguous(delta):
     """Identity collapse is exact: a legacy row sharing the display name but differing in credential,

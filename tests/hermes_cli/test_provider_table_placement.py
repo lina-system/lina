@@ -73,7 +73,7 @@ def test_provider_overlay_defines_the_models_dev_keyed_provider(monkeypatch):
     overlaid = ProviderProfile(
         name="zz-acp", aliases=("zz-acp-agent", "zz-acp-cli"), display_name="ZZ ACP", base_url="acp://zz",
         auth_type="external_process", overlay_aliases=("zz-acp-agent",),
-        provider_overlay={"transport": "codex_responses", "auth_type": "external_process",
+        provider_overlay={"transport": "openai_chat", "auth_type": "external_process",
                           "base_url_override": "acp://zz", "base_url_env_var": "ZZ_ACP_BASE_URL"})
     plain = ProviderProfile(name="zz-plain", aliases=("zzp",), base_url="https://zz.test/v1")
     _use_profiles(monkeypatch, overlaid, plain)
@@ -84,8 +84,8 @@ def test_provider_overlay_defines_the_models_dev_keyed_provider(monkeypatch):
     assert prov.normalize_provider("zz-acp-cli") == "zz-acp-cli"  # only overlay_aliases name the overlay
     pdef = prov.get_provider("zz-acp-agent")
     assert (pdef.id, pdef.name, pdef.transport, pdef.base_url, pdef.base_url_env_var, pdef.source) == (
-        "zz-acp", "ZZ ACP", "codex_responses", "acp://zz", "ZZ_ACP_BASE_URL", "hermes")
-    assert prov.determine_api_mode("zz-acp") == "codex_responses"
+        "zz-acp", "ZZ ACP", "openai_chat", "acp://zz", "ZZ_ACP_BASE_URL", "hermes")
+    assert prov.determine_api_mode("zz-acp") == "chat_completions"
     assert "zz-acp" in prov.hermes_overlays() and "zz-plain" not in prov.hermes_overlays()
 
 
@@ -99,7 +99,7 @@ def test_mirrored_alias_keys_keep_the_overlay_route(monkeypatch):
 
     overlaid = ProviderProfile(
         name="zz-acp", aliases=("zz-acp-agent",), display_name="ZZ ACP", base_url="acp://zz",
-        overlay_aliases=("zz-acp-agent",), provider_overlay={"transport": "codex_responses",
+        overlay_aliases=("zz-acp-agent",), provider_overlay={"transport": "plugin_dialect",
                                                              "base_url_override": "acp://zz"})
     _use_profiles(monkeypatch, overlaid)
     monkeypatch.setattr(prov, "_models_dev_info", lambda canonical, allow_network=True: None)
@@ -108,7 +108,7 @@ def test_mirrored_alias_keys_keep_the_overlay_route(monkeypatch):
 
     pdef = prov.resolve_provider_full("zz-acp-agent")
 
-    assert (pdef.id, pdef.transport, pdef.source) == ("zz-acp", "codex_responses", "hermes")
+    assert (pdef.id, pdef.transport, pdef.source) == ("zz-acp", "plugin_dialect", "hermes")
 
 
 def test_profile_models_dev_id_resolves_at_lookup_time(monkeypatch):

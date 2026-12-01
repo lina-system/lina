@@ -13,7 +13,7 @@ from agent import secret_scope
 
 @pytest.fixture
 def secondary_scope(monkeypatch):
-    for name in ("OPENAI_BASE_URL", "XAI_BASE_URL", "HERMES_XAI_BASE_URL", "NOUS_INFERENCE_BASE_URL",
+    for name in ("OPENAI_BASE_URL", "XAI_BASE_URL", "NOUS_INFERENCE_BASE_URL",
                  "GATEWAY_PROXY_URL", "FIRECRAWL_API_URL", "BROWSERBASE_BASE_URL", "XAI_API_KEY"):
         monkeypatch.setenv(name, f"https://{name.lower()}.default.example/v1")
     secret_scope.set_multiplex_active(True)

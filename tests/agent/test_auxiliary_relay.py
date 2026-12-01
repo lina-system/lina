@@ -670,34 +670,34 @@ _MESSAGES = [{"role": "system", "content": "advise"}, {"role": "user", "content"
 
 
 @auxiliary_client._relay_auxiliary_call
-def _codex_mode_sync(task, sent):
+def _native_mode_sync(task, sent):
     return auxiliary_client._relay_sync_completion(
         _chat_client(sent), {"model": "gpt-6-astra", "messages": _MESSAGES},
-        provider="openai-codex", api_mode="codex_responses")
+        provider="anthropic", api_mode="plugin_dialect")
 
 
 @auxiliary_client._relay_auxiliary_call
-def _codex_mode_stream(task, sent):
+def _native_mode_stream(task, sent):
     return auxiliary_client._relay_sync_stream(
         _chat_client(sent), {"model": "gpt-6-astra", "messages": _MESSAGES, "stream": True},
-        provider="openai-codex", api_mode="codex_responses")
+        provider="anthropic", api_mode="plugin_dialect")
 
 
-def _codex_mode_async(task, sent):
+def _native_mode_async(task, sent):
     @auxiliary_client._relay_auxiliary_call_async
     async def run():
         return await auxiliary_client._relay_async_completion(
             _chat_client(sent, is_async=True), {"model": "gpt-6-astra", "messages": _MESSAGES},
-            provider="openai-codex", api_mode="codex_responses")
+            provider="anthropic", api_mode="plugin_dialect")
 
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize("call", [_codex_mode_sync, _codex_mode_async, _codex_mode_stream])
+@pytest.mark.parametrize("call", [_native_mode_sync, _native_mode_async, _native_mode_stream])
 def test_native_api_mode_request_is_decoded_as_chat(relay_turn, call):
     """Relay intercepts ``chat.completions.create`` at every auxiliary seam, so a
-    ``codex_responses`` attempt must reach the client instead of failing in the
-    Responses codec with "missing input" (MoA references on openai-codex, #137202)."""
+    native-api_mode attempt must reach the client instead of failing in that wire's
+    codec (#137202)."""
     _relay, turn = relay_turn
     sent = []
     turn.lease.host.retain_managed_execution("test.native-api-mode")

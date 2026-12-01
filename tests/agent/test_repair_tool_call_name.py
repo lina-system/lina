@@ -84,7 +84,7 @@ class TestVolcEngineXmlPollution:
     """Regression coverage for #33007 — VolcEngine ``api/plan`` endpoint
     leaks raw XML attribute fragments into ``tool_use.name``.
 
-    Observed in production with the ``anthropic_messages`` API mode:
+    Observed in production with the ``plugin_dialect`` API mode:
 
         terminal" parameter="command" string="true
         execute_code" parameter="code" string="true

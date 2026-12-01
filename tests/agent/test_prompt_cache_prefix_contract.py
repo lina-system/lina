@@ -74,7 +74,7 @@ def _agent(srv, home):
     agent = AIAgent(provider="custom:cacherelay", base_url=srv.base_url, api_key="sk-fake-e2e", model="fake-model",
                     session_db=SessionDB(db_path=home / "state.db"), session_id="cache-contract", quiet_mode=True,
                     platform="cli")
-    assert (agent._use_prompt_caching, agent._use_native_cache_layout) == (True, False)
+    assert agent._use_prompt_caching is True
     return agent
 
 

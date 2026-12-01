@@ -66,14 +66,14 @@ def fake_cli(monkeypatch):
 
 
 @pytest.fixture
-def codex_config(monkeypatch):
+def openai_api_config(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
         lambda: {
             "model": {
-                "provider": "openai-codex",
+                "provider": "deepseek",
                 "default": "gpt-5.5",
-                "base_url": "https://chatgpt.com/backend-api/codex",
+                "base_url": "https://api.openai.com/v1",
             }
         },
     )
@@ -94,7 +94,7 @@ def _set_startup_config(
 
 
 def test_cmd_chat_rejects_noninteractive_gpt55_pro_startup_override(
-    main_mod, fake_cli, codex_config, monkeypatch, capsys
+    main_mod, fake_cli, openai_api_config, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
 
@@ -109,7 +109,7 @@ def test_cmd_chat_rejects_noninteractive_gpt55_pro_startup_override(
 
 
 def test_cmd_chat_rejects_noninteractive_gpt55_pro_even_with_yolo(
-    main_mod, fake_cli, codex_config, monkeypatch, capsys
+    main_mod, fake_cli, openai_api_config, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
 
@@ -161,9 +161,9 @@ def test_data_training_acknowledgement_does_not_bypass_cost_guard(
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     _set_startup_config(
         monkeypatch,
-        provider="openai-codex",
+        provider="deepseek",
         default="gpt-5.5",
-        base_url="https://chatgpt.com/backend-api/codex",
+        base_url="https://api.openai.com/v1",
         ack=True,
     )
 
@@ -208,7 +208,7 @@ def test_data_training_acknowledgement_does_not_skip_interactive_confirmation(
 
 
 def test_cmd_chat_allows_interactive_gpt55_pro_when_confirmed(
-    main_mod, fake_cli, codex_config, monkeypatch
+    main_mod, fake_cli, openai_api_config, monkeypatch
 ):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "yes")
@@ -219,7 +219,7 @@ def test_cmd_chat_allows_interactive_gpt55_pro_when_confirmed(
 
 
 def test_cmd_chat_cancels_interactive_gpt55_pro_when_not_confirmed(
-    main_mod, fake_cli, codex_config, monkeypatch, capsys
+    main_mod, fake_cli, openai_api_config, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
@@ -233,7 +233,7 @@ def test_cmd_chat_cancels_interactive_gpt55_pro_when_not_confirmed(
 
 
 def test_cmd_chat_cancels_interactive_gpt55_pro_on_eof(
-    main_mod, fake_cli, codex_config, monkeypatch, capsys
+    main_mod, fake_cli, openai_api_config, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
@@ -256,7 +256,7 @@ def test_cmd_chat_rejects_noninteractive_provider_only_override_when_default_is_
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-codex", "default": "openai/gpt-5.5-pro"}},
+        lambda: {"model": {"provider": "deepseek", "default": "openai/gpt-5.5-pro"}},
     )
 
     with pytest.raises(SystemExit) as excinfo:
@@ -267,23 +267,23 @@ def test_cmd_chat_rejects_noninteractive_provider_only_override_when_default_is_
     assert "EXPENSIVE MODEL WARNING" in capsys.readouterr().err
 
 
-def test_cmd_chat_allows_noninteractive_safe_codex_startup_override(
+def test_cmd_chat_allows_noninteractive_safe_startup_override(
     main_mod, fake_cli, monkeypatch
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-codex", "default": "gpt-5.5"}},
+        lambda: {"model": {"provider": "deepseek", "default": "gpt-5.5"}},
     )
 
-    main_mod.cmd_chat(_chat_args(model="gpt-5.5", provider="openai-codex"))
+    main_mod.cmd_chat(_chat_args(model="gpt-5.5", provider="deepseek"))
 
     assert fake_cli["model"] == "gpt-5.5"
-    assert fake_cli["provider"] == "openai-codex"
+    assert fake_cli["provider"] == "deepseek"
 
 
 def test_top_level_oneshot_rejects_noninteractive_gpt55_pro_startup_override(
-    main_mod, codex_config, monkeypatch, capsys
+    main_mod, openai_api_config, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     monkeypatch.setattr(sys, "argv", ["hermes", "-z", "hello", "-m", "openai/gpt-5.5-pro"])

@@ -2,13 +2,13 @@
 
 Covers:
 
-* ``_prepare_anthropic_messages_for_api`` — passes image parts through
+* ``_prepare_plugin_dialect_for_api`` — passes image parts through
   unchanged when the active model reports ``supports_vision=True`` (the
   adapter handles them natively), and falls back to text-description
   replacement when the model lacks vision.
 
 * ``_prepare_messages_for_non_vision_model`` — the mirror method for the
-  chat.completions / codex_responses paths. Same contract.
+  chat.completions path. Same contract.
 """
 
 from __future__ import annotations
@@ -42,40 +42,7 @@ IMG_PARTS_USER_MSG = {
 PLAIN_USER_MSG = {"role": "user", "content": "hello, no images here"}
 
 
-# ─── _prepare_anthropic_messages_for_api ─────────────────────────────────────
-
-
-class TestPrepareAnthropicMessages:
-    def test_no_images_passes_through(self):
-        agent = _make_agent()
-        msgs = [PLAIN_USER_MSG]
-        out = agent._prepare_anthropic_messages_for_api(msgs)
-        assert out is msgs  # unchanged reference
-
-    def test_vision_capable_passes_images_through(self):
-        """The Anthropic adapter handles image_url/input_image natively."""
-        agent = _make_agent()
-        with patch.object(agent, "_model_supports_vision", return_value=True):
-            out = agent._prepare_anthropic_messages_for_api([IMG_PARTS_USER_MSG])
-        # Passes through unchanged — image_url parts still present.
-        assert out[0]["content"][1]["type"] == "image_url"
-
-    def test_non_vision_replaces_images_with_text(self):
-        agent = _make_agent()
-        with patch.object(agent, "_model_supports_vision", return_value=False), \
-             patch.object(
-                 agent,
-                 "_describe_image_for_anthropic_fallback",
-                 return_value="[Image description: a cat]",
-             ):
-            out = agent._prepare_anthropic_messages_for_api([IMG_PARTS_USER_MSG])
-        # Content collapsed to a string containing the description + user text.
-        content = out[0]["content"]
-        assert isinstance(content, str)
-        assert "[Image description: a cat]" in content
-        assert "What's in this image?" in content
-        # No more image parts.
-        assert "image_url" not in content
+# ─── _prepare_plugin_dialect_for_api ─────────────────────────────────────
 
 
 # ─── _prepare_messages_for_non_vision_model ──────────────────────────────────

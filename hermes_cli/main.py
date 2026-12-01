@@ -392,7 +392,6 @@ from hermes_cli.subcommands.fallback import build_fallback_parser
 from hermes_cli.subcommands.worktree import build_worktree_parser
 from hermes_cli.subcommands.browser import build_browser_parser
 from hermes_cli.subcommands.secrets import build_secrets_parser
-from hermes_cli.subcommands.codex_runtime import build_codex_runtime_parser
 from hermes_cli.subcommands.egress import build_egress_parser
 from hermes_cli.subcommands.migrate import build_migrate_parser
 from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
@@ -774,19 +773,12 @@ from datetime import datetime
 from hermes_cli.model_setup_flows import (
     _model_flow_openrouter,
     _model_flow_nous,
-    _model_flow_openai_codex,
-    _model_flow_xai_oauth,
     _model_flow_qwen_oauth,
-    _model_flow_minimax_oauth,
     _model_flow_custom,
-    _model_flow_azure_foundry,
     _model_flow_named_custom,
     _model_flow_kimi,
     _model_flow_stepfun,
-    _model_flow_bedrock,
-    _model_flow_vertex,
     _model_flow_api_key_provider,
-    _model_flow_anthropic,
     _model_flow_moa,
     _model_flow_ai_gateway,
     _model_flow_plugin_provider,
@@ -1073,32 +1065,19 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
 
     ``strict_profile_scope``: the caller has bound a NAMED profile's home and
     secret scope and wants an answer for that profile only — launch-process
-    env and host-wide fallbacks (gh auth, Claude Code credentials) must not
+    env and host-wide fallbacks (gh auth) must not
     make it appear ready. Unscoped callers keep the legacy behavior.
     """
-    from hermes_cli.config import DEFAULT_CONFIG, get_env_path, get_hermes_home, load_config
+    from hermes_cli.config import get_env_path, get_hermes_home, load_config
     from hermes_cli.auth import PROVIDER_REGISTRY, get_auth_status
 
     cfg = load_config()
     model_cfg = cfg.get("model")
-    _model_name = model_cfg if isinstance(model_cfg, str) else ""
-    if isinstance(model_cfg, dict):
-        _model_name = model_cfg.get("default") or ""
-        if isinstance(_model_name, dict):
-            from hermes_cli.config import split_model_config_default
-            _model_name, _ = split_model_config_default(_model_name)
-    _model_name = str(_model_name).strip()
-    # "Explicitly configured" = model differs from the hardcoded default; gates
-    # Claude Code credentials so they don't skip setup on a fresh install.
-    _has_hermes_config = _model_name and _model_name != DEFAULT_CONFIG.get("model", "")
-
     # Env vars (.env or shell). OPENAI_BASE_URL alone counts — local models
     # (vLLM, llama.cpp) often need no API key.
     provider_env_vars = {
         "OPENROUTER_API_KEY",
         "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_TOKEN",
         "OPENAI_BASE_URL",
     }
     for pconfig in PROVIDER_REGISTRY.values():
@@ -1136,20 +1115,6 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
                 and status.get("key_source") != "keyless"
                 for pid, pconfig in PROVIDER_REGISTRY.items()
                 if pconfig.auth_type == "api_key"
-            ):
-                return True
-        except Exception:
-            pass
-
-    # Claude Code OAuth credentials count only once Hermes is explicitly
-    # configured — having Claude Code installed isn't consent to use its tokens.
-    if _has_hermes_config and not strict_profile_scope:
-        try:
-            from agent.anthropic_credentials import read_claude_code_credentials, is_claude_code_token_valid
-
-            creds = read_claude_code_credentials()
-            if creds and (
-                is_claude_code_token_valid(creds) or creds.get("refreshToken")
             ):
                 return True
         except Exception:
@@ -1469,7 +1434,7 @@ def _apply_in_dir(args) -> None:
     except OSError as e:
         print(f"Error: cannot enter --in directory {in_dir}: {e}")
         sys.exit(1)
-    # Every cwd consumer (resolve_agent_cwd -> Codex app-server thread cwd, the
+    # Every cwd consumer (resolve_agent_cwd, the
     # terminal tool, context-file discovery) prefers TERMINAL_CWD over the process
     # cwd, so a value inherited from a parent surface, the shell or .env outlives
     # this chdir and re-homes the session in the old directory (#106220). Refresh
@@ -1849,18 +1814,11 @@ _PROVIDER_MODEL_FLOWS = {
     "moa": lambda c, m, a: _model_flow_moa(c, m),
     "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "openai-codex": lambda c, m, a: _model_flow_openai_codex(c, m),
-    "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
     "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
-    "minimax-oauth": lambda c, m, a: _model_flow_minimax_oauth(c, m, args=a),
     "custom": lambda c, m, a: _model_flow_custom(c),
     "llamacpp": lambda c, m, a: _model_flow_local(c, m),
-    "anthropic": lambda c, m, a: _model_flow_anthropic(c, m),
     "kimi-coding": lambda c, m, a: _model_flow_kimi(c, m),
     "stepfun": lambda c, m, a: _model_flow_stepfun(c, m),
-    "bedrock": lambda c, m, a: _model_flow_bedrock(c, m),
-    "vertex": lambda c, m, a: _model_flow_vertex(c, m),
-    "azure-foundry": lambda c, m, a: _model_flow_azure_foundry(c, m),
 }
 
 
@@ -2725,7 +2683,7 @@ def cmd_logs(args):
 # entry would let a plugin command silently fail to parse.
 _BUILTIN_SUBCOMMANDS = frozenset(
     {
-        "approvals", "auth", "backup", "bundles", "checkpoints", "codex-runtime", "completion",
+        "approvals", "auth", "backup", "bundles", "checkpoints", "completion",
         "computer-use", "connectors",
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "desk", "doctor",
         "dump", "egress", "eval", "fallback", "gateway", "hooks", "import", "insights",
@@ -3269,7 +3227,6 @@ def _build_cli_parser():
     # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
     build_egress_parser(subparsers)
     build_migrate_parser(subparsers)
-    build_codex_runtime_parser(subparsers)
     build_gateway_parser(
         subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
     )

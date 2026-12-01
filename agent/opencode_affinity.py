@@ -70,19 +70,16 @@ def is_opencode_target(provider: Optional[str], base_url: Optional[str]) -> bool
             return True
     except Exception:
         pass
-    try:
-        from agent.anthropic_endpoints import _is_opencode_endpoint
+    from utils import base_url_host_matches
 
-        return _is_opencode_endpoint(str(base_url or ""))
-    except Exception:
-        return False
+    return base_url_host_matches(str(base_url or ""), "opencode.ai")
 
 
 def resolve_affinity_key(session_id: Optional[str] = None) -> str:
     """Return the normalized rotation-stable conversation affinity key ("" when unknown)."""
     try:
         from agent.portal_tags import get_affinity_scope, get_conversation_context
-        from agent.transports.codex import _cache_scope_from_session_id
+        from agent.prompt_cache_scope import _cache_scope_from_session_id
 
         return _cache_scope_from_session_id(get_affinity_scope() or get_conversation_context() or session_id)
     except Exception:
