@@ -4,7 +4,8 @@
 The minimum-viable replacement for pytest-xdist + a subprocess-isolation
 plugin. Discovers test files under ``tests/`` (excluding integration/e2e
 unless explicitly requested), then runs one ``python -m pytest <file>``
-subprocess per file, with bounded parallelism (default: ``os.cpu_count()``).
+subprocess per file, with bounded parallelism (default: the CPUs this
+process may use, minus the current load, and never fewer than 2).
 
 Why per-file rather than per-test?
     Per-test spawn overhead (~250ms × 17k tests = 70min CPU minimum)
@@ -34,7 +35,7 @@ Usage:
     pytest failure. Tokens after ``--`` are never validated.
 
 Environment:
-    HERMES_TEST_WORKERS  Override worker count (default: os.cpu_count())
+    HERMES_TEST_WORKERS  Override worker count (default: free CPUs, at least 2)
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -58,7 +59,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, Future
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 # The CI lane selector owns the platforms() spec resolver; share it so the
 # "skipped on this host" note and the lanes can never disagree.
@@ -1310,6 +1311,126 @@ def _provide_test_store(repo_root: Path) -> bool:
     return True
 
 
+class WorkerChoice(NamedTuple):
+    count: int
+    line: str
+
+
+def choose_worker_count(
+    *,
+    jobs: int | None,
+    env: str | None,
+    affinity: int,
+    cpu_limit: float | None,
+    load: float,
+) -> WorkerChoice:
+    """``-j`` wins, then HERMES_TEST_WORKERS. Otherwise free CPUs, at least 2."""
+    def line(count: int, why: str) -> WorkerChoice:
+        word = "worker" if count == 1 else "workers"
+        return WorkerChoice(count, f"{count} {word} ({why})")
+
+    if jobs is not None:
+        return line(jobs, "-j")
+    if env:
+        return line(int(env), "HERMES_TEST_WORKERS")
+    allowed = float(affinity) if cpu_limit is None else min(float(affinity), float(cpu_limit))
+    raw = int(allowed - load)
+    count = max(2, raw)
+    bits = [f"{affinity} CPUs"]
+    if cpu_limit is not None:
+        bits.append(f"limit {cpu_limit:g}")
+    bits.append(f"load {load:g}")
+    if count > raw:
+        bits.append("at least 2")
+    return line(count, ", ".join(bits))
+
+
+def _affinity_cpus() -> int:
+    """CPUs the scheduler will run this process on."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def _system_load() -> float:
+    """One-minute load average. Hosts without one count as idle."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return 0.0
+
+
+def _cgroup_ancestors(cg_path: str) -> list[str]:
+    """``cg_path`` and each parent, ending at the cgroup root (``""``)."""
+    cur = cg_path.strip("/")
+    paths: list[str] = []
+    while True:
+        paths.append(cur)
+        if not cur:
+            break
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+    return paths
+
+
+def _v2_cpu_quotas(cg_path: str) -> list[float]:
+    """Finite ``cpu.max`` quotas. ``max`` and a missing file are unlimited."""
+    found: list[float] = []
+    for rel in _cgroup_ancestors(cg_path):
+        cpu_max = Path("/sys/fs/cgroup/cpu.max") if not rel else Path("/sys/fs/cgroup") / rel / "cpu.max"
+        try:
+            quota_s, period_s = cpu_max.read_text(encoding="utf-8-sig").split()
+            period = int(period_s)
+        except (OSError, ValueError):
+            continue
+        if quota_s != "max" and period > 0:
+            found.append(int(quota_s) / period)
+    return found
+
+
+def _v1_cpu_quotas(controllers: str, cg_path: str) -> list[float]:
+    """Finite CFS quotas. A non-positive quota is unlimited."""
+    bases = [Path("/sys/fs/cgroup") / controllers]
+    cpu_base = Path("/sys/fs/cgroup/cpu")
+    if cpu_base not in bases:
+        bases.append(cpu_base)
+    found: list[float] = []
+    for base in bases:
+        for rel in _cgroup_ancestors(cg_path):
+            root = base if not rel else base / rel
+            try:
+                quota = int((root / "cpu.cfs_quota_us").read_text(encoding="utf-8-sig"))
+                period = int((root / "cpu.cfs_period_us").read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if quota > 0 and period > 0:
+                found.append(quota / period)
+    return found
+
+
+def _cgroup_cpu_limit() -> float | None:
+    """Tightest CPU quota on this process's cgroup and its parents.
+
+    A parent quota binds the child even when the child's own file says
+    ``max`` or is absent. None means no finite quota.
+    """
+    try:
+        lines = Path("/proc/self/cgroup").read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return None
+    found: list[float] = []
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        hier, controllers, cg_path = parts
+        if hier == "0" and controllers == "":
+            found.extend(_v2_cpu_quotas(cg_path))
+        elif "cpu" in controllers.split(","):
+            found.extend(_v1_cpu_quotas(controllers, cg_path))
+    return min(found) if found else None
+
+
 def main() -> int:
     _make_stdio_glyph_safe()
     parser = argparse.ArgumentParser(
@@ -1320,8 +1441,11 @@ def main() -> int:
         "-j",
         "--jobs",
         type=int,
-        default=int(os.environ.get("HERMES_TEST_WORKERS") or (os.cpu_count() or 4)),
-        help="Parallel worker count (default: $HERMES_TEST_WORKERS or cpu_count)",
+        default=None,
+        help=(
+            "Parallel worker count. Default: the CPUs this process may use "
+            "minus the current load, at least 2. -j or HERMES_TEST_WORKERS overrides."
+        ),
     )
     parser.add_argument(
         "--paths",
@@ -1550,6 +1674,18 @@ def main() -> int:
     # Parse --slice (or HERMES_TEST_SLICE) early so we can exit on bad input
     # before doing any expensive discovery.
     slice_index, slice_count = _parse_slice(args.slice or os.environ.get("HERMES_TEST_SLICE"))
+
+    if args.generate_slices is None:
+        env = os.environ.get("HERMES_TEST_WORKERS") or None
+        choice = choose_worker_count(
+            jobs=args.jobs,
+            env=env,
+            affinity=_affinity_cpus(),
+            cpu_limit=_cgroup_cpu_limit(),
+            load=_system_load(),
+        )
+        args.jobs = choice.count
+        print(choice.line, flush=True)
 
     repo_root = Path(__file__).resolve().parent.parent
 

@@ -818,3 +818,25 @@ def test_slices_partition_the_suite_exactly_even_with_different_duration_caches(
     slices = [rtp._slice_files(list(reversed(files)) if i % 2 else files, i % 3 + 1, 3, caches[i % 3], root)
               for i in range(3)]
     assert sorted(f for s in slices for f in s) == sorted(files)
+
+
+def test_default_worker_count_follows_free_cpus() -> None:
+    """No count given: affinity and the CPU limit, minus load, at least 2.
+
+    ``-j`` and HERMES_TEST_WORKERS stay as given. The CPU set and the load
+    are arguments, so the choice does not read this machine.
+    """
+    from scripts.run_tests_parallel import choose_worker_count
+
+    free = choose_worker_count(jobs=None, env=None, affinity=8, cpu_limit=None, load=1.5)
+    assert (free.count, free.line) == (6, "6 workers (8 CPUs, load 1.5)")
+    limited = choose_worker_count(jobs=None, env=None, affinity=8, cpu_limit=4.0, load=0.2)
+    assert (limited.count, limited.line) == (3, "3 workers (8 CPUs, limit 4, load 0.2)")
+    busy = choose_worker_count(jobs=None, env=None, affinity=8, cpu_limit=None, load=7.9)
+    assert (busy.count, busy.line) == (2, "2 workers (8 CPUs, load 7.9, at least 2)")
+    given = choose_worker_count(jobs=1, env="9", affinity=8, cpu_limit=None, load=0)
+    assert (given.count, given.line) == (1, "1 worker (-j)")
+    from_env = choose_worker_count(jobs=None, env="3", affinity=8, cpu_limit=None, load=0)
+    assert (from_env.count, from_env.line) == (3, "3 workers (HERMES_TEST_WORKERS)")
+    unset = choose_worker_count(jobs=None, env="", affinity=8, cpu_limit=None, load=1.5)
+    assert (unset.count, unset.line) == (free.count, free.line)
