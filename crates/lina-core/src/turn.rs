@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
 use crate::frames::Frame;
-use crate::model::{Message, Model, Request, Role};
+use crate::model::{Message, Model, Request};
 use crate::prompt;
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError};
@@ -258,13 +258,15 @@ async fn call(
                 .query(TRANSCRIPT, &[&turn.conversation])
                 .await?
                 .iter()
-                .map(|row| Message {
-                    role: if row.get::<_, &str>(1) == "user" {
-                        Role::User
+                .map(|row| {
+                    if row.get::<_, &str>(1) == "user" {
+                        Message::User(row.get(2))
                     } else {
-                        Role::Assistant
-                    },
-                    content: row.get(2),
+                        Message::Assistant {
+                            content: row.get(2),
+                            calls: vec![],
+                        }
+                    }
                 })
                 .collect();
             Ok((
@@ -286,6 +288,7 @@ async fn call(
         conversation: &conversation,
         system: &system,
         messages: &messages,
+        tools: &[],
     };
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();

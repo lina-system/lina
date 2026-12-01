@@ -6,7 +6,7 @@ use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
-use super::{Completion, Model, ModelError, Request, stream};
+use super::{Completion, Message, Model, ModelError, Request, stream};
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -53,15 +53,22 @@ impl Magpie {
             .map_err(|_| plain("the conversation id is not a valid header value"))?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(|message| json!(message)))
+                .chain(request.messages.iter().map(message))
                 .collect();
-        let body = json!({
+        let mut body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": messages,
         });
+        if !request.tools.is_empty() {
+            body["tools"] = request
+                .tools
+                .iter()
+                .map(|function| json!({"type": "function", "function": function}))
+                .collect();
+        }
         let mut response = self
             .http
             .post(self.endpoint.clone())
@@ -99,6 +106,21 @@ impl Model for Magpie {
     ) -> Result<Completion, ModelError> {
         let response = self.send(&request).await?;
         stream::read(response, &text, &self.key).await
+    }
+}
+
+fn message(message: &Message) -> Value {
+    match message {
+        Message::User(content) => json!({"role": "user", "content": content}),
+        Message::Assistant { content, calls } if calls.is_empty() => {
+            json!({"role": "assistant", "content": content})
+        }
+        Message::Assistant { content, calls } => {
+            json!({"role": "assistant", "content": content, "tool_calls": calls})
+        }
+        Message::Tool { call, content } => {
+            json!({"role": "tool", "tool_call_id": call, "content": content})
+        }
     }
 }
 
