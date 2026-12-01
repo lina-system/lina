@@ -1,0 +1,17 @@
+{
+  "description": "Request one screen unlock on a Mac. Success requires the exact grant receipt, an unlocked session, both keychain probes and an active display. It does not validate FaceTime or reboot recovery.",
+  "name": "mac_unlock",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "mac": {
+        "description": "Mac name from the device list (devices.macs in config.yaml).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mac"
+    ],
+    "type": "object"
+  }
+}

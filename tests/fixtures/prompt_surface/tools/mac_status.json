@@ -1,0 +1,15 @@
+{
+  "description": "LINA Helper status on a Mac: version, permissions, policy and cua-driver state. Also reports who holds the input lease and this session's desktop-control target.",
+  "name": "mac_status",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "mac": {
+        "description": "Mac name from the device list. Default: this session's desktop-control target.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  }
+}
