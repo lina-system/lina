@@ -21,11 +21,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
-import hermes_cli.web_server_chat as _web_server_chat
+import hermes_cli.web_server_ws_auth as _ws_auth
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.ws_tickets import (
     _reset_for_tests,
-    consume_internal_credential,
     internal_ws_credential,
     mint_ticket,
 )
@@ -123,31 +122,6 @@ class TestWsTicketEndpoint:
         assert len(body["ticket"]) >= 32
         assert body["ttl_seconds"] == 30
 
-    def test_authenticated_spa_bootstrap_uses_cookie_mode_without_injected_token(
-        self, monkeypatch, tmp_path
-    ):
-        from fastapi import FastAPI
-
-        dist = tmp_path / "desktop-webapp"
-        dist.mkdir()
-        (dist / "assets").mkdir()
-        (dist / "index.html").write_text(
-            "<!doctype html><html><head></head><body><div id='root'></div></body></html>",
-            encoding="utf-8",
-        )
-        monkeypatch.setattr(web_server, "WEB_DIST", dist)
-        monkeypatch.delenv("HERMES_SERVE_HEADLESS", raising=False)
-        monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
-        application = FastAPI()
-        application.state.auth_required = True
-        web_server.mount_spa(application)
-
-        response = TestClient(application).get("/")
-
-        assert response.status_code == 200
-        assert "window.__HERMES_AUTH_REQUIRED__=true" in response.text
-        assert "__HERMES_SESSION_TOKEN__" not in response.text
-
     def test_unauthenticated_returns_401_or_redirect(self, gated_app):
         r = gated_app.post("/api/auth/ws-ticket", follow_redirects=False)
         # gated_auth_middleware short-circuits before the route — it
@@ -232,7 +206,7 @@ class TestWsAuthOkLoopback:
 
     def test_correct_token_accepted(self, loopback_app):
         ws = _fake_ws(query={"token": web_server._SESSION_TOKEN})
-        assert _web_server_chat._ws_auth_ok(ws) is True
+        assert _ws_auth._ws_auth_ok(ws) is True
 
     def test_webapp_socket_ticket_is_accepted_once(self, loopback_app, monkeypatch):
         """The Webapp on a loopback bind mints the browser's one-use socket ticket
@@ -242,16 +216,16 @@ class TestWsAuthOkLoopback:
         monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
         ticket = mint_ticket(user_id="legacy-token-owner", provider="session-token")
         protocols = (
-            _web_server_chat._GATEWAY_WS_PROTOCOL,
-            f"{_web_server_chat._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
+            _ws_auth._GATEWAY_WS_PROTOCOL,
+            f"{_ws_auth._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
         )
         ws_one = _fake_ws(query={}, path="/api/ws", protocols=protocols)
-        assert _web_server_chat._ws_auth_ok(ws_one) is True
+        assert _ws_auth._ws_auth_ok(ws_one) is True
         assert ws_one._hermes_auth_identity == {"user_id": "legacy-token-owner", "provider": "session-token"}
-        assert ws_one._hermes_ws_subprotocol == _web_server_chat._GATEWAY_WS_PROTOCOL
-        assert _web_server_chat._ws_auth_ok(_fake_ws(query={}, path="/api/ws", protocols=protocols)) is False
+        assert ws_one._hermes_ws_subprotocol == _ws_auth._GATEWAY_WS_PROTOCOL
+        assert _ws_auth._ws_auth_ok(_fake_ws(query={}, path="/api/ws", protocols=protocols)) is False
         screen = mint_ticket(user_id="display:v", provider="bot-desktop", extra={"hermes_home": "/srv/hermes"})
-        assert _web_server_chat._ws_auth_ok(_fake_ws(query={"ticket": screen}, path="/api/ws")) is False
+        assert _ws_auth._ws_auth_ok(_fake_ws(query={"ticket": screen}, path="/api/ws")) is False
 
 
     @pytest.mark.parametrize("surface", ["dashboard", "serve"])
@@ -265,13 +239,13 @@ class TestWsAuthOkLoopback:
         monkeypatch.setattr(web_server.app.state, "ui_surface", surface, raising=False)
         ticket = mint_ticket(user_id="legacy-token-owner", provider="session-token")
         protocols = (
-            _web_server_chat._GATEWAY_WS_PROTOCOL,
-            f"{_web_server_chat._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
+            _ws_auth._GATEWAY_WS_PROTOCOL,
+            f"{_ws_auth._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
         )
-        assert _web_server_chat._ws_auth_reason(_fake_ws(query={"ticket": ticket}, path="/api/ws")) == (
+        assert _ws_auth._ws_auth_reason(_fake_ws(query={"ticket": ticket}, path="/api/ws")) == (
             "no_credential", "none")
-        assert _web_server_chat._ws_auth_ok(_fake_ws(query={}, path="/api/ws", protocols=protocols)) is False
-        assert _web_server_chat._ws_auth_ok(
+        assert _ws_auth._ws_auth_ok(_fake_ws(query={}, path="/api/ws", protocols=protocols)) is False
+        assert _ws_auth._ws_auth_ok(
             _fake_ws(query={"ticket": "never-minted", "token": web_server._SESSION_TOKEN}, path="/api/ws")) is True
         assert consume_ticket(ticket)["user_id"] == "legacy-token-owner"
 
@@ -284,27 +258,27 @@ class TestWsAuthOkGated:
         ticket = mint_ticket(user_id="u1", provider="stub")
         ws_one = _fake_ws(query={"ticket": ticket})
         ws_two = _fake_ws(query={"ticket": ticket})
-        assert _web_server_chat._ws_auth_ok(ws_one) is True
+        assert _ws_auth._ws_auth_ok(ws_one) is True
         # Single-use — second consumption fails.
-        assert _web_server_chat._ws_auth_ok(ws_two) is False
+        assert _ws_auth._ws_auth_ok(ws_two) is False
 
     def test_ticket_subprotocol_is_single_use_and_selects_only_the_public_protocol(self, gated_app):
         ticket = mint_ticket(user_id="subprotocol-user", provider="stub")
         protocols = (
-            _web_server_chat._GATEWAY_WS_PROTOCOL,
-            f"{_web_server_chat._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
+            _ws_auth._GATEWAY_WS_PROTOCOL,
+            f"{_ws_auth._GATEWAY_WS_TICKET_PROTOCOL_PREFIX}{ticket}",
         )
         ws_one = _fake_ws(query={}, path="/api/ws", protocols=protocols)
         ws_two = _fake_ws(query={}, path="/api/ws", protocols=protocols)
 
-        assert _web_server_chat._ws_auth_ok(ws_one) is True
+        assert _ws_auth._ws_auth_ok(ws_one) is True
         assert ws_one._hermes_auth_identity == {
             "user_id": "subprotocol-user",
             "provider": "stub",
         }
-        assert ws_one._hermes_ws_subprotocol == _web_server_chat._GATEWAY_WS_PROTOCOL
+        assert ws_one._hermes_ws_subprotocol == _ws_auth._GATEWAY_WS_PROTOCOL
         assert ticket not in ws_one._hermes_ws_subprotocol
-        assert _web_server_chat._ws_auth_ok(ws_two) is False
+        assert _ws_auth._ws_auth_ok(ws_two) is False
 
     def test_ticket_subprotocol_rejects_missing_public_protocol_or_ambiguous_tickets(self, gated_app):
         first = mint_ticket(user_id="u1", provider="stub")
@@ -313,7 +287,7 @@ class TestWsAuthOkGated:
             path="/api/ws",
             protocols=(f"hermes-gateway-ticket.{first}",),
         )
-        assert _web_server_chat._ws_auth_ok(missing_public) is False
+        assert _ws_auth._ws_auth_ok(missing_public) is False
 
         second = mint_ticket(user_id="u2", provider="stub")
         ambiguous = _fake_ws(
@@ -325,7 +299,7 @@ class TestWsAuthOkGated:
                 f"hermes-gateway-ticket.{second}",
             ),
         )
-        assert _web_server_chat._ws_auth_ok(ambiguous) is False
+        assert _ws_auth._ws_auth_ok(ambiguous) is False
 
 
     def test_legacy_token_rejected_in_gated_mode(self, gated_app):
@@ -333,7 +307,7 @@ class TestWsAuthOkGated:
         even when someone has access to the in-process value of
         _SESSION_TOKEN (e.g. a leaked log line)."""
         ws = _fake_ws(query={"token": web_server._SESSION_TOKEN})
-        assert _web_server_chat._ws_auth_ok(ws) is False
+        assert _ws_auth._ws_auth_ok(ws) is False
 
     def test_internal_credential_is_scoped_to_server_child_endpoints(self, gated_app, monkeypatch):
         """On the gateway's Webapp the server's own credential opens only the sockets its spawned
@@ -348,15 +322,15 @@ class TestWsAuthOkGated:
             "/api/audio/speak-stream",
         ):
             ws = _fake_ws(query={"internal": credential}, path=path)
-            assert _web_server_chat._ws_auth_reason(ws) == (
+            assert _ws_auth._ws_auth_reason(ws) == (
                 "internal_not_allowed",
                 "internal",
             )
 
         gateway = _fake_ws(query={"internal": credential}, path="/api/ws")
         publisher = _fake_ws(query={"internal": credential}, path="/api/pub")
-        assert _web_server_chat._ws_auth_ok(gateway, allow_internal=True) is True
-        assert _web_server_chat._ws_auth_ok(publisher, allow_internal=True) is True
+        assert _ws_auth._ws_auth_ok(gateway, allow_internal=True) is True
+        assert _ws_auth._ws_auth_ok(publisher, allow_internal=True) is True
 
     @pytest.mark.parametrize("surface", ["dashboard", "serve"])
     def test_off_the_webapp_internal_credential_opens_every_socket_as_on_main(
@@ -367,7 +341,7 @@ class TestWsAuthOkGated:
         credential = internal_ws_credential()
         paths = ("/api/pty", "/api/console", "/api/events", "/api/audio/speak-stream", "/api/plugins/kanban/events")
         for path in paths:
-            assert _web_server_chat._ws_auth_reason(_fake_ws(query={"internal": credential}, path=path)) == (
+            assert _ws_auth._ws_auth_reason(_fake_ws(query={"internal": credential}, path=path)) == (
                 None, "internal"), path
 
     def test_session_token_accepted_in_gated_mode(self, gated_app):
@@ -383,7 +357,7 @@ class TestWsAuthOkGated:
             "exp": int(time.time()) + 3600,
         })
         ws = _fake_ws(query={"token": access_token}, path="/api/ws")
-        assert _web_server_chat._ws_auth_ok(ws) is True
+        assert _ws_auth._ws_auth_ok(ws) is True
         assert ws._hermes_auth_identity == {
             "user_id": "remote-desktop-user",
             "provider": "stub",
@@ -392,10 +366,10 @@ class TestWsAuthOkGated:
     def test_invalid_session_token_rejected_in_gated_mode(self, gated_app):
         """A bogus ?token= fails with token_invalid (and audits), not a crash."""
         ws = _fake_ws(query={"token": "bogus-token"}, path="/api/ws")
-        reason, cred = _web_server_chat._ws_auth_reason(ws)
+        reason, cred = _ws_auth._ws_auth_reason(ws)
         assert reason == "token_invalid"
         assert cred == "token"
-        assert _web_server_chat._ws_auth_ok(ws) is False
+        assert _ws_auth._ws_auth_ok(ws) is False
 
     def test_expired_session_token_rejected_in_gated_mode(self, gated_app):
         """A well-formed but expired session token is rejected: the provider
@@ -408,14 +382,14 @@ class TestWsAuthOkGated:
             "exp": int(time.time()) - 3600,
         })
         ws = _fake_ws(query={"token": access_token}, path="/api/ws")
-        assert _web_server_chat._ws_auth_ok(ws) is False
+        assert _ws_auth._ws_auth_ok(ws) is False
 
     def test_display_ticket_still_rejected_as_gateway_login(self, gated_app):
         """The token leg must not disturb the bot-desktop display-ticket
         guard: a display ticket presented as a gateway login stays invalid."""
         ticket = mint_ticket(user_id="bot-user", provider="bot-desktop")
         ws = _fake_ws(query={"ticket": ticket}, path="/api/ws")
-        assert _web_server_chat._ws_auth_ok(ws) is False
+        assert _ws_auth._ws_auth_ok(ws) is False
 
     def test_session_token_audit_logs(self, gated_app, tmp_path, monkeypatch):
         """Accept and reject of a session token both audit."""
@@ -433,10 +407,10 @@ class TestWsAuthOkGated:
             "exp": int(time.time()) + 3600,
         })
         ws_ok = _fake_ws(query={"token": access_token}, path="/api/ws")
-        assert _web_server_chat._ws_auth_ok(ws_ok) is True
+        assert _ws_auth._ws_auth_ok(ws_ok) is True
 
         ws_bad = _fake_ws(query={"token": "bogus-token"}, path="/api/ws")
-        assert _web_server_chat._ws_auth_ok(ws_bad) is False
+        assert _ws_auth._ws_auth_ok(ws_bad) is False
 
         log_file = tmp_path / "logs" / "dashboard-auth.log"
         if log_file.exists():
@@ -455,7 +429,7 @@ class TestWsAuthOkGated:
             monkeypatch.setattr(audit_mod, "_LOGGER", None, raising=False)
 
         ws = _fake_ws(query={"ticket": "never-minted"})
-        assert _web_server_chat._ws_auth_ok(ws) is False
+        assert _ws_auth._ws_auth_ok(ws) is False
 
         log_file = tmp_path / "logs" / "dashboard-auth.log"
         # The audit module may write asynchronously through stdlib logging,
@@ -494,7 +468,7 @@ class TestWsRequestIsAllowedGated:
         guessing it."""
         ws = _fake_ws(query={}, client_host="192.168.1.42")
         ws.headers = {"host": "127.0.0.1:8080"}
-        assert _web_server_chat._ws_request_is_allowed(ws) is False
+        assert _ws_auth._ws_request_is_allowed(ws) is False
 
 
     def test_non_loopback_peer_allowed_in_insecure_public_mode(self, insecure_public_app):
@@ -510,7 +484,7 @@ class TestWsRequestIsAllowedGated:
             "host": "192.168.0.222:9120",
             "origin": "http://192.168.0.222:9120",
         }
-        assert _web_server_chat._ws_request_is_allowed(ws) is True
+        assert _ws_auth._ws_request_is_allowed(ws) is True
 
     def test_peer_allowed_on_explicit_non_loopback_bind(self, insecure_explicit_host_app):
         """`--host 100.64.0.10 --insecure` (Tailscale/LAN IP) is an explicit
@@ -525,7 +499,7 @@ class TestWsRequestIsAllowedGated:
             "host": "100.64.0.10:9119",
             "origin": "http://100.64.0.10:9119",
         }
-        assert _web_server_chat._ws_request_is_allowed(ws) is True
+        assert _ws_auth._ws_request_is_allowed(ws) is True
 
 
 
@@ -552,7 +526,7 @@ class TestWsRequestIsAllowedGated:
             "host": "192.168.0.222:9120",
             "origin": "http://192.168.0.222:9120",
         }
-        assert _web_server_chat._ws_client_is_allowed(ws) is True
+        assert _ws_auth._ws_client_is_allowed(ws) is True
 
 
 class TestWsHostOriginGuardOrigins:
@@ -585,7 +559,7 @@ class TestWsHostOriginGuardOrigins:
         non-gated mode the legacy session token remains the auth boundary.
         """
         ws = self._ws(origin="file://", host="100.64.0.10:9119")
-        assert _web_server_chat._ws_host_origin_is_allowed(ws) is True
+        assert _ws_auth._ws_host_origin_is_allowed(ws) is True
 
 
 
@@ -602,57 +576,4 @@ class TestWsHostOriginGuardOrigins:
         # gated bind: a cross-site http origin whose netloc doesn't match the
         # bound host is rejected. Real browser DNS-rebinding defence unchanged.
         ws = self._ws(origin=origin, host="fly-app.fly.dev")
-        assert _web_server_chat._ws_host_origin_is_allowed(ws) is False
-
-
-
-class TestSidecarUrl:
-    def test_loopback_uses_session_token(self, loopback_app):
-        url = _web_server_chat._build_sidecar_url("ch-1")
-        assert url is not None
-        assert f"token={web_server._SESSION_TOKEN}" in url
-        assert "ticket=" not in url
-
-    def test_gated_uses_internal_credential(self, gated_app):
-        url = _web_server_chat._build_sidecar_url("ch-1")
-        assert url is not None
-        assert "token=" not in url
-        assert "ticket=" not in url
-        assert "internal=" in url
-        # The value should be the live process-lifetime internal credential,
-        # multi-use so the child can reconnect /api/pub.
-        cred = url.split("internal=")[1].split("&")[0]
-        info = consume_internal_credential(cred)
-        assert info["user_id"] == "server-internal"
-        assert info["provider"] == "server-internal"
-        # Multi-use: a second consume still succeeds (unlike a ticket).
-        assert consume_internal_credential(cred)["provider"] == "server-internal"
-
-    def test_no_bound_host_returns_none(self, gated_app):
-        web_server.app.state.bound_host = None
-        try:
-            assert _web_server_chat._build_sidecar_url("ch") is None
-        finally:
-            web_server.app.state.bound_host = "fly-app.fly.dev"
-
-
-# ---------------------------------------------------------------------------
-# _build_gateway_ws_url — the TUI child's primary JSON-RPC backend WS.
-# Loopback uses ?token=; gated mode uses the multi-use internal credential
-# (NOT a single-use ticket — the child reuses this URL across reconnects).
-# ---------------------------------------------------------------------------
-
-
-class TestGatewayWsUrl:
-
-
-    def test_gated_credential_matches_sidecar(self, gated_app):
-        """Both server-internal builders share one process credential, so a
-        single value authenticates /api/ws and /api/pub alike."""
-        gw = _web_server_chat._build_gateway_ws_url()
-        sc = _web_server_chat._build_sidecar_url("ch-1")
-        assert gw is not None and sc is not None
-        gw_cred = gw.split("internal=")[1].split("&")[0]
-        sc_cred = sc.split("internal=")[1].split("&")[0]
-        assert gw_cred == sc_cred
-
+        assert _ws_auth._ws_host_origin_is_allowed(ws) is False

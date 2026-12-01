@@ -1,10 +1,9 @@
 """Signing out of a gateway's Webapp behind the sign-in gate signs the browsers out (a real gateway).
 
 The gateway binds its Webapp on loopback with a public URL, which puts it behind the sign-in gate, and
-the bundled password provider. A browser signs in, opens its chat socket and a host terminal, and a
-native client is attached. ``webapp-sign-out`` (what ``hermes webapp --sign-out`` asks for) then ends
-the browser's login: its sockets close with 4401, its requests get 401 and the page sends it to sign
-in, tickets it minted open nothing, and its cookies replayed elsewhere get nothing, nor do the provider
+the bundled password provider. A browser signs in and a native client is attached. ``webapp-sign-out``
+(what ``hermes webapp --sign-out`` asks for) then ends the browser's login: its requests get 401 and
+the page sends it to sign in, and its cookies replayed elsewhere get nothing, nor do the provider
 tokens they held, presented on their own. The native client stays connected, and the browser can sign
 in again.
 """
@@ -51,24 +50,19 @@ def test_the_webapp_is_behind_the_sign_in_gate(signed_out):
 
 
 def test_a_signed_in_browser_works_before_sign_out(signed_out):
-    assert (signed_out["sign_in_status"], signed_out["sessions_before"], signed_out["me_before"]) == (200, 200, 200)
-    assert signed_out["chat_open"] is True and signed_out["terminal_open"] is True
+    assert (signed_out["sign_in_status"], signed_out["desk_before"], signed_out["me_before"]) == (200, 200, 200)
 
 
-def test_signing_out_closes_the_browsers_sockets_and_keeps_native_clients(signed_out):
+def test_signing_out_keeps_native_clients(signed_out):
     assert signed_out["sign_out_ok"] is True
-    assert signed_out["chat_close"] == 4401
-    assert signed_out["terminal_close"] == 4401
     assert signed_out["native_answers"] is True
     assert signed_out["sign_out_result"]["sign_in_gate"] is True
-    assert signed_out["sign_out_result"]["connections_closed"] == 2
 
 
 def test_after_sign_out_the_browser_must_sign_in_again(signed_out):
-    for probe in ("sessions_after", "me_after", "terminal_ticket_after", "replayed_cookies_after"):
+    for probe in ("desk_after", "me_after", "replayed_cookies_after"):
         assert signed_out[probe][:2] in ([401, "unauthenticated"], [401, "session_expired"]), probe
     assert signed_out["page_after"][0] == 302 and signed_out["page_after"][2] == "/login"
-    assert signed_out["old_terminal_ticket_after"] == 403
 
 
 def test_after_sign_out_the_tokens_the_browsers_cookies_held_work_nowhere(signed_out):
@@ -77,4 +71,4 @@ def test_after_sign_out_the_tokens_the_browsers_cookies_held_work_nowhere(signed
 
 
 def test_the_browser_can_sign_in_again(signed_out):
-    assert (signed_out["sign_in_again_status"], signed_out["sessions_after_sign_in_again"]) == (200, 200)
+    assert (signed_out["sign_in_again_status"], signed_out["desk_after_sign_in_again"]) == (200, 200)

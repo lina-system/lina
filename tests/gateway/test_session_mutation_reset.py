@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 from websockets.asyncio.client import connect
-from tests.gateway.test_native_http_auth import daemon, ticket
+from tests.gateway.native_http_helpers import daemon, ticket
 
 
 async def reset_round(home, descriptor, previous=None):

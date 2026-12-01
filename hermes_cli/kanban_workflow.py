@@ -6,8 +6,7 @@ model: ``tasks.status`` holds a board-defined column key.
 Phase 0 (this module) holds only what is consumed or checked today: the column list
 (order, label, CLI icon, drag target) and the manual move matrix. The scattered status
 copies (``VALID_STATUSES``, ``BOARD_COLUMNS``, the agent-tool enum, CLI icons) derive
-from it, and ``tests/plugins/test_kanban_workflow_matrix.py`` pins ``manual`` to the live
-dashboard API in both directions.
+from it.
 
 Kernel semantics are deliberately NOT modelled here — neither what a column means to
 the dispatcher (claimable, terminal, parent gate) nor kernel-driven transitions (~20

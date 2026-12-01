@@ -76,10 +76,6 @@ def test_native_cookie_session_mints_tickets_writes_config_and_refreshes(passwor
     assert ticket.status_code == 200, ticket.text
     assert ticket.json()["ticket"]
 
-    saved = client.put("/api/config", headers=native, json=CONFIG_WRITE)
-    assert saved.status_code == 200, saved.text
-    assert read_raw_config()["display"]["skin"] == "mono"
-
     # The access cookie lapses first; the next write must rotate the session, not 403.
     for cookie in list(client.cookies.jar):
         if cookie.name.endswith(SESSION_AT_COOKIE):

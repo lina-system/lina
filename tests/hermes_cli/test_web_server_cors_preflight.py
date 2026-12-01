@@ -32,7 +32,7 @@ def client():
 def test_options_preflight_returns_cors_headers(client):
     """OPTIONS with Origin + Access-Control-Request-Method → 200 + CORS."""
     resp = client.options(
-        "/api/skills",
+        "/api/lina/board",
         headers={
             "Origin": "http://127.0.0.1:8092",
             "Access-Control-Request-Method": "GET",
@@ -48,7 +48,7 @@ def test_options_preflight_returns_cors_headers(client):
 def test_options_preflight_allows_localhost_origin(client):
     """Preflight from a different localhost port is allowed."""
     resp = client.options(
-        "/api/status",
+        "/api/lina/push/key",
         headers={
             "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "GET",
@@ -61,7 +61,7 @@ def test_options_preflight_allows_localhost_origin(client):
 def test_options_preflight_rejects_disallowed_origin(client):
     """Preflight from a non-localhost origin is rejected (no CORS headers)."""
     resp = client.options(
-        "/api/skills",
+        "/api/lina/board",
         headers={
             "Origin": "http://evil.example.com",
             "Access-Control-Request-Method": "GET",
@@ -72,14 +72,14 @@ def test_options_preflight_rejects_disallowed_origin(client):
     assert "access-control-allow-origin" not in resp.headers
 
 
-# ---- gated (OAuth/cookie) mode: the plugin gate must not 401 preflights either
+# ---- gated (OAuth/cookie) mode: the cookie gate must not 401 preflights either
 
 
 def test_options_preflight_bypasses_gated_auth(client, monkeypatch):
     """With auth_required on, the cookie gate still lets CORS answer preflights."""
     monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
     resp = client.options(
-        "/api/skills",
+        "/api/lina/board",
         headers={
             "Origin": "http://localhost:8092",
             "Access-Control-Request-Method": "GET",
@@ -95,7 +95,7 @@ def test_options_preflight_bypasses_gated_auth(client, monkeypatch):
 def test_get_without_origin_has_no_cors_headers(client):
     """A same-origin GET (no Origin header) has no CORS headers."""
     resp = client.get(
-        "/api/status",
+        "/api/lina/push/key",
         headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN},
     )
     assert resp.status_code == 200
@@ -105,7 +105,7 @@ def test_get_without_origin_has_no_cors_headers(client):
 def test_get_with_matching_origin_has_cors_headers(client):
     """A cross-origin GET from an allowed origin has CORS headers."""
     resp = client.get(
-        "/api/status",
+        "/api/lina/push/key",
         headers={
             "Origin": "http://127.0.0.1:8092",
             web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN,
@@ -117,5 +117,5 @@ def test_get_with_matching_origin_has_cors_headers(client):
 
 def test_get_without_token_still_401s(client):
     """The token gate is untouched: a real unauthenticated GET still 401s."""
-    resp = client.get("/api/skills", headers={"Origin": "http://127.0.0.1:8092"})
+    resp = client.get("/api/lina/board", headers={"Origin": "http://127.0.0.1:8092"})
     assert resp.status_code == 401
