@@ -12,7 +12,6 @@ def test_bundled_table_matches_bundled_catalogs():
     for lang, (endonym, rtl) in BUNDLED_LANGUAGE_INFO.items():
         assert endonym.strip() and endonym != lang, lang  # a real native name, never the bare id
         assert isinstance(rtl, bool)
-    assert BUNDLED_LANGUAGE_INFO["ar"][1] is True
 
 
 def test_language_options_are_en_first_sorted_and_sourced(monkeypatch, tmp_path):
@@ -34,11 +33,11 @@ def test_describe_language_precedence():
     pack = {"endonym": "Polski", "rtl": False, "source": "plugin:hermes-lang-pl"}
     assert describe_language("pl", pack=pack, overlay=False, surfaces=("core", "desktop")) == {
         "id": "pl", "endonym": "Polski", "rtl": False, "source": "plugin:hermes-lang-pl", "surfaces": ["core", "desktop"]}
-    assert describe_language("ar", pack={**pack, "endonym": "Other", "rtl": False}, overlay=False, surfaces=())["endonym"] == "العربية"
-    assert describe_language("ar", pack={**pack, "rtl": False}, overlay=False, surfaces=())["rtl"] is True
+    assert describe_language("ko", pack={**pack, "endonym": "Other"}, overlay=False, surfaces=())["endonym"] == "한국어"
+    assert describe_language("ko", pack={**pack, "rtl": True}, overlay=False, surfaces=())["rtl"] is False
     assert describe_language("eo", pack=None, overlay=True, surfaces=()) == {
         "id": "eo", "endonym": "eo", "rtl": False, "source": "overlay", "surfaces": []}
-    assert describe_language("de", pack=None, overlay=True, surfaces=())["source"] == "bundled"
+    assert describe_language("ko", pack=None, overlay=True, surfaces=())["source"] == "bundled"
 
 
 def test_language_surfaces_report_each_layer(monkeypatch, tmp_path):
@@ -69,17 +68,17 @@ def test_language_surfaces_report_each_layer(monkeypatch, tmp_path):
         rows = {row["id"]: row for row in i18n.language_options()}
         assert rows["ko"]["surfaces"] == ["core", "tui", "desktop"]
         assert rows["pl"]["surfaces"] == ["desktop"]
-        assert rows["ja"]["surfaces"] == ["core", "tui"]
 
         # A layer that loaded no strings advertises nothing: an empty or unparseable overlay, an empty pack.
-        (home / "locales" / "ja.desktop.yaml").write_text("# nothing translated yet\n", encoding="utf-8")
-        (home / "locales" / "de.desktop.yaml").write_text("settings: [unclosed\n", encoding="utf-8")
+        (home / "locales" / "ko.desktop.yaml").write_text("# nothing translated yet\n", encoding="utf-8")
+        i18n.reset_language_cache()
+        assert "desktop" not in i18n.language_surfaces()["ko"]
+        (home / "locales" / "ko.desktop.yaml").write_text("settings: [unclosed\n", encoding="utf-8")
         i18n_layers.register_pack("uk", "desktop", {}, source="plugin:hermes-lang-uk")
         i18n.reset_language_cache()
         surfaces = i18n.language_surfaces()
-        assert "desktop" not in surfaces["ja"]
-        assert "desktop" not in surfaces["de"]
-        assert "desktop" not in surfaces["uk"]
+        assert "desktop" not in surfaces["ko"]
+        assert "desktop" not in surfaces.get("uk", ())
     finally:
         i18n_layers._reset_registry_for_tests()
         i18n.reset_language_cache()

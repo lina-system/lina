@@ -15,8 +15,8 @@ def overlay_locales(tmp_path, monkeypatch):
     fake = tmp_path / "locales"
     fake.mkdir()
     shutil.copy(i18n._locales_dir() / "en.yaml", fake / "en.yaml")
-    (fake / "zh.yaml").write_text(
-        "cli:\n  model:\n    effort_keep_current: 保持当前\n", encoding="utf-8")
+    (fake / "ko.yaml").write_text(
+        "cli:\n  model:\n    effort_keep_current: 현재 유지\n", encoding="utf-8")
     monkeypatch.setattr(i18n, "_locales_dir", lambda: fake)
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
     i18n.reset_language_cache()
@@ -28,15 +28,15 @@ def test_picker_effort_rows_follow_language_at_call_time(overlay_locales, monkey
     monkeypatch.setenv("HERMES_LANGUAGE", "en")
     i18n.reset_language_cache()
     en_rows = ms._picker_reasoning_rows()
-    monkeypatch.setenv("HERMES_LANGUAGE", "zh")
+    monkeypatch.setenv("HERMES_LANGUAGE", "ko")
     i18n.reset_language_cache()
-    zh_rows = ms._picker_reasoning_rows()
+    ko_rows = ms._picker_reasoning_rows()
     # Values (identifiers) are stable; the keep-current label moved with the language.
-    assert [v for v, _ in en_rows] == [v for v, _ in zh_rows]
-    assert zh_rows[-1] == ("", "保持当前")
-    assert en_rows[-1][1] != zh_rows[-1][1]
-    # A key the zh overlay lacks falls back to English.
-    assert zh_rows[-2][1] == en_rows[-2][1]
+    assert [v for v, _ in en_rows] == [v for v, _ in ko_rows]
+    assert ko_rows[-1] == ("", "현재 유지")
+    assert en_rows[-1][1] != ko_rows[-1][1]
+    # A key the ko overlay lacks falls back to English.
+    assert ko_rows[-2][1] == en_rows[-2][1]
 
 
 def test_model_usage_block_lists_every_form_with_catalog_description(monkeypatch):
