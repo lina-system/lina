@@ -56,9 +56,8 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
   connectors, analytics dashboards, paid-service tie-ins ship as standalone plugin repos
   (`~/.hermes/plugins/` or pip entry point) promoted in Discord `#plugins-skills-and-skins`. Reason:
   every absorbed product is our maintenance burden against a fast-moving core for a backend we don't
-  own. `kanban/`, `disk-cleanup/` are precedent, not an invitation (Langfuse already moved out to the
-  official catalog plugin). Closing such a
-  PR is a coupling decision, not a quality judgment.
+  own (Langfuse already moved out to the official catalog plugin). Closing such a PR is a coupling
+  decision, not a quality judgment.
 - Reference/docs-companion plugins (`example-dashboard`, `strike-freedom-cockpit`,
   `plugin-llm-example`, `plugin-llm-async-example`) live in
   [`hermes-example-plugins`](https://github.com/NousResearch/hermes-example-plugins), not here.
@@ -70,7 +69,7 @@ human-merged via PR (submission guide in
 `website/docs/developer-guide/plugins/catalog-submission.md`; in-tree `plugin-catalog/` holds
 `removed.yaml` and local entries such as `hermes-rustpush-imessage.yaml`). `removed.yaml` is the
 kill list —
-every install path (CLI, dashboard, TUI) refuses matches (repo URLs compared by canonical
+every install path (CLI, TUI) refuses matches (repo URLs compared by canonical
 `host/owner/repo`, so `git@`/`ssh://`/`www.` spellings match); only the CLI has a loud
 `--allow-removed`, which is recorded on the install record and is the only thing that exempts an
 installed plugin from the same check at `update`, `enable` and load (`gate_manifest`). Catalog
@@ -80,7 +79,7 @@ Desktop reads for "Install here"; Python never trusts it (a repo can ship a forg
 Code: `hermes_cli/plugin_catalog.py` (loader, live refresh from
 `/docs/api/plugin-catalog.json` published by the docs build, in-tree fallback),
 `hermes_cli/plugins_cmd_catalog.py` (resolution, `.hermes-catalog.json` provenance sidecar,
-search/info/validate, re-pin on `update`, dashboard/TUI payloads). Never add a second name index:
+search/info/validate, re-pin on `update`, TUI payloads). Never add a second name index:
 bare names resolve through the catalog or error.
 
 ## Plugin kinds and their discovery systems
@@ -128,8 +127,8 @@ Invariants:
 - **Every user-code import path routes to the host or refuses** — general plugins
   (`plugins_loader`), memory / context engine / cron providers (`load_instance`), model-provider
   profiles (`plugin_host_profiles.py`: credential-free extraction cached by file fingerprint, because
-  discovery runs while `hermes_cli.config`/`auth` import; overrides run by name in the host), dashboard
-  APIs (ASGI bridge). `plugins/plugin_loader.load_plugin_module` refuses any other synthetic-namespace
+  discovery runs while `hermes_cli.config`/`auth` import; overrides run by name in the host).
+  `plugins/plugin_loader.load_plugin_module` refuses any other synthetic-namespace
   import. A new user-code loader MUST do the same.
 - **What cannot cross is one table:** `plugin_isolation.HOST_UNSUPPORTED_CTX_METHODS` (live gateway /
   adapter objects). The runtime refusal and the static audit (`plugin_isolation_audit.py`, shown by

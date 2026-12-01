@@ -117,9 +117,9 @@ class TestBrowserOpenUrl:
         monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
         monkeypatch.setenv("DISPLAY", ":0")
 
-        web_server_lifecycle._maybe_open_browser("::1", 9119, True, "worker_x")
+        web_server_lifecycle._maybe_open_browser("::1", 9119, True)
 
-        assert opened == ["http://[::1]:9119/?profile=worker_x"]
+        assert opened == ["http://[::1]:9119/app/"]
 
     def test_start_server_banner_prints_bracketed_ipv6_url(self, monkeypatch, capsys):
         """The no-browser startup banner must show a valid IPv6 URL."""
@@ -127,7 +127,7 @@ class TestBrowserOpenUrl:
 
         web_server.start_server(host="::1", port=9119, open_browser=False)
 
-        assert "Hermes Web UI → http://[::1]:9119" in capsys.readouterr().err
+        assert "LINA app → http://[::1]:9119/app/" in capsys.readouterr().err
 
 
 class TestAttachUrl:

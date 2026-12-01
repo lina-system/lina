@@ -8,15 +8,11 @@ here too: ``web_server_config._dashboard_code_skew_guard`` and the
 stale-module ImportError after ``hermes update``.
 """
 
-import asyncio
-import contextlib
 
 import pytest
 
 from gateway import code_skew
-import hermes_cli.web_routers.models as _rt_models
 import hermes_cli.web_server_config as _web_server_config
-import hermes_cli.web_server_profiles as _web_server_profiles
 
 
 @pytest.fixture(autouse=True)
@@ -88,97 +84,3 @@ class TestDashboardCodeSkewGuard:
         assert "Desktop-owned backend" in msg
         assert "systemctl" not in msg
         assert "hermes-dashboard" not in msg
-
-
-class TestModelOptionsSkewGuard:
-    """/api/model/options must refuse with a clear 503 when the dashboard is stale.
-
-    Regression for #86207: a dashboard kept alive across ``hermes update``
-    serves stale modules, so the picker's lazy import of names the update added
-    (``agent.model_metadata.is_grok_46_family``) raised ImportError and the
-    handler collapsed it into a generic 500.  With the guard, the stale process
-    surfaces "Restart required" (503) and never reaches the payload build.
-    """
-
-    def test_stale_dashboard_returns_503_and_skips_payload_build(self, monkeypatch):
-        from fastapi import HTTPException
-
-        monkeypatch.setattr(code_skew, "detect_code_skew", lambda: ("abc1234567", "def4567890"))
-
-        payload_calls: list = []
-        monkeypatch.setattr(
-            "hermes_cli.inventory.build_model_options_payload",
-            lambda *a, **k: payload_calls.append(1) or {"providers": []},
-        )
-
-        with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(_rt_models.get_model_options())
-
-        assert excinfo.value.status_code == 503
-        assert "restart" in str(excinfo.value.detail).lower()
-        # The stale-import crash site (the payload build) is never reached.
-        assert payload_calls == []
-
-    def test_fresh_dashboard_builds_payload_unchanged(self, monkeypatch):
-
-        monkeypatch.setattr(code_skew, "detect_code_skew", lambda: None)
-
-        async def _fake_run_in_threadpool(func):
-            return func()
-
-        monkeypatch.setattr(_rt_models, "run_in_threadpool", _fake_run_in_threadpool)
-        monkeypatch.setattr(
-            _web_server_profiles, "_profile_scope", lambda profile: contextlib.nullcontext()
-        )
-        monkeypatch.setattr("hermes_cli.inventory.load_picker_context", dict)
-
-        payload_calls: list = []
-        expected = {"providers": [], "model": {}, "provider": None}
-        monkeypatch.setattr(
-            "hermes_cli.inventory.build_model_options_payload",
-            lambda *a, **k: payload_calls.append(1) or expected,
-        )
-
-        result = asyncio.run(_rt_models.get_model_options())
-
-        assert result == expected
-        assert payload_calls == [1]
-
-
-class TestModelSetSkewGuard:
-    """#99859 (R2): POST /api/model/set is the WRITE twin of the guarded picker —
-    a stale process persisting a post-update model string serves an invalid model
-    after the restart it itself needs. It must refuse with the same 503 and never
-    reach the assignment apply."""
-
-    def test_stale_model_set_returns_503_and_skips_assignment(self, monkeypatch):
-        from fastapi import HTTPException
-
-        monkeypatch.setattr(code_skew, "detect_code_skew", lambda: ("abc1234567", "def4567890"))
-
-        applied: list = []
-        monkeypatch.setattr(_rt_models, "_apply_model_assignment_sync", lambda *a, **k: applied.append(1))
-
-        body = _rt_models.ModelAssignment(scope="main", provider="nous", model="some-model")
-        with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(_rt_models.set_model_assignment(body))
-
-        assert excinfo.value.status_code == 503
-        assert "restart" in str(excinfo.value.detail).lower()
-        assert applied == []
-
-    def test_fresh_model_set_proceeds(self, monkeypatch):
-        monkeypatch.setattr(code_skew, "detect_code_skew", lambda: None)
-
-        async def _to_thread(fn):
-            return fn()
-
-        monkeypatch.setattr(_rt_models.asyncio, "to_thread", _to_thread)
-        monkeypatch.setattr(_web_server_profiles, "_profile_scope", lambda profile: contextlib.nullcontext())
-        monkeypatch.setattr(_rt_models, "_prepare_main_assignment", lambda cfg, *a: {"ok": True})
-        monkeypatch.setattr(_rt_models, "_apply_model_assignment_sync",
-                            lambda *a, **k: {"ok": True, "scope": "main"})
-
-        body = _rt_models.ModelAssignment(scope="main", provider="nous", model="some-model")
-        result = asyncio.run(_rt_models.set_model_assignment(body))
-        assert result["ok"] is True

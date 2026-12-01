@@ -7,7 +7,7 @@ Exactly three kinds of item push, each taken from the function the app's own scr
 - ``reply``: an agent's latest reply to a comment of the owner's on an open goal or to-do (the record's ``reply``
   events), until the owner comments on that item again or read-marks the key. A reply that asks him to decide (``답변
   필요``) is left to its ``ask``.
-- ``blocked`` / ``question``: the kanban cards ``/work/inbox`` lists (``work_api.get_inbox``): blocked waiting for the
+- ``blocked`` / ``question``: the kanban cards ``/work/inbox`` lists (``kanban_work.get_inbox``): blocked waiting for the
   owner, or carrying an open question.
 
 The tag of a notification is the item's key. An item whose text changes is sent again under the same tag (the device
@@ -118,7 +118,7 @@ def reply_keys(root: Path) -> set[str]:
 
 def _cards(root: Path) -> list[dict]:
     from hermes_cli.work import env
-    from plugins.kanban.dashboard.work_api import get_inbox
+    from hermes_cli.web_routers.kanban_work import get_inbox
     inbox = get_inbox(board=None)
     # The card's agent is a profile id (alpha); the title shows the agent's name (알파), as a reply's does.
     names = dict(env.load(root).agents)

@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
-from hermes_cli.web_server_dashboard import _IMMUTABLE_ASSET_CACHE_CONTROL, mount_spa
+from hermes_cli.web_server_dashboard import _IMMUTABLE_ASSET_CACHE_CONTROL, mount_app
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 from tests.hermes_cli._work_env import WorkEnv
 from tests.hermes_cli.test_lina_board_api import DEVICES, Fakes
@@ -43,12 +43,8 @@ def work(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def dashboard(tmp_path, monkeypatch):
-    """The real server app with a scratch dashboard build, so ``/`` is answerable."""
-    dist = tmp_path / "dashboard_dist"
-    dist.mkdir()
-    (dist / "index.html").write_text("<html><head></head><body>Dashboard</body></html>", encoding="utf-8")
-    monkeypatch.setattr(web_server.app.state, "web_dist", dist, raising=False)
+def dashboard(monkeypatch):
+    """The real server app."""
     monkeypatch.delenv("LINA_APP_DIST", raising=False)
     return TestClient(web_server.app)
 
@@ -94,7 +90,7 @@ def test_the_env_folder_overrides_the_config_and_a_proxy_prefix_reaches_the_page
 
 
 @pytest.mark.parametrize("configured", ["unset", "missing"])
-def test_no_build_answers_one_404_line_and_the_dashboard_still_works(work, tmp_path, dashboard, configured):
+def test_no_build_answers_one_404_line(work, tmp_path, dashboard, configured):
     if configured == "missing":
         work.config(extra=DEVICES + f"dashboard: {{app_dist: {tmp_path / 'not-built'}}}\n")
 
@@ -102,9 +98,6 @@ def test_no_build_answers_one_404_line_and_the_dashboard_still_works(work, tmp_p
         response = dashboard.get(path, headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
         assert response.status_code == 404, path
         assert "\n" not in response.text.strip() and "error" in json.loads(response.text), path
-
-    root = dashboard.get("/")
-    assert root.status_code == 200 and "Dashboard" in root.text
 
 
 def test_the_gated_dashboard_signs_in_for_the_app_as_for_its_own_page(work, tmp_path, monkeypatch, dashboard):
@@ -143,7 +136,7 @@ def test_only_the_dashboard_serves_the_app_never_the_headless_backend(tmp_path, 
     else:
         monkeypatch.delenv("HERMES_SERVE_HEADLESS", raising=False)
     app = FastAPI()
-    mount_spa(app)
+    mount_app(app)
 
     response = TestClient(app).get("/app/")
     assert (response.status_code, '<div id="root">' in response.text) == ((404, False) if headless else (200, True))

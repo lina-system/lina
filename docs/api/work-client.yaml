@@ -1,7 +1,7 @@
 # Work endpoints the app reads: goals, work cards, their worker runs and the owner inbox.
-# Served by plugins/kanban/dashboard/work_api.py under /api/plugins/kanban/work, behind the
+# Served by hermes_cli/web_routers/kanban_work.py under /api/plugins/kanban/work, behind the
 # dashboard auth gate (session token). lina-app's scripts/generate-client.mjs can point
-# SCHEMA_SOURCE at this file. tests/plugins/test_kanban_work_api.py validates served JSON
+# SCHEMA_SOURCE at this file. tests/hermes_cli/test_kanban_work_api.py validates served JSON
 # against it, so a shape change here and in the code land together.
 openapi: 3.0.3
 info:

@@ -9,7 +9,6 @@ file appears there, for the card the file names (``t_a1`` when it is empty). The
 from __future__ import annotations
 
 import datetime
-import importlib.util
 import json
 import os
 import sys
@@ -198,14 +197,9 @@ def hermes(tmp_path, work):
 
 @pytest.fixture
 def client(monkeypatch):
-    from hermes_cli.web_routers import lina_board as board_routes
-    spec = importlib.util.spec_from_file_location(
-        "hermes_dashboard_plugin_kanban_hermes_test", REPO / "plugins/kanban/dashboard/plugin_api.py")
-    mod = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, mod)
-    spec.loader.exec_module(mod)
+    from hermes_cli.web_routers import kanban_work, lina_board as board_routes
     app = FastAPI()
-    app.include_router(mod.router, prefix="/api/plugins/kanban")
+    app.include_router(kanban_work.router)
     app.include_router(board_routes.router)
     return TestClient(app)
 

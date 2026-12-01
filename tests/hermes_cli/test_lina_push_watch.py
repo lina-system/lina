@@ -100,7 +100,7 @@ def _scene(work) -> dict[str, str]:
 def _inbox_set(work) -> set[str]:
     """The pushed set the issue names, from the functions the bell and ``/work/inbox`` serve."""
     from hermes_cli.lina_board import _notices_in_locale, work_read
-    from plugins.kanban.dashboard.work_api import get_inbox
+    from hermes_cli.web_routers.kanban_work import get_inbox
     work_rows = work_read(work.root)
     asks = {n["key"] for n in _notices_in_locale(work.root, work_rows, []) if n["kind"] == "ask"
             and not next(r for r in work_rows["decide"] if r["target"] == n["target"])["answered"]}
@@ -299,14 +299,8 @@ def test_the_started_sender_wakes_on_a_record_write_long_before_its_sweep(work, 
 
 
 def _lifespan(monkeypatch, which: str):
-    """One of the two web server lifespans, with the standalone one's unrelated boot services stubbed out."""
+    """The web server's lifespan, standalone or under a gateway."""
     from hermes_cli import web_server as web
-    from tui_gateway import methods_groups
-    for name in ("_warm_gateway_module", "_eager_reconcile_own_session_db", "_start_desktop_cron_ticker",
-                 "_terminate_desktop_managed_gateway"):
-        monkeypatch.setattr(web, name, lambda *a, **k: None)
-    for name in ("start_hosted_room_service", "stop_hosted_room_service"):
-        monkeypatch.setattr(methods_groups, name, lambda *a, **k: None)
     monkeypatch.setattr(web.app.state, "gateway_runner", object() if which == "http" else None, raising=False)
     return web.app.router.lifespan_context(web.app)
 

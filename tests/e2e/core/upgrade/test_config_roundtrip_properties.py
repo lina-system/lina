@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import difflib
-import errno
 import io
 import json
 import os
@@ -386,32 +385,6 @@ def _quiet():
         yield
 
 
-class ReadFaults:
-    """Counts every read of config.yaml through the lowest-level YAML read seam
-    (``utils.fast_safe_load``, called by the file config backend that every config.yaml reader —
-    hermes_cli.config, ``read_user_config_raw`` and therefore tui_gateway — goes through) and fails
-    chosen reads with a transient ``EMFILE`` on an otherwise intact file."""
-
-    def __init__(self, monkeypatch, config_path: Path):
-        self.path = os.path.abspath(str(config_path))
-        self.count = 0
-        self.fail_at: set[int] = set()
-        import utils
-        real = utils.fast_safe_load
-
-        def wrapped(stream):
-            name = getattr(stream, "name", None)
-            if isinstance(name, str) and os.path.abspath(name) == self.path:
-                self.count += 1
-                if self.count in self.fail_at:
-                    raise OSError(errno.EMFILE, "Too many open files (C18 injected)")
-            return real(stream)
-        monkeypatch.setattr(utils, "fast_safe_load", wrapped)
-
-    def arm(self, *ks: int) -> None:
-        self.count, self.fail_at = 0, set(ks)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # P1 — real load/save round-trip
 # ─────────────────────────────────────────────────────────────────────────────
@@ -486,10 +459,6 @@ def test_p1_save_of_one_changed_key_touches_only_that_key(seed, home, monkeypatc
         _assert_one_key_write(ctx, case.text, after, {target}, case.lines_of(target),
                               allow_insert=target not in case.leaf_lines)
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# P2 — "set one key" changes exactly one key, on every writer
-# ─────────────────────────────────────────────────────────────────────────────
 
 # Documented side effects that legitimately touch a second key or another file.
 _SET_EXCLUDE = {
@@ -774,58 +743,6 @@ def _client(web_app):
     return web_app
 
 
-@pytest.mark.parametrize("seed", [601, 602, 603, 604])
-def test_p2_dashboard_get_put_roundtrip_and_partial_put(seed, web_app, home, monkeypatch):
-    """Settings page open→save with no edits leaves the file byte-identical; a Desktop-style
-    partial PUT (``setNested({}, key, value)``) changes exactly that key."""
-    _dashboard_roundtrip(gen_case(seed, null_leaves=False), web_app, monkeypatch)
-
-
-def test_p2_dashboard_partial_put_adds_no_phantom_section(web_app, home, monkeypatch):
-    case = gen_case(606, null_leaves=False, exclude_top={"agent", "display"})
-    cfg = _install(case, monkeypatch)
-    r = _client(web_app).put("/api/config", json={"config": {"display": {"skin": "ares"}}})
-    assert r.status_code == 200, r.text
-    got = yaml.safe_load(_read(cfg))
-    assert set(got) == set(case.tree) | {"display"}, (
-        f"PUT display.skin added sections {sorted(set(got) - set(case.tree) - {'display'})}:\n{_udiff(case.text, _read(cfg))}")
-
-
-@pytest.mark.parametrize("seed", [607])
-def test_p2_dashboard_noop_put_keeps_explicit_nulls(seed, web_app, home, monkeypatch):
-    case = gen_case(seed)
-    assert any(v is None for v in _leaves(case.tree).values())
-    _dashboard_roundtrip(case, web_app, monkeypatch)
-
-
-def _dashboard_roundtrip(case: Case, web_app, monkeypatch) -> None:
-    seed = case.seed
-    cfg = _install(case, monkeypatch)
-    client = _client(web_app)
-    body = client.get("/api/config").json()
-    r = client.put("/api/config", json={"config": body})
-    assert r.status_code == 200, r.text
-    touched, inserted = _line_diff(case.text, _read(cfg))  # modulo cosmetic `k: null` -> `k:`
-    assert not touched and not inserted, (
-        f"[seed={seed}] GET→PUT with no edits changed the file:\n{_udiff(case.text, _read(cfg))}")
-    rng = random.Random(seed)
-    for target in rng.sample([p for p in case.leaf_lines if p[0] not in ("_config_version", "providers", "c18_custom_root")], 2) + [("display", "resume_last_session")]:
-        _install(case, monkeypatch)
-        cur = _get(case.tree, target, _get(DEFAULT_CONFIG, target, None))
-        # a partial PUT of a key the user never set writes it only when it differs from the default
-        new = (not cur) if isinstance(cur, bool) else f"c18-dash-{rng.randrange(10**6)}"
-        partial: dict = {}
-        _set(partial, target, new)
-        r = client.put("/api/config", json={"config": partial})
-        assert r.status_code == 200, r.text
-        after = _read(cfg)
-        got = yaml.safe_load(after)
-        changed = _changed_paths(case.tree, got)
-        assert changed == {target}, f"[seed={seed} {target}] changed {sorted(changed, key=str)}:\n{_udiff(case.text, after)}"
-        _assert_one_key_write(f"dashboard seed={seed} {target}", case.text, after, {target}, case.lines_of(target),
-                              allow_insert=target not in case.leaf_lines)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # P3 — a failed read never results in a clobbering write
 # ─────────────────────────────────────────────────────────────────────────────
@@ -868,73 +785,6 @@ _P3_OPS: dict[str, tuple[Callable[[dict], None], set]] = {
     # v35 → latest: delegation.max_iterations 50 is the old default the v36 step rewrites.
     "migrate": (_op_migrate, {("_config_version",), ("delegation", "max_iterations")}),
 }
-
-def _p3_case(seed: int) -> Case:
-    case = gen_case(seed, null_leaves=False, exclude_top={"display", "delegation", "agent"})
-    text = _before_version(case.text, "display:\n  skin: mono\n  compact: true\ndelegation:\n  max_iterations: 50\n"
-                                      "agent:\n  verify_on_stop: false\n")
-    tree = yaml.safe_load(text)
-    return Case(seed, text, tree, {}, case.env)
-
-
-def _p3_run(op_name: str, ctx: dict, cfg: Path, text: str, version: int | None) -> tuple[str, str]:
-    body = text if version is None else re.sub(r"^_config_version: \d+$", f"_config_version: {version}", text, flags=re.MULTILINE)
-    _write_file(cfg, body)
-    _reset_config_caches(keep_lkg=False)
-    outcome = "ok"
-    try:
-        with _quiet():
-            _P3_OPS[op_name][0](ctx)
-    except (Exception, SystemExit) as exc:  # a refusal is fine; a clobber is not
-        outcome = f"refused: {type(exc).__name__}"
-    return body, outcome
-
-
-_MULTI_STEP_OPS = {"migrate"}  # each migration step persists on its own; a later refusal keeps earlier steps
-
-
-def _p3_check(label: str, before_text: str, after_text: str, targets: set, outcome: str) -> str | None:
-    before, after = yaml.safe_load(before_text), yaml.safe_load(after_text)
-    if not isinstance(after, dict):
-        return f"{label}: file no longer a mapping ({outcome})"
-    stray = {p for p in _changed_paths(before, after) if not _under(p, targets)}
-    if stray:
-        lost = sorted(set(before) - set(after))
-        return (f"{label} ({outcome}): clobbered {len(stray)} untargeted path(s) "
-                f"{sorted(stray, key=str)[:5]}; lost sections {lost}")
-    if outcome != "ok" and after_text != before_text and label.split()[0] not in _MULTI_STEP_OPS:
-        return f"{label}: refused ({outcome}) but still rewrote the file"
-    return None
-
-
-@pytest.mark.parametrize("op_name", list(_P3_OPS))
-def test_p3_a_transient_error_on_any_single_read_never_clobbers(op_name, web_app, home, monkeypatch):
-    """Dry-run the operation to count its config reads R, then for k in 1..R fail exactly read k."""
-    case = _p3_case(700)
-    for k, v in case.env.items():
-        monkeypatch.setenv(k, v)
-    cfg = _cfg_path()
-    version = 35 if op_name == "migrate" else None
-    ctx = {"new": "ares", "client": _client(web_app)}
-    # A normal install has loaded its config before: prime the last-known-good backup.
-    _write_file(cfg, case.text)
-    _reset_config_caches()
-    C.load_config()
-    faults = ReadFaults(monkeypatch, cfg)
-    faults.arm()
-    before, outcome = _p3_run(op_name, ctx, cfg, case.text, version)
-    reads = faults.count
-    clean_err = _p3_check(f"{op_name} clean run", before, _read(cfg), _P3_OPS[op_name][1], outcome)
-    assert clean_err is None and outcome == "ok", clean_err or f"{op_name} clean run {outcome}"
-    assert reads >= 1, f"{op_name} performed no config read through the read seam"
-    problems = []
-    for k in range(1, reads + 1):
-        faults.arm(k)
-        before, outcome = _p3_run(op_name, ctx, cfg, case.text, version)
-        err = _p3_check(f"{op_name} EMFILE on read {k}/{reads}", before, _read(cfg), _P3_OPS[op_name][1], outcome)
-        if err:
-            problems.append(err)
-    assert not problems, "\n".join(problems)
 
 
 def _truncate_mid_scalar(text: str) -> str:
@@ -1198,60 +1048,6 @@ def _p6_setup(section: str, monkeypatch) -> tuple[str, dict, Path, int]:
     _write_file(cfg, text)
     _reset_config_caches()
     return text, yaml.safe_load(text), cfg, text.splitlines().index(f"{section}: null")
-
-
-@pytest.mark.parametrize("section", _TOP_LEVEL)
-def test_p6_null_section_survives_every_surface(section, web_app, home, monkeypatch):
-    """No crash and no clobber of any OTHER section on load, effective resolution, gateway display
-    resolvers, save, CLI set, TUI RPC and Desktop PUT (the #105674 `display: null` class)."""
-    from gateway.display_config import resolve_display_setting, resolve_tool_progress
-    from hermes_cli.config_effective import load_user_config_effective
-    from tui_gateway import server
-
-    text, tree, cfg, null_line = _p6_setup(section, monkeypatch)
-    ctx = f"{section}: null"
-
-    def reset(body: str = text) -> None:
-        _write_file(cfg, body)
-        _reset_config_caches()
-
-    effective = C.load_config()
-    if isinstance(DEFAULT_CONFIG[section], dict):
-        assert isinstance(effective.get(section), dict), f"[{ctx}] load_config()[{section!r}] = {effective.get(section)!r}"
-    load_user_config_effective(cfg)
-    raw = C.read_user_config_raw(cfg)
-    for platform in ("telegram", "discord", "cli"):
-        resolve_display_setting(raw, platform, "tool_progress")
-        resolve_tool_progress(raw, platform)
-
-    # save_config(load_config()): only the null key's own line may change (dropped or expanded in place)
-    with _quiet():
-        C.save_config(C.load_config())
-    after = _read(cfg)
-    touched, inserted = _line_diff(text, after)
-    assert touched <= {null_line} and len(inserted) <= 1, f"[{ctx}] save touched other lines:\n{_udiff(text, after)}"
-    _assert_no_duplicate_top_level(after, ctx)
-
-    writers = {
-        "cli_set": (lambda: C.set_config_value("terminal.timeout", "4242"), ("terminal", "timeout")),
-        "tui_rpc": (lambda: server._methods["config.set"](1, {"key": "skin", "value": "ares"}), ("display", "skin")),
-        "dashboard_put": (lambda: _client(web_app).put("/api/config", json={"config": {"display": {"skin": "ares"}}}),
-                          ("display", "skin")),
-    }
-    for name, (fn, target) in writers.items():
-        reset()
-        with _quiet():
-            res = fn()
-        if name == "tui_rpc":
-            assert "result" in res, f"[{ctx}] tui config.set: {res}"
-        if name == "dashboard_put":
-            assert res.status_code == 200, f"[{ctx}] PUT /api/config: {res.text}"
-        got = yaml.safe_load(_read(cfg))
-        assert _get(got, target) not in (_MISSING, None), f"[{ctx}] {name} did not write {target}"
-        # (section,) itself may change: a writer may normalise `section: null` to an empty mapping.
-        stray = {p for p in _changed_paths(tree, got) if not _under(p, {target, (section,)})}
-        assert not stray, f"[{ctx}] {name} changed untargeted paths {sorted(stray, key=str)}:\n{_udiff(text, _read(cfg))}"
-
 
 
 def test_p6_all_sections_null_at_once_through_gateway_loader_and_migration(home, monkeypatch):

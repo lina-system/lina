@@ -29,7 +29,6 @@ from hermes_cli.dashboard_auth.cookies import (
     read_session_provider, read_sso_attempt_cookie, set_session_cookies,
     set_session_provider_cookie, set_sso_attempt_cookie)
 from hermes_cli.dashboard_auth.prefix import prefix_from_request
-from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
 from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
@@ -38,13 +37,11 @@ from hermes_cli.dashboard_auth.request_utils import (
 
 _log = logging.getLogger(__name__)
 
-# Prefix-matched bypass list: auth bootstrap routes and static asset mounts. ``/assets/`` with
-# the trailing slash matches ``/assets/foo.css`` but not ``/assetsleak``.
+# Prefix-matched bypass list: auth bootstrap routes, and the icon and fonts the login page asks for.
 _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
     "/auth/login", "/auth/callback", "/auth/native/authorize", "/auth/native/token",
     "/auth/native/refresh", "/auth/password-login", "/auth/logout", "/login",
-    "/api/auth/providers", "/api/mcp/oauth/callback/",
-    "/assets/", "/dashboard-plugins/", "/favicon.ico", "/ds-assets/", "/fonts/", "/fonts-terminal/")
+    "/api/auth/providers", "/favicon.ico", "/fonts/")
 
 # Page icons, matched exactly. Browsers fetch them without cookies (the Webapp's page icon and
 # home-screen icon are ``/apple-touch-icon.png``), so behind the gate they hit the sign-in redirect
@@ -53,10 +50,8 @@ _GATE_PUBLIC_ICONS: frozenset[str] = frozenset({"/apple-touch-icon.png"})
 
 
 def _path_is_public(path: str) -> bool:
-    """:data:`PUBLIC_API_PATHS` (shared with the legacy middleware) and :data:`_GATE_PUBLIC_ICONS`
-    matched exactly so ``/api/status`` never exposes ``/api/status/extension``;
-    :data:`_GATE_PUBLIC_PREFIXES` prefix-matched."""
-    return path in PUBLIC_API_PATHS or path in _GATE_PUBLIC_ICONS or any(
+    """:data:`_GATE_PUBLIC_ICONS` matched exactly; :data:`_GATE_PUBLIC_PREFIXES` prefix-matched."""
+    return path in _GATE_PUBLIC_ICONS or any(
         path == p or path.startswith(p) for p in _GATE_PUBLIC_PREFIXES)
 
 

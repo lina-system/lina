@@ -149,115 +149,12 @@ def test_version_bump_migration_is_additive_and_idempotent(tmp_path):
         assert db._conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
 
 
-def test_messages_route_for_lagging_profile(monkeypatch, tmp_path):
-    """``GET /api/sessions/<id>/messages?profile=<name>`` was the 503 in the report."""
-    try:
-        from starlette.testclient import TestClient
-    except ImportError:
-        pytest.skip("fastapi/starlette not installed")
-    from hermes_cli import profiles as profiles_mod
-    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
-
-    home = _profile_home(tmp_path)
-    _pre_merge_store(home / "state.db")
-    monkeypatch.setattr(profiles_mod, "profile_exists", lambda name: name == "scribe")
-    monkeypatch.setattr(profiles_mod, "get_profile_dir", lambda name: home)
-    client = TestClient(app)
-    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-
-    response = client.get("/api/sessions/kept/messages?profile=scribe")
-    assert response.status_code == 200, response.text
-    assert [m["content"] for m in response.json()["messages"]] == ["history survives"]
-
-
 # ── Desktop/dashboard HTTP surfaces on this process's own store (moved from test_web_server.py) ──
-
-
-@pytest.fixture
-def own_store_client(monkeypatch, _isolate_hermes_home):
-    try:
-        from starlette.testclient import TestClient
-    except ImportError:
-        pytest.skip("fastapi/starlette not installed")
-    import hermes_state
-    from hermes_cli.web_routers import profiles as profiles_routes
-    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
-    from hermes_constants import get_hermes_home
-
-    monkeypatch.setattr(profiles_routes, "_SIDEBAR_CACHE_TTL_SECONDS", 0.0)
-    path = get_hermes_home() / "state.db"
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", path)
-    (get_hermes_home() / "config.yaml").write_text("{}\n", encoding="utf-8")
-    with SessionDB(db_path=path) as db:
-        db.create_session("stale-schema", source="cli")
-        db.append_message("stale-schema", role="user", content="hi")
-    client = TestClient(app)
-    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    return client, path
-
-
-def _drop_session_column(path, column):
-    with closing(sqlite3.connect(path)) as conn:
-        # SQLite refuses DROP COLUMN while an index references it; a pre-column store has neither.
-        conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
-        conn.execute(f"ALTER TABLE sessions DROP COLUMN {column}")
-        conn.commit()
 
 
 def _session_columns(path):
     with closing(sqlite3.connect(path)) as conn:
         return {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-
-
-def _owned(home):
-    from gateway.runtime_ownership import ProfileOwnership
-    owner = ProfileOwnership()  # what a running gateway holds on its profile
-    owner.reserve([home])
-    return owner
-
-
-@pytest.mark.parametrize("missing_column", ["archived", "pinned", "last_activity_at"])
-def test_session_list_reconciles_once_only_when_unowned(own_store_client, missing_column):
-    client, path = own_store_client
-    _drop_session_column(path, missing_column)
-
-    before = path.read_bytes()
-    owner = _owned(path.parent)
-    try:
-        response = client.get("/api/sessions?limit=50&offset=0")
-        sidebar = client.get("/api/profiles/sessions/sidebar").json()
-    finally:
-        owner.close()
-    assert response.status_code == 503
-    assert "gateway owns it" in response.json()["detail"]
-    # A failed read is a retryable failed load naming the drift, never an empty list.
-    assert "behind this Hermes version" in sidebar["errors"][0]["error"]
-    assert "sessions" not in sidebar["recents"] and sidebar["recents"]["failed"] is True
-    assert path.read_bytes() == before
-    assert missing_column not in _session_columns(path)
-
-    response = client.get("/api/sessions?limit=50&offset=0")
-    assert response.status_code == 200
-    assert [row["id"] for row in response.json()["sessions"]] == ["stale-schema"]
-    assert missing_column in _session_columns(path)
-
-
-def test_startup_eager_reconcile_heals_only_an_unowned_stale_store(own_store_client):
-    """After `hermes update` an old-schema store must not fail every poll (#79531/#80037); the
-    dashboard is never a second writer while a gateway owns it (#107688)."""
-    from hermes_cli import web_server_lifecycle
-
-    _client, path = own_store_client
-    _drop_session_column(path, "last_read_at")
-    owner = _owned(path.parent)
-    try:
-        web_server_lifecycle._eager_reconcile_own_session_db()
-    finally:
-        owner.close()
-    assert "last_read_at" not in _session_columns(path)
-
-    web_server_lifecycle._eager_reconcile_own_session_db()
-    assert "last_read_at" in _session_columns(path)
 
 
 # ── Independent review round 1 ──
@@ -587,7 +484,6 @@ def test_slow_browse_reconcile_gives_up_inside_its_budget_and_boot_waits_it_out(
     import os
     import subprocess
     import sys
-    import time
 
     import gateway.run_bootstrap as bootstrap
     import hermes_state_reconcile as reconcile

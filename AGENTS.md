@@ -84,7 +84,7 @@ hermes-agent/
 ├── hermes_cli/           # CLI subcommands, setup, config, plugins loader, updater, web_routers/
 ├── tools/                # Tool implementations (tools/registry.py) + environments/ backends
 ├── gateway/              # run.py facade + run_*.py phases + session*.py + platforms/
-├── plugins/              # memory/, context_engine/, model-providers/, kanban/, image_gen/, ...
+├── plugins/              # memory/, context_engine/, model-providers/, image_gen/, ...
 ├── skills/               # Built-in skills (by category)
 ├── tui_gateway/          # Python JSON-RPC backend of the terminal UI
 ├── cron/                 # jobs.py + scheduler.py (+ scheduler_*.py)

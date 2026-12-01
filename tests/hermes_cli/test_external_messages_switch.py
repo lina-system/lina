@@ -148,36 +148,3 @@ def test_status_parser_reports_empty_collection(memory_store_sql, capsys):
     assert capsys.readouterr().out.strip().splitlines() == [
         "External messages: on", "Stored messages: 0", "Last collection: never",
     ]
-
-
-@pytest.mark.parametrize("value", [False, True])
-def test_root_config_api_switch_matches_cli_status(
-    tmp_path, monkeypatch, _memory_store, memory_store_sql, value,
-):
-    # Given a root-owned switch and the production FastAPI route with real auth.
-    from starlette.testclient import TestClient
-    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
-
-    home = tmp_path / "home"
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("LINA_HOME", str(home))
-    atomic_roundtrip_yaml_update(home / "config.yaml", "memory.external_messages.enabled", not value)
-    atomic_roundtrip_yaml_update(home / "config.yaml", "memory.external_messages.spool", "/private/spool")
-    atomic_roundtrip_yaml_update(home / "config.yaml", "display.skin", "ares")
-    assert memory_store_sql("SELECT count(*) FROM memory.messages") == [(0,)]
-
-    # When a client explicitly targets the default/root profile.
-    with TestClient(app) as client:
-        response = client.put(
-            "/api/config?profile=default", headers={_SESSION_HEADER_NAME: _SESSION_TOKEN},
-            json={"config": {"memory": {"external_messages": {"enabled": value}}}},
-        )
-
-    # Then persisted config and a separate CLI process observe the same value.
-    assert response.status_code == 200, response.text
-    config = read_user_config_raw(home / "config.yaml")
-    assert config["memory"]["external_messages"] == {"enabled": value, "spool": "/private/spool"}
-    assert config["display"]["skin"] == "ares"
-    done = _cli(_memory_store, home, "status")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.splitlines()[0] == f"External messages: {'on' if value else 'off'}"

@@ -1,8 +1,6 @@
 """Kanban workflow definition: shape, validation, and the copies that derive from it.
 
 ``DEFAULT_WORKFLOW`` is data the kernel does not consult yet (Phase 0 of #54818).
-The manual move matrix is pinned to the live dashboard API in
-``tests/plugins/test_kanban_workflow_matrix.py``.
 """
 
 from __future__ import annotations

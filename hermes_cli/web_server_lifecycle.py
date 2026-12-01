@@ -138,68 +138,6 @@ def _parent_start_markers_match(actual: str, expected: str) -> bool:
     return actual_unix_ms == expected_unix_ms
 
 
-def _warm_gateway_module() -> None:
-    """Pre-import heavy modules so the event loop is not stalled on first use.
-
-    Cold Windows installs pay .pyc compilation + Defender scans (15-30s) on
-    these chains; the first WS RPC burst (setup.status, setup.runtime_check,
-    gateway.ready→resolve_skin, model.options) pulled them in on the loop
-    thread (#60800). Warm them all off-loop while the socket is already open.
-    """
-    for mod in (
-        "hermes_cli.gateway",
-        "hermes_cli.auth",  # provider auth state
-        "providers",  # provider plugin discovery (below) imports every profile's module chain
-        "hermes_cli.runtime_provider",
-        "hermes_cli.skin_engine",  # resolve_skin() config + skin engine init
-        "hermes_cli.inventory",  # provider catalogs + models.dev cache
-        "hermes_cli.model_switch",
-    ):
-        try:
-            __import__(mod)
-        except Exception:  # health: allow BLE001 -- best-effort warm-up; the real import reports
-            _log.debug("warm-up import of %s failed", mod, exc_info=True)
-    try:
-        # Provider plugins carry their own auth chains (token exchange, CLI probes): warm them too.
-        import providers
-        providers.list_providers()
-    except Exception:  # health: allow BLE001 -- best-effort warm-up; discovery reports on real use
-        _log.debug("warm-up provider discovery failed", exc_info=True)
-
-
-def _resolve_restart_drain_timeout() -> float:
-    try:
-        from hermes_cli.gateway import _get_restart_drain_timeout
-        return _get_restart_drain_timeout()
-    except ImportError:
-        from gateway.restart import DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
-        return DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
-
-
-def _eager_reconcile_own_session_db() -> None:
-    """Bring this process's own state.db schema current at startup — read-only first.
-
-    The dashboard is a view layer; the gateway owns the writer. A healthy store
-    must never see a second writable ``SessionDB`` from this process (its
-    close-time checkpoint and a possible FTS rebuild in ``_init_fts`` are the
-    two-writer corruption vector, #107688 / #100896). Access-mode semantics
-    (no bootstrap of a missing store; one additive catch-up of a store that lags
-    SCHEMA_SQL, only while no gateway owns it, #79531 / #140315) live in the routers' own-store opener,
-    :func:`hermes_cli.web_server_sessions._open_session_db_at_path`. Never
-    raises: an unfixable store still gets the per-poll read-probe heal.
-    """
-    try:
-        from hermes_cli.web_server_sessions import _open_session_db_for_profile
-        from hermes_state_registry import release_or_close
-
-        release_or_close(_open_session_db_for_profile(None, read_only=True))
-    except Exception as exc:
-        _log.warning(
-            "startup schema reconcile of state.db failed (%s); session "
-            "reads will report the store unavailable until owner recovery", exc,
-        )
-
-
 def _read_bound_port(server: "uvicorn.Server", fallback: int) -> int:
     """Read the OS-assigned port from the live uvicorn socket (ephemeral port-0 discovery)."""
     if server.servers and server.servers[0].sockets:
@@ -223,8 +161,8 @@ def _write_dashboard_ready_file(actual_port: int) -> None:
         _log.warning("Failed to write dashboard ready file %r: %s", target, exc)
 
 
-def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial_profile: str) -> None:
-    """Open the dashboard URL in the user's browser if appropriate.
+def _maybe_open_browser(host: str, actual_port: int, open_browser: bool) -> None:
+    """Open the app (``/app/``) in the user's browser if appropriate.
 
     Skips headless Linux (no DISPLAY/WAYLAND_DISPLAY) so a TUI browser can't
     SIGHUP the server; maps ``0.0.0.0``/``::`` binds to ``127.0.0.1``.
@@ -245,10 +183,7 @@ def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial
     from hermes_cli.url_utils import format_url_host
 
     _display_host = host if host not in ("0.0.0.0", "::") else "127.0.0.1"
-    _open_url = f"http://{format_url_host(_display_host)}:{actual_port}"
-    if initial_profile:
-        from urllib.parse import quote
-        _open_url += f"/?profile={quote(initial_profile)}"
+    _open_url = f"http://{format_url_host(_display_host)}:{actual_port}/app/"
 
     def _open():
         try:

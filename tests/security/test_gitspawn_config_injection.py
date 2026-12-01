@@ -169,14 +169,6 @@ def test_working_diff_is_safe(malicious_repo):
     assert _fired(marker) == []
 
 
-def test_web_git_diff_is_safe(malicious_repo):
-    from hermes_cli import web_git
-    repo, marker = malicious_repo
-    web_git._git(str(repo), ["status", "--porcelain=v2", "-z"])
-    web_git._git_out(str(repo), ["diff", "HEAD"])
-    assert _fired(marker) == []
-
-
 def test_context_reference_diff_is_safe(malicious_repo):
     from agent import context_references as cr
     repo, marker = malicious_repo

@@ -93,13 +93,6 @@ def test_gateway_media_delivery_refuses_them(home, monkeypatch):
         assert base.validate_media_delivery_path(str(path)) is None, rel
 
 
-def test_dashboard_files_api_hides_them(home):
-    from hermes_cli.web_routers.files import _is_sensitive_path
-
-    for rel in _stores(home):
-        assert _is_sensitive_path(home / rel), rel
-
-
 def test_backups_leave_them_out(home):
     from hermes_cli.backup import _should_exclude
 

@@ -33,10 +33,9 @@ The path lives in `desk.path` in the default profile's `config.yaml`. Every prof
 there, so changing it (`hermes desk init --path ...`) moves every agent. A profile's own `desk.path`
 is ignored.
 
-An agent whose `terminal.cwd` is unset (or `.`, `auto`) works in the Desk: the gateway, the
-multiplexed gateway's per-profile scope, and the app's default folder (`GET /api/fs/default-cwd`)
-all resolve to it. An explicit `terminal.cwd` still wins. The interactive CLI keeps working in the
-folder it was started from.
+An agent whose `terminal.cwd` is unset (or `.`, `auto`) works in the Desk: the gateway and the
+multiplexed gateway's per-profile scope both resolve to it. An explicit `terminal.cwd` still wins.
+The interactive CLI keeps working in the folder it was started from.
 
 ## Naming a file on the Desk
 

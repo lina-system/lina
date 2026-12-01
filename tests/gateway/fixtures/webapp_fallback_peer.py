@@ -289,7 +289,7 @@ async def probe(spec):
             index = await client.get("/")
             report["index"] = {"status": index.status_code, "body": index.text[:300]}
             if spec.get("probe_host"):
-                foreign = await client.get("/api/status", headers={"Host": spec["probe_host"]})
+                foreign = await client.get("/app/", headers={"Host": spec["probe_host"]})
                 report["probe_host_status_code"] = foreign.status_code
                 report["redirect_uri_for_probe_host"] = _redirect_uri(spec["probe_host"])
             report["state"] = _mounted_state(home)

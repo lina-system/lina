@@ -62,15 +62,18 @@ def install_surface():
 
 def _serve():
     import uvicorn
-    from fastapi import FastAPI
-    from hermes_cli.web_routers.chat_ws import router
+    from fastapi import FastAPI, WebSocket
     from run_agent import AIAgent
     from tui_gateway import server
     from tui_gateway.host_supervisor import HostSupervisor
     from tui_gateway.rust_host_supervisor import RustHostSupervisor
 
     app = FastAPI()
-    app.include_router(router)
+
+    @app.websocket("/api/ws")
+    async def gateway_ws(ws: WebSocket) -> None:
+        from tui_gateway.ws import handle_ws
+        await handle_ws(ws, operator=True)
     supervisors = set()
     send = HostSupervisor._send_frame
     submit = RustHostSupervisor.submit_turn

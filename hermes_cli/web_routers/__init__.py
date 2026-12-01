@@ -1,6 +1,3 @@
-"""Extracted APIRouter modules for the dashboard web server.
-
-Each exposes ``router`` (profiles also ``sessions_router``), mounted by ``web_server`` at the
-point the routes were originally registered so match order is unchanged. Shared helpers/state
-come through the late-binding seam in ``hermes_cli.web_deps``.
-"""
+"""APIRouter modules of the web server: the app's client API, mounted by ``web_server`` (``desk`` directly,
+``lina_*`` and ``kanban_work`` through ``lina_models``). ``profiles``, ``local_models``, ``webapp`` and
+``_common`` stay only for helpers other code imports; their routes are not mounted."""

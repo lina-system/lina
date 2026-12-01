@@ -12,7 +12,6 @@ it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, 
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import secrets
@@ -222,10 +221,11 @@ def make_sandbox(root: Path, names: tuple[str, ...] = ("default",),
     sb = Sandbox(root=root, profiles=profiles)
     _select_test_dependencies(sb)
     _assert_profiles_root_under(sb)
-    (root / "web_dist").mkdir(exist_ok=True)
-    (root / "web_dist" / "index.html").write_text(
-        "<!doctype html><html><head><title>hermes</title></head><body><div id=root></div></body></html>",
-        encoding="utf-8")
+    for dist in ("web_dist", "app_dist"):
+        (root / dist).mkdir(exist_ok=True)
+        (root / dist / "index.html").write_text(
+            "<!doctype html><html><head><title>hermes</title></head><body><div id=root></div></body></html>",
+            encoding="utf-8")
     return sb
 
 
@@ -252,14 +252,15 @@ def kill_group(proc: subprocess.Popen, sig: int | None = None) -> None:
 
 
 class Dashboard:
-    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, token scraped from index.html."""
+    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, token scraped from the app page (``/app/``)."""
 
     def __init__(self, sb: Sandbox, log_path: Path, extra_env: dict[str, str] | None = None,
                  argv: tuple[str, ...] = ()) -> None:
         self.sb = sb
         self.log_path = log_path
         self._log = open(log_path, "a", encoding="utf-8")
-        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"), **(extra_env or {})})
+        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"), "LINA_APP_DIST": str(sb.root / "app_dist"),
+                      **(extra_env or {})})
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "hermes_cli.main", "dashboard", "--no-open", "--skip-build",
              "--host", "127.0.0.1", "--port", "0", *argv],
@@ -282,9 +283,9 @@ class Dashboard:
         assert self.port > 0, f"hermes dashboard exited rc={self.proc.returncode}:\n{self.log_tail()}"
         self.base = f"http://127.0.0.1:{self.port}"
         self.http = httpx.Client(base_url=self.base, timeout=60.0, trust_env=False)
-        index = self.http.get("/")
+        index = self.http.get("/app/")
         m = _TOKEN_RE.search(index.text)
-        assert index.status_code == 200 and m, f"index.html carried no session token: {index.status_code}"
+        assert index.status_code == 200 and m, f"the app page carried no session token: {index.status_code}"
         self.token = m.group(1)
 
     def log_tail(self, n: int = 4000) -> str:
@@ -348,27 +349,3 @@ def run_py(sb: Sandbox, code: str, *args: str, hermes_home: Path | None = None,
     extra = {"HERMES_HOME": str(hermes_home)} if hermes_home else None
     return subprocess.run([sys.executable, "-c", code, *args], env=sb.env(extra), cwd=str(sb.home),
                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
-
-
-SEED_SESSIONS = """
-import sys
-from hermes_state import SessionDB
-prefix, n = sys.argv[1], int(sys.argv[2])
-db = SessionDB()
-for i in range(n):
-    sid = f"{prefix}-{i:04d}"
-    db.create_session(sid, source="cli", model="seed")
-    db.append_message(sid, "user", f"hello {sid}")
-    db.append_message(sid, "assistant", f"answer {sid}")
-db.close()
-print("seeded", n)
-"""
-
-
-def seed_sessions(sb: Sandbox, p: Profile, prefix: str, n: int) -> None:
-    r = run_py(sb, SEED_SESSIONS, prefix, str(n), hermes_home=p.home)
-    assert r.returncode == 0, r.stderr[-2000:]
-
-
-def json_blob(obj: Any) -> str:
-    return json.dumps(obj, default=str)

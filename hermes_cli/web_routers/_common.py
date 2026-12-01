@@ -9,13 +9,14 @@ import contextlib
 import logging
 import re
 import sqlite3
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException
 
 from hermes_cli.config_backend import ConfigLockedError, ConfigValueError, ConfigWriteError
-from hermes_cli.web_deps import LateState, late
+from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _profile_cli_args
 
 # Same logger the handlers used before extraction (identical logger object).
@@ -24,9 +25,10 @@ log = logging.getLogger("hermes_cli.web_server")
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _spawn_hermes_action = late("_spawn_hermes_action", "hermes_cli.web_server_gateway")
-# Config read-modify-write serialization for off-loop handlers (live lock —
-# LateState supports ``with``-blocks).
-_CONFIG_MUTATION_LOCK = LateState("_CONFIG_MUTATION_LOCK")
+# Serializes config.yaml read-modify-write cycles on worker threads: config.py's _CONFIG_LOCK covers
+# each load/save call, not the span between them. RLock so nested helpers that also take it can't
+# self-deadlock.
+_CONFIG_MUTATION_LOCK = threading.RLock()
 
 
 @contextlib.contextmanager

@@ -712,7 +712,7 @@ _TODO_HEADING = re.compile(r"^##\s+To-?dos\s*$", re.IGNORECASE | re.MULTILINE)
 def is_work_card(goal_mode: int | bool, body: str | None, status: str) -> bool:
     """A card the app lists as work, and this writer keeps lines for (lina#290): a goal-mode card, any
     non-archived card whose body has a ``## To-dos`` section, and every blocked or triage card, which the owner may
-    have to answer or sort (lina#664). A goal card above it is not required; ``work_api`` selects the same set."""
+    have to answer or sort (lina#664). A goal card above it is not required; ``kanban_work`` selects the same set."""
     return status != "archived" and (bool(goal_mode) or bool(_TODO_HEADING.search(body or ""))
                                       or status in ("blocked", "triage"))
 
@@ -827,7 +827,7 @@ def _epoch(value) -> int:
 
 
 def hermes_card_sources() -> list[Source]:
-    """The connected Hermes board's work cards (``lina_board_hermes.work_shows``, the set ``work_api_hermes`` serves)
+    """The connected Hermes board's work cards (``lina_board_hermes.work_shows``, the set ``kanban_work_hermes`` serves)
     from the last good pass of this process's reader (``last_cards``; none without one), under the ids and the board
     the work API looks them up by: ``hermes:<id>`` on the default board (``board_key(None)``)."""
     from hermes_cli import lina_board_hermes as hermes

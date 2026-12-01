@@ -57,7 +57,7 @@ def oidc():
 def connection(authority, session, monkeypatch):
     from hermes_cli import web_server as web
     from hermes_cli.dashboard_auth.routes import api_auth_ws_ticket
-    from hermes_cli.web_server_chat import _ws_auth_reason
+    from hermes_cli.web_server_ws_auth import _ws_auth_reason
     from gateway.session_controls import AuthorityConnection
     # Exercise the production ticket endpoint and upgrade stamp, not a made-up Principal.
     monkeypatch.setattr(web.app.state, 'auth_required', True, raising=False)

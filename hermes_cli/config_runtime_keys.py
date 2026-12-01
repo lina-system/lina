@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "cli.expose_on_path": "hermes_cli/_launchers.py expose_cli() (unset = true)",
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
-    "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
 }
 
 
