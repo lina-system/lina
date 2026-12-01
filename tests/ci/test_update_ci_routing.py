@@ -1,7 +1,7 @@
 """Update-path CI routing: ownership-derived selectors.
 
 A hand list of "update files" misses whatever the update modules import next
-(``_subprocess_compat``, ``desktop_build_lock``, ``memory_provider_migration``).
+(``_subprocess_compat``, ``desktop_build_lock``).
 Here the update entry points' real imports are read from the source (Python AST)
 and every module they reach must start the suite that runs it, or be one of the
 classifier's declared shared hubs.
