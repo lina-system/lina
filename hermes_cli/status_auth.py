@@ -58,22 +58,12 @@ _API_KEYS: dict[str, str | tuple[str, ...]] = {
     "FAL": "FAL_KEY", "ElevenLabs": "ELEVENLABS_API_KEY", "GitHub": "GITHUB_TOKEN"}
 
 # OAuth detail rows: (label, status key, formatter, gate) — see _oauth_block.
-_FILE_REFRESH_ROWS = (
-    ("Auth file:", "auth_store", None, None),
-    ("Refreshed:", "last_refresh", _format_iso_timestamp, None), ("Error:", "error", None, False))
-
 _OAUTH_BLOCKS = (
     # (row name, auth getter, login hint, detail rows)
-    ("OpenAI Codex", "get_codex_auth_status", "hermes model", _FILE_REFRESH_ROWS),
     ("Qwen OAuth", "get_qwen_auth_status", "qwen auth qwen-oauth", (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
-        ("Error:", "error", None, False))),
-    ("MiniMax OAuth", "get_minimax_oauth_auth_status", "hermes auth add minimax-oauth", (
-        ("Region:", "region", None, True),
-        ("Access exp:", "expires_at", None, None),
-        ("Error:", "error", None, False))),
-    ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
+        ("Error:", "error", None, False))),)
 
 _APIKEY_PROVIDERS = {
     "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "Kimi / Moonshot": ("KIMI_API_KEY",),
@@ -90,10 +80,8 @@ _FEATURE_STATES = (
 
 def _render_api_keys(ctx):
     _status._section("API Keys")
-    from hermes_cli.auth import get_anthropic_key
-    # Anthropic uses the dedicated lookup (it also resolves OAuth tokens).
-    for name, env_ref in (*_API_KEYS.items(), ("Anthropic", get_anthropic_key)):
-        value = env_ref() if callable(env_ref) else _status._first_env_value(env_ref)
+    for name, env_ref in _API_KEYS.items():
+        value = _status._first_env_value(env_ref)
         _status._row(name, bool(value), config.redact_key(value))
 
 
@@ -104,14 +92,9 @@ def _render_auth_providers(ctx):
         # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
         # refresh or burns a single-use refresh token.
         nous_status = auth.get_nous_auth_status_local()
-        statuses = {getter: getattr(auth, getter)() for _, getter, _, _ in _OAUTH_BLOCKS[:3]}
+        statuses = {getter: getattr(auth, getter)() for _, getter, _, _ in _OAUTH_BLOCKS}
     except Exception:
         nous_status, statuses = {}, {}
-    # xAI OAuth is guarded separately so an import failure there cannot disrupt the other rows.
-    try:
-        statuses["get_xai_oauth_auth_status"] = auth.get_xai_oauth_auth_status() or {}
-    except Exception:
-        statuses["get_xai_oauth_auth_status"] = {}
 
     info = None
     if any(nous_status.get(k) for k in ("logged_in", "access_token", "portal_base_url",

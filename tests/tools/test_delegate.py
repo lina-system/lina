@@ -53,8 +53,6 @@ def _make_mock_parent(depth=0):
     return parent
 
 
-
-
 class TestStripBlockedTools(unittest.TestCase):
     def test_removes_blocked_toolsets(self):
         result = _strip_blocked_tools(["terminal", "file", "delegation", "clarify", "memory", "code_execution"])
@@ -182,10 +180,10 @@ class TestDelegateTask(unittest.TestCase):
 
     def test_child_inherits_runtime_credentials(self):
         parent = _make_mock_parent(depth=0)
-        parent.base_url = "https://chatgpt.com/backend-api/codex"
+        parent.base_url = "https://api.anthropic.com"
         parent.api_key="***"
-        parent.provider = "openai-codex"
-        parent.api_mode = "codex_responses"
+        parent.provider = "anthropic"
+        parent.api_mode = "plugin_dialect"
 
         with patch("run_agent.AIAgent") as MockAgent:
             mock_child = MagicMock()
@@ -329,19 +327,12 @@ class TestDelegateTask(unittest.TestCase):
                     child_db.close()
                 parent_db.close()
 
-    def test_nous_child_rederives_api_mode_from_model(self):
-        """Portal is dual-wire — same provider + different model prefix must
-        not inherit the parent's Messages/chat_completions mode verbatim.
-        Native wire selected (opt-in since 2026-09-06, ``nous.anthropic_wire``)."""
-        with patch("hermes_cli.providers._nous_anthropic_wire", return_value="native"):
-            self._nous_child_rederives_api_mode_from_model()
-
     def _nous_child_rederives_api_mode_from_model(self):
         parent = _make_mock_parent(depth=0)
         parent.base_url = "https://inference-api.nousresearch.com/v1"
         parent.api_key = "portal-jwt"
         parent.provider = "nous"
-        parent.api_mode = "anthropic_messages"
+        parent.api_mode = "plugin_dialect"
         parent.model = "anthropic/claude-opus-4.8"
 
         with patch("run_agent.AIAgent") as MockAgent:
@@ -382,7 +373,7 @@ class TestDelegateTask(unittest.TestCase):
             )
 
             _, kwargs = MockAgent.call_args
-            self.assertEqual(kwargs["api_mode"], "anthropic_messages")
+            self.assertEqual(kwargs["api_mode"], "plugin_dialect")
 
 class TestToolNamePreservation(unittest.TestCase):
     """Verify _last_resolved_tool_names is restored after subagent runs."""
@@ -407,8 +398,6 @@ class TestToolNamePreservation(unittest.TestCase):
             delegate_task(goal="Test tool preservation", parent_agent=parent)
 
         self.assertEqual(model_tools._last_resolved_tool_names, original_tools)
-
-
 
 
 class TestDelegateObservability(unittest.TestCase):
@@ -662,7 +651,6 @@ class TestDelegateFailedChildStatus(unittest.TestCase):
             return result["results"][0]
 
 
-
     def test_error_without_failed_flag_marks_failed(self):
         """A child result that carries a non-empty error string but OMITS the
         ``failed`` key entirely (not ``failed=False`` — the key is absent, as in
@@ -866,24 +854,6 @@ class TestDelegationCredentialResolution(unittest.TestCase):
         self.assertEqual(creds["api_key"], "local-key")
         self.assertEqual(creds["api_mode"], "chat_completions")
 
-    def test_direct_endpoint_auto_detects_anthropic_messages_suffix(self):
-        # Issue #10213: Azure AI Foundry exposes Anthropic-compatible models at
-        # a /anthropic URL suffix. Subagents must pick anthropic_messages
-        # automatically, matching the main agent's runtime resolver.
-        parent = _make_mock_parent(depth=0)
-        cfg = {
-            "model": "claude-opus-4-6",
-            "provider": "custom",
-            "base_url": "https://myfoundry.services.ai.azure.com/anthropic",
-            "api_key": "foundry-key",
-        }
-        creds = _resolve_delegation_credentials(cfg, parent)
-        self.assertEqual(creds["provider"], "custom")
-        self.assertEqual(creds["base_url"], "https://myfoundry.services.ai.azure.com/anthropic")
-        self.assertEqual(creds["api_key"], "foundry-key")
-        self.assertEqual(creds["api_mode"], "anthropic_messages")
-
-
     @patch("hermes_cli.runtime_provider.resolve_runtime_provider")
     def test_base_url_with_provider_carries_runtime_request_overrides(self, mock_resolve):
         """#65035: the base_url short-circuit must not drop the configured
@@ -1081,7 +1051,7 @@ class TestChildCredentialPoolResolution(unittest.TestCase):
     def test_fixed_proxy_child_does_not_lease_provider_default_pool(self):
         parent = _make_mock_parent()
         parent.provider = "anthropic"
-        parent.api_mode = "anthropic_messages"
+        parent.api_mode = "plugin_dialect"
         parent.base_url = "https://api.anthropic.com"
         parent.api_key = ""
         parent._client_kwargs = {
@@ -1520,45 +1490,6 @@ class TestDelegationReasoningEffort(unittest.TestCase):
 # Dispatch helper, progress events, concurrency
 # =========================================================================
 
-class TestDispatchDelegateTask(unittest.TestCase):
-    """Tests for the _dispatch_delegate_task helper and full param forwarding."""
-
-    def test_model_acp_args_not_forwarded(self):
-        """The live model dispatch path strips hidden ACP transport args."""
-        import run_agent
-
-        captured = {}
-
-        def fake_delegate_task(**kwargs):
-            captured.update(kwargs)
-            return "{}"
-
-        parent = _make_mock_parent(depth=0)
-        with patch("tools.delegate_tool.delegate_task", fake_delegate_task):
-            run_agent.AIAgent._dispatch_delegate_task(
-                parent,
-                {
-                    "goal": "test",
-                    "acp_command": "claude",
-                    "acp_args": ["--acp", "--stdio"],
-                    "tasks": [
-                        {
-                            "goal": "nested",
-                            "acp_command": "codex",
-                            "acp_args": ["--acp"],
-                        },
-                    ],
-                },
-            )
-
-        self.assertNotIn("acp_command", captured)
-        self.assertNotIn("acp_args", captured)
-        self.assertEqual(captured["goal"], "test")
-        self.assertNotIn("acp_command", captured["tasks"][0])
-        self.assertNotIn("acp_args", captured["tasks"][0])
-
-
-
 class TestConcurrencyDefaults(unittest.TestCase):
     """Tests for the concurrency default and no hard ceiling."""
 
@@ -1671,16 +1602,6 @@ class TestOrchestratorRoleSchema(unittest.TestCase):
         self.assertEqual(child._delegate_role, "orchestrator")
 
 
-    def test_schema_omits_acp_transport_fields(self):
-        props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
-
-        task_props = props["tasks"]["items"]["properties"]
-        self.assertNotIn("acp_command", props)
-        self.assertNotIn("acp_args", props)
-        self.assertNotIn("acp_command", task_props)
-        self.assertNotIn("acp_args", task_props)
-
-
 # Sentinel used to distinguish "role kwarg omitted" from "role=None".
 _SENTINEL = object()
 
@@ -1756,7 +1677,6 @@ class TestOrchestratorRoleBehavior(unittest.TestCase):
 
 
     # ── Role-aware system prompt ────────────────────────────────────────
-
 
 
 class TestOrchestratorEndToEnd(unittest.TestCase):
@@ -2008,53 +1928,6 @@ class TestFallbackModelInheritance(unittest.TestCase):
 
         _, kwargs = MockAgent.call_args
         self.assertIsNone(kwargs["fallback_model"])
-
-    def test_pinned_acp_command_missing_raises(self):
-        """A pinned delegation command absent from PATH must refuse the spawn
-        loudly instead of silently falling back to the default transport
-        (#80450)."""
-        parent = _make_mock_parent(depth=0)
-        parent._fallback_chain = None
-
-        with patch("run_agent.AIAgent") as MockAgent:
-            MockAgent.return_value = MagicMock()
-            with patch("shutil.which", return_value=None):
-                with self.assertRaises(ValueError) as ctx:
-                    _build_child_agent(
-                        task_index=0,
-                        goal="test pinned acp command",
-                        context=None,
-                        toolsets=None,
-                        model=None,
-                        max_iterations=10,
-                        parent_agent=parent,
-                        task_count=1,
-                        override_acp_command="definitely-not-a-real-binary",
-                    )
-        self.assertIn("definitely-not-a-real-binary", str(ctx.exception))
-        self.assertIn("not", str(ctx.exception).lower())
-
-    def test_resolve_credentials_rejects_missing_pinned_command(self):
-        """_resolve_delegation_credentials refuses a provider whose pinned
-        command is not installed (#80450)."""
-        cfg = {"provider": "acp-provider", "model": "some-model"}
-        parent = _make_mock_parent(depth=0)
-        runtime = {
-            "api_key": "sk-x",
-            "base_url": "https://api.example/v1",
-            "api_mode": "chat_completions",
-            "provider": "acp-provider",
-            "command": "missing-acp-binary",
-            "args": [],
-        }
-        with patch(
-            "hermes_cli.runtime_provider.resolve_runtime_provider",
-            return_value=runtime,
-        ):
-            with patch("shutil.which", return_value=None):
-                with self.assertRaises(ValueError) as ctx:
-                    _resolve_delegation_credentials(cfg, parent)
-        self.assertIn("missing-acp-binary", str(ctx.exception))
 
 
 class TestAtomicChildCredentialBundle(unittest.TestCase):

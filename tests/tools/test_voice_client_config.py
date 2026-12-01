@@ -176,8 +176,7 @@ def test_command_provider_relays(voice_home, monkeypatch):
     assert _resolve()["stt"]["mode"] == "relay"
 
 
-def test_xai_oauth_without_api_key_relays(voice_home):
-    # xAI OAuth bearers refresh server-side; never hand them to the client.
+def test_xai_without_api_key_relays(voice_home):
     voice_home({"stt": {"provider": "xai"}})
     stt = _resolve()["stt"]
     assert stt["mode"] == "relay"

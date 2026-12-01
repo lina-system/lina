@@ -17,8 +17,8 @@ def test_credential_resolution_exit(monkeypatch, quiet, worker, kind, worker_exi
     if worker:
         monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fixture")
     errors = {
-        "revoked": AuthError("fixture revoked", provider="openai-codex", code="invalid_grant", relogin_required=True),
-        "quota": AuthError("fixture quota", provider="openai-codex", code=CODEX_RATE_LIMITED_CODE),
+        "revoked": AuthError("fixture revoked", provider="nous", code="invalid_grant", relogin_required=True),
+        "quota": AuthError("fixture quota", provider="nous", code=CODEX_RATE_LIMITED_CODE),
         "unknown": RuntimeError("fixture transport"),
     }
     def resolve(**kwargs):
@@ -26,7 +26,7 @@ def test_credential_resolution_exit(monkeypatch, quiet, worker, kind, worker_exi
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
     shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
     shell.model = "fixture"
-    shell.requested_provider = "openai-codex"
+    shell.requested_provider = "nous"
     shell._explicit_api_key = shell._explicit_base_url = None
     shell._fallback_model = []
     shell.tool_progress_mode = "off"

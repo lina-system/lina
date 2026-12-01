@@ -332,7 +332,7 @@ class SessionUsageMixin:
         # the incremental path records here — absolute cumulative updates cannot be split
         # back into routes; Insights reconciles the residual instead.
         # ``update_token_counts`` is the single chokepoint every per-API-call delta flows through (CLI,
-        # gateway, cron, delegated runs — see conversation_loop / codex_runtime), and each call carries the
+        # gateway, cron, delegated runs — see conversation_loop), and each call carries the
         # model/provider *active at the time of that call*. Recording the per-call delta into
         # session_model_usage keyed by the live model preserves an accurate per-model breakdown regardless
         # of how many times the user switches. See #51607.

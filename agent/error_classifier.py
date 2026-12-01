@@ -52,7 +52,6 @@ class FailoverReason(enum.Enum):
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
     content_policy_blocked = "content_policy_blocked"  # Provider safety filter rejected this prompt — deterministic per-request, don't retry unchanged
     model_entitlement = "model_entitlement"  # This account cannot use the requested model — rotate credential (model-scoped), else fall back
-    incomplete_response = "incomplete_response"  # Codex/Responses turn stuck emitting reasoning only (no answer, no tool call) after replay + nudge — hand to a different provider
     format_error = "format_error"        # 400 bad request — abort or strip + retry
     role_alternation = "role_alternation"  # Strict chat template rejected adjacent same-role messages — merge them for this destination and retry
     invalid_encrypted_content = "invalid_encrypted_content"  # Responses replay blob rejected — strip replay state and retry
@@ -62,7 +61,6 @@ class FailoverReason(enum.Enum):
     # Provider-specific
     thinking_signature = "thinking_signature"  # Anthropic thinking block sig invalid
     long_context_tier = "long_context_tier"    # Anthropic "extra usage" tier gate
-    oauth_long_context_beta_forbidden = "oauth_long_context_beta_forbidden"  # Anthropic OAuth rejects 1M beta — disable beta and retry
     llama_cpp_grammar_pattern = "llama_cpp_grammar_pattern"  # llama.cpp grammar rejects regex `pattern`/`format` — strip from tools and retry
     unknown = "unknown"                  # Unclassifiable — retry with backoff
 
@@ -332,10 +330,9 @@ _REQUEST_VALIDATION_PATTERNS = (
 
 # Parameters Hermes sends on SOME routes only → hosts where that is deliberate.
 # A rejection from any other host means the provider's gateway injected the
-# field itself: a server-side flake, not our request shape. prompt_cache_retention
-# is only sent for api.meta.ai / bedrock-mantle (agent/transports/codex.py).
+# field itself: a server-side flake, not our request shape.
 _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
-    "prompt_cache_retention": ("meta", "muse", "msl", "model-api", "bedrock", "mantle"),
+    "prompt_cache_retention": ("meta", "muse", "msl", "model-api"),
 }
 _PARAM_REJECTION_WORDS = ("not supported", "unsupported", "unknown", "unrecognized")
 
@@ -692,16 +689,15 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
-# (no HTTP status, no prose): gRPC canonical names from Gemini, Anthropic error
-# types, OpenAI's ``server_error``. Scoped per provider so a coincidentally named
+# (no HTTP status, no prose): gRPC canonical names from Gemini, OpenAI's
+# ``server_error``. Scoped per provider so a coincidentally named
 # code from another backend stays ``unknown`` (#70414). Provider aliases collapse
 # to the family key before lookup.
-_PROVIDER_CODE_FAMILIES = {"openai-codex": "openai", "google": "gemini", "google-gemini": "gemini",
-                           "google-ai-studio": "gemini", "vertex": "gemini", "google-vertex": "gemini"}
+_PROVIDER_CODE_FAMILIES = {"google": "gemini", "google-gemini": "gemini",
+                           "google-ai-studio": "gemini"}
 _PROVIDER_CODE_VERDICTS: dict[str, dict[str, Verdict]] = {
     "openai": {"server_error": _V_SERVER_ERROR},
     "gemini": {"unavailable": _V_OVERLOADED, "deadline_exceeded": _V_TIMEOUT, "internal": _V_SERVER_ERROR},
-    "anthropic": {"api_error": _V_SERVER_ERROR, "rate_limit_error": _V_RATE_LIMIT},
 }
 
 # Generic ``invalid_request_error`` is deliberately NOT a 400 validation
@@ -892,13 +888,6 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Status-agnostic: the stream-relayed ban has no status, and a 403 variant is not a bad key.
     if any(p in msg for p in _ACCOUNT_POLICY_BLOCK_PATTERNS):
         return _V_POLICY_BLOCKED
-    # ChatGPT Codex masks a rejected encrypted-reasoning replay behind the same bare
-    # ``invalid_prompt: Request blocked.`` it uses for real blocks (#92353). Exact envelope
-    # + provider only. The verdict keeps format_error's abort-and-fallback hints; the one
-    # extra thing it buys is turn_recovery's replay strip, which still requires cached
-    # ``codex_reasoning_items`` — a genuine block with nothing to strip behaves as before.
-    if _is_codex_masked_replay_rejection(c):
-        return _v(_R.invalid_encrypted_content, **_ABORT_FALLBACK)
     # OpenAI Responses rejects a stale encrypted-reasoning replay with this code (#70595). It contains
     # both "thinking" and "signature", so it must beat the Anthropic heuristic below: that recovery
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
@@ -911,9 +900,6 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
         return _v(_R.long_context_tier, should_compress=True)
-    # Anthropic OAuth rejects the 1M beta header; run_agent retries without it.
-    if status == 400 and "long context beta" in msg and "not yet available" in msg:
-        return _v(_R.oauth_long_context_beta_forbidden)
     # llama.cpp grammar rejects regex ``pattern``/``format`` in tool schemas; the
     # retry loop strips them. Exclude the Qwen/vLLM "No user query found" error
     # local engines wrap as "Unable to generate parser for this template" —
@@ -1076,8 +1062,7 @@ def _status_403(c: _Ctx) -> Verdict:
     if c.code in _403_TRANSIENT_CODES:
         return _V_OVERLOADED
     # OpenRouter 403 "key limit exceeded" and similar plan/credit exhaustion are billing.
-    xai_spend = c.provider_slug == "xai-oauth" and c.code == _XAI_SPENDING_LIMIT_ERROR_CODE
-    billing = xai_spend or any(p in c.msg for p in ("key limit exceeded", "spending limit") + _BILLING_PATTERNS)
+    billing = any(p in c.msg for p in ("key limit exceeded", "spending limit") + _BILLING_PATTERNS)
     if billing:
         return _V_BILLING
     # A WAF/CDN in front of the provider answered, not the provider: the credential never
@@ -1378,30 +1363,6 @@ def _is_server_injected_param_rejection(error_msg: str, provider: str) -> bool:
         if error_msg and param in error_msg and any(w in error_msg for w in _PARAM_REJECTION_WORDS):
             return not any(sender in provider_slug for sender in senders)
     return False
-
-
-_CODEX_MASKED_REPLAY_MESSAGE = "request blocked."
-_CODEX_UNSUPPORTED_CONTENT_DETAIL = "unsupported content type"
-
-
-def _is_codex_masked_replay_rejection(c: _Ctx) -> bool:
-    """HTTP 400 / status-less ``{code: invalid_prompt, message: "Request blocked."}`` from
-    ``openai-codex`` — as an SDK error body, a Responses ``error`` SSE frame, or the
-    ``response.failed`` text ``"invalid_prompt: Request blocked."`` — or the bare
-    ``{"detail": "Unsupported content type"}`` envelope the same backend returns for a rejected
-    encrypted-reasoning replay (#51512). Both are exact envelopes, provider-gated."""
-    if c.provider_slug != "openai-codex" or c.status_code not in (None, 400):
-        return False
-    body = c.body if isinstance(c.body, dict) else {}
-    if str(body.get("detail") or "").strip().lower() == _CODEX_UNSUPPORTED_CONTENT_DETAIL or (
-        not body and _CODEX_UNSUPPORTED_CONTENT_DETAIL in c.msg and "detail" in c.msg
-    ):
-        return True
-    # The OpenAI SDK unwraps ``body["error"]`` on status errors; stream frames keep the envelope.
-    body_msg = next((str(m).strip().lower() for m in _body_message_candidates(body) if m), "")
-    return (c.code == "invalid_prompt" and body_msg == _CODEX_MASKED_REPLAY_MESSAGE) or (
-        c.msg.strip() == f"invalid_prompt: {_CODEX_MASKED_REPLAY_MESSAGE}"
-    )
 
 
 def _error_obj(body: Any) -> dict:

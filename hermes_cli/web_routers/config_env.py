@@ -164,14 +164,6 @@ def _provider_card(d, description: str, url, *, is_password: bool, advanced: boo
     }
 
 
-_AUTH_TYPE_ENV_VARS = {
-    "aws_sdk": (
-        ("AWS_REGION", lambda d, var: f"{d.label} ({var})"),
-        ("AWS_PROFILE", lambda d, var: f"{d.label} ({var})"),
-    ),
-    "vertex": (("VERTEX_CREDENTIALS_PATH", lambda d, var: f"{d.label} — service account JSON path (or use ADC)"),),
-}
-
 
 def _catalog_provider_env_metadata() -> dict:
     """Map provider env vars -> desktop card metadata, derived from the catalog.
@@ -242,17 +234,6 @@ def _catalog_provider_env_metadata() -> dict:
             meta.setdefault(
                 d.base_url_env_var,
                 _provider_card(d, f"{d.label} base URL override", None, is_password=False, advanced=True),
-            )
-
-        # Providers without api_key_env_vars would otherwise be invisible on
-        # the Keys tab: AWS-SDK providers (Bedrock) authenticate via the AWS
-        # credential chain, Vertex via OAuth2 (service-account JSON path or
-        # ADC — a path, not a secret). Tag their env vars to the card.
-        for var, describe in _AUTH_TYPE_ENV_VARS.get(d.auth_type, ()):
-            existing = meta.get(var, {})
-            meta[var] = _provider_card(
-                d, existing.get("description") or describe(d, var), existing.get("url"),
-                is_password=False, advanced=existing.get("advanced", True),
             )
     return meta
 
@@ -436,7 +417,7 @@ def _config_api_key_is_env_ref(endpoint_id: str) -> bool:
     return bool(isinstance(raw_key, str) and re.search(r"\$\{[^}]+\}", raw_key))
 
 
-_DESKTOP_API_MODES = {"chat_completions", "codex_responses", "anthropic_messages"}
+_DESKTOP_API_MODES = {"chat_completions"}
 
 
 def _endpoint_api_mode(entry: dict[str, Any]) -> str:
@@ -954,10 +935,8 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     return resolved, resp
 
 
-_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions", "codex_responses": "/responses",
-                     "anthropic_messages": "/messages"}
-_TRANSPORT_LABELS = {"chat_completions": "Chat Completions", "codex_responses": "Responses API",
-                     "anthropic_messages": "Anthropic Messages"}
+_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions"}
+_TRANSPORT_LABELS = {"chat_completions": "Chat Completions"}
 
 
 def _auto_api_mode(base_url: str) -> str:
@@ -975,14 +954,7 @@ async def _probe_transport_route(client, base_url: str, mode: str, model: str, h
     route = _TRANSPORT_ROUTES.get(mode)
     if route is None:
         return ""
-    if mode == "anthropic_messages":
-        payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
-        token = headers.get("Authorization", "").removeprefix("Bearer ")
-        headers = {**headers, "anthropic-version": "2023-06-01", **({"x-api-key": token} if token else {})}
-    elif mode == "codex_responses":
-        payload = {"model": model, "input": "hi", "max_output_tokens": 16}
-    else:
-        payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+    payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
     try:
         resp = await client.post(base_url + route, json=payload, headers=headers)
     except Exception:
@@ -1047,11 +1019,6 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
         return {"ok": True, "reachable": False, "message": ""}
 
     url, auth = probe
-    if key == "GEMINI_API_KEY":
-        from agent.gemini_native_adapter import normalize_gemini_base_url
-        # Normalize guarantees the version segment; the key itself never decides the surface —
-        # AQ. keys exist for both AI Studio and Vertex express mode (#115306).
-        url = normalize_gemini_base_url(url.rsplit("/models", 1)[0]) + "/models"
     headers = {"Accept": "application/json"}
     params = {}
     if auth == "bearer":

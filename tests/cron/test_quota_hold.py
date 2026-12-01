@@ -32,7 +32,7 @@ def tmp_cron_home(tmp_path, monkeypatch):
 
 
 def _quota_error() -> AuthError:
-    return AuthError(QUOTA_MSG, provider="openai-codex", code=CODEX_RATE_LIMITED_CODE)
+    return AuthError(QUOTA_MSG, provider="qwen-oauth", code=CODEX_RATE_LIMITED_CODE)
 
 
 def test_hold_seconds_only_from_rate_limited_auth_error_in_cause_chain():
@@ -46,7 +46,7 @@ def test_hold_seconds_only_from_rate_limited_auth_error_in_cause_chain():
 
     assert qh.hold_seconds_from_failure(RuntimeError(QUOTA_MSG)) is None
     assert qh.hold_seconds_from_failure(RuntimeError("HTTP 429: retry after 60s")) is None
-    relogin = AuthError(QUOTA_MSG, provider="openai-codex", code="expired", relogin_required=True)
+    relogin = AuthError(QUOTA_MSG, provider="qwen-oauth", code="expired", relogin_required=True)
     assert qh.hold_seconds_from_failure(relogin) is None
     structured = AuthError("quota", code=CODEX_RATE_LIMITED_CODE, retry_after=900)
     assert qh.hold_seconds_from_failure(structured) == 900.0

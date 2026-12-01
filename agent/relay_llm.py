@@ -30,8 +30,6 @@ _ACLOSE_TIMEOUT = 10.0
 # api_mode -> (Relay operation name, codec class name on ``relay.codecs``)
 _RELAY_PROTOCOL_BY_API_MODE = {
     "chat_completions": ("openai.chat_completions", "OpenAIChatCodec"),
-    "codex_responses": ("openai.responses", "OpenAIResponsesCodec"),
-    "anthropic_messages": ("anthropic.messages", "AnthropicMessagesCodec"),
 }
 
 
@@ -233,7 +231,7 @@ def stream_current(
     the lazy pipeline: a genuine first chunk is buffered, but provider latency and pre-first-yield
     errors may surface before this returns.
 
-    AnthropicAuxiliaryClient and other shims that ignore ``stream=True``), unwrap and return the completed
+    shims that ignore ``stream=True``), unwrap and return the completed
     response directly. This mirrors the pre-Relay behavior where ``call_llm(stream=True)`` returned the raw
     response and the consumer's own ``hasattr(stream, "choices")`` check handled it (#11732, #55933) —
     without the unwrap the response stays trapped as ``final_response`` on the inner ManagedLlmStream and
@@ -600,84 +598,6 @@ class ManagedLlmStream(Iterator[Any]):
 stream = ManagedLlmStream
 
 
-_ANTHROPIC_APPEND_DELTAS = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}
-
-
-class AnthropicStreamAccumulator:
-    """Rebuild an Anthropic Message from post-intercept SSE events."""
-
-    def __init__(self) -> None:
-        self._message: dict[str, Any] = {}
-        self._blocks: dict[int, dict[str, Any]] = {}
-
-    def observe(self, event: Any) -> None:
-        payload = _jsonable(event)
-        if isinstance(payload, dict):
-            handler = self._EVENT_HANDLERS.get(payload.get("type"))
-            if handler is not None:
-                handler(self, payload)
-
-    def _on_message_start(self, payload: dict[str, Any]) -> None:
-        message = payload.get("message")
-        if isinstance(message, dict):
-            self._message.update({k: message[k] for k in ("id", "type", "role", "model", "usage") if k in message})
-
-    def _on_content_block_start(self, payload: dict[str, Any]) -> None:
-        index, block = payload.get("index"), payload.get("content_block")
-        if isinstance(index, int) and isinstance(block, dict):
-            self._blocks[index] = dict(block)
-
-    def _on_content_block_delta(self, payload: dict[str, Any]) -> None:
-        index, delta = payload.get("index"), payload.get("delta")
-        if not isinstance(index, int) or not isinstance(delta, dict):
-            return
-        block = self._blocks.setdefault(index, {})
-        delta_type = delta.get("type")
-        field = _ANTHROPIC_APPEND_DELTAS.get(delta_type)
-        if field is not None:
-            block[field] = str(block.get(field) or "") + str(delta.get(field) or "")
-        elif delta_type == "input_json_delta":
-            block["_partial_json"] = str(block.pop("_partial_json", "")) + str(delta.get("partial_json") or "")
-        elif delta_type == "citations_delta" and "citation" in delta:
-            block.setdefault("citations", []).append(delta["citation"])
-
-    def _on_message_delta(self, payload: dict[str, Any]) -> None:
-        delta = payload.get("delta")
-        if isinstance(delta, dict):
-            self._message.update({k: delta[k] for k in ("stop_reason", "stop_sequence", "stop_details") if k in delta})
-        if "usage" in payload:
-            usage, current_usage = payload["usage"], self._message.get("usage")
-            if isinstance(current_usage, dict) and isinstance(usage, dict):
-                # The SDK's MessageDeltaUsage serializes unset fields as null; they must not
-                # erase message_start's input/cache counts.
-                usage = {**current_usage, **{k: v for k, v in usage.items() if v is not None}}
-            self._message["usage"] = usage
-
-    _EVENT_HANDLERS = {
-        "message_start": _on_message_start, "content_block_start": _on_content_block_start,
-        "content_block_delta": _on_content_block_delta, "message_delta": _on_message_delta,
-    }
-
-    def finalize(self) -> dict[str, Any]:
-        blocks = [dict(self._blocks[index]) for index in sorted(self._blocks)]
-        for block in blocks:
-            partial = block.pop("_partial_json", None)
-            if partial is not None:
-                with contextlib.suppress(TypeError, ValueError):
-                    partial = json.loads(partial)
-                block["input"] = partial
-        return {**self._message, "content": blocks}
-
-    def response(self, base: Any = None) -> Any:
-        """Return the attribute-shaped response consumed by Hermes."""
-        assembled = self.finalize()
-        content = assembled.pop("content", [])
-        merged = {**_jsonable_dict(base), **assembled}
-        if content or "content" not in merged:
-            merged["content"] = content
-        return _namespace(merged)
-
-
 def _logical_parent(
     runtime: relay_runtime.RelayRuntime, session: Any, parent: Any, metadata: dict[str, Any] | None
 ) -> _LogicalCall | None:
@@ -792,7 +712,7 @@ def _provider_request(
     final = dict(original)
     if codec_baseline_body is not None and not _json_equal(content, relay_request_body):
         baseline = codec_baseline_body
-        intercepted = _provider_request_body(content, metadata)
+        intercepted = dict(content)
         # Typed codecs may not represent provider-specific fields: overlay only values that changed
         # from the codec-facing baseline so unrelated intercepts cannot delete/normalize unknown arguments.
         for key in baseline.keys() | intercepted.keys():
@@ -822,23 +742,12 @@ def _rewrite_tools(body: dict[str, Any], match: Callable[[dict], bool], rewrite:
         body["tools"] = [rewrite(t) if isinstance(t, dict) and match(t) else t for t in tools]
 
 
-def _codex_codec_tools(body: dict[str, Any]) -> None:
-    # The Responses SDK accepts ``tools=None`` as "no tools" while Relay's typed codec
-    # wants an array or an absent field; only the codec-facing copy is normalized.
-    if body.get("tools") is None:
-        body.pop("tools", None)
-    _rewrite_tools(
-        body, lambda t: t.get("type") == "function" and "function" not in t,
-        lambda t: {"type": "function", "function": {k: v for k, v in t.items() if k != "type"}},
-    )
-
-
 def _chat_codec_tools(body: dict[str, Any]) -> None:
     _rewrite_tools(body, lambda t: "function" in t and "type" not in t, lambda t: {"type": "function", **t})
 
 
 # api_mode -> in-place normalizer producing the codec-facing ``tools`` shape.
-_CODEC_TOOL_NORMALIZERS = {"codex_responses": _codex_codec_tools, "chat_completions": _chat_codec_tools}
+_CODEC_TOOL_NORMALIZERS = {"chat_completions": _chat_codec_tools}
 
 
 def _relay_request_body(request: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -875,7 +784,7 @@ def _codec_round_trip_request_body(
     """Return the codec-only request shape used to identify real rewrites."""
     codec = _codec(relay, metadata)
     if codec is None:
-        return _provider_request_body(relay_request_body, metadata)
+        return dict(relay_request_body)
     try:
         encoded = codec.encode(codec.decode(relay_request), relay_request)
         content = getattr(encoded, "content", encoded)
@@ -883,19 +792,9 @@ def _codec_round_trip_request_body(
         logger.warning("NeMo Relay request codec baseline failed; ignoring request rewrites", exc_info=True)
         return None
     if isinstance(content, dict):
-        return _provider_request_body(content, metadata)
+        return dict(content)
     logger.warning("NeMo Relay request codec returned an unsupported baseline; ignoring request rewrites")
     return None
-
-
-def _provider_request_body(content: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
-    body = dict(content)
-    if _api_mode(metadata) == "codex_responses":
-        _rewrite_tools(
-            body, lambda t: t.get("type") == "function" and isinstance(t.get("function"), dict),
-            lambda t: {"type": "function", **dict(t["function"])},
-        )
-    return body
 
 
 def _codec(relay: Any, metadata: dict[str, Any] | None) -> Any:

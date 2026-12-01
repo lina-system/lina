@@ -178,18 +178,18 @@ class TestResolveAutoMainFirst:
             return_value="claude-opus-4-8",
         ) as mock_read_main_model, patch(
             "agent.auxiliary_client._resolve_auto_route",
-            return_value=(runtime_client, "gpt-5.5", "openai-codex"),
+            return_value=(runtime_client, "gpt-5.5", "openrouter"),
         ) as mock_resolve_auto:
             from agent.auxiliary_client import resolve_provider_client
 
             client, model = resolve_provider_client(
                 "auto",
                 main_runtime={
-                    "provider": "openai-codex",
+                    "provider": "openrouter",
                     "model": "gpt-5.5",
                     "base_url": "",
                     "api_key": "",
-                    "api_mode": "codex_responses",
+                    "api_mode": "chat_completions",
                 },
             )
 
@@ -409,7 +409,7 @@ class TestResolveVisionCustomProvider:
 
         monkeypatch.setattr(aux, "_RUNTIME_MAIN_BASE_URL", "https://my.endpoint.example/v1")
         monkeypatch.setattr(aux, "_RUNTIME_MAIN_API_KEY", "sk-runtime-key")
-        monkeypatch.setattr(aux, "_RUNTIME_MAIN_API_MODE", "anthropic_messages")
+        monkeypatch.setattr(aux, "_RUNTIME_MAIN_API_MODE", "plugin_dialect")
 
         with patch(
             "agent.auxiliary_client._read_main_provider", return_value="custom",

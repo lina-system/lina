@@ -18,7 +18,7 @@ import pytest
 from tools import approval_context
 from tui_gateway import server
 
-FALLBACK = [{"provider": "xai-oauth", "model": "grok-4.6"}]
+FALLBACK = [{"provider": "xai", "model": "grok-4.6"}]
 
 
 class _StopAfterSync(Exception):
@@ -64,7 +64,7 @@ def test_chain_added_after_open_reaches_the_live_agent_at_turn_admission(monkeyp
     session, agent = _session()
 
     _admit_turn(monkeypatch, tmp_path, session,
-                "fallback_providers:\n  - provider: xai-oauth\n    model: grok-4.6\n")
+                "fallback_providers:\n  - provider: xai\n    model: grok-4.6\n")
 
     assert agent._fallback_chain == FALLBACK
     assert agent._fallback_model == FALLBACK[0]

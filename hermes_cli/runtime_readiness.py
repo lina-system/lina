@@ -44,7 +44,7 @@ def readiness_failure(exc) -> dict:
     return {'ok': False, 'error': str(exc), **code}
 
 
-def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resolve=None):
+def check_runtime_readiness(requested=None, *, resolve=None):
     """ok/error verdict for the runtime a session would be built with.
 
     Without ``requested`` the probe runs the SAME resolver as session creation (the configured
@@ -56,7 +56,6 @@ def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resol
     """
     from hermes_cli.auth import has_usable_secret
     from hermes_cli.config import load_config
-    from hermes_cli.main import _has_any_provider_configured
     from hermes_cli.runtime_provider import resolve_runtime_provider, resolve_runtime_with_fallback
 
     config = load_config()
@@ -73,9 +72,7 @@ def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resol
     else:
         runtime, entry = resolve_runtime_with_fallback(config, target_model=configured_model)
         model = (entry or {}).get('model') or configured_model or runtime.get('model')
-    configured = bool(_has_any_provider_configured(strict_profile_scope=strict_profile_scope))
     provider = runtime.get('provider') or 'provider'
-    source = str(runtime.get('source') or '')
     # When the chain only resolves at its tail the runtime stops there; a failure must name the
     # provider the user pinned, not a tail they never chose (#124939). Auto mode names the route.
     pinned = requested or (str(cfg_model.get('provider') or '').strip() if isinstance(cfg_model, dict) else '')
@@ -84,12 +81,10 @@ def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resol
     def fail(error, src):
         return {'ok': False, 'provider': blamed, 'model': model, 'source': src, 'error': error}
 
-    if not configured and provider == 'bedrock' and source in {'iam-role', 'aws-sdk-default-chain'}:
-        return fail('No Hermes provider is configured.', source)
     api_key = runtime.get('api_key')
     api_key_text = '' if callable(api_key) else str(api_key or '').strip()
-    if not (callable(api_key) or api_key_text in {'aws-sdk', 'no-key-required'}
-            or has_usable_secret(api_key_text) or bool(runtime.get('command'))):
+    if not (callable(api_key) or api_key_text == 'no-key-required'
+            or has_usable_secret(api_key_text)):
         return fail(f'No usable credentials found for {blamed}.{missing_credentials_suffix(blamed)}', runtime.get('source'))
     from hermes_cli.anon_auth import route_is_welcome_host
     # free_tier_route is keyed on the SELECTED route (the welcome host serves only nous/welcome), not

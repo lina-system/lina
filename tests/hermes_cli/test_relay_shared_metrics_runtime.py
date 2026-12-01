@@ -325,9 +325,9 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "pre_api_request",
         **{
             **base,
-            "provider": "anthropic",
+            "provider": "deepseek",
             "model": "claude-sonnet",
-            "base_url": "https://api.anthropic.com",
+            "base_url": "https://api.deepseek.com",
         },
         request={"body": {"messages": ["sensitive-prompt"]}},
     )
@@ -335,9 +335,9 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "post_api_request",
         **{
             **base,
-            "provider": "anthropic",
+            "provider": "deepseek",
             "model": "claude-sonnet",
-            "base_url": "https://api.anthropic.com",
+            "base_url": "https://api.deepseek.com",
         },
         response={"content": "sensitive-response"},
     )
@@ -404,7 +404,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "error_class": "unknown",
         "model": "claude-sonnet",
         "outcome": "success",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "ttft_bucket": "unknown",
     }
     serialized_events = json.dumps(direct_runtime.events)
@@ -453,7 +453,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "error_class": "unknown",
         "model": "claude-sonnet",
         "outcome": "success",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "ttft_bucket": "unknown",
     }
     assert metrics["hermes.model_route.count"]["value"] == 1
@@ -1719,7 +1719,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "session_id": "s1",
         "task_id": "t1",
         "api_request_id": "r1",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "model": "claude-sonnet",
     }
 
@@ -1738,7 +1738,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
     [model_call] = session.model_calls.values()
     assert model_call.fields == {
         "model": "claude-sonnet",
-        "provider": "anthropic",
+        "provider": "deepseek",
     }
     lifecycle.finalize_session(session_id="s1")
 
@@ -1748,7 +1748,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "error_class": "auth",
         "model": "claude-sonnet",
         "outcome": "failed",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "ttft_bucket": "unknown",
     }
 
@@ -1760,7 +1760,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "session_id": "s1",
         "task_id": "t1",
         "api_request_id": "r1",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "model": "claude-sonnet",
     }
 
@@ -1774,7 +1774,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
     )
     fallback = {
         **base,
-        "provider": "openai-api",
+        "provider": "zai",
         "model": "gpt-5",
     }
     lifecycle.invoke_hook("pre_api_request", **fallback, retry_count=0)
@@ -1794,7 +1794,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "error_class": "model_not_found",
         "model": "gpt-5",
         "outcome": "success",
-        "provider": "openai-api",
+        "provider": "zai",
         "ttft_bucket": "unknown",
     }
 
@@ -1804,7 +1804,7 @@ def test_same_request_id_is_isolated_between_tasks(direct_runtime):
         "session_id": "s1",
         "api_request_id": "shared-request",
         "platform": "cli",
-        "provider": "anthropic",
+        "provider": "deepseek",
         "model": "claude-sonnet",
     }
     for task_id in ("t1", "t2"):
@@ -2803,7 +2803,7 @@ def test_v3_failure_dimensions_never_export_third_party_identifiers(direct_runti
     to closed classes, while Hermes's own vocabularies pass through."""
     base = {
         "session_id": "s1", "task_id": "t1", "api_request_id": "r1", "platform": "telegram",
-        "provider": "anthropic", "model": "claude-sonnet",
+        "provider": "deepseek", "model": "claude-sonnet",
     }
     lifecycle.invoke_hook("pre_llm_call", **base)
     lifecycle.invoke_hook("pre_api_request", **base)
@@ -2954,7 +2954,7 @@ def test_milestone_install_age_is_the_subscriber_profile_not_the_relay_thread(tm
 
 
 def test_token_usage_is_summed_per_model_and_auxiliary_task(direct_runtime, tmp_path):
-    base = {"session_id": "s1", "task_id": "t1", "provider": "anthropic", "model": "claude-sonnet"}
+    base = {"session_id": "s1", "task_id": "t1", "provider": "deepseek", "model": "claude-sonnet"}
     for request_id in ("r1", "r2"):
         lifecycle.invoke_hook("pre_api_request", **base, api_request_id=request_id)
         lifecycle.invoke_hook(

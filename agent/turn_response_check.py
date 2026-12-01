@@ -44,43 +44,11 @@ class ResponseCheckVerdict:
     result: Optional[dict[str, Any]] = None
 
 
-def _codex_finish_reason(response: Any) -> str:
-    """Responses API max-output exhaustion is a normal Codex incomplete turn: route it to
-    the Codex continuation path (``"incomplete"``), not the length rollback."""
-    status = getattr(response, "status", None)
-    if isinstance(status, str):
-        status = status.strip().lower()
-    incomplete_details = getattr(response, "incomplete_details", None)
-    if isinstance(incomplete_details, dict):
-        incomplete_reason = incomplete_details.get("reason")
-    else:
-        incomplete_reason = getattr(incomplete_details, "reason", None)
-    if incomplete_reason is not None:
-        incomplete_reason = str(incomplete_reason).strip().lower()
-    if status == "incomplete" and incomplete_reason in {"max_output_tokens", "length"}:
-        return "incomplete"
-    if status == "incomplete" and incomplete_reason == "content_filter":
-        return "content_filter"
-    return "stop"
-
-
 def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> str:
-    if agent.api_mode == "codex_responses":
-        finish_reason = _codex_finish_reason(response)
-        # A function_call cut off by max_output_tokens is not a text turn to continue: the
-        # Codex incomplete path would replay the partial and re-hit the same cap. Route it
-        # to the length path so the same call is retried with a boosted budget (#91770).
-        if finish_reason == "incomplete" and agent._get_transport().normalize_response(response).tool_calls:
-            return "length"
-        return finish_reason
     transport = agent._get_transport()
-    if agent.api_mode == "anthropic_messages":
-        return transport.response_finish_reason(response)
-    normalized = transport.normalize_response(response)  # Bedrock already normalized at dispatch
+    normalized = transport.normalize_response(response)
     finish_reason = normalized.finish_reason
-    if agent.api_mode != "bedrock_converse" and agent._should_treat_stop_as_truncated(
-        finish_reason, normalized, messages
-    ):
+    if agent._should_treat_stop_as_truncated(finish_reason, normalized, messages):
         agent._vprint(
             f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
             force=True, diagnostic=True,
@@ -245,9 +213,7 @@ def retry_invalid_response(
     else jittered backoff that preserves a pending redirect."""
     from agent.conversation_loop import _arm_fallback_restart
     from agent.retry_utils import jittered_backoff
-    from agent.turn_recovery import (
-        classify_codex_soft_failure, describe_invalid_response, interruptible_backoff_sleep,
-    )
+    from agent.turn_recovery import describe_invalid_response, interruptible_backoff_sleep
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> InvalidResponseVerdict:
         return InvalidResponseVerdict(
@@ -267,19 +233,6 @@ def retry_invalid_response(
     # Retry status is buffered and only surfaced if every retry+fallback exhausts.
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
-    # Codex reports quota exhaustion as HTTP 200 ``status=failed`` — the SDK never raises, so the
-    # exception path's credential-pool rotation never sees it. Same-provider recovery for the
-    # pool-recoverable reasons FIRST (a healthy sibling account beats burning cross-provider
-    # fallback); content-policy and other failures keep the fallback/retry path (#24159).
-    _soft, _soft_ctx = classify_codex_soft_failure(agent, response)
-    if _soft is not None and (_soft.reason in (FailoverReason.rate_limit, FailoverReason.billing) or _soft.is_auth):
-        _recovered, _retry.has_retried_429 = agent._recover_with_credential_pool(
-            status_code=None, has_retried_429=_retry.has_retried_429, classified_reason=_soft.reason,
-            error_context=_soft_ctx, billing_unverified=_soft.billing_unverified,
-        )
-        if _recovered:
-            agent._buffer_diagnostic_status(f"🔄 Codex soft failure ({_soft.reason.value}) — switched to the next pool credential, retrying...")
-            return _verdict("continue")
     retry_count += 1
 
     # Eager fallback: empty/malformed responses often mean rate limiting.

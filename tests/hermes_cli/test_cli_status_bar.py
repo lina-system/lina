@@ -200,7 +200,7 @@ class TestCLIUsageNoAgentAccountLimits:
     def _no_agent_cli(self, monkeypatch, snapshot):
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
         cli_obj = _make_cli()
-        cli_obj.provider, cli_obj.base_url, cli_obj.api_key = "openai-codex", None, None
+        cli_obj.provider, cli_obj.base_url, cli_obj.api_key = "openrouter", None, None
         cli_obj._print_nous_credits_block = lambda: False
         seen = {}
 
@@ -215,11 +215,11 @@ class TestCLIUsageNoAgentAccountLimits:
         monkeypatch.setattr("agent.account_usage.fetch_account_usage", _fetch)
         return cli_obj, seen
 
-    def test_no_agent_prints_codex_account_limits(self, capsys, monkeypatch):
+    def test_no_agent_prints_account_limits(self, capsys, monkeypatch):
         cli_obj, seen = self._no_agent_cli(monkeypatch, snapshot=True)
         cli_obj._show_usage()
         out = capsys.readouterr().out
-        assert seen["provider"] == "openai-codex"
+        assert seen["provider"] == "openrouter"
         assert "Account limits" in out and "Weekly: 99% remaining (1% used)" in out
         assert "No active agent" not in out
 

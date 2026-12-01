@@ -176,7 +176,7 @@ async def test_adopted_legacy_bot_chat_keeps_following(home, marker):
     _legacy(db, home, 'old-tui', source='tui', model='saved-model', model_config={
         'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1', 'api_mode': 'chat_completions',
         'reasoning_config': {'enabled': True, 'effort': 'high'}})
-    bot_config = {'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1', 'api_mode': 'codex_responses'}
+    bot_config = {'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1', 'api_mode': 'plugin_dialect'}
     if marker == 'follow-marker':
         bot_config['follow_profile_config'] = True
     _legacy(db, home, 'old-bot', source='gui', model='old-bot-model', model_config=bot_config,
@@ -193,7 +193,7 @@ async def test_adopted_legacy_bot_chat_keeps_following(home, marker):
         assert _route(runner, bot)[:2] == ('profile-model', 'http://127.0.0.1:2/v1')
         assert _key(runner, authority, bot) == 'k2'
         frozen = json.loads(policy_for_source(runner, bot.source).config_json).get('model') or {}
-        assert frozen.get('api_mode') != 'codex_responses'
+        assert frozen.get('api_mode') != 'plugin_dialect'
         _profile(home, 'moved-model', 3, 'k3', agent={'reasoning_effort': 'low'})
         assert _route(runner, bot)[:2] == ('moved-model', 'http://127.0.0.1:3/v1')
         assert _key(runner, authority, bot) == 'k3'

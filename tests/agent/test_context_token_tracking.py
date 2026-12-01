@@ -25,27 +25,8 @@ def _patch_bootstrap(monkeypatch):
     monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
 
 
-class _FakeAnthropicClient:
-    def close(self):
-        pass
-
-
-class _FakeOpenAIClient:
-    """Fake OpenAI client returned by mocked resolve_provider_client."""
-    api_key = "fake-codex-key"
-    base_url = "https://api.openai.com/v1"
-    _default_headers = None
-
-
 def _make_agent(monkeypatch, api_mode, provider, response_fn):
     _patch_bootstrap(monkeypatch)
-    if api_mode == "anthropic_messages":
-        monkeypatch.setattr("agent.anthropic_adapter.build_anthropic_client", lambda k, b=None, **kwargs: _FakeAnthropicClient())
-    if provider == "openai-codex":
-        monkeypatch.setattr(
-            "agent.auxiliary_client.resolve_provider_client",
-            lambda *a, **kw: (_FakeOpenAIClient(), "test-model"),
-        )
 
     class _A(run_agent.AIAgent):
         def __init__(self, *a, **kw):
@@ -62,39 +43,6 @@ def _make_agent(monkeypatch, api_mode, provider, response_fn):
     return _A(model="test-model", api_key="test-key", base_url="http://localhost:1234/v1", provider=provider, api_mode=api_mode)
 
 
-def _anthropic_resp(input_tok, output_tok, cache_read=0, cache_creation=0):
-    usage_fields = {"input_tokens": input_tok, "output_tokens": output_tok}
-    if cache_read:
-        usage_fields["cache_read_input_tokens"] = cache_read
-    if cache_creation:
-        usage_fields["cache_creation_input_tokens"] = cache_creation
-    return SimpleNamespace(
-        content=[SimpleNamespace(type="text", text="ok")],
-        stop_reason="end_turn",
-        usage=SimpleNamespace(**usage_fields),
-        model="claude-sonnet-4-6",
-    )
-
-
-# -- Anthropic: cached tokens must be included --
-
-def test_anthropic_cache_read_and_creation_added(monkeypatch):
-    agent = _make_agent(monkeypatch, "anthropic_messages", "anthropic",
-                        lambda: _anthropic_resp(3, 10, cache_read=15000, cache_creation=2000))
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 17003  # 3+15000+2000
-    assert agent.session_prompt_tokens == 17003
-
-
-def test_anthropic_no_cache_fields(monkeypatch):
-    agent = _make_agent(monkeypatch, "anthropic_messages", "anthropic",
-                        lambda: _anthropic_resp(500, 20))
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 500
-
-
-
-
 # -- OpenAI: prompt_tokens already total --
 
 def test_openai_prompt_tokens_unchanged(monkeypatch):
@@ -109,15 +57,3 @@ def test_openai_prompt_tokens_unchanged(monkeypatch):
     agent.run_conversation("hi")
     assert agent.context_compressor.last_prompt_tokens == 5000
 
-
-# -- Codex: no cache fields, getattr returns 0 --
-
-def test_codex_no_cache_fields(monkeypatch):
-    resp = lambda: SimpleNamespace(
-        output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="ok")])],
-        usage=SimpleNamespace(input_tokens=3000, output_tokens=50, total_tokens=3050),
-        status="completed", model="gpt-5-codex",
-    )
-    agent = _make_agent(monkeypatch, "codex_responses", "openai-codex", resp)
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 3000

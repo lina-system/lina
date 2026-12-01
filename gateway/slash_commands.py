@@ -182,21 +182,17 @@ class GatewaySlashCommandsMixin(
     async_session_store: AsyncSessionStore
 
     # ------------------------------------------------------------------ shared helpers
-    def _cached_agent_for(self, session_key: str, *, lockless_fallback: bool = False):
+    def _cached_agent_for(self, session_key: str):
         """Peek the cached AIAgent for *session_key* without evicting it, or None. Entries are
-        ``(agent, signature, ...)`` tuples (bare agents from test doubles accepted). Historical callers
-        read the cache ONLY under ``_agent_cache_lock`` and got None when a fixture that skipped
-        ``__init__`` had no lock; the manual codex ``/compress`` path was the one exception that read
-        lock-free (``lockless_fallback=True``)."""
+        ``(agent, signature, ...)`` tuples (bare agents from test doubles accepted). Callers read the
+        cache ONLY under ``_agent_cache_lock`` and get None when a fixture that skipped ``__init__``
+        has no lock."""
         cache = getattr(self, "_agent_cache", None)
         lock = getattr(self, "_agent_cache_lock", None)
-        if cache is None or (lock is None and not lockless_fallback):
+        if cache is None or lock is None:
             return None
         try:
-            if lock:
-                with lock:
-                    entry = cache.get(session_key)
-            else:
+            with lock:
                 entry = cache.get(session_key)
         except Exception:
             return None

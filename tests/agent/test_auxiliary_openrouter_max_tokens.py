@@ -43,16 +43,6 @@ class TestOpenRouterMaxTokens:
         )
         assert "max_tokens" not in kwargs
 
-    def test_anthropic_compat_still_includes_max_tokens(self):
-        """Anthropic-compatible endpoints still include max_tokens."""
-        kwargs = _build_call_kwargs(
-            provider="minimax",
-            model="MiniMax-Text-01",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=4000,
-        )
-        assert kwargs["max_tokens"] == 4000
-
     def test_none_max_tokens_never_included(self):
         """max_tokens=None is never added regardless of provider."""
         for provider, base_url in [

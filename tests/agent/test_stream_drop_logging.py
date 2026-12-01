@@ -119,7 +119,6 @@ def test_retry_after_drop_reports_the_attempt_that_dropped():
     from agent.chat_completion_helpers import _StreamingCall
 
     agent = MagicMock()
-    agent._is_provider_stream_parse_error.return_value = False
     fake = SimpleNamespace(
         agent=agent,
         clients=SimpleNamespace(diag=None, close_once=lambda reason: None),

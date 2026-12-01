@@ -47,7 +47,7 @@ def test_on_disk_env_row_outside_registry_tuple_joins_rotation(home, provider, p
     _write_home(home, provider, {primary: SYN_PRIMARY, extra: SYN_SECONDARY}, extra)
 
     pool = load_pool(provider)
-    available, _ = pool._available_entries()
+    available = pool._available_entries()
     assert sorted(e.runtime_api_key for e in available) == sorted([SYN_PRIMARY, SYN_SECONDARY])
     assert {pool.select().source for _ in range(4)} == {f"env:{primary}", f"env:{extra}"}
 
@@ -62,7 +62,7 @@ def test_unset_env_row_stays_out_of_rotation_and_on_disk(home):
     _write_home(home, "deepseek", {"DEEPSEEK_API_KEY": SYN_PRIMARY}, "DEEPSEEK_API_KEY_2")
 
     pool = load_pool("deepseek")
-    available, _ = pool._available_entries()
+    available = pool._available_entries()
     assert [e.source for e in available] == ["env:DEEPSEEK_API_KEY"]
     # load_pool() is a non-destructive read for env rows (#9331): the
     # reference survives for the process that does have the var.
@@ -87,7 +87,7 @@ def test_numbered_env_siblings_seed_rotation_without_config(home, provider, prim
     invalidate_env_cache()
 
     pool = load_pool(provider)
-    available, _ = pool._available_entries()
+    available = pool._available_entries()
     assert {e.source for e in available} == {f"env:{primary}", f"env:{primary}_2", f"env:{primary}_3"}
     assert len({pool.select().source for _ in range(6)}) == 3
     rows = json.loads((home / "auth.json").read_text(encoding="utf-8"))["credential_pool"][provider]

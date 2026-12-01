@@ -1,5 +1,5 @@
 """Gateway slash commands that switch or tune the model route:
-/model, /codex-runtime, /reasoning, /fast, /personality.
+/model, /reasoning, /fast, /personality.
 
 Split out of ``gateway/slash_commands.py``; bound onto ``GatewayRunner`` through
 ``GatewaySlashCommandsMixin``. Origin internals are imported lazily inside the bodies to avoid
@@ -148,7 +148,7 @@ def _model_provider_listing_lines(providers) -> list[str]:
 
 
 class GatewayModelCommandsMixin:
-    """Model-route slash commands (/model, /codex-runtime, /reasoning, /fast, /personality)."""
+    """Model-route slash commands (/model, /reasoning, /fast, /personality)."""
 
     # ----------------------------------------------------------------- /model
 
@@ -311,7 +311,7 @@ class GatewayModelCommandsMixin:
             t("gateway.model.switched", model=format_model_for_display(result.new_model)),
             t("gateway.model.provider_label", provider=result.provider_label or result.target_provider),
         ]
-        # Provider-aware chain: Codex OAuth, Nous and profile live-catalog caps win over the raw models.dev entry.
+        # Provider-aware chain: Nous and profile live-catalog caps win over the raw models.dev entry.
         mi = result.model_info
         model_cfg: dict = {}
         config_ctx = None
@@ -339,7 +339,7 @@ class GatewayModelCommandsMixin:
         openrouter_claude = (
             base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower()
         )
-        if not picker and (openrouter_claude or result.api_mode == "anthropic_messages"):
+        if not picker and openrouter_claude:
             lines.append(t("gateway.model.prompt_caching_enabled"))
         if result.warning_message:
             lines.append(t("gateway.model.warning_prefix", warning=result.warning_message))
@@ -798,29 +798,7 @@ class GatewayModelCommandsMixin:
         except Exception:
             logger.debug("usage-limit retry dispatch failed", exc_info=True)
 
-    # -------------------------------------------------- /codex-runtime, /personality
-
-    async def _handle_codex_runtime_command(self, event: MessageEvent) -> str:
-        """Handle /codex-runtime; a real change evicts the cached agent so the new api_mode applies
-        on the next message (avoids prompt-cache invalidation mid-session)."""
-        from hermes_cli import codex_runtime_switch as crs
-
-        new_value, errors = crs.parse_args(event.get_command_args().strip() if event else "")
-        if errors:
-            return "❌ " + "\n❌ ".join(errors)
-        try:
-            from hermes_cli.config import load_config, save_config
-        except Exception as exc:
-            return t("gateway.codex_runtime.config_load_failed", error=exc)
-        result = crs.apply(
-            load_config(), new_value, persist_callback=(save_config if new_value is not None else None),
-        )
-        if result.success and new_value is not None and result.requires_new_session:
-            try:
-                self._evict_cached_agent(self._session_key_for_source(event.source))
-            except Exception:
-                logger.debug("could not evict cached agent after codex-runtime change", exc_info=True)
-        return f"{'✓' if result.success else '✗'} {result.message}"
+    # -------------------------------------------------- /personality
 
     async def _handle_personality_command(self, event: MessageEvent) -> str:
         """Handle /personality — list or set a personality (hermes_cli.personality owns the state)."""
@@ -972,7 +950,6 @@ class GatewayModelCommandsMixin:
         # clamps is shown as "ultra (sends max on this route)" instead of a distinct level (#61634).
         from agent.reasoning_effort import effort_display_label
         from gateway.run import _load_gateway_config
-        from hermes_cli.codex_runtime_switch import get_current_runtime
         _session_route = ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {})
         _model_cfg = {}
         with contextlib.suppress(Exception):  # fail-open on config read errors, like /model does
@@ -980,7 +957,6 @@ class GatewayModelCommandsMixin:
         _route = (
             _session_route.get("provider") or _model_cfg.get("provider"),
             _session_model or _model_cfg.get("default") or _model_cfg.get("model"),
-            get_current_runtime({"model": _model_cfg}),
         )
         if rc is None:
             level, current_effort = t("gateway.reasoning.level_default"), "medium"
@@ -1059,9 +1035,8 @@ class GatewayModelCommandsMixin:
         if not _fast_route_supports(model, runtime):
             return t("gateway.fast.not_supported")
         args = FAST_ARG_ALIASES.get(args, args)
-        from agent.codex_service_tiers import ultrafast_offered
-        ultrafast = ultrafast_offered(model, provider=runtime.get("provider"), base_url=runtime.get("base_url"),
-                                      access_token=runtime.get("api_key"))
+        from agent.fast_mode import ultrafast_offered
+        ultrafast = ultrafast_offered(model, provider=runtime.get("provider"), base_url=runtime.get("base_url"))
         if args == "ultrafast" and not ultrafast:
             return t("gateway.fast.ultrafast_not_supported", model=model)
         if args and args != "status":

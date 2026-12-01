@@ -445,8 +445,7 @@ def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
 
     Runs on the per-call ``api_messages`` copy in Hermes's own message format, BEFORE the
     provider-specific conversion: the part types this stripper knows are that format's, and a
-    converted payload (Bedrock Converse ``{"image": ...}`` blocks carry no ``type``) would slip
-    past it. History is never touched. Keyed on each rejecting (provider, model), so a model
+    converted payload (provider-native image blocks may carry no ``type``) would slip past it. History is never touched. Keyed on each rejecting (provider, model), so a model
     that accepts images gets them again.
     """
     if _provider_model_key(agent) not in agent._image_rejecting_models:
@@ -482,8 +481,6 @@ __all__ = [
 
 
 # -- call_id policy: hash synthesis, ``call_id or id`` coalescing, duplicate-id repair ----
-# NOT merged with codex_event_projector._deterministic_call_id (maps app-server ITEM ids,
-# not chat tool-call content; merging would change ids and invalidate caches).
 # HARD INVARIANT: deterministic (never uuid4) and byte-identical for existing inputs —
 # these ids feed prompt-cache prefixes.
 
@@ -499,14 +496,10 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
 
 # --------------------------------------------------------------------------- call_id policy — single owner
 # (audit F4, incident chain I4) ---------------------------------------------------------------------------
-# Three forked policy sites converged here: * agent/codex_responses_adapter.py `_deterministic_call_id` —
-# hash synthesis when a provider omits call_id (fa3ab2ffd0 → e45f2b39e2). *
-# run_agent.AIAgent._get_tool_call_id_static — `call_id or id` coalescing for dicts and SDK objects. *
-# run_agent.AIAgent._uniquify_tool_call_ids — duplicate-id repair with deterministic `_d<n>` suffixes
-# (#58327 loss class). NOT consolidated (different scheme on purpose):
-# agent/transports/codex_event_projector._deterministic_call_id maps codex app-server ITEM ids
-# (`codex_<type>_<item_id>`), not chat tool-call content; merging the two would change ids and invalidate
-# prompt caches. HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
+# Three forked policy sites converged here: hash synthesis when a provider omits call_id
+# (fa3ab2ffd0 → e45f2b39e2); run_agent.AIAgent._get_tool_call_id_static — `call_id or id` coalescing
+# for dicts and SDK objects; run_agent.AIAgent._uniquify_tool_call_ids — duplicate-id repair with
+# deterministic `_d<n>` suffixes (#58327 loss class). HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
 # for existing inputs — these ids feed prompt-cache prefixes.
 def deterministic_call_id(fn_name: str, arguments: str, index: int = 0) -> str:
     """Deterministic call_id fallback when the API omits one (random ids would break caching)."""
@@ -537,9 +530,9 @@ def tool_result_id_variants(tool_call_id: Any) -> frozenset[str]:
 
 
 def coalesce_tool_call_id(tc: Any) -> str:
-    """Effective call id of a tool_call entry (dict or object); ``""`` when none. Codex Responses
-    carry ``call_id`` (authoritative pairing key), Chat Completions ``id`` only, and bridge ids
-    may be ``call_id|response_item_id``."""
+    """Effective call id of a tool_call entry (dict or object); ``""`` when none. ``call_id`` is the
+    authoritative pairing key when present (rows from the removed Codex Responses route), Chat
+    Completions carry ``id`` only, and bridge ids may be ``call_id|response_item_id``."""
     for raw in (_tc_field(tc, "call_id"), _tc_field(tc, "id")):
         value = raw.strip() if isinstance(raw, str) else ""
         if value:
@@ -763,72 +756,15 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
     The single wire-truth predicate the compaction TRIGGER estimator and the tail-budget
     walks must share: if they disagree, a reasoning-heavy session can look over-threshold
     to preflight yet fully tail-protected to the walk — an infinite compaction loop.
-    ``codex_responses`` never reads the text keys (continuity rides the encrypted sidecar).
     A runtime rejection is not visible here; both sides then over-charge identically.
     """
-    if (api_mode or "") == "anthropic_messages":
-        from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
-        if native_anthropic_preserves_prior_thinking(base_url, model):
-            return True
     if not api_mode:
         # No route facts (a bare compressor): only the must-echo tier is known to replay.
         return needs_reasoning_echo(provider, model, base_url)
     route = reasoning_replay_route(api_mode, provider, model, base_url)
     if route.carriers is None:
-        return (api_mode or "") != "codex_responses" and route.pad
+        return route.pad
     return bool(route.carriers & {RC, R})
-
-
-def native_anthropic_accounting_projection(messages: Any) -> tuple[Any, tuple[str, ...]]:
-    """Return the native Anthropic wire shadow plus readable replay thinking out-of-band.
-
-    Canonical history may retain storage-only reasoning alongside signed replay carriers.
-    Native conversion prefers ordered anthropic_content_blocks over reasoning_details and
-    never sends reasoning itself. The generic message estimator therefore receives only
-    ordinary wire-shaped fields, while readable thinking is returned separately for the
-    explicit Anthropic accounting seam. Opaque signature/data bytes are never priced.
-    """
-    if not isinstance(messages, list):
-        return messages, ()
-
-    from agent.anthropic_message_convert import assistant_replay_carrier
-
-    projected = []
-    replayed_thinking: list[str] = []
-    for message in messages:
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            projected.append(message)
-            continue
-
-        # Mirror _convert_assistant_message's actual inputs instead of starting
-        # from canonical storage. Context selection is allowed to return canonical
-        # rows, which can contain timestamp/finish_reason/api_content and other
-        # local metadata that native Anthropic never sees.
-        shadow = {"role": "assistant"}
-        for key in ("content", "tool_calls", "reasoning_content", "cache_control"):
-            if key in message:
-                shadow[key] = message[key]
-        # Canonical input (preflight, tail walk) still holds the api_content sidecar that
-        # build_api_messages substitutes into content; post-build input already carries it in
-        # content. Charge it either way: an ordered turn, or a context-selection clone the
-        # converter reads raw, then overcounts, never undercounts.
-        sidecar = message.get("api_content")
-        if isinstance(sidecar, str) and sidecar:
-            shadow["content"] = sidecar
-
-        _, carrier = assistant_replay_carrier(message)
-        # The converter ignores reasoning_content for an ordered turn and only injects it when the
-        # details carrier holds no thinking, so it must not be charged in addition to the carrier.
-        if carrier:
-            shadow.pop("reasoning_content", None)
-
-        replayed_thinking.extend(
-            block["thinking"]
-            for block in carrier
-            if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]
-        )
-        projected.append(shadow)
-    return projected, tuple(replayed_thinking)
 
 
 def _replayable_reasoning_text(msg: dict) -> str | None:

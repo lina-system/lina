@@ -14,14 +14,12 @@ import uuid
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-from agent.codex_responses_adapter import _normalize_codex_response
 
 import run_agent
 from run_agent import AIAgent
-from agent.error_classifier import FailoverReason
 from agent.memory_manager import MemoryManager
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from tui_gateway import server as tui_server
@@ -50,10 +48,6 @@ def _make_tool_defs(*names: str) -> list:
 def test_is_destructive_command_treats_cp_as_mutating():
     from agent.tool_dispatch_helpers import _is_destructive_command
     assert _is_destructive_command("cp .env.local .env") is True
-
-
-
-
 
 
 @pytest.fixture(autouse=True)
@@ -524,22 +518,6 @@ class TestMaskApiKey:
 
 
 class TestInit:
-    def test_anthropic_base_url_accepted(self):
-        """Anthropic base URLs should route to native Anthropic client."""
-        with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter._anthropic_sdk") as mock_anthropic,
-        ):
-            agent = AIAgent(
-                api_key="test-key-1234567890",
-                base_url="https://api.anthropic.com/v1/",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert agent.api_mode == "anthropic_messages"
-            mock_anthropic.Anthropic.assert_called_once()
 
     def test_tool_delay_kwarg_is_deprecated_noop(self):
         """tool_delay stays accepted for compatibility but warns and is ignored."""
@@ -593,23 +571,6 @@ class TestInit:
             assert a._use_prompt_caching is False
 
 
-    def test_prompt_caching_native_anthropic(self):
-        """Native Anthropic provider should enable prompt caching."""
-        with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter._anthropic_sdk"),
-        ):
-            a = AIAgent(
-                api_key="test-key-1234567890",
-                base_url="https://api.anthropic.com/v1/",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert a.api_mode == "anthropic_messages"
-            assert a._use_prompt_caching is True
-
     def test_prompt_caching_cache_ttl_defaults_without_config(self):
         """cache_ttl stays 5m when prompt_caching is absent from config."""
         with (
@@ -656,7 +617,6 @@ class TestInit:
                 skip_memory=True,
             )
             assert a._use_prompt_caching is False
-            assert a._use_native_cache_layout is False
             assert a._cache_ttl is None
 
     def test_prompt_caching_disable_survives_policy_rederivation(self):
@@ -685,9 +645,7 @@ class TestInit:
             )
             assert a._cache_ttl is None
             # Re-run the policy (simulates /model switch or fallback)
-            should_cache, use_native = a._anthropic_prompt_cache_policy()
-            assert should_cache is False
-            assert use_native is False
+            assert a._anthropic_prompt_cache_policy() is False
             assert a._use_prompt_caching is False
 
 
@@ -1238,38 +1196,6 @@ class TestBuildApiKwargs:
         assert kwargs["model"] == agent.model
         assert kwargs["messages"] is messages
 
-    def test_explicit_request_local_tools_reach_native_transport(self, agent, monkeypatch):
-        from agent.prompt_caching import build_prompt_cache_plan
-
-        canonical_tools = [
-            {
-                "type": "function",
-                "function": {
-                    "name": "lookup",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            }
-        ]
-        plan = build_prompt_cache_plan(
-            [{"role": "system", "content": "stable\nvolatile"}, {"role": "user", "content": "lookup"}],
-            canonical_tools,
-            native_anthropic=True,
-            static_system_prefix="stable",
-            direct_native_tool_cache=True,
-        )
-        transport = MagicMock()
-        transport.build_kwargs.side_effect = lambda **kwargs: kwargs
-        agent.api_mode = "anthropic_messages"
-        agent.provider = "anthropic"
-        agent.base_url = "https://api.anthropic.com"
-        monkeypatch.setattr(agent, "_get_transport", lambda: transport)
-        monkeypatch.setattr(agent, "_prepare_anthropic_messages_for_api", lambda messages: messages)
-
-        kwargs = agent._build_api_kwargs(plan.messages, tools_for_api=plan.tools)
-
-        assert "cache_control" not in canonical_tools[-1]
-        assert kwargs["tools"][-1]["cache_control"] == {"type": "ephemeral"}
-
     def test_public_moonshot_kimi_k2_5_omits_temperature(self, agent):
         """Kimi models should NOT have client-side temperature overrides.
 
@@ -1341,93 +1267,12 @@ class TestBuildApiKwargs:
 
 
 class TestBuildAssistantMessage:
-    @staticmethod
-    def _enable_native_compaction(agent):
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.model = "gpt-5.6-sol"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_hostname = "chatgpt.com"
-        agent._base_url_lower = agent.base_url
-        agent.codex_responses_native_compaction = True
-        agent.compression_enabled = True
-        agent.runtime_capabilities = {"native_compaction": True}
-
     def test_basic_message(self, agent):
         msg = _mock_assistant_msg(content="Hello!")
         result = agent._build_assistant_message(msg, "stop")
         assert result["role"] == "assistant"
         assert result["content"] == "Hello!"
         assert result["finish_reason"] == "stop"
-
-    def test_native_checkpoint_arms_real_usage_preflight_deferral(self, agent):
-        checkpoint = {
-            "type": "compaction",
-            "encrypted_content": "opaque-checkpoint",
-            "_issuer_kind": "codex_backend",
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-        agent.context_compressor.note_native_compaction_checkpoint = MagicMock()
-        self._enable_native_compaction(agent)
-
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-
-        history = [{"role": "user", "content": "before compaction"}]
-        set_usage_anchor(agent, capture_usage_anchor(255_000, 100, history), turn_base=True)
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-        agent.context_compressor.note_native_compaction_checkpoint.assert_called_once_with()
-        assert agent._usage_anchor is None
-        assert agent._turn_base_usage_anchor is None
-
-    def test_native_checkpoint_remains_compatible_with_plugin_context_engine(self, agent):
-        checkpoint = {
-            "type": "compaction",
-            "encrypted_content": "opaque-checkpoint",
-            "_issuer_kind": "codex_backend",
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-        agent.context_compressor = SimpleNamespace(threshold_tokens=204_000)
-        self._enable_native_compaction(agent)
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-
-    @pytest.mark.parametrize("encrypted_content", ["", " "])
-    def test_malformed_checkpoint_does_not_arm_deferral(
-        self, agent, encrypted_content
-    ):
-        note_checkpoint = MagicMock()
-        agent.context_compressor.note_native_compaction_checkpoint = note_checkpoint
-        malformed = {
-            "type": "compaction",
-            "encrypted_content": encrypted_content,
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [malformed]
-        self._enable_native_compaction(agent)
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [malformed]
-        note_checkpoint.assert_not_called()
-
-    def test_ineligible_route_checkpoint_does_not_arm_deferral(self, agent):
-        note_checkpoint = MagicMock()
-        agent.context_compressor.note_native_compaction_checkpoint = note_checkpoint
-        checkpoint = {"type": "compaction", "encrypted_content": "opaque-checkpoint"}
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-        note_checkpoint.assert_not_called()
-
 
     def test_tool_call_extra_content_preserved(self, agent):
         """Gemini thinking models attach extra_content with thought_signature
@@ -2379,12 +2224,9 @@ class TestMcpParallelToolBatch:
 
 
 class TestHandleMaxIterations:
-    @pytest.mark.parametrize("api_mode,platform", [
-        ("chat_completions", "cli"), ("chat_completions", "cron"),
-        ("anthropic_messages", "cli"),
-    ])
-    def test_summary_interrupt_aborts_only_its_request(self, agent, monkeypatch, api_mode, platform):
-        agent.api_mode = api_mode
+    @pytest.mark.parametrize("platform", ["cli", "cron"])
+    def test_summary_interrupt_aborts_only_its_request(self, agent, monkeypatch, platform):
+        agent.api_mode = "chat_completions"
         agent.platform = platform
         agent._cached_system_prompt = "You are helpful."
         entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -2403,16 +2245,8 @@ class TestHandleMaxIterations:
         agent.client.chat.completions.create.side_effect = blocked
         request_client.chat.completions.create.side_effect = blocked
         monkeypatch.setattr(agent, "_create_request_openai_client", lambda **kw: request_client)
-        monkeypatch.setattr(agent, "_create_request_anthropic_client", lambda **kw: request_client)
         monkeypatch.setattr(agent, "_abort_request_openai_client", abort)
-        monkeypatch.setattr(agent, "_abort_request_anthropic_client", abort)
         monkeypatch.setattr(agent, "_close_request_openai_client", lambda *a, **kw: None)
-        monkeypatch.setattr(agent, "_close_request_anthropic_client", lambda *a, **kw: None)
-        if api_mode == "anthropic_messages":
-            agent._is_anthropic_oauth = False
-            transport = SimpleNamespace(build_kwargs=lambda **kw: {"model": "fixture", "messages": kw["messages"]})
-            monkeypatch.setattr(agent, "_get_transport", lambda: transport)
-            monkeypatch.setattr(agent, "_anthropic_messages_create", blocked)
 
         raised = []
 
@@ -2726,169 +2560,6 @@ class TestHandleMaxIterations:
         assert messages[1]["codex_reasoning_items"] == [{"id": "rs_1"}]
 
 
-    def test_codex_summary_uses_interruptible_request_path(self, agent):
-        """Max-iteration Codex summaries must retain request watchdogs.
-
-        A direct ``_run_codex_stream`` call bypasses the absolute stale timeout,
-        interrupt handling, and request-local client cleanup. In unattended cron
-        sessions that turns a wedged summary stream into a job that never returns
-        to cron's completion/error delivery lifecycle (#70943).
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-        response = SimpleNamespace(
-            status="completed",
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Summary")],
-                )
-            ],
-        )
-
-        with patch.object(
-            agent, "_interruptible_api_call", return_value=response
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary"
-        guarded_call.assert_called_once()
-
-    def test_codex_summary_retry_uses_interruptible_request_path(self, agent):
-        """The empty-summary retry must use the same bounded request seam."""
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-
-        def codex_response(text):
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text=text)],
-                    )
-                ],
-            )
-
-        with patch.object(
-            agent,
-            "_interruptible_api_call",
-            side_effect=[codex_response(""), codex_response("Summary after retry")],
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary retry bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary after retry"
-        assert guarded_call.call_count == 2
-
-    def test_codex_summary_sanitizes_orphan_tool_results(self, agent):
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._cached_system_prompt = "You are helpful."
-        captured = {}
-
-        def fake_run_codex_stream(kwargs, client=None, on_first_delta=None):
-            captured.update(kwargs)
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text="Summary")],
-                    )
-                ],
-            )
-
-        messages = [
-            {"role": "user", "content": "do stuff"},
-            {
-                "role": "tool",
-                "tool_call_id": "call_orphan",
-                "content": "orphaned result from compressed history",
-            },
-        ]
-
-        with patch.object(agent, "_run_codex_stream", side_effect=fake_run_codex_stream):
-            result = agent._handle_max_iterations(messages, 90)
-
-        assert result == "Summary"
-        input_items = captured["input"]
-        assert not any(
-            item.get("type") == "function_call_output"
-            and item.get("call_id") == "call_orphan"
-            for item in input_items
-        )
-
-    def test_codex_summary_strips_tool_controls_on_every_attempt(self, agent):
-        """Iteration-limit summaries retry once on an empty answer; both attempts share one
-        ``_attempt`` closure, and both must go out without ``tools``, ``tool_choice`` and
-        ``parallel_tool_calls`` — the transport emits the three as one block, and strict
-        Responses backends 400 on ``tool_choice`` without ``tools``.
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._cached_system_prompt = "You are helpful."
-        leaked_controls = {"tools", "tool_choice", "parallel_tool_calls"}
-        # Precondition against the real transport: the main-loop request carries all three.
-        assert leaked_controls <= agent._build_api_kwargs([{"role": "user", "content": "do stuff"}]).keys()
-        bodies = []
-
-        def fake_run_codex_stream(kwargs):
-            bodies.append(dict(kwargs))
-            text = "" if len(bodies) == 1 else "Summary"
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text=text)],
-                    )
-                ],
-            )
-
-        with patch.object(agent, "_interruptible_api_call", side_effect=fake_run_codex_stream):
-            result = agent._handle_max_iterations([{"role": "user", "content": "do stuff"}], 90)
-
-        assert result == "Summary"
-        assert len(bodies) == 2, f"expected one retry after the empty summary, got {len(bodies)} attempts"
-        for attempt_index, sent in enumerate(bodies):
-            assert not leaked_controls & sent.keys(), f"attempt {attempt_index}: {sorted(leaked_controls & sent.keys())} leaked"
-
     def test_api_sanitizer_matches_responses_call_id_when_id_differs(self, agent):
         messages = [
             {
@@ -3077,7 +2748,6 @@ class TestRunConversation:
         agent._cached_system_prompt = "stable instructions\n\nsession context"
         agent._cached_system_prompt_static = "stable instructions"
         agent._use_prompt_caching = True
-        agent._use_native_cache_layout = False
         agent._cache_ttl = "5m"
         agent.client.chat.completions.create.return_value = _mock_response(
             content="Final answer",
@@ -3105,76 +2775,6 @@ class TestRunConversation:
                 "text": "\n\nsession context",
                 "cache_control": {"type": "ephemeral"},
             },
-        ]
-
-    def test_codex_content_filter_incomplete_routes_to_policy_fallback(self, agent):
-        self._setup_agent(agent)
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._fallback_chain = [
-            {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.7"},
-        ]
-        agent._fallback_index = 0
-
-        content_filter_response = SimpleNamespace(
-            status="incomplete",
-            incomplete_details=SimpleNamespace(reason="content_filter"),
-            output=[],
-            output_text="",
-            model="gpt-5.5",
-            usage=None,
-        )
-        fallback_response = SimpleNamespace(
-            status="completed",
-            incomplete_details=None,
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Recovered on fallback")],
-                )
-            ],
-            model="fallback/model",
-            usage=None,
-        )
-        hook_events = []
-        logical_completions = []
-
-        def _fake_activate(reason=None):
-            agent._fallback_index = len(agent._fallback_chain)
-            return True
-
-        with (
-            patch.object(agent, "_create_request_openai_client", return_value=MagicMock()),
-            patch.object(agent, "_close_request_openai_client"),
-            patch.object(agent, "_run_codex_stream", side_effect=[content_filter_response, fallback_response]) as mock_run_codex_stream,
-            patch.object(agent, "_try_activate_fallback", side_effect=_fake_activate) as mock_try_activate_fallback,
-            patch.object(agent, "_invoke_api_request_error_hook", side_effect=lambda **kw: hook_events.append(kw)),
-            patch(
-                "agent.relay_llm.complete_logical_call",
-                side_effect=lambda request_id, *, outcome: logical_completions.append(
-                    (request_id, outcome)
-                ),
-            ),
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("summarize this large Slack thread")
-
-        assert result["final_response"] == "Recovered on fallback"
-        assert result["completed"] is True
-        mock_try_activate_fallback.assert_called_once_with()
-        assert mock_run_codex_stream.call_count == 2
-        assert hook_events[0]["error_type"] == "ContentPolicyBlocked"
-        assert hook_events[0]["retryable"] is False
-        assert hook_events[0]["reason"] == FailoverReason.content_policy_blocked.value
-        assert logical_completions == [
-            (hook_events[0]["api_request_id"], "success")
         ]
 
     def test_ollama_small_runtime_context_fails_before_api_call(self, agent, caplog):
@@ -5005,11 +4605,9 @@ class TestHookPayloadSanitizesSimpleNamespace:
     importing it, so sanitizing any hook payload that contained one raised
     ``NameError: name 'SimpleNamespace' is not defined``.
 
-    The non-OpenAI providers (Bedrock, Codex responses, the auxiliary client,
-    and the chat-completion stream stub) build their response / message /
-    tool_call objects as ``types.SimpleNamespace`` — see
-    ``agent/bedrock_adapter.py``, ``agent/codex_responses_adapter.py``, and
-    ``agent/auxiliary_client.py``. Those raw objects are handed straight to
+    The non-OpenAI paths (the auxiliary client and the chat-completion stream
+    stub) build their response / message / tool_call objects as
+    ``types.SimpleNamespace`` — see ``agent/auxiliary_client.py``. Those raw objects are handed straight to
     ``_api_response_payload_for_hook`` for the ``post_api_request`` hook, so the
     crash silently killed observability hooks for every one of those providers
     (the call sites swallow the exception with ``except Exception: pass``).
@@ -5021,8 +4619,7 @@ class TestHookPayloadSanitizesSimpleNamespace:
         assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
 
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
-        # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response and
-        # agent/codex_responses_adapter.py — raw SDK objects are SimpleNamespace.
+        # Raw SDK-shaped objects are SimpleNamespace.
         tool_call = SimpleNamespace(
             id="call_1",
             type="function",
@@ -5324,69 +4921,6 @@ class TestNousCredentialRefresh:
         assert "default_headers" not in rebuilt["kwargs"]
         assert isinstance(agent.client, _RebuiltClient)
 
-    def test_try_refresh_nous_client_credentials_rebuilds_anthropic_client(
-        self, agent, monkeypatch
-    ):
-        """Portal anthropic/* sessions hold an Anthropic client, not OpenAI.
-
-        A 401 on the Messages wire must refresh the invoke JWT into
-        ``_anthropic_api_key`` / ``_anthropic_base_url`` and rebuild that
-        client — swapping only ``agent.client`` would leave the turn stuck
-        on the expired Bearer token.
-        """
-        agent.provider = "nous"
-        agent.api_mode = "anthropic_messages"
-        agent.model = "anthropic/claude-opus-4.8"
-        agent.api_key = "stale-nous-key"
-        agent.base_url = "https://inference-api.nousresearch.com/v1"
-        agent._anthropic_api_key = "stale-nous-key"
-        agent._anthropic_base_url = "https://inference-api.nousresearch.com/v1"
-        agent._client_kwargs = {}
-        agent.client = None
-
-        captured = {}
-        rebuild_calls = {"count": 0}
-
-        class _RebuiltAnthropic:
-            pass
-
-        def _fake_resolve(**kwargs):
-            captured.update(kwargs)
-            return {
-                "api_key": "fresh-portal-jwt",
-                "base_url": "https://inference-api.nousresearch.com/v1",
-            }
-
-        def _fake_rebuild():
-            rebuild_calls["count"] += 1
-            agent._anthropic_client = _RebuiltAnthropic()
-
-        monkeypatch.setattr(
-            "hermes_cli.auth.resolve_nous_runtime_credentials", _fake_resolve
-        )
-        monkeypatch.setattr(agent, "_rebuild_anthropic_client", _fake_rebuild)
-        monkeypatch.setattr(
-            agent,
-            "_replace_primary_openai_client",
-            MagicMock(side_effect=AssertionError("OpenAI client must not be rebuilt")),
-        )
-
-        ok = agent._try_refresh_nous_client_credentials(force=True)
-
-        assert ok is True
-        assert captured["force_refresh"] is True
-        assert agent.api_key == "fresh-portal-jwt"
-        assert agent.base_url == "https://inference-api.nousresearch.com/v1"
-        assert agent._anthropic_api_key == "fresh-portal-jwt"
-        assert agent._anthropic_base_url == (
-            "https://inference-api.nousresearch.com/v1"
-        )
-        assert rebuild_calls["count"] == 1
-        assert isinstance(agent._anthropic_client, _RebuiltAnthropic)
-        assert agent.client is None
-        agent._replace_primary_openai_client.assert_not_called()
-
-
 class TestCredentialPoolRecovery:
     def test_recover_with_pool_rotates_on_402(self, agent):
         current = SimpleNamespace(label="primary")
@@ -5515,15 +5049,6 @@ class TestGpt5ApiModeRouting:
     """Verify provider-specific GPT-5 API-mode routing."""
 
 
-    def test_nous_gpt5_stays_on_chat_completions(self, agent):
-        """Nous serves gpt-5.x on /chat/completions — must not upgrade to codex_responses."""
-        agent.provider = "nous"
-        agent.base_url = "https://inference-api.nousresearch.com/v1"
-        agent.api_mode = "chat_completions"
-        agent.model = "openai/gpt-5.5"
-        assert not agent._is_direct_openai_url()
-        assert not AIAgent._provider_model_requires_responses_api(agent.model, provider=agent.provider)
-
     def test_is_azure_openai_url_detection(self, agent):
         assert agent._is_azure_openai_url("https://foo.openai.azure.com/openai/v1") is True
         assert agent._is_azure_openai_url("https://api.openai.com/v1") is False
@@ -5581,135 +5106,6 @@ class TestSafeWriter:
 # ===================================================================
 
 
-class TestBuildApiKwargsAnthropicMaxTokens:
-    """Bug fix: max_tokens was always None for Anthropic mode, ignoring user config."""
-
-    def test_max_tokens_passed_to_anthropic(self, agent):
-        agent.api_mode = "anthropic_messages"
-        agent.max_tokens = 4096
-        agent.reasoning_config = None
-
-        with patch("agent.anthropic_adapter.build_anthropic_kwargs") as mock_build:
-            mock_build.return_value = {"model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 4096}
-            agent._build_api_kwargs([{"role": "user", "content": "test"}])
-            _, kwargs = mock_build.call_args
-            if not kwargs:
-                kwargs = dict(zip(
-                    ["model", "messages", "tools", "max_tokens", "reasoning_config"],
-                    mock_build.call_args[0],
-                ))
-            assert kwargs.get("max_tokens") == 4096 or mock_build.call_args[1].get("max_tokens") == 4096
-
-
-class TestAnthropicImageFallback:
-    def test_build_api_kwargs_converts_multimodal_user_image_to_text(self, agent):
-        agent.api_mode = "anthropic_messages"
-        agent.reasoning_config = None
-
-        api_messages = [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "Can you see this now?"},
-                {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
-            ],
-        }]
-
-        with (
-            patch("tools.vision_tools.vision_analyze_tool", new=AsyncMock(return_value=json.dumps({"success": True, "analysis": "A cat sitting on a chair."}))),
-            patch("agent.anthropic_adapter.build_anthropic_kwargs") as mock_build,
-        ):
-            mock_build.return_value = {"model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 4096}
-            agent._build_api_kwargs(api_messages)
-
-        kwargs = mock_build.call_args.kwargs or dict(zip(
-            ["model", "messages", "tools", "max_tokens", "reasoning_config"],
-            mock_build.call_args.args,
-        ))
-        transformed = kwargs["messages"]
-        assert isinstance(transformed[0]["content"], str)
-        assert "A cat sitting on a chair." in transformed[0]["content"]
-        assert "Can you see this now?" in transformed[0]["content"]
-        assert "https://example.com/cat.png" in transformed[0]["content"]
-
-    def test_build_api_kwargs_reuses_cached_image_analysis_for_duplicate_images(self, agent):
-        agent.api_mode = "anthropic_messages"
-        agent.reasoning_config = None
-        data_url = "data:image/png;base64,QUFBQQ=="
-
-        api_messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "first"},
-                    {"type": "input_image", "image_url": data_url},
-                ],
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "second"},
-                    {"type": "input_image", "image_url": data_url},
-                ],
-            },
-        ]
-
-        mock_vision = AsyncMock(return_value=json.dumps({"success": True, "analysis": "A small test image."}))
-        with (
-            patch("tools.vision_tools.vision_analyze_tool", new=mock_vision),
-            patch("agent.anthropic_adapter.build_anthropic_kwargs") as mock_build,
-        ):
-            mock_build.return_value = {"model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 4096}
-            agent._build_api_kwargs(api_messages)
-
-        assert mock_vision.await_count == 1
-
-
-class TestFallbackAnthropicProvider:
-    """Bug fix: _try_activate_fallback had no case for anthropic provider."""
-
-    def test_fallback_to_anthropic_sets_api_mode(self, agent):
-        agent._fallback_activated = False
-        agent._fallback_model = {"provider": "anthropic", "model": "claude-sonnet-4-20250514"}
-        agent._fallback_chain = [agent._fallback_model]
-        agent._fallback_index = 0
-
-        mock_client = MagicMock()
-        mock_client.base_url = "https://api.anthropic.com/v1"
-        mock_client.api_key = "sk-ant-api03-test"
-
-        with (
-            patch("agent.auxiliary_client.resolve_provider_client", return_value=(mock_client, None)),
-            patch("agent.anthropic_adapter.build_anthropic_client") as mock_build,
-            patch("agent.anthropic_credentials.resolve_anthropic_token", return_value=None),
-        ):
-            mock_build.return_value = MagicMock()
-            result = agent._try_activate_fallback()
-
-        assert result is True
-        assert agent.api_mode == "anthropic_messages"
-        assert agent._anthropic_client is not None
-        assert agent.client is None
-
-    def test_fallback_to_anthropic_enables_prompt_caching(self, agent):
-        agent._fallback_activated = False
-        agent._fallback_model = {"provider": "anthropic", "model": "claude-sonnet-4-20250514"}
-        agent._fallback_chain = [agent._fallback_model]
-        agent._fallback_index = 0
-
-        mock_client = MagicMock()
-        mock_client.base_url = "https://api.anthropic.com/v1"
-        mock_client.api_key = "sk-ant-api03-test"
-
-        with (
-            patch("agent.auxiliary_client.resolve_provider_client", return_value=(mock_client, None)),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_credentials.resolve_anthropic_token", return_value=None),
-        ):
-            agent._try_activate_fallback()
-
-        assert agent._use_prompt_caching is True
-
-
 def test_quiet_spinner_allowed_with_explicit_print_fn(agent):
     agent._print_fn = lambda *_a, **_kw: None
     with patch.object(run_agent.sys.stdout, "isatty", return_value=False):
@@ -5746,127 +5142,6 @@ def test_is_openai_client_closed_handles_method_form():
     # Method returning True - client is closed
     closed_client = MethodFormClient(closed=True)
     assert AIAgent._is_openai_client_closed(closed_client) is True
-
-
-class TestAnthropicBaseUrlPassthrough:
-    """Bug fix: base_url was filtered with 'anthropic in base_url', blocking proxies."""
-
-    def test_custom_proxy_base_url_passed_through(self):
-        with (
-            patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter.build_anthropic_client") as mock_build,
-        ):
-            mock_build.return_value = MagicMock()
-            AIAgent(
-                api_key="sk-ant-api03-test1234567890",
-                base_url="https://llm-proxy.company.com/v1",
-                api_mode="anthropic_messages",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            call_args = mock_build.call_args
-            # base_url should be passed through, not filtered out
-            assert call_args[0][1] == "https://llm-proxy.company.com/v1"
-
-
-class TestAnthropicCredentialRefresh:
-    def test_try_refresh_anthropic_client_credentials_rebuilds_client(self):
-        with (
-            patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter.build_anthropic_client") as mock_build,
-        ):
-            old_client = MagicMock()
-            new_client = MagicMock()
-            mock_build.side_effect = [old_client, new_client]
-            agent = AIAgent(
-                api_key="sk-ant-oat01-stale-token",
-                base_url="https://openrouter.ai/api/v1",
-                api_mode="anthropic_messages",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-
-        agent._anthropic_client = old_client
-        agent._anthropic_api_key = "sk-ant-oat01-stale-token"
-        agent._anthropic_base_url = "https://api.anthropic.com"
-        agent.provider = "anthropic"
-
-        with (
-            patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="sk-ant-oat01-fresh-token"),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=new_client) as rebuild,
-        ):
-            assert agent._try_refresh_anthropic_client_credentials() is True
-
-        old_client.close.assert_called_once()
-        rebuild.assert_called_once_with(
-            "sk-ant-oat01-fresh-token", "https://api.anthropic.com", timeout=None,
-        )
-        assert agent._anthropic_client is new_client
-        assert agent._anthropic_api_key == "sk-ant-oat01-fresh-token"
-
-
-    def test_anthropic_messages_create_preflights_refresh(self):
-        with (
-            patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-        ):
-            agent = AIAgent(
-                api_key="sk-ant-oat01-current-token",
-                base_url="https://openrouter.ai/api/v1",
-                api_mode="anthropic_messages",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-
-        response = SimpleNamespace(content=[])
-        agent._anthropic_client = MagicMock()
-        stream_cm = MagicMock()
-        stream_cm.__enter__.return_value.get_final_message.return_value = response
-        stream_cm.__enter__.return_value.__iter__.return_value = iter([SimpleNamespace(type="message_stop")])
-        agent._anthropic_client.messages.stream.return_value = stream_cm
-
-        with patch.object(agent, "_try_refresh_anthropic_client_credentials", return_value=True) as refresh:
-            result = agent._anthropic_messages_create({"model": "claude-sonnet-4-20250514"})
-
-        refresh.assert_called_once_with()
-        agent._anthropic_client.messages.stream.assert_called_once_with(model="claude-sonnet-4-20250514")
-        agent._anthropic_client.messages.create.assert_not_called()
-        assert result is response
-
-    def test_anthropic_messages_create_falls_back_when_stream_unavailable(self):
-        with (
-            patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-        ):
-            agent = AIAgent(
-                api_key="sk-ant-oat01-current-token",
-                base_url="https://openrouter.ai/api/v1",
-                api_mode="anthropic_messages",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-
-        response = SimpleNamespace(content=[])
-        agent._anthropic_client = MagicMock()
-        agent._anthropic_client.messages.stream.side_effect = RuntimeError(
-            "stream is not supported by this provider"
-        )
-        agent._anthropic_client.messages.create.return_value = response
-
-        with patch.object(agent, "_try_refresh_anthropic_client_credentials", return_value=False):
-            result = agent._anthropic_messages_create({"model": "claude-sonnet-4-20250514"})
-
-        agent._anthropic_client.messages.stream.assert_called_once_with(model="claude-sonnet-4-20250514")
-        agent._anthropic_client.messages.create.assert_called_once_with(model="claude-sonnet-4-20250514")
-        assert result is response
 
 
 # ===================================================================
@@ -6453,55 +5728,6 @@ class TestStreamingApiCall:
 # ===================================================================
 
 
-class TestAnthropicInterruptHandler:
-    """_interruptible_api_call must handle Anthropic mode when interrupted."""
-
-
-    def test_interruptible_anthropic_interrupt_never_closes_shared_client(self, agent):
-        """#67142: a non-streaming Anthropic interrupt must abort the
-        request-local client from the poll thread, never close/rebuild the
-        shared _anthropic_client (which raced a live SSL BIO and corrupted an
-        unrelated SQLite DB via TLS-FD recycling).
-
-        Replaces the former source-reading assertion (which asserted the old,
-        now-removed rebuild-on-interrupt behavior) with a behavior test.
-        """
-        import time
-        from unittest.mock import MagicMock
-        from agent.chat_completion_helpers import interruptible_api_call
-
-        agent.api_mode = "anthropic_messages"
-        agent._interrupt_requested = False
-        agent._anthropic_client = MagicMock()
-        agent._rebuild_anthropic_client = MagicMock()
-        request_client = MagicMock()
-        agent._create_request_anthropic_client = MagicMock(return_value=request_client)
-        agent._abort_request_anthropic_client = MagicMock()
-        agent._close_request_anthropic_client = MagicMock()
-
-        def _create(_api_kwargs, *, client):
-            assert client is request_client
-            agent._interrupt_requested = True
-            time.sleep(0.5)
-            raise RuntimeError("forced close would have happened")
-
-        agent._anthropic_messages_create = MagicMock(side_effect=_create)
-
-        t0 = time.time()
-        with pytest.raises(InterruptedError):
-            interruptible_api_call(agent, {"model": "x", "messages": []})
-        elapsed = time.time() - t0
-
-        assert elapsed < 3.0, f"interrupt took {elapsed:.1f}s — should be near-instant"
-        # The shared client is never closed/rebuilt from the poll thread.
-        agent._anthropic_client.close.assert_not_called()
-        agent._rebuild_anthropic_client.assert_not_called()
-        # The poll (stranger) thread aborts the request-local client's socket.
-        agent._abort_request_anthropic_client.assert_called_once_with(
-            request_client, reason="interrupt_abort"
-        )
-
-
 # ---------------------------------------------------------------------------
 # A contentless SSE keepalive frame must not kill the turn
 # ---------------------------------------------------------------------------
@@ -6709,146 +5935,9 @@ class TestVprintForceOnErrors:
         assert len(printed) == 1
 
 
-class TestNormalizeCodexDictArguments:
-    """_normalize_codex_response must produce valid JSON strings for tool
-    call arguments, even when the Responses API returns them as dicts."""
-
-    def _make_codex_response(self, item_type, arguments, item_status="completed"):
-        """Build a minimal Responses API response with a single tool call."""
-        item = SimpleNamespace(
-            type=item_type,
-            status=item_status,
-        )
-        if item_type == "function_call":
-            item.name = "web_search"
-            item.arguments = arguments
-            item.call_id = "call_abc123"
-            item.id = "fc_abc123"
-        elif item_type == "custom_tool_call":
-            item.name = "web_search"
-            item.input = arguments
-            item.call_id = "call_abc123"
-            item.id = "fc_abc123"
-        return SimpleNamespace(
-            output=[item],
-            status="completed",
-        )
-
-    def test_function_call_dict_arguments_produce_valid_json(self, agent):
-        """dict arguments from function_call must be serialised with
-        json.dumps, not str(), so downstream json.loads() succeeds."""
-        args_dict = {"query": "weather in NYC", "units": "celsius"}
-        response = self._make_codex_response("function_call", args_dict)
-        msg, _ = _normalize_codex_response(response)
-        tc = msg.tool_calls[0]
-        parsed = json.loads(tc.function.arguments)
-        assert parsed == args_dict
-
-
-    def test_string_arguments_unchanged(self, agent):
-        """String arguments must pass through without modification."""
-        args_str = '{"query": "test"}'
-        response = self._make_codex_response("function_call", args_str)
-        msg, _ = _normalize_codex_response(response)
-        tc = msg.tool_calls[0]
-        assert tc.function.arguments == args_str
-
-
 # ---------------------------------------------------------------------------
 # OAuth flag and nudge counter fixes (salvaged from PR #1797)
 # ---------------------------------------------------------------------------
-
-
-class TestOAuthFlagAfterCredentialRefresh:
-    """_is_anthropic_oauth must update when token type changes during refresh."""
-
-    def test_oauth_flag_updates_api_key_to_oauth(self, agent):
-        """Refreshing from API key to OAuth token must set flag to True."""
-        agent.api_mode = "anthropic_messages"
-        agent.provider = "anthropic"
-        agent._anthropic_api_key = "sk-ant-api-old"
-        agent._anthropic_client = MagicMock()
-        agent._is_anthropic_oauth = False
-
-        with (
-            patch("agent.anthropic_credentials.resolve_anthropic_token",
-                  return_value="sk-ant-setup-oauth-token"),
-            patch("agent.anthropic_adapter.build_anthropic_client",
-                  return_value=MagicMock()),
-        ):
-            result = agent._try_refresh_anthropic_client_credentials()
-
-        assert result is True
-        assert agent._is_anthropic_oauth is True
-
-    def test_oauth_flag_updates_oauth_to_api_key(self, agent):
-        """Refreshing from OAuth to API key must set flag to False."""
-        agent.api_mode = "anthropic_messages"
-        agent.provider = "anthropic"
-        agent._anthropic_api_key = "sk-ant-setup-old"
-        agent._anthropic_client = MagicMock()
-        agent._is_anthropic_oauth = True
-
-        with (
-            patch("agent.anthropic_credentials.resolve_anthropic_token",
-                  return_value="sk-ant-api03-new-key"),
-            patch("agent.anthropic_adapter.build_anthropic_client",
-                  return_value=MagicMock()),
-        ):
-            result = agent._try_refresh_anthropic_client_credentials()
-
-        assert result is True
-        assert agent._is_anthropic_oauth is False
-
-
-class TestFallbackSetsOAuthFlag:
-    """_try_activate_fallback must set _is_anthropic_oauth for Anthropic fallbacks."""
-
-    def test_fallback_to_anthropic_oauth_sets_flag(self, agent):
-        agent._fallback_activated = False
-        agent._fallback_model = {"provider": "anthropic", "model": "claude-sonnet-4-6"}
-        agent._fallback_chain = [agent._fallback_model]
-        agent._fallback_index = 0
-
-        mock_client = MagicMock()
-        mock_client.base_url = "https://api.anthropic.com/v1"
-        mock_client.api_key = "sk-ant-setup-oauth-token"
-
-        with (
-            patch("agent.auxiliary_client.resolve_provider_client",
-                  return_value=(mock_client, None)),
-            patch("agent.anthropic_adapter.build_anthropic_client",
-                  return_value=MagicMock()),
-            patch("agent.anthropic_credentials.resolve_anthropic_token",
-                  return_value=None),
-        ):
-            result = agent._try_activate_fallback()
-
-        assert result is True
-        assert agent._is_anthropic_oauth is True
-
-    def test_fallback_to_anthropic_api_key_clears_flag(self, agent):
-        agent._fallback_activated = False
-        agent._fallback_model = {"provider": "anthropic", "model": "claude-sonnet-4-6"}
-        agent._fallback_chain = [agent._fallback_model]
-        agent._fallback_index = 0
-
-        mock_client = MagicMock()
-        mock_client.base_url = "https://api.anthropic.com/v1"
-        mock_client.api_key = "sk-ant-api03-regular-key"
-
-        with (
-            patch("agent.auxiliary_client.resolve_provider_client",
-                  return_value=(mock_client, None)),
-            patch("agent.anthropic_adapter.build_anthropic_client",
-                  return_value=MagicMock()),
-            patch("agent.anthropic_credentials.resolve_anthropic_token",
-                  return_value=None),
-        ):
-            result = agent._try_activate_fallback()
-
-        assert result is True
-        assert agent._is_anthropic_oauth is False
 
 
 class TestMemoryContextSanitization:

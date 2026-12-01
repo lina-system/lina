@@ -132,36 +132,6 @@ def test_multi_entry_pool_reports_per_account_rows(monkeypatch, tmp_path):
     assert all("tok-" not in a_id for a_id in accounts)
 
 
-def test_same_codex_account_two_credentials_counts_one_account(monkeypatch, tmp_path):
-    """Two credentials of one Codex account (same decoded JWT principal) dedupe to ONE account
-    row; an anonymous third credential stays its own row."""
-    import base64
-
-    def _codex_jwt(account_id: str, sub: str) -> str:
-        def b64(part: dict) -> str:
-            return base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")
-
-        return f"{b64({'alg': 'none'})}.{b64({'sub': sub, 'https://api.openai.com/auth': {'chatgpt_account_id': account_id}})}.sig"
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
-    _write_pool(tmp_path / "a", "openai-codex", [
-        _entry("c1", _codex_jwt("acct-1", "user-1"), auth_type="oauth"),
-        _entry("c2", _codex_jwt("acct-1", "user-1"), auth_type="oauth"),
-        _entry("c3", _codex_jwt("acct-2", "user-2"), auth_type="oauth"),
-    ])
-    _clear_cache()
-    _install_fetcher(monkeypatch, {})
-
-    row = {"slug": "openai-codex", "name": "Codex", "models": ["m"], "authenticated": True}
-    _apply_usage([row])
-
-    accounts = row["usage"]["accounts"]
-    ids = [a["id"] for a in accounts]
-    assert len(accounts) == 2, f"same-account credentials dedupe: {ids}"
-    assert ids.count("codex:acct-1:user-1") == 1
-    assert "codex:acct-2:user-2" in ids
-
-
 def test_single_entry_pool_keeps_legacy_gauge(monkeypatch, tmp_path):
     """A one-entry pool is the single-account case: the legacy ``usage.windows`` chip contract."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
@@ -248,41 +218,28 @@ def test_dead_row_stays_visible_as_unavailable(monkeypatch, tmp_path):
 
 
 def test_failed_fetch_keeps_sibling_visible_and_does_not_repair(monkeypatch, tmp_path):
-    """A per-credential 401 (read-only path: never retried via rotation/refresh) renders that
-    account unknown, and the sibling with cached data stays ready; the failed token is never
-    re-resolved through the pool (no rotation)."""
-    from hermes_cli import auth as auth_mod
-
+    """A per-credential 401 renders that account unknown, and the sibling with cached data stays
+    ready; the failed token is never rotated or rewritten in the pool."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
-    _write_pool(tmp_path / "a", "openai-codex", [
-        _entry("c1", "tok-1", auth_type="oauth"), _entry("c2", "tok-2", auth_type="oauth")])
+    _write_pool(tmp_path / "a", "openrouter", [_entry("c1", "tok-1"), _entry("c2", "tok-2")])
     _clear_cache()
-    # Read-only Codex fetcher: 401 on tok-1; the resolver must NOT be consulted again.
 
     class _Unauthorized(Exception):
         pass
 
-    def fake_read_only(base_url, api_key):
-        if api_key == "tok-1":
-            raise _Unauthorized()
-        return _snapshot(11.0)
+    _install_fetcher(monkeypatch, {"tok-1": _Unauthorized(), "tok-2": _snapshot(11.0)})
 
-    monkeypatch.setitem(account_usage._READ_ONLY_USAGE_FETCHERS, "openai-codex", fake_read_only)
-    monkeypatch.setattr(auth_mod, "resolve_codex_runtime_credentials",
-                        lambda **kw: (_ for _ in ()).throw(AssertionError("read-only path must not rotate")))
-
-    row = {"slug": "openai-codex", "name": "Codex", "models": ["m"], "authenticated": True}
-    _apply_usage([row])
+    row = _openrouter_row([])
     # populate c2's slot the way the background refresh would, then re-open the picker
-    remember_account_usage("openai-codex", _snapshot(11.0), identity_id=_fp("tok-2"))
-    _apply_usage([row])
+    remember_account_usage("openrouter", _snapshot(11.0), identity_id=_fp("tok-2"))
+    row = _openrouter_row([])
 
     accounts = {a["id"]: a for a in row["usage"]["accounts"]}
     assert accounts[_fp("tok-1")]["state"] == "unknown", "401 → unknown, no fabricated windows"
     assert accounts[_fp("tok-2")]["state"] == "ready", "the failed sibling stays visible with its data"
     disk = json.loads((tmp_path / "a" / "auth.json").read_text())
-    assert disk["credential_pool"]["openai-codex"][0]["access_token"] == "tok-1", \
-        "a read-only usage fetch must never rotate or mutate a pool entry"
+    assert disk["credential_pool"]["openrouter"][0]["access_token"] == "tok-1", \
+        "a usage fetch must never rotate or mutate a pool entry"
 
 
 # ── cache scope: A→B→A profile isolation ────────────────────────────────────

@@ -1040,7 +1040,6 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
         [
             ("https://api.openai.com/v1", 0),
             ("https://api.openai.com./v1", 0),  # trailing-dot FQDN must not bypass the guard
-            ("https://api.anthropic.com", 0),
             ("http://127.0.0.1:11434/v1", 5),  # control: local endpoints still get the full waterfall
             ("http://my-box:8080/v1", 5),  # unqualified LAN hostname is local by definition
         ],

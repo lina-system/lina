@@ -20,7 +20,6 @@ test runner at ``scripts/run_tests.sh``.
 
 import asyncio
 import atexit
-import importlib
 import os
 import shutil
 import sqlite3
@@ -194,10 +193,9 @@ except AttributeError:
 os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 
 # Lazy-install kill-switch, set before any test module is imported. The per-test
-# fixture below sets it too, but collection runs first: agent/bedrock_adapter.py
-# calls lazy_deps.ensure() at import time, so collecting a file that imports it
-# ran a real `uv pip install boto3` into the shared venv while other files raced
-# on whether botocore was importable yet.
+# fixture below sets it too, but collection runs first: a module that calls
+# lazy_deps.ensure() at import time would otherwise run a real `uv pip install`
+# into the shared venv while other files race on whether the package is importable.
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
@@ -412,14 +410,6 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("LC_ALL", "C.UTF-8")
     monkeypatch.setenv("PYTHONHASHSEED", "0")
 
-    # 4b. Disable AWS IMDS lookups. Without this, any test that ends up
-    #     calling has_aws_credentials() / resolve_aws_auth_env_var()
-    #     (e.g. provider auto-detect, status command, cron run_job) burns
-    #     ~2s waiting for the metadata service at 169.254.169.254 to time
-    #     out. Tests don't run on EC2 — IMDS is always unreachable here.
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    monkeypatch.setenv("AWS_METADATA_SERVICE_TIMEOUT", "1")
-    monkeypatch.setenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "1")
     # On-demand extras (pm.sync_venv) install mid-test-run by design —
     # _allow_lazy_installs() fails open for users. Unit tests must never reach
     # pip/the network: with the SDK absent, any agent init whose tool checks
@@ -597,33 +587,6 @@ def _neutralize_webbrowser(monkeypatch):
     monkeypatch.setattr(_webbrowser, "get", lambda *_args, **_kwargs: browser)
 
     return opened
-
-
-@pytest.fixture(autouse=True)
-def _neutralize_macos_keychain_creds(request, monkeypatch):
-    """Default Anthropic credential resolution away from the real macOS Keychain."""
-    if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
-        return
-
-    try:
-        _mod = importlib.import_module("agent.anthropic_credentials")
-    except Exception:
-        return
-    monkeypatch.setattr(
-        _mod,
-        "_read_claude_code_credentials_from_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    # The #98334 refresh write also mirrors into the Keychain; keep that out of
-    # the real store in any test that hasn't explicitly opted in.
-    monkeypatch.setattr(
-        _mod,
-        "_mirror_claude_code_credentials_to_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    return
 
 
 # ── Kanban write guard (#69283) ─────────────────────────────────────────────
@@ -1047,7 +1010,6 @@ def _wal_is_usable() -> bool:
 # is the env var alone.
 
 _AUDIO_GUARD_BYPASS_MARK = "real_audio_playback"
-_ALLOW_MACOS_KEYCHAIN_MARK = "allow_macos_keychain"
 
 
 def _relocate_basetemp_outside_operator_home(config) -> None:
@@ -1261,11 +1223,6 @@ def pytest_configure(config):
         "platforms(*specs, arch=None, arch_negate=False): run only on hosts "
         "matching at least one spec — linux/macos/windows/posix/any, "
         "'not X' negation, optional arch filter (e.g. arch='arm64')",
-    )
-    config.addinivalue_line(
-        "markers",
-        f"{_ALLOW_MACOS_KEYCHAIN_MARK}: allow a test to exercise the macOS "
-        "Keychain credential reader with its own subprocess/platform mocks.",
     )
     config.addinivalue_line(
         "markers",

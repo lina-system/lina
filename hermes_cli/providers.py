@@ -17,9 +17,9 @@ logger = logging.getLogger(__name__)
 class HermesOverlay:
     """Hermes-specific provider metadata layered on top of models.dev."""
 
-    transport: str = "openai_chat"        # openai_chat | anthropic_messages | codex_responses
+    transport: str = "openai_chat"
     is_aggregator: bool = False
-    auth_type: str = "api_key"            # api_key | oauth_device_code | oauth_external | external_process
+    auth_type: str = "api_key"            # api_key | oauth_device_code | oauth_external
     extra_env_vars: tuple[str, ...] = ()  # env vars models.dev doesn't list
     base_url_override: str = ""           # override if models.dev URL is wrong/missing
     base_url_env_var: str = ""            # env var for user-custom base URL
@@ -29,26 +29,17 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "moa": HermesOverlay(auth_type="virtual", base_url_override="moa://local"),
     "openrouter": HermesOverlay(is_aggregator=True, extra_env_vars=("OPENROUTER_API_KEY",), base_url_env_var="OPENROUTER_BASE_URL"),
     "nous": HermesOverlay(auth_type="oauth_device_code", base_url_override="https://inference-api.nousresearch.com/v1"),
-    "openai-codex": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                                  base_url_override="https://chatgpt.com/backend-api/codex"),
-    "openai-api": HermesOverlay(transport="codex_responses", base_url_override="https://api.openai.com/v1",
-                                base_url_env_var="OPENAI_BASE_URL"),
-    "xai-oauth": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                               base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
                               base_url_env_var="LM_BASE_URL"),
-    "anthropic": HermesOverlay(transport="anthropic_messages", extra_env_vars=("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")),
     "zai": HermesOverlay(extra_env_vars=("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), base_url_env_var="GLM_BASE_URL"),
     "kimi-for-coding": HermesOverlay(base_url_env_var="KIMI_BASE_URL"),
     "stepfun": HermesOverlay(extra_env_vars=("STEPFUN_API_KEY",),
                              base_url_override="https://api.stepfun.ai/step_plan/v1",
                              base_url_env_var="STEPFUN_BASE_URL"),
-    "minimax": HermesOverlay(transport="anthropic_messages", base_url_env_var="MINIMAX_BASE_URL"),
-    "minimax-oauth": HermesOverlay(transport="anthropic_messages", auth_type="oauth_external",
-                                   base_url_override="https://api.minimax.io/anthropic"),
-    "minimax-cn": HermesOverlay(transport="anthropic_messages", base_url_env_var="MINIMAX_CN_BASE_URL"),
+    "minimax": HermesOverlay(base_url_env_var="MINIMAX_BASE_URL"),
+    "minimax-cn": HermesOverlay(base_url_env_var="MINIMAX_CN_BASE_URL"),
     "deepseek": HermesOverlay(base_url_env_var="DEEPSEEK_BASE_URL"),
     "alibaba": HermesOverlay(base_url_env_var="DASHSCOPE_BASE_URL"),
     "alibaba-coding-plan": HermesOverlay(base_url_env_var="ALIBABA_CODING_PLAN_BASE_URL"),
@@ -58,13 +49,10 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "kilo": HermesOverlay(is_aggregator=True, base_url_env_var="KILOCODE_BASE_URL"),
     "huggingface": HermesOverlay(is_aggregator=True, base_url_env_var="HF_BASE_URL"),
     "novita": HermesOverlay(is_aggregator=True, base_url_env_var="NOVITA_BASE_URL"),
-    "xai": HermesOverlay(transport="codex_responses", base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
+    "xai": HermesOverlay(base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
     "nvidia": HermesOverlay(base_url_override="https://integrate.api.nvidia.com/v1", base_url_env_var="NVIDIA_BASE_URL"),
     "xiaomi": HermesOverlay(base_url_env_var="XIAOMI_BASE_URL"),
     "tencent-tokenhub": HermesOverlay(base_url_env_var="TOKENHUB_BASE_URL"),
-    "tencent-tokenplan": HermesOverlay(transport="anthropic_messages",
-                                       base_url_override="https://api.lkeap.cloud.tencent.com/plan/anthropic",
-                                       base_url_env_var="TOKENPLAN_BASE_URL"),
     "arcee": HermesOverlay(base_url_override="https://api.arcee.ai/api/v1", base_url_env_var="ARCEE_BASE_URL"),
     # models.dev lists CommandCode under CMD_API_KEY; the plugin profile and docs use COMMANDCODE_API_KEY.
     "commandcode": HermesOverlay(extra_env_vars=("COMMANDCODE_API_KEY",),
@@ -82,14 +70,6 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
                                           base_url_override="https://api.tokenfactory.nebius.com/v1",
                                           base_url_env_var="NEBIUS_BASE_URL"),
     "ollama-cloud": HermesOverlay(base_url_override="https://ollama.com/v1", base_url_env_var="OLLAMA_BASE_URL"),
-    # Azure Foundry serves OpenAI- and Anthropic-style endpoints; transport comes from model.api_mode.
-    "azure-foundry": HermesOverlay(base_url_env_var="AZURE_FOUNDRY_BASE_URL"),
-    "bedrock": HermesOverlay(transport="bedrock_converse", auth_type="aws_sdk"),
-    # Vertex is OAuth2 (service-account JSON / ADC), resolved by agent/vertex_adapter.py. Without an
-    # overlay get_provider("vertex") is None and auxiliary_client._preserve_provider_with_base_url
-    # would treat a Vertex MoA slot as an unknown custom endpoint, losing the identity
-    # _refresh_provider_credentials() needs to re-mint an expired token on 401.
-    "vertex": HermesOverlay(auth_type="vertex"),
 }
 
 
@@ -101,7 +81,7 @@ class ProviderDef:
 
     id: str
     name: str
-    transport: str                        # openai_chat | anthropic_messages | codex_responses
+    transport: str                        # openai_chat
     api_key_env_vars: tuple[str, ...]     # all env vars to check for API key
     base_url: str = ""
     base_url_env_var: str = ""
@@ -115,19 +95,16 @@ class ProviderDef:
 # ``ALIASES`` is the inverted lookup table. ---------------------------------------------------
 _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "openrouter": ("openai",), "zai": ("glm", "z-ai", "z.ai", "zhipu"), "xai": ("x-ai", "x.ai", "grok"),
-    "xai-oauth": ("grok-oauth", "xai-oauth", "x-ai-oauth", "xai-grok-oauth"),
     "nvidia": ("nim", "nvidia-nim", "build-nvidia", "nemotron"),
     "kimi-for-coding": ("kimi", "kimi-coding", "kimi-coding-cn", "moonshot"),
     "stepfun": ("step", "stepfun-coding-plan"), "minimax-cn": ("minimax-china", "minimax_cn"),
-    "anthropic": ("claude", "claude-code"), "openai-codex": ("chatgpt", "chatgpt-codex"),
     "vercel": ("ai-gateway", "aigateway", "vercel-ai-gateway"),
     "opencode": ("opencode-zen", "zen"), "opencode-go": ("go", "opencode-go-sub"), "kilo": ("kilocode", "kilo-code", "kilo-gateway"),
     "deepseek": ("deep-seek",), "alibaba": ("dashscope", "aliyun", "qwen", "alibaba-cloud"),
     "alibaba-coding-plan": ("alibaba_coding", "alibaba-coding", "alibaba_coding_plan"),
     "huggingface": ("hf", "hugging-face", "huggingface-hub"), "novita": ("novita-ai", "novitaai"),
     "xiaomi": ("mimo", "xiaomi-mimo"), "tencent-tokenhub": ("tencent", "tokenhub", "tencent-cloud", "tencentmaas"),
-    "tencent-tokenplan": ("tokenplan", "tencent-lkeap"),
-    "bedrock": ("aws", "aws-bedrock", "amazon-bedrock", "amazon"), "arcee": ("arcee-ai", "arceeai"),
+    "arcee": ("arcee-ai", "arceeai"),
     "gmi": ("gmi-cloud", "gmicloud"), "fireworks": ("fireworks-ai", "fw"), "upstage": ("solar",),
     "actual": ("actual-computer", "actualcomputer", "aci"),
     "nebius-token-factory": ("nebius", "nebius-tokenfactory", "nebius-tf", "token-factory", "tokenfactory"),
@@ -142,20 +119,18 @@ ALIASES: dict[str, str] = {alias: canon for canon, aliases in _ALIAS_GROUPS.item
 # -- Display labels for providers not in the models.dev catalog ---------------
 
 _LABEL_OVERRIDES: dict[str, str] = {
-    "moa": "Mixture of Agents", "nous": "Nous Portal", "openai-codex": "ChatGPT or Codex Subscription",
+    "moa": "Mixture of Agents", "nous": "Nous Portal",
     "stepfun": "StepFun Step Plan", "xiaomi": "Xiaomi MiMo", "gmi": "GMI Cloud",
     "upstage": "Upstage Solar", "actual": "Actual Computer", "tencent-tokenhub": "Tencent TokenHub",
-    "nebius-token-factory": "Nebius Token Factory", "tencent-tokenplan": "Tencent TokenPlan", "lmstudio": "LM Studio",
-    "custom": "Custom endpoint", "bedrock": "AWS Bedrock", "vertex": "Google Vertex AI", "ollama-cloud": "Ollama Cloud",
-    "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
+    "nebius-token-factory": "Nebius Token Factory", "lmstudio": "LM Studio",
+    "custom": "Custom endpoint", "ollama-cloud": "Ollama Cloud",
 }
 
 
 # -- Transport → API mode mapping ---------------------------------------------
 
 TRANSPORT_TO_API_MODE: dict[str, str] = {
-    "openai_chat": "chat_completions", "anthropic_messages": "anthropic_messages",
-    "codex_responses": "codex_responses", "bedrock_converse": "bedrock_converse",
+    "openai_chat": "chat_completions",
 }
 
 
@@ -281,7 +256,7 @@ def _plugin_alias_owner(canonical: str) -> str:
 
 def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderDef]:
     """Look up a built-in provider by id or alias: models.dev catalog merged with the Hermes overlay;
-    Hermes-only overlay (nous, openai-codex, …); plugin provider profiles with a concrete endpoint."""
+    Hermes-only overlay (nous, qwen-oauth, …); plugin provider profiles with a concrete endpoint."""
     canonical = _plugin_alias_owner(normalize_provider(name))
     from hermes_cli.left_core_migration import provider_left_core
     if provider_left_core(canonical):  # its plugin is not loaded: models.dev must not stand in for it
@@ -391,87 +366,29 @@ def is_official_openai_host(base_url: str) -> bool:
     return base_url_host_matches(base_url, "api.openai.com")
 
 
-# Exact hostnames that are Responses-API-native: api.meta.ai only achieves prompt-cache hits on
-# Responses with prompt_cache_retention (chat/completions stays cache-cold); api.router.com (Ramp
-# Router) keeps reasoning validation/summaries and prompt caching on /v1/responses and serves
-# /v1/chat/completions as a minimal shim.
-_RESPONSES_NATIVE_HOSTS: frozenset[str] = frozenset({"api.meta.ai", "api.router.com"})
-
-
 def host_mandated_api_mode(base_url: str = "") -> Optional[str]:
     """Return the wire protocol a specific endpoint *requires*, or None. Some hosts accept exactly
-    one API mode (api.openai.com 400s chat/completions for reasoning models with tools); these are
-    *mandatory*: a session carrying a stale api_mode (a /model switch that kept the previous
+    one API mode; these are *mandatory*: a session carrying a stale api_mode (a /model switch that kept the previous
     provider's ``chat_completions``) must be overridden, not merely filled in when empty.
     Exact-hostname matching only — never substring — so lookalike hosts and path-segment spoofs are
     not treated as the real endpoint."""
     if not base_url:
         return None
-    url_lower = base_url.rstrip("/").lower()
-    hostname = base_url_hostname(base_url)
-    if hostname == "api.actual.inc":
+    # Exact-hostname matching only — never bare substring — so lookalike hosts and path-segment
+    # spoofs are NOT treated as the real endpoint. (#32243)
+    if base_url_hostname(base_url) == "api.actual.inc":
         return "chat_completions"
-    # Exact-hostname matching only — never bare substring — so lookalike hosts
-    # (api.openai.com.attacker.test) and path-segment spoofs (proxy.test/api.openai.com/v1) are NOT treated
-    # as the real endpoint. (#32243)
-    if hostname == "api.kimi.com" and "/coding" in url_lower:
-        return "anthropic_messages"
-    if hostname == "api.anthropic.com" or url_lower.endswith("/anthropic"):
-        return "anthropic_messages"
-    # Official OpenAI host family (canonical + us./eu. data-residency hosts) mandates Responses;
-    # the shared predicate keeps this in lockstep with catalog filtering and listing authority.
-    if is_official_openai_host(base_url) or hostname in _RESPONSES_NATIVE_HOSTS:
-        # Ramp Router (api.router.com) is Responses-native: reasoning-effort validation, reasoning
-        # summaries, and prompt caching live on /v1/responses, and /v1/chat/completions is only a minimal
-        # compatibility shim (docs.router.com/api/endpoint). Exact-hostname match per #32243.
-        return "codex_responses"
-    if hostname.startswith("bedrock-runtime.") and base_url_host_matches(base_url, "amazonaws.com"):
-        return "bedrock_converse"
     return None
 
 
-def nous_api_mode(model: str = "") -> str:
-    """Wire protocol for a Nous Portal model. Portal serves its ``anthropic/*`` catalog on a native
-    Messages route alongside OpenAI-compatible chat/completions for everything else.
-
-    ``anthropic/*`` rides chat/completions by default for now (``nous.anthropic_wire``). Measured
-    2026-09-06, 20 concurrent sessions x 6 tool calls on Fable 5.1, same account and hour: the
-    native route re-wrote the previous turn on 14-20% of consecutive calls (4 runs; the cache read
-    stopped at the prior breakpoint with byte-identical prefixes), chat/completions 0 of 320 pairs.
-    That is 15-20% of a fan-out's cache-write bill. The cause is inside the portal's native route
-    (NousResearch/api#227 carries the diagnostics); flip the default back to ``native`` when it is
-    fixed. Cost of ``chat``: prior-turn thinking travels as OpenAI-style reasoning fields instead of
-    signed native blocks, and cache_control scopes are translated by the portal's adapter.
-    Empty/unknown model defaults to ``chat_completions`` (the historical Nous transport)."""
-    if str(model or "").strip().lower().startswith("anthropic/"):
-        # ``auto`` starts on chat too: it is safe on every upstream, and ``agent/nous_wire.py``
-        # promotes the session to native from the first response when the upstream allows it.
-        return "anthropic_messages" if _nous_anthropic_wire() == "native" else "chat_completions"
-    return "chat_completions"
-
-
-def _nous_anthropic_wire() -> str:
-    """``nous.anthropic_wire``: ``"chat"`` (default), ``"native"``, or ``"auto"`` (chat, then per-session
-    promotion decided from the first response; see ``agent/nous_wire.py``). Anything else reads as ``chat``."""
-    try:
-        from hermes_cli.config import load_config_readonly
-        value = str(((load_config_readonly().get("nous") or {}).get("anthropic_wire")) or "chat").strip().lower()
-    except Exception:
-        return "chat"
-    return value if value in ("native", "auto") else "chat"
-
-
 def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> str:
-    """API mode (wire protocol) for a provider/endpoint: host-mandated mode, then Nous dual-wire
-    (model-derived — the overlay alone says openai_chat and would pin Claude on the wrong wire),
-    then the known provider's transport, then bedrock, else ``chat_completions``."""
+    """API mode (wire protocol) for a provider/endpoint: host-mandated mode, then the known
+    provider's transport, else ``chat_completions``."""
     if is_actual_route(provider, base_url):
         return "chat_completions"
     mandated = host_mandated_api_mode(base_url)
     if mandated is not None:
         return mandated
-    if (provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}:
-        return nous_api_mode(model)
     pdef = get_provider(provider)
     if pdef is not None:
         if pdef.transport in TRANSPORT_TO_API_MODE:
@@ -479,8 +396,6 @@ def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> st
         # A plugin profile's transport IS its api_mode when a plugin registered that dialect.
         from agent.transports import registered_api_modes
         return pdef.transport if pdef.transport in registered_api_modes() else "chat_completions"
-    if provider == "bedrock":
-        return "bedrock_converse"
     return "chat_completions"
 
 
@@ -497,10 +412,10 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
 
     A ``providers.<name>`` block that carries no endpoint (``api``/``url``/``base_url``) is not a
     custom-endpoint definition — it is tuning for a BUILT-IN provider of the same name (e.g.
-    ``providers.bedrock: {stale_timeout_seconds: 600}``, the documented path in
+    ``providers.anthropic: {stale_timeout_seconds: 600}``, the documented path in
     ``agent/turn_recovery.py`` / ``thinking_timeout_guidance.py``). Resolving it here would shadow
     the built-in's real transport/base_url/auth_type with an empty ``openai_chat``/``api_key``
-    stub, routing e.g. AWS Bedrock through the generic custom-endpoint ``/models`` probe (#110402).
+    stub, routing the built-in through the generic custom-endpoint ``/models`` probe (#110402).
     """
     entry = user_config.get(name) if isinstance(user_config, dict) and user_config else None
     if not isinstance(entry, dict):

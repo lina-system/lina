@@ -11,7 +11,7 @@ Construction runs `agent/agent_init.py::init_agent`; a turn is
 taking the session turn lease (`turn_facade_lease.py`). `AIAgent.__init__` takes ~60 parameters
 (credentials, routing, callbacks, session context, budget, credential pool, ...) — read
 `run_agent.py` for the list; the subset you usually touch: `base_url`, `api_key`, `provider`,
-`api_mode` (`"chat_completions" | "codex_responses" | ...`), `model` (empty → resolved from
+`api_mode` (`"chat_completions" | ...`), `model` (empty → resolved from
 config/provider later), `max_iterations` (default 500, shared with subagents),
 `enabled_toolsets`/`disabled_toolsets`, `quiet_mode`, `save_trajectories`, `platform`
 (`"cli"`, `"telegram"`, ...), `session_id`, `skip_context_files`, `skip_memory`, `credential_pool`.
@@ -84,7 +84,7 @@ Two layers: gateway session hygiene (85% threshold) and the agent `ContextCompre
 configurable; per-model overrides; failure cooldown after provider-proven overflow). The algorithm
 prunes old tool results first (no LLM call), then picks boundaries, then generates a structured
 summary with the `auxiliary` compression model. In-place compaction keeps a single stable session
-id; native Responses/Codex compaction paths are provider-specific. A stalled summary stream retries
+id. A stalled summary stream retries
 once on `auxiliary.compression.fallback_chain`, and a repeated stall (a stall-class failure already on
 the cooldown ladder) ends with the deterministic fallback summary through the same pipeline — never a
 prune committed outside the lease/fence. Compression is the sanctioned

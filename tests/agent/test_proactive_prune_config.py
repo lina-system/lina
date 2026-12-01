@@ -31,7 +31,6 @@ def _config(**prune_keys) -> dict:
         "compression": compression,
         "prompt_caching": {"cache_ttl": "5m"},
         "sessions": {},
-        "bedrock": {},
     }
 
 
@@ -44,10 +43,10 @@ def _make_agent(monkeypatch, tmp_path: Path, **prune_keys):
     db = SessionDB(db_path=tmp_path / "state.db")
     with contextlib.redirect_stdout(io.StringIO()):
         agent = AIAgent(
-            base_url="https://chatgpt.com/backend-api/codex",
+            base_url="https://openrouter.ai/api/v1",
             api_key="test-key",
-            provider="openai-codex",
-            model="gpt-5.5",
+            provider="openrouter",
+            model="openai/gpt-5.5",
             enabled_toolsets=[],
             disabled_toolsets=[],
             quiet_mode=True,

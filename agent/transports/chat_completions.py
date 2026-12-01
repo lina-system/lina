@@ -22,16 +22,11 @@ from agent.prompt_builder import DEVELOPER_ROLE_MODELS
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
 
-# xAI reserves ``tool_search`` for its server-side tool (HTTP 400 on client
-# declarations); aliased on the wire, mapped back in normalize_response.
 # xAI's chat-completions API reserves the function name ``tool_search`` for its own server-side tool and
 # rejects any request declaring a client function with that name (HTTP 400 "The function name tool_search is
 # reserved for the tool_search tool", #95003). The Tool Search bridge (tools/tool_search.py) assembles its
 # client-side discovery tool under the same literal name for every provider, so Grok providers are unusable
-# whenever the bridge is active. Mirror the web_search treatment in transports/codex.py
-# (_rename_client_web_search_for_xai): alias the wire declaration and map the alias back in
-# normalize_response. The alias value matches _CODEX_TOOL_SEARCH_ALIAS from the Codex-side fix for the same
-# reserved-name class (#83122) so the two transports stay consistent.
+# whenever the bridge is active: alias the wire declaration and map the alias back in normalize_response.
 _XAI_TOOL_SEARCH_ALIAS = "hermes_tool_search"
 
 # Persistence-only / cross-transport message keys that strict OpenAI-compatible
@@ -40,7 +35,9 @@ _STRIP_MSG_KEYS = (
     "codex_reasoning_items", "codex_message_items", "tool_name", "effect_disposition", "timestamp",
     # ``platform_message_id`` is persisted as-is and comes back from replay as ``message_id``
     # (JSONL transcript compat); both are delivery bookkeeping, never model input.
-    "platform_message_id", "message_id", "api_content", "anthropic_content_blocks", "bedrock_content_blocks",
+    "platform_message_id", "message_id", "api_content", "anthropic_content_blocks",
+    # Persisted by the retired Bedrock Converse route; old rows still carry it.
+    "bedrock_content_blocks",
     MESSAGE_UID, DATA_USE,
 )
 _STRIP_TC_KEYS = ("call_id", "response_item_id")
@@ -52,12 +49,23 @@ def _rename_tool_search_bridge_for_xai(tools: list[dict[str, Any]]) -> tuple[lis
 
     If a real tool already holds ``hermes_tool_search``, the bridge takes a ``_2``/``_3`` suffix.
     """
-    from agent.transports.codex import _alias_reserved_tools
+    def name_of(tool: Any) -> Any:
+        return (tool.get("function") or {}).get("name") if isinstance(tool, dict) else None
 
-    return _alias_reserved_tools(
-        tools, ("tool_search",), name_of=lambda t: (t.get("function") or {}).get("name"),
-        rename=lambda t, alias: {**t, "function": {**t["function"], "name": alias}},
-    )
+    rewritten: list[dict[str, Any]] = []
+    alias_map: dict[str, str] = {}
+    taken = {name for name in map(name_of, tools) if name}
+    for tool in tools:
+        if name_of(tool) != "tool_search":
+            rewritten.append(tool)
+            continue
+        alias, suffix = _XAI_TOOL_SEARCH_ALIAS, 2
+        while alias in taken:
+            alias, suffix = f"{_XAI_TOOL_SEARCH_ALIAS}_{suffix}", suffix + 1
+        taken.add(alias)
+        alias_map[alias] = "tool_search"
+        rewritten.append({**tool, "function": {**tool["function"], "name": alias}})
+    return rewritten, alias_map
 
 
 def _static_prompt_instructions(messages: list[dict[str, Any]]) -> str:
@@ -83,22 +91,15 @@ def _add_prompt_cache_key(
 
     ``cache_scope_id`` (compression-lineage root) beats ``session_id`` so the key
     survives compression rotation. A caller-supplied key is authoritative but is
-    bounded to OpenAI's 64-char cap in place. Shares the Responses transport's hash
-    so equivalent prefixes hit one bucket across modes.
+    bounded to OpenAI's 64-char cap in place.
 
     ``cache_scope_id``, when provided, is the rotation-stable logical scope (compression-lineage root —
     agent/prompt_cache_scope.py) and takes precedence over the physical ``session_id`` so the key survives
     context-compression session rotation (#79017).
     """
-    # Stable prompt-cache routing for the Codex/Responses aux path, mirroring the main transport
-    # (agent/transports/codex.py::build_kwargs, which sets prompt_cache_key =
-    # _content_cache_key(instructions, tools)). Without this, MoA acting-aggregator and other auxiliary
-    # Responses calls stay cache-cold while the main Responses transport is warm (issue #53735). The key is
-    # content-addressed from the static prefix (instructions + tool schemas) so it stays warm across
-    # turns/fires. Guard the top-level field the same way the main transport does: xAI Responses takes the
-    # key in extra_body (not top-level) and endpoints declaring ``responses_prompt_cache_key=False`` opt out
-    # of cache-key routing entirely — for those hosts, skip it here.
-    from agent.transports.codex import (
+    # Content-addressed from the static prefix (instructions + tool schemas) so the key stays warm across
+    # turns and fires (#53735). Endpoints that do not support the field get no generated key.
+    from agent.prompt_cache_scope import (
         _bound_prompt_cache_key_field, _cache_scope_from_session_id, _content_cache_key
     )
 
@@ -169,7 +170,7 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None) -> di
 
 def _build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> dict | None:
     """Translate Hermes/OpenRouter-style reasoning config to Gemini thinkingConfig."""
-    from agent.gemini_native_adapter import gemini_uses_thinking_level
+    from agent.gemini_models import gemini_uses_thinking_level
 
     if not isinstance(reasoning_config, dict):
         return None
@@ -238,19 +239,25 @@ def _snake_case_gemini_thinking_config(config: dict | None) -> dict | None:
     return translated or None
 
 
+# Published max output-token ceiling shared by every current Gemini text model.
+_GEMINI_MAX_OUTPUT_TOKENS = 65535
+
+
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
-    """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust."""
+    """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust.
+
+    Hidden thoughts (reasoning off) keep a small caller budget such as title generation's 64 tokens (#91927).
+    """
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested
-    from agent.gemini_native_adapter import _effective_gemini_max_output_tokens
-
-    return _effective_gemini_max_output_tokens(requested, thinking_config)
-
-
-def _is_gemini_openai_compat_base_url(base_url: Any) -> bool:
-    normalized = str(base_url or "").strip().rstrip("/").lower()
-    return bool(normalized) and "generativelanguage.googleapis.com" in normalized and normalized.endswith("/openai")
+    try:
+        cap = int(requested)
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0 or thinking_config.get("includeThoughts") is not False:
+        return max(cap, _GEMINI_MAX_OUTPUT_TOKENS)
+    return cap
 
 
 def _is_openai_api_base_url(base_url: Any) -> bool:
@@ -265,7 +272,7 @@ def _is_openai_api_base_url(base_url: Any) -> bool:
 
 
 _GEMINI_SIGNATURE_HOSTS = ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")
-_GEMINI_SIGNATURE_PROVIDERS = frozenset({"gemini", "vertex"})
+_GEMINI_SIGNATURE_PROVIDERS = frozenset({"gemini"})
 
 
 def _profile_replays_tool_call_signatures(provider: Any) -> bool:
@@ -627,15 +634,12 @@ class ChatCompletionsTransport(ProviderTransport):
                 extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else _effort}
 
         if str(params.get("provider_name") or "").strip().lower() == "gemini":
-            raw_thinking_config = _build_gemini_thinking_config(model, reasoning_config)
-            if _is_gemini_openai_compat_base_url(base_url):
-                thinking_config = _snake_case_gemini_thinking_config(raw_thinking_config)
-                if thinking_config:
-                    openai_compat_extra = extra_body.get("extra_body", {})
-                    openai_compat_extra["google"] = {**openai_compat_extra.get("google", {}), "thinking_config": thinking_config}
-                    extra_body["extra_body"] = openai_compat_extra
-            elif raw_thinking_config:
-                extra_body["thinking_config"] = raw_thinking_config
+            # Google's OpenAI-compatible surface takes thinking controls under extra_body.google.
+            thinking_config = _snake_case_gemini_thinking_config(_build_gemini_thinking_config(model, reasoning_config))
+            if thinking_config:
+                openai_compat_extra = extra_body.get("extra_body", {})
+                openai_compat_extra["google"] = {**openai_compat_extra.get("google", {}), "thinking_config": thinking_config}
+                extra_body["extra_body"] = openai_compat_extra
 
         if params.get("extra_body_additions"):
             extra_body.update(params["extra_body_additions"])
@@ -685,18 +689,7 @@ class ChatCompletionsTransport(ProviderTransport):
                 api_kwargs[k] = v
 
         if extra_body:
-            # Native Gemini speaks Google's REST schema: OpenAI-style extra_body
-            # keys (tags, reasoning, provider, ...) are unknown fields -> HTTP 400.
-            # The native client reads only thinking_config and the long-decode budget.
-            try:
-                from agent.gemini_native_adapter import is_native_gemini_base_url
-                _native_gemini = is_native_gemini_base_url(params.get("base_url"))
-            except Exception:
-                _native_gemini = False
-            if _native_gemini:
-                extra_body = {k: v for k, v in extra_body.items() if k in ("thinking_config", "thinkingConfig", "max_output_tokens")}
-            if extra_body:
-                api_kwargs["extra_body"] = extra_body
+            api_kwargs["extra_body"] = extra_body
         return _finish_kwargs(
             api_kwargs, sanitized, params, supports_prompt_cache_key=bool(getattr(profile, "supports_prompt_cache_key", False)),
         )

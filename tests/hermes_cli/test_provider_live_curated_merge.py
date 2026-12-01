@@ -111,7 +111,7 @@ class TestGenericProviderLiveCuratedMerge:
         (models_catalog_static.py still lists it first), or the picker keeps offering a model that
         now 401s (REVERT-PROOF: a stale floor re-adds it and this fails)."""
         assert "opencode-zen" in _LIVE_FIRST_PICKER_PROVIDERS
-        live = ["kimi-k3", "gpt-5.6-sol", "claude-opus-5"]  # current Zen relay (no x-preview-f-free)
+        live = ["kimi-k3", "glm-5.3", "deepseek-v4-pro"]  # current Zen relay (no x-preview-f-free)
 
         with (
             patch("providers.get_provider_profile", return_value=self._make_profile(live)),
@@ -123,7 +123,7 @@ class TestGenericProviderLiveCuratedMerge:
             result = provider_model_ids("opencode-zen")
 
         assert "x-preview-f-free" not in result
-        assert {"kimi-k3", "gpt-5.6-sol", "claude-opus-5"} <= set(result)
+        assert {"kimi-k3", "glm-5.3", "deepseek-v4-pro"} <= set(result)
 
     def test_opencode_zen_offline_catalog_drops_retired_model(self):
         """#115496 without a key: no live fetch, so provider_model_ids serves the curated floor merged

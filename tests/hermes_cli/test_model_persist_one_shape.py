@@ -22,7 +22,7 @@ _SEED = (
     "  default: local-model\n"
     "  provider: custom\n"
     "  base_url: http://localhost:1234/v1\n"
-    "  api_mode: anthropic_messages\n"
+    "  api_mode: plugin_dialect\n"
     "  api_key: sk-stale\n"
     "  context_length: 32000\n"
     "  model_slots:\n"
@@ -106,7 +106,7 @@ def test_same_route_repick_keeps_the_context_pin(seeded_home):
     from hermes_cli.model_switch import persist_model_selection
     same_route = ModelSwitchResult(
         success=True, new_model="local-model", target_provider="custom",
-        base_url="http://localhost:1234/v1", api_mode="anthropic_messages", is_global=True)
+        base_url="http://localhost:1234/v1", api_mode="plugin_dialect", is_global=True)
     persist_model_selection(same_route)
     block = _model_block(seeded_home)
     assert block["context_length"] == 32000
@@ -127,7 +127,7 @@ def test_custom_to_other_custom_endpoint_drops_the_inline_key(seeded_home):
     (seeded_home / "config.yaml").write_text(_SEED, encoding="utf-8")
     same_provider_other_host = ModelSwitchResult(
         success=True, new_model="local-model", target_provider="custom",
-        base_url="http://10.0.0.9:1234/v1", api_mode="anthropic_messages", is_global=True)
+        base_url="http://10.0.0.9:1234/v1", api_mode="plugin_dialect", is_global=True)
     persist_model_selection(same_provider_other_host)
     assert "api_key" not in _model_block(seeded_home)
 
@@ -145,7 +145,7 @@ def test_provider_switch_drops_the_key_env_pointer_but_a_same_route_repick_keeps
     (seeded_home / "config.yaml").write_text(seed, encoding="utf-8")
     same_route = ModelSwitchResult(
         success=True, new_model="local-model", target_provider="custom",
-        base_url="http://localhost:1234/v1", api_mode="anthropic_messages", is_global=True)
+        base_url="http://localhost:1234/v1", api_mode="plugin_dialect", is_global=True)
     persist_model_selection(same_route)
     assert _model_block(seeded_home)["key_env"] == "CUSTOM_BOX_API_KEY"
 
@@ -169,7 +169,7 @@ def test_gateway_persists_to_the_profile_config_it_was_given(tmp_path, monkeypat
     process_home, profile_home = tmp_path / "default", tmp_path / "profiles" / "named"
     for home in (process_home, profile_home):
         home.mkdir(parents=True)
-        (home / "config.yaml").write_text("model:\n  default: old\n  provider: openai-codex\n")
+        (home / "config.yaml").write_text("model:\n  default: old\n  provider: openrouter\n")
     monkeypatch.setenv("HERMES_HOME", str(process_home))
     asyncio.run(_persist_model_switch_to_config(_RESULT, profile_home / "config.yaml"))
     assert _model_block(profile_home)["default"] == "claude-haiku"

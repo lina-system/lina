@@ -81,8 +81,8 @@ def test_every_surface_honours_preview_without_compressing(surface, monkeypatch)
 
 
 def test_windowless_gate_is_gateway_only_so_in_process_surfaces_still_reach_compress_context():
-    """``has_content_to_compress`` only knows the local summary window; codex_app_server native compaction
-    and the phase-1 tool-result prune inside ``_compress_context`` do useful work without one, so CLI/TUI/
+    """``has_content_to_compress`` only knows the local summary window; the phase-1 tool-result prune
+    inside ``_compress_context`` does useful work without one, so CLI/TUI/
     ACP (the default) must not short-circuit on it. The gateway keeps its historical early answer."""
     agent, history = _agent(), _history()
     agent.context_compressor = MagicMock()

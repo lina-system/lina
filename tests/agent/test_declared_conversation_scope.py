@@ -29,11 +29,12 @@ from agent.portal_tags import (
     set_conversation_context,
 )
 from agent.prompt_cache_scope import (
+    _cache_scope_from_session_id,
+    _content_cache_key,
     declared_conversation_scope,
     declared_conversation_scope_safe,
     resolve_prompt_cache_scope,
 )
-from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
 from hermes_state import SessionDB
 
 # One room member, two consecutive replies: the Studio group-chat shape
@@ -317,29 +318,6 @@ class TestPromptCacheKeyStability:
 
         assert self._key_for(_agent(RUN_1, db)) != self._key_for(_agent(RUN_2, db))
 
-    def test_codex_transport_key_matches_across_responses(self, db):
-        from agent.transports.codex import ResponsesApiTransport
-
-        db.create_session(RUN_1, source="api_server")
-        db.create_session(RUN_2, source="api_server")
-        transport = ResponsesApiTransport()
-        base = dict(
-            model="gpt-5.5",
-            messages=[
-                {"role": "system", "content": self.INSTRUCTIONS},
-                {"role": "user", "content": "hi"},
-            ],
-            tools=[],
-        )
-
-        def key(session_id):
-            scope = resolve_prompt_cache_scope(_agent(session_id, db, CHAT_KEY))
-            return transport.build_kwargs(
-                **base, session_id=session_id, cache_scope_id=scope
-            )["prompt_cache_key"]
-
-        assert key(RUN_1) == key(RUN_2)
-
     def test_chat_completions_key_matches_across_responses(self, db):
         from agent.transports.chat_completions import _add_prompt_cache_key
 
@@ -362,21 +340,6 @@ class TestPromptCacheKeyStability:
             return kwargs["prompt_cache_key"]
 
         assert key(RUN_1) == key(RUN_2)
-
-    def test_transcript_identity_is_not_rewritten(self, db):
-        """#57012: the session header still carries the physical id."""
-        from agent.transports.codex import ResponsesApiTransport
-
-        db.create_session(RUN_1, source="api_server")
-        kwargs = ResponsesApiTransport().build_kwargs(
-            model="gpt-5.5",
-            messages=[{"role": "system", "content": self.INSTRUCTIONS}],
-            tools=[],
-            session_id=RUN_1,
-            cache_scope_id=resolve_prompt_cache_scope(_agent(RUN_1, db, CHAT_KEY)),
-            is_codex_backend=True,
-        )
-        assert kwargs["extra_headers"]["session_id"] == RUN_1
 
 
 class TestProviderStickyKeys:

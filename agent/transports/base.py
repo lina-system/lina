@@ -19,7 +19,7 @@ class ProviderTransport(ABC):
     @property
     @abstractmethod
     def api_mode(self) -> str:
-        """The api_mode string this transport handles (e.g. 'anthropic_messages')."""
+        """The api_mode string this transport handles (e.g. 'chat_completions')."""
 
     @abstractmethod
     def convert_messages(self, messages: list[dict[str, Any]], **kwargs) -> Any:

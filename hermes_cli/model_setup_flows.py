@@ -2,8 +2,8 @@
 
 main / config / auth / models helpers are imported lazily inside bodies: avoids the main.py import
 cycle and lets tests patch ``hermes_cli.config.load_config`` etc. at call time. The shared skeleton
-lives in :mod:`hermes_cli.model_setup_flows_common`; the custom / Azure / Bedrock flows live in their
-own ``model_setup_flows_*`` modules.
+lives in :mod:`hermes_cli.model_setup_flows_common`; the custom flows live in their own
+``model_setup_flows_*`` module.
 """
 
 from __future__ import annotations
@@ -15,13 +15,11 @@ import os
 from hermes_cli.config import clear_model_endpoint_credentials
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _activate_provider_model, _ask, _commit_model_config, _curses_choice,
-    _ensure_dict_section, _ensure_flow_api_key, _finish_model,
-    _load_config_model_section, _models_dev_merged, _oauth_gate, _persist_model, _pick_model_or_prompt,
-    _print_numbered, _prompt_auth_credentials_choice,
+    _ensure_flow_api_key, _finish_model,
+    _load_config_model_section, _models_dev_merged, _persist_model, _pick_model_or_prompt,
+    _print_numbered,
     _note_setup_failure, _run_login, _say, _show_curated)
 from hermes_cli.model_setup_flows_custom import _model_flow_custom, _model_flow_named_custom
-from hermes_cli.model_setup_flows_azure import _model_flow_azure_foundry
-from hermes_cli.model_setup_flows_bedrock import _model_flow_bedrock
 
 
 def _env_base_url(base_url_env: str) -> str:
@@ -363,66 +361,6 @@ def _model_flow_nous(config, current_model="", args=None):
     prompt_enable_tool_gateway(config)
 
 
-def _model_flow_openai_codex(config, current_model=""):
-    """OpenAI Codex provider: ensure logged in, then pick model."""
-    from hermes_cli.auth import (
-        get_codex_auth_status, _prompt_model_selection, _login_openai_codex, PROVIDER_REGISTRY, DEFAULT_CODEX_BASE_URL,
-    )
-    from hermes_cli.codex_models import get_codex_model_ids
-    if not _oauth_gate(
-        bool(get_codex_auth_status().get("logged_in")), "OpenAI Codex", _login_openai_codex, argparse.Namespace(),
-        PROVIDER_REGISTRY["openai-codex"], recheck=lambda: get_codex_auth_status().get("logged_in")):
-        return
-
-    # Prefer the credential pool (where `hermes auth` stores device_code tokens),
-    # fall back to legacy provider state.
-    # Token and route base travel together (#121486): a pooled gateway key must never be sent to
-    # the chatgpt.com default by the catalog probe.
-    _codex_token = _codex_base = None
-    with contextlib.suppress(Exception):
-        _codex_status = get_codex_auth_status()
-        if _codex_status.get("logged_in"):
-            _codex_token, _codex_base = _codex_status.get("api_key"), _codex_status.get("base_url")
-    if not _codex_token:
-        with contextlib.suppress(Exception):
-            from hermes_cli.auth import resolve_codex_runtime_credentials
-            _creds = resolve_codex_runtime_credentials()
-            _codex_token, _codex_base = _creds.get("api_key"), _creds.get("base_url")
-
-    codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
-    selected = _prompt_model_selection(
-        codex_models, current_model=current_model, confirm_provider="openai-codex",
-        confirm_base_url=_codex_base or DEFAULT_CODEX_BASE_URL, confirm_api_key=_codex_token or "")
-    _activate_provider_model(selected, "openai-codex", DEFAULT_CODEX_BASE_URL,
-                             f"Default model set to: {selected} (via OpenAI Codex)")
-
-
-def _model_flow_xai_oauth(_config, current_model="", *, args=None):
-    """xAI Grok OAuth (SuperGrok / Premium+) provider: ensure logged in, then pick model."""
-    from hermes_cli.auth import (
-        get_xai_oauth_auth_status, _prompt_model_selection, resolve_xai_oauth_runtime_credentials, _login_xai_oauth,
-        DEFAULT_XAI_OAUTH_BASE_URL, PROVIDER_REGISTRY)
-    from hermes_cli.models import provider_model_ids
-    login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
-    if not _oauth_gate(
-        bool(get_xai_oauth_auth_status().get("logged_in")), "xAI Grok OAuth (SuperGrok / Premium+)", _login_xai_oauth,
-        login_args, PROVIDER_REGISTRY["xai-oauth"], fresh_name="xAI OAuth"):
-        return
-
-    # ``resolve_xai_oauth_runtime_credentials`` only reads the auth.json singleton, but
-    # credentials may live only in the pool (``hermes auth add xai-oauth``) — fall back to
-    # the default base URL so the picker still completes.
-    base_url = DEFAULT_XAI_OAUTH_BASE_URL
-    with contextlib.suppress(Exception):
-        creds = resolve_xai_oauth_runtime_credentials()
-        base_url = (creds.get("base_url") or "").strip().rstrip("/") or base_url
-
-    models = provider_model_ids("xai-oauth")
-    selected = _prompt_model_selection(models, current_model=current_model or (models[0] if models else "grok-4.6"))
-    _activate_provider_model(selected, "xai-oauth", base_url,
-                             f"Default model set to: {selected} (via xAI Grok OAuth — SuperGrok / Premium+)")
-
-
 def _model_flow_qwen_oauth(_config, current_model=""):
     """Qwen OAuth provider: reuse local Qwen CLI login, then pick model."""
     from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
@@ -447,34 +385,6 @@ def _model_flow_qwen_oauth(_config, current_model=""):
     default = current_model or (models[0] if models else "qwen3-coder-plus")
     selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-oauth", confirm_base_url=DEFAULT_QWEN_BASE_URL)
     _activate_provider_model(selected, "qwen-oauth", DEFAULT_QWEN_BASE_URL, f"Default model set to: {selected} (via Qwen OAuth)")
-
-
-def _model_flow_minimax_oauth(config, current_model="", args=None):
-    """MiniMax OAuth provider: ensure logged in, then pick model."""
-    from hermes_cli.auth import (
-        get_provider_auth_state, _prompt_model_selection, resolve_minimax_oauth_runtime_credentials, AuthError,
-        format_auth_error, _login_minimax_oauth, PROVIDER_REGISTRY)
-
-    state = get_provider_auth_state("minimax-oauth")
-    if not state or not state.get("access_token"):
-        _say("Not logged into MiniMax. Starting OAuth login...", "")
-        mock_args = argparse.Namespace(
-            region=getattr(args, "region", None) or "global", no_browser=bool(getattr(args, "no_browser", False)),
-            timeout=getattr(args, "timeout", None) or 15.0)
-        if not _run_login(_login_minimax_oauth, mock_args, PROVIDER_REGISTRY["minimax-oauth"]):
-            return
-
-    try:
-        creds = resolve_minimax_oauth_runtime_credentials()
-    except AuthError as exc:
-        print(format_auth_error(exc))
-        _note_setup_failure("auth")
-        return
-
-    from hermes_cli.models import _PROVIDER_MODELS
-    model_ids = _PROVIDER_MODELS.get("minimax-oauth", [])
-    selected = _prompt_model_selection(model_ids, current_model, confirm_provider="minimax-oauth", confirm_base_url=creds["base_url"])
-    _activate_provider_model(selected, "minimax-oauth", creds["base_url"], f"\u2713 Using MiniMax model: {selected}", no_change=None)
 
 
 def _model_flow_kimi(config, current_model=""):
@@ -569,60 +479,6 @@ def _model_flow_stepfun(config, current_model=""):
         config["model"] = dict(model)
 
 
-def _model_flow_vertex(config, current_model=""):
-    """Google Vertex AI (Gemini via the OpenAI-compatible endpoint). Auth is OAuth2 (service-account
-    JSON or ADC): the credential *path* lives in .env (VERTEX_CREDENTIALS_PATH /
-    GOOGLE_APPLICATION_CREDENTIALS); project ID and region are non-secret, saved under ``vertex:``."""
-    from hermes_cli.auth import _prompt_model_selection
-    from hermes_cli.config import load_config, get_env_value
-    from hermes_cli.models import _PROVIDER_MODELS
-
-    # 1. Credential source detection (fast, no network / no google-auth import).
-    sa_path = (get_env_value("VERTEX_CREDENTIALS_PATH") or get_env_value("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
-    if sa_path:
-        print(f"  Vertex credentials: service account JSON ({sa_path}) ✓")
-    else:
-        _say("  Vertex credentials: Application Default Credentials (ADC)",
-             "    Vertex uses OAuth2, not a static API key. Either:",
-             "      • run 'gcloud auth application-default login', or",
-             "      • set VERTEX_CREDENTIALS_PATH in ~/.hermes/.env to a service account JSON")
-    print()
-
-    vertex_cfg = load_config().get("vertex")
-    if not isinstance(vertex_cfg, dict):
-        vertex_cfg = {}
-
-    # 2. Project ID (optional — falls back to the project embedded in creds).
-    current_project = str(vertex_cfg.get("project_id") or "").strip()
-    project_input = _ask(f"  GCP project ID [{current_project or 'from credentials'}]: ", cancel_msg="")
-    if project_input is None:
-        return
-    project_id = project_input or current_project
-
-    # 3. Region (default global — required for the Gemini 3.x previews).
-    current_region = str(vertex_cfg.get("region") or "global").strip() or "global"
-    region_input = _ask(f"  Vertex region [{current_region}]: ", cancel_msg="")
-    if region_input is None:
-        return
-    region = region_input or current_region
-
-    # 4. Model selection (curated list — Vertex has no /models listing route).
-    model_list = _PROVIDER_MODELS.get("vertex", []) or ["google/gemini-3-pro-preview", "google/gemini-3-flash-preview"]
-    host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
-    base_url_preview = f"https://{host}/v1beta1/projects/<project>/locations/{region}/endpoints/openapi"
-    selected = _prompt_model_selection(model_list, current_model=current_model, confirm_provider="vertex", confirm_base_url=base_url_preview)
-
-    def _finish(cfg, _model):
-        vcfg = _ensure_dict_section(cfg, "vertex")
-        vcfg["project_id"] = project_id
-        vcfg["region"] = region
-
-    # base_url is computed at runtime from project+region; do not pin it.
-    # api_mode is dropped: chat_completions is the profile default.
-    _finish_model(selected, "vertex", f"  Default model set to: {selected} (via Google Vertex AI, {region})", no_change="  No change.",
-                  drop_base_url=True, drop_api_mode=True, finish=_finish)
-
-
 def _select_zai_endpoint(current_base: str) -> str:
     """Picker for the official Z.AI endpoints (``ZAI_ENDPOINTS`` in ``hermes_cli.auth``, kept in
     sync with the probe list) plus a custom-proxy option. Returns the selected base URL;
@@ -648,36 +504,6 @@ def _select_zai_endpoint(current_base: str) -> str:
         print("  Invalid URL — must start with http:// or https://. Keeping current value.")
         return current_base
     return override.rstrip("/")
-
-
-_GEMINI_FREE_TIER_NOTICE = (
-    "", "❌ This Google API key is on the free tier (<= 250 requests/day for gemini-2.5-flash).",
-    "   Hermes typically makes 3-10 API calls per user turn (tool iterations + auxiliary tasks),",
-    "   so the free tier is exhausted after a handful of messages and cannot sustain",
-    "   an agent session.", "",
-    "   To use Gemini with Hermes, enable billing on your Google Cloud project and regenerate",
-    "   the key in a billing-enabled project: https://aistudio.google.com/apikey", "",
-    "   Alternatives with workable free usage: DeepSeek, OpenRouter (free models), Groq, Nous.", "",
-    "Not saving Gemini as the default provider.")
-
-
-def _gemini_tier_ok(existing_key: str, pconfig, base_url_env: str) -> bool:
-    """Gemini free-tier gate: free-tier daily quotas (<= 250 RPD for Flash) are exhausted in a
-    handful of agent turns, so refuse a free-tier key. The probe is best-effort; network or
-    auth errors fall through without blocking."""
-    try:
-        from agent.gemini_native_adapter import probe_gemini_tier
-    except Exception:
-        return True
-    print("  Checking Gemini API tier...")
-    tier = probe_gemini_tier(existing_key, _env_base_url(base_url_env) or pconfig.inference_base_url)
-    if tier == "free":
-        _say(*_GEMINI_FREE_TIER_NOTICE)
-        return False
-    # "unknown" (network/auth/unexpected response): don't block; the runtime 429 handler
-    # surfaces free-tier guidance if needed.
-    _say("  Tier check: paid ✓" if tier == "paid" else "  Tier check: could not verify (proceeding anyway).", "")
-    return True
 
 
 def _lmstudio_models(pconfig, curated, api_key, base_url):
@@ -731,8 +557,8 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     ``models._profile_live_catalog``; generic /models probe for unregistered providers).
     Providers in ``_SPECIAL_MODEL_LISTS`` have their own resolution."""
     from hermes_cli.config import get_env_value
-    from hermes_cli.models import fetch_api_models, probe_profile_catalog, static_catalog
-    curated = static_catalog(provider_id)
+    from hermes_cli.models import _drop_delisted_opencode_models, fetch_api_models, probe_profile_catalog, static_catalog
+    curated = _drop_delisted_opencode_models(provider_id, static_catalog(provider_id))
     api_key_for_probe = existing_key or (get_env_value(key_env) if key_env else "")
 
     special = _SPECIAL_MODEL_LISTS.get(provider_id)
@@ -740,7 +566,7 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
         return special(pconfig, curated, api_key_for_probe, effective_base)
     # models.dev first (tool-capable, noise-filtered), merged with curated so newly added
     # models still appear.
-    model_list = _models_dev_merged(provider_id, curated)
+    model_list = _drop_delisted_opencode_models(provider_id, _models_dev_merged(provider_id, curated))
     if model_list:
         _report_live_models(model_list, "models.dev registry")
         return model_list
@@ -780,8 +606,6 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
 
     _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
     if abort:
-        return
-    if provider_id == "gemini" and existing_key and not _gemini_tier_ok(existing_key, pconfig, base_url_env):
         return
 
     # Optional base URL override. Precedence: env var → config.yaml model.base_url → registry
@@ -838,143 +662,11 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
         drop_api_mode=not is_opencode)
 
 
-def _anthropic_authenticate() -> bool:
-    """Interactive Anthropic auth (OAuth subscription or API key). False = flow must stop."""
-    from hermes_cli.main_provider_setup import _run_anthropic_oauth_flow
-    from hermes_cli.config import save_env_value, save_anthropic_api_key
-    _say("", "  Choose authentication method:", "", "    1. Claude Pro/Max subscription (OAuth login)",
-         "    2. Anthropic API key (pay-per-token)", "    3. Cancel", "")
-    choice = _ask("  Choice [1/2/3]: ", raw=True, cancel_msg="")
-    if choice is None:
-        return False
-    if choice == "1":
-        return _run_anthropic_oauth_flow(save_env_value)
-    if choice == "2":
-        _say("", "  Get an API key at: https://platform.claude.com/settings/keys", "")
-        api_key = _ask("  API key (sk-ant-...): ", secret=True, cancel_msg="")
-        if api_key is None:
-            return False
-        if not api_key:
-            print("  Cancelled.")
-            return False
-        save_anthropic_api_key(api_key, save_fn=save_env_value)
-        print("  ✓ API key saved.")
-        return True
-    print("  No change.")
-    return False
-
-
-def _model_flow_anthropic(config, current_model=""):
-    """Flow for Anthropic provider — OAuth subscription, API key, or Claude Code creds."""
-    from hermes_cli.auth import get_anthropic_key
-    from hermes_cli.models import _PROVIDER_MODELS
-
-    # Check ALL credential sources
-    existing_key = get_anthropic_key()
-    cc_available = False
-    with contextlib.suppress(Exception):
-        from agent.anthropic_credentials import read_claude_code_credentials, is_claude_code_token_valid, _is_oauth_token
-        cc_creds = read_claude_code_credentials()
-        if cc_creds and is_claude_code_token_valid(cc_creds):
-            cc_available = True
-
-    # Stale-OAuth guard: an expired OAuth token with no valid cc_creds fallback is treated
-    # as missing so the re-auth path is offered.
-    existing_is_stale_oauth = bool(existing_key and _is_oauth_token(existing_key) and not cc_available)
-    has_creds = (bool(existing_key) and not existing_is_stale_oauth) or cc_available
-    needs_auth = not has_creds
-
-    if has_creds:
-        if existing_key:
-            from hermes_cli.env_loader import format_secret_source_suffix
-            from hermes_cli.auth import PROVIDER_REGISTRY
-
-            # Surface which env var supplied the key so Bitwarden users see "(from Bitwarden)".
-            source_suffix = ""
-            for var in PROVIDER_REGISTRY["anthropic"].api_key_env_vars:
-                if os.getenv(var, "").strip() == existing_key:
-                    source_suffix = format_secret_source_suffix(var)
-                    if source_suffix:
-                        break
-            print(f"  Anthropic credentials: {existing_key[:12]}... ✓{source_suffix}")
-        elif cc_available:
-            print("  Claude Code credentials: ✓ (auto-detected)")
-        print()
-        choice = _prompt_auth_credentials_choice("Anthropic credentials:")
-        if choice == "reauth":
-            needs_auth = True
-        elif choice == "cancel":
-            return
-        # "use" (default): proceed to model selection with existing creds
-
-    if needs_auth and not _anthropic_authenticate():
-        return
-    print()
-
-    selected = _pick_model_or_prompt(
-        _PROVIDER_MODELS.get("anthropic", []), "Model name (e.g., claude-sonnet-4-20250514): ",
-        current_model=current_model, confirm_provider="anthropic")
-    # Clear base_url: resolve_runtime_provider() always hardcodes Anthropic's URL, and a
-    # stale value can contaminate other providers on a later switch.
-    _finish_model(selected, "anthropic", f"Default model set to: {selected} (via Anthropic)", drop_base_url=True, drop_api_mode=True)
-
-
 # ── Generic flow for plugin providers without a bespoke `_model_flow_*` ────────────────────────────
 # The credential step is keyed by the profile's auth_type: each returns ``(base_url, api_key)`` or
 # None when the picker must stop (the helper already printed why). ``api_key`` providers keep
 # ``_model_flow_api_key_provider``; ``hermes_cli.main`` routes every registered profile missing
 # from ``_PROVIDER_MODEL_FLOWS`` here, so an admitted plugin is never a silent no-op.
-
-def _external_process_login_gate(profile, status) -> bool:
-    """Logged in → say so (with plan). Logged out → run the CLI's own login on a TTY (it is
-    browser/device based, so it must own the terminal), else print the instruction and stop."""
-    import shlex
-    import subprocess
-    import sys
-
-    if status["logged_in"]:
-        plan = f" ({status['plan']})" if status.get("plan") else ""
-        _say(f"  {profile.display_name} credentials: ✓{plan}", "")
-        return True
-    login = status.get("login_command")
-    if not login or not sys.stdin.isatty():
-        _say(f"  ✗ {status['detail']}")
-        return False
-    _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{shlex.join(login[-2:])}` (press Ctrl-C to cancel)...", "")
-    try:
-        subprocess.run(login, check=False)
-    except (KeyboardInterrupt, OSError):
-        print("Login cancelled or failed.")
-        return False
-    if not profile.setup_status()["logged_in"]:
-        print("Login failed.")
-        _note_setup_failure("auth")
-        return False
-    _say("", f"  {profile.display_name} credentials: ✓", "")
-    return True
-
-
-def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] | None:
-    from hermes_cli.auth import get_external_process_provider_status, resolve_external_process_provider_credentials
-    status = get_external_process_provider_status(provider_id)
-    _say(f"  {profile.display_name or provider_id} delegates Hermes turns to a local `{status.get('command') or profile.process_command}` process.",
-         f"  Command: {status.get('resolved_command') or status.get('command') or '(not found)'}",
-         f"  Backend marker: {status.get('base_url') or profile.base_url}", "")
-    try:
-        creds = resolve_external_process_provider_credentials(provider_id)
-    except Exception as exc:
-        _say(f"  ⚠ {exc}")
-        return None
-    # A profile that can ask its CLI (``setup_status``) gates on login before anything is saved.
-    probe = profile.setup_status()
-    if probe is not None:
-        if not probe["available"]:
-            _say(f"  ✗ {probe['detail']}")
-            return None
-        if not _external_process_login_gate(profile, probe):
-            return None
-    return str(creds.get("base_url") or profile.base_url or ""), ""
-
 
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
@@ -992,7 +684,6 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
 
 
 _PLUGIN_FLOW_CREDENTIALS = {
-    "external_process": _plugin_flow_external_process,
     "oauth_device_code": _plugin_flow_oauth,
     "oauth_external": _plugin_flow_oauth,
 }
@@ -1013,18 +704,11 @@ def _is_profile_plugin_flow_provider(provider_id: str) -> bool:
     return profile is not None and profile.auth_type in _PLUGIN_FLOW_CREDENTIALS
 
 
-def _plugin_flow_live_rows(profile, api_key: str, base_url: str) -> tuple[list[str] | None, dict[str, str]]:
-    """``(live ids, {id: note})``. ``discover_models()`` (the account's own annotated picker, e.g.
-    ``usage credits``) wins when the profile implements it; otherwise the plain ``fetch_models()``."""
+def _plugin_flow_live_rows(profile, api_key: str, base_url: str) -> list[str] | None:
+    """Live ids from the profile's ``fetch_models()``; None when the fetch fails."""
     with contextlib.suppress(Exception):
-        rows = profile.discover_models()
-        if rows:
-            _say(f"  Models below come from your {profile.display_name or profile.name} account.", "")
-            return [r["id"] for r in rows], {r["id"]: r["note"] for r in rows if r.get("note")}
-    live = None
-    with contextlib.suppress(Exception):
-        live = profile.fetch_models(api_key=api_key or None, base_url=base_url or None)
-    return live, {}
+        return profile.fetch_models(api_key=api_key or None, base_url=base_url or None)
+    return None
 
 
 def _model_flow_plugin_provider(config, provider_id, current_model=""):
@@ -1038,10 +722,10 @@ def _model_flow_plugin_provider(config, provider_id, current_model=""):
     if creds is None:
         return
     base_url, api_key = creds
-    live, notes = _plugin_flow_live_rows(profile, api_key, base_url)
+    live = _plugin_flow_live_rows(profile, api_key, base_url)
     model_list = merge_profile_catalog(provider_id, profile, live) or []
     selected = _pick_model_or_prompt(
         model_list, "Model name: ", current_model=current_model, confirm_provider=provider_id,
-        confirm_base_url=base_url, confirm_api_key=api_key, notes=notes)
+        confirm_base_url=base_url, confirm_api_key=api_key)
     _finish_model(selected, provider_id, f"Default model set to: {selected} (via {profile.display_name or provider_id})",
                   base_url=base_url or None, api_mode=profile.api_mode or None)

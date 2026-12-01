@@ -21,7 +21,6 @@ from agent.context_compressor import (
 )
 from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from hermes_state import SessionDB
-from agent.auxiliary_client import CODEX_STREAM_STALL_MARKER
 import itertools
 
 _REQ = httpx.Request("POST", "http://x")
@@ -586,21 +585,6 @@ class TestPreflightDeferral:
         compressor.awaiting_real_usage_after_compression = True
         assert compressor.should_defer_preflight_to_real_usage(95_000) is True
 
-    def test_native_checkpoint_defers_until_provider_usage_reanchors(self, compressor):
-        """A newly captured native checkpoint is opaque ciphertext whose serialized size can add
-        more than a million rough tokens; the local compressor waits one request for real usage."""
-        compressor.threshold_tokens = 85_000
-        compressor.last_real_prompt_tokens = 60_000
-        compressor.last_compression_rough_tokens = 40_000
-
-        compressor.note_native_compaction_checkpoint()
-
-        assert compressor.awaiting_real_usage_after_compression is True
-        assert compressor.last_compression_rough_tokens == 0
-        assert compressor.should_defer_preflight_to_real_usage(1_300_000) is True
-        compressor.update_from_response({"prompt_tokens": 65_000})
-        assert compressor.awaiting_real_usage_after_compression is False
-
 
 class TestCompress:
     def _make_messages(self, n):
@@ -1005,8 +989,8 @@ class TestAuthFailureAborts:
         # OAuth aux provider with no login: the hint names the sign-in command instead of an
         # env var (#114405 / #78996) and must classify as permanent, not be retried.
         oauth_err = RuntimeError(
-            "Provider 'minimax-oauth' is set in config.yaml but no credentials were found. "
-            "Run `hermes auth add minimax-oauth` to sign in, or switch to a different provider "
+            "Provider 'qwen-oauth' is set in config.yaml but no credentials were found. "
+            "Run `hermes auth add qwen-oauth` to sign in, or switch to a different provider "
             "with `hermes model`."
         )
         assert _is_summary_access_or_quota_error(oauth_err) is True
@@ -1432,26 +1416,15 @@ class TestStreamingClosedFailure:
         # Short transient cooldown, strictly below the generic-failure cooldown.
         assert 1000.0 < closed._summary_failure_cooldown_until < generic._summary_failure_cooldown_until
 
-    def test_codex_stall_is_ladder_timeout_not_terminal_network_failure(self):
-        """#124077: a Codex stream-guard mid-stream stall is a retry-ladder timeout."""
-        from agent.auxiliary_client import _CodexStreamGuard
-        guard = _CodexStreamGuard(None, 300.0)
-        guard.saw_content.set()  # mid-stream: content arrived, then the stream went quiet
-        c = self._fail_on_main(TimeoutError(guard.timeout_message()))
-        assert c._last_summary_network_failure is False
-        assert c._consecutive_timeout_failures == 1
-
     @pytest.mark.parametrize(
         "err",
         [
             openai.APITimeoutError(request=_REQ),
-            openai.APIConnectionError(message=f"upstream {CODEX_STREAM_STALL_MARKER}", request=_REQ),
         ],
-        ids=["api_timeout", "connection_error_with_stall_text"],
+        ids=["api_timeout"],
     )
     def test_transport_errors_stay_terminal_network_failure(self, err):
-        """Real transport errors stay terminal (#29559/#94448), even when their text
-        happens to contain the stall marker: only a TimeoutError stall is reclassified."""
+        """Real transport errors stay terminal (#29559/#94448)."""
         assert self._fail_on_main(err)._last_summary_network_failure is True
 
 
@@ -1717,7 +1690,7 @@ class TestCompressWithClient:
 
 
 
-    def test_sanitizer_matches_responses_call_id_when_id_differs(self, compressor):
+    def test_sanitizer_matches_call_id_when_id_differs(self, compressor):
         msgs = [
             {
                 "role": "assistant",
@@ -1726,7 +1699,6 @@ class TestCompressWithClient:
                     {
                         "id": "fc_123",
                         "call_id": "call_123",
-                        "response_item_id": "fc_123",
                         "type": "function",
                         "function": {"name": "search_files", "arguments": "{}"},
                     }
@@ -2680,7 +2652,7 @@ class TestSanitizerStripsOrphanedToolCalls:
         # No stub tool messages (which would have call_id != id mismatch)
 
     def test_sanitizer_keeps_valid_pair_matching_on_id_not_call_id(self, compressor):
-        """A genuinely matching Codex-format pair must survive when the
+        """A genuinely matching dual-id pair must survive when the
         result's tool_call_id matches ``id`` rather than ``call_id`` (#58168
         class). ``_get_tool_call_id``'s ``call_id || id`` precedence picks
         ``call_id`` first, so building the known-id set from a single value
@@ -3465,8 +3437,7 @@ class TestTailTokenBudgetCeiling:
 
 class TestContextLengthSetterCoherence:
     """The context_length setter must (a) not wipe runtime corrections on
-    no-op re-assignment of the same window (codex app-server usage callback
-    re-reports it every response), and (b) re-apply the small-context
+    no-op re-assignment of the same window, and (b) re-apply the small-context
     threshold floor for a genuinely new window so percent and tokens derive
     from the same window."""
 
@@ -3477,7 +3448,6 @@ class TestContextLengthSetterCoherence:
         # Runtime correction (aux-context threshold sync pattern).
         c.threshold_tokens = 42_000
         c.tail_token_budget = 8_400
-        # Codex usage callback re-reports the same window every response.
         c.context_length = 200_000
         assert c.threshold_tokens == 42_000
         assert c.tail_token_budget == 8_400
@@ -3489,7 +3459,7 @@ class TestContextLengthSetterCoherence:
         with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
             fresh = ContextCompressor(model="test", quiet_mode=True)
             _ = fresh.context_length
-        # Switch to a small window via direct assignment (codex path).
+        # Switch to a small window via direct assignment.
         c.context_length = 200_000
         # Floor re-applied for the new window and budgets recompute from the
         # same window+percent: identical to a compressor born on that window.

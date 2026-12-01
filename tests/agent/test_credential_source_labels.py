@@ -9,9 +9,7 @@ No test may let the display path call the callable: that would mint a token just
 
 from __future__ import annotations
 
-import sys
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -42,36 +40,11 @@ def _banner(capsys, key) -> str:
     return capsys.readouterr().out
 
 
-def _entra_provider(monkeypatch):
-    from agent import azure_identity_adapter as adapter
-
-    fake = SimpleNamespace(get_bearer_token_provider=lambda credential, scope: (lambda: _never_called()))
-    monkeypatch.setitem(sys.modules, "azure", SimpleNamespace(identity=fake))
-    monkeypatch.setitem(sys.modules, "azure.identity", fake)
-    monkeypatch.setattr(adapter, "_require_azure_identity", lambda: fake)
-    monkeypatch.setattr(adapter, "build_credential", lambda config: object())
-    return adapter.build_token_provider()
-
-
-def _vertex_provider(monkeypatch):
-    import agent.vertex_adapter as va
-
-    monkeypatch.setattr(va, "get_vertex_credentials", lambda *_a, **_k: _never_called())
-    return va.vertex_access_token
-
-
 def _key_cmd_provider(monkeypatch):
     import agent.command_token_source as cts
 
     monkeypatch.setattr(cts, "_mint", lambda *_a, **_k: _never_called())
     return cts.build_command_token_provider("print-token", "corp")
-
-
-def _minimax_provider(monkeypatch):
-    import hermes_cli.auth_minimax as mm
-
-    monkeypatch.setattr(mm, "_minimax_fresh_state", lambda: _never_called())
-    return mm.build_minimax_oauth_token_provider()
 
 
 def _untagged_provider(monkeypatch):
@@ -82,10 +55,7 @@ def _untagged_provider(monkeypatch):
 
 
 CASES = [
-    pytest.param(_entra_provider, "cli.config.microsoft_entra_id", id="entra"),
-    pytest.param(_vertex_provider, "cli.config.google_vertex_oauth", id="vertex"),
     pytest.param(_key_cmd_provider, "cli.config.key_cmd_token", id="key_cmd"),
-    pytest.param(_minimax_provider, "cli.config.minimax_oauth", id="minimax"),
     pytest.param(_untagged_provider, "cli.config.token_provider", id="unknown"),
 ]
 
@@ -94,16 +64,12 @@ CASES = [
 def test_config_labels_a_callable_key_by_its_source(capsys, monkeypatch, build, label_key):
     line = _config_api_line(capsys, build(monkeypatch))
     assert t(label_key) in line, line
-    if label_key != "cli.config.microsoft_entra_id":
-        assert t("cli.config.microsoft_entra_id") not in line, line
 
 
 @pytest.mark.parametrize(("build", "label_key"), CASES)
 def test_key_banner_labels_a_callable_key_by_its_source(capsys, monkeypatch, build, label_key):
     out = _banner(capsys, build(monkeypatch))
     assert t(label_key) in out, out
-    if label_key != "cli.config.microsoft_entra_id":
-        assert "Microsoft Entra ID" not in out, out
 
 
 def test_both_surfaces_share_one_source_table():
