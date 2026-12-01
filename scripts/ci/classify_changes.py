@@ -54,6 +54,11 @@ Lanes:
   ``platforms()`` call that runs on macOS and not on Linux, or the ``dev-red-fix`` label.
   An empty diff fails open.
   Pushes and manual runs run the job whatever this lane says.
+* ``head_diff``   — not a lane: the changed paths, one per line, when a pull request head runs
+  only the Linux test files its diff selects (:func:`selected_tests`). Empty, the shards run
+  the full suite: on every other event, with the ``dev-red-fix`` label, for an empty diff, or
+  for a change :data:`_FULL_SUITE_PATHS` or a non-test file under ``tests/`` covers. A
+  selection with no test file turns ``python`` and ``rust`` off, so no shard starts.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -94,9 +99,11 @@ must never skip one a change could break:
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
+import posixpath
 import subprocess
 import sys
 from pathlib import Path
@@ -623,6 +630,68 @@ def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_RO
     return any(f in exclusive for f in files)
 
 
+# A pull request head that changes one of these runs the full Linux suite: every test leans on
+# them (#1279). So does a non-test file under tests/ (a conftest, fixture or helper).
+_FULL_SUITE_PATHS = (".github/", "scripts/ci/", "scripts/run_tests", "pyproject.toml", "uv.lock",
+                     "toolsets.py", "tools/registry.py")
+
+
+def _is_test_file(path: str) -> bool:
+    name = posixpath.basename(path)
+    return name.startswith("test_") and name.endswith(".py")
+
+
+def _full_suite(files: list[str]) -> bool:
+    return any(f.startswith(_FULL_SUITE_PATHS) or (f.startswith("tests/") and not _is_test_file(f))
+               for f in files)
+
+
+def _module_paths(module: str) -> tuple[str, str]:
+    base = module.replace(".", "/")
+    return f"{base}.py", f"{base}/__init__.py"
+
+
+def _imported_paths(text: str) -> set[str]:
+    """Repo-relative paths an absolute import in *text* may load, wherever the import sits (test
+    functions import lazily). ``from a import b`` may name a module ``a/b`` or a symbol of ``a``."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    paths: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                paths.update(_module_paths(alias.name))
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            paths.update(_module_paths(node.module))
+            for alias in node.names:
+                paths.update(_module_paths(f"{node.module}.{alias.name}"))
+    return paths
+
+
+def selected_tests(files: list[str], root: Path = _REPO_ROOT) -> list[str]:
+    """The Linux test files a pull request head runs: the test files in the diff, the test files
+    that import a changed module, and the test files in a changed file's mirrored folder under
+    tests/ (``agent/x.py`` -> ``tests/agent/``). Drawn from the shards' own discovery."""
+    spec = importlib.util.spec_from_file_location(
+        "run_tests_parallel", root / "scripts" / "run_tests_parallel.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Failed to load run_tests_parallel.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    changed = {f.strip() for f in files if f.strip()}
+    folders = {posixpath.dirname(f) if f.startswith("tests/") else
+               posixpath.join("tests", posixpath.dirname(f)).rstrip("/") for f in changed}
+    selected = []
+    for path in runner._discover_files([root / "tests"]):
+        rel = path.relative_to(root).as_posix()
+        if (rel in changed or posixpath.dirname(rel) in folders
+                or changed & _imported_paths(path.read_text(encoding="utf-8-sig", errors="replace"))):
+            selected.append(rel)
+    return selected
+
+
 def _event_payload() -> dict:
     """The Actions event payload, or ``{}`` when it is absent or unreadable."""
     event_path = os.environ.get("GITHUB_EVENT_PATH")
@@ -727,6 +796,11 @@ def merge_group_lanes(lanes: dict[str, bool]) -> dict[str, bool]:
 
 def main() -> int:
     files = sys.stdin.read().splitlines()
+    if sys.argv[1:] == ["--tests"]:
+        # A Linux shard: the changed paths of head_diff in, the selected test files out.
+        for test in selected_tests(files):
+            print(test)
+        return 0
     if not any(f.strip() for f in files):
         recovered = pull_request_changed_files()
         if recovered:
@@ -741,7 +815,14 @@ def main() -> int:
     lanes["macos"] = macos_lane(files, red_fix=DEV_RED_FIX_LABEL in labels)
     if os.environ.get("EVENT_NAME") == "merge_group":
         lanes = merge_group_lanes(lanes)
+    head_diff = [f.strip() for f in files if f.strip()]
+    if (os.environ.get("EVENT_NAME") != "pull_request" or DEV_RED_FIX_LABEL in labels
+            or not head_diff or _full_suite(head_diff)):
+        head_diff = []
+    elif not selected_tests(head_diff):
+        lanes["python"] = lanes["rust"] = False
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
+    out += "\nhead_diff<<HEAD_DIFF_END\n" + "".join(f"{f}\n" for f in head_diff) + "HEAD_DIFF_END"
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with open(dest, "a", encoding="utf-8") as fh:
             fh.write(out + "\n")
