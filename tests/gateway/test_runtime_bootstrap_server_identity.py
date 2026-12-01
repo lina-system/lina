@@ -10,7 +10,6 @@ These tests drive that entry on any host by injecting the Win32 calls, never ``s
 ``_process_sid`` stands in for OpenProcess + token (raising for an elevated server),
 ``_pipe_security`` for ``GetSecurityInfo`` on the pipe handle, ``process_elevation`` for a
 readable server's ``TokenElevation``, and ``process_is_elevated`` for this client's token.
-``test_runtime_bootstrap.py`` reads a real pipe's facts on Windows.
 """
 import ctypes
 from pathlib import Path

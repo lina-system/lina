@@ -71,14 +71,14 @@ def _load(home) -> PluginManager:
 
 
 def test_user_overlay_overrides_bundled_and_is_partial(home):
-    (home / "locales" / "de.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Überschrieben"}}),
+    (home / "locales" / "ko.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Überschrieben"}}),
                                               encoding="utf-8")
     i18n.reset_language_cache()
-    assert i18n.t(_KEY, lang="de") == "Überschrieben"
-    # A key the overlay does not carry still comes from the bundled German catalog, not English.
-    bundled_de = i18n_layers.parse_locale_file(i18n._locales_dir() / "de.yaml")
-    other = next(k for k in bundled_de if k != _KEY and bundled_de[k] != _en(k))
-    assert i18n.t(other, lang="de") == bundled_de[other]
+    assert i18n.t(_KEY, lang="ko") == "Überschrieben"
+    # A key the overlay does not carry still comes from the bundled Korean catalog, not English.
+    bundled_ko = i18n_layers.parse_locale_file(i18n._locales_dir() / "ko.yaml")
+    other = next(k for k in bundled_ko if k != _KEY and bundled_ko[k] != _en(k))
+    assert i18n.t(other, lang="ko") == bundled_ko[other]
 
 
 def test_overlay_only_language_is_supported_and_falls_back_to_english(home):
@@ -93,25 +93,25 @@ def test_overlay_only_language_is_supported_and_falls_back_to_english(home):
 
 
 def test_overlay_is_profile_scoped_across_two_homes(tmp_path, monkeypatch, clean_layers):
-    """Home A overlays de; home B does not. A → B → A must never serve A's overlay to B or B's miss to A."""
+    """Home A overlays ko; home B does not. A → B → A must never serve A's overlay to B or B's miss to A."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     home_a, home_b = tmp_path / "a", tmp_path / "b"
     (home_a / "locales").mkdir(parents=True)
     home_b.mkdir()
-    (home_a / "locales" / "de.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Nur A"}}), encoding="utf-8")
+    (home_a / "locales" / "ko.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Nur A"}}), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home_a))
     i18n.reset_language_cache()
-    bundled_de = i18n_layers.parse_locale_file(i18n._locales_dir() / "de.yaml")[_KEY]
+    bundled_ko = i18n_layers.parse_locale_file(i18n._locales_dir() / "ko.yaml")[_KEY]
 
-    assert i18n.t(_KEY, lang="de") == "Nur A"
+    assert i18n.t(_KEY, lang="ko") == "Nur A"
     token = set_hermes_home_override(home_b)
     try:
-        assert i18n.t(_KEY, lang="de") == bundled_de
+        assert i18n.t(_KEY, lang="ko") == bundled_ko
         assert "eo" not in i18n.supported_languages()
     finally:
         reset_hermes_home_override(token)
-    assert i18n.t(_KEY, lang="de") == "Nur A"
+    assert i18n.t(_KEY, lang="ko") == "Nur A"
 
 
 # ── plugin packs through the real loader ──────────────────────────────────────────────────────
@@ -157,17 +157,17 @@ def test_pack_with_register_function_and_metadata(home):
 
 
 def test_pack_overrides_overlay_and_unload_drops_it(home):
-    (home / "locales" / "de.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Overlay"}}), encoding="utf-8")
-    _write_pack_plugin(home, "hermes-lang-de", lang="de", core={"approval": {"denied": "Pack"}})
+    (home / "locales" / "ko.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Overlay"}}), encoding="utf-8")
+    _write_pack_plugin(home, "hermes-lang-ko", lang="ko", core={"approval": {"denied": "Pack"}})
     i18n.reset_language_cache()
-    assert i18n.t(_KEY, lang="de") == "Overlay"
+    assert i18n.t(_KEY, lang="ko") == "Overlay"
 
     manager = _load(home)
-    assert manager._plugins["hermes-lang-de"].enabled
-    assert i18n.t(_KEY, lang="de") == "Pack"
+    assert manager._plugins["hermes-lang-ko"].enabled
+    assert i18n.t(_KEY, lang="ko") == "Pack"
 
     manager.unload()
-    assert i18n.t(_KEY, lang="de") == "Overlay"
+    assert i18n.t(_KEY, lang="ko") == "Overlay"
     assert i18n_layers.registered_packs() == ()
 
 
@@ -198,7 +198,7 @@ def test_register_locale_accepts_dicts_and_rejects_bad_ids(home):
     ctx = PluginContext(PluginManifest(name="inline-pack", source="user", path=str(home)), manager)
     handle = ctx.register_locale("PT_BR", {"approval": {"denied": "Título"}}, endonym="Português (Brasil)")
     assert handle.key == "pt-br.core"
-    assert i18n.t(_KEY, lang="pt-BR") == "Título"  # the supplied id beats the pt-br → pt alias
+    assert i18n.t(_KEY, lang="pt-BR") == "Título"  # the supplied id is used as-is
     with pytest.raises(ValueError):
         ctx.register_locale("not a lang", {"a": "b"})
     with pytest.raises(ValueError):

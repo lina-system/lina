@@ -13,6 +13,7 @@ use crate::protocol::TurnPlan;
 
 pub(crate) const CONTENT_FILTER: &str = "content_filter";
 const MAX_ERROR_BYTES: usize = 16 * 1024;
+const DEFAULT_STREAM_READ: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
@@ -24,6 +25,8 @@ pub(crate) enum ModelError {
     InvalidTimeout,
     #[error("invalid session affinity headers")]
     InvalidSessionAffinity,
+    #[error("unsupported model proxy scheme")]
+    UnsupportedProxy,
     #[error("model request failed")]
     Transport,
     #[error("model connection interrupted")]
@@ -111,6 +114,7 @@ pub(crate) struct ModelClient {
     proxy: Option<reqwest::Proxy>,
     key: Option<HeaderValue>,
     authenticated_proxy: bool,
+    unsupported_proxy: bool,
     last_stream_probe: Mutex<Option<Instant>>,
 }
 
@@ -132,20 +136,27 @@ impl ModelClient {
             })
             .transpose()?;
         let mut authenticated_proxy = false;
+        let mut unsupported_proxy = false;
         let proxy = if let Some(raw) = std::env::var_os("LINA_TURN_MODEL_PROXY") {
             let mut url = Url::parse(raw.to_str().ok_or(ModelError::Transport)?)
                 .map_err(|_| ModelError::Transport)?;
             authenticated_proxy = !url.username().is_empty() || url.password().is_some();
-            // httpx sends the destination name to the SOCKS5 server for resolution.
-            if url.scheme() == "socks5" {
-                url.set_scheme("socks5h")
-                    .map_err(|_| ModelError::Transport)?;
+            match url.scheme() {
+                "http" | "https" | "socks5h" => {}
+                // httpx sends the destination name to the SOCKS5 server for resolution.
+                "socks" | "socks5" => url
+                    .set_scheme("socks5h")
+                    .map_err(|_| ModelError::Transport)?,
+                // reqwest connects directly for schemes it does not know, so turns fail instead.
+                _ => unsupported_proxy = true,
             }
-            Some(reqwest::Proxy::all(url).map_err(|_| ModelError::Transport)?)
+            (!unsupported_proxy)
+                .then(|| reqwest::Proxy::all(url).map_err(|_| ModelError::Transport))
+                .transpose()?
         } else {
             None
         };
-        let default_read = Duration::from_secs(120);
+        let default_read = DEFAULT_STREAM_READ;
         let http = Self::http_client(proxy.as_ref(), default_read)?;
         Ok(Self {
             stream_http: Mutex::new((default_read, http.clone())),
@@ -153,6 +164,7 @@ impl ModelClient {
             http,
             key,
             authenticated_proxy,
+            unsupported_proxy,
             last_stream_probe: Mutex::new(None),
         })
     }
@@ -178,7 +190,12 @@ impl ModelClient {
 
     fn stream_client(&self, timeout: &Value) -> Result<Client, ModelError> {
         let seconds = timeout.as_f64().ok_or(ModelError::InvalidTimeout)?;
-        let read = Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)?;
+        // A zero read timeout fails every read at once; treat non-positive as unset.
+        let read = if seconds > 0.0 {
+            Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)?
+        } else {
+            DEFAULT_STREAM_READ
+        };
         // reqwest sets read patience on the pool. Keep one configured pool across
         // rounds; outstanding requests retain their own client when policy changes.
         let mut cached = self.stream_http.lock().map_err(|_| ModelError::Transport)?;
@@ -201,6 +218,9 @@ impl ModelClient {
     }
 
     pub(crate) fn endpoint(&self, base_url: &str) -> Result<Url, ModelError> {
+        if self.unsupported_proxy {
+            return Err(ModelError::UnsupportedProxy);
+        }
         let mut url = Url::parse(base_url).map_err(|_| ModelError::InvalidEndpoint)?;
         if !url.username().is_empty()
             || url.password().is_some()

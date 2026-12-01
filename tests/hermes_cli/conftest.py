@@ -253,3 +253,13 @@ def _worker_model_path_answers(request, monkeypatch):
     from hermes_cli import lina_magpie_nodes  # hello and the daily sync read the magpie version and model names
     monkeypatch.setattr(lina_magpie_nodes, "version", lambda: None)
     monkeypatch.setattr(lina_magpie_nodes, "names", lambda proxy: None)
+
+
+@pytest.fixture(autouse=True)
+def _private_claude_home(monkeypatch, tmp_path):
+    """Claude Code's home for the seat files LINA writes (``lina_runner_seats``, lina#1017): the test's own, never the
+    real ``~/.claude``. Only the seat module is pointed there; other readers of Claude's home keep theirs."""
+    from hermes_cli import lina_runner_seats
+
+    home = tmp_path / "claude_home"
+    monkeypatch.setattr(lina_runner_seats, "home", lambda: home)

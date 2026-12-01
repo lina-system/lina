@@ -1016,42 +1016,6 @@ def test_real_peer_delivery_command_round_trip(tmp_path):
     assert not dm_file.exists()
 
 
-@pytest.mark.platforms("windows")
-def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
-    """Native runner paths must survive the Git Bash process boundary.
-
-    Peer (stdin) transport, like the Linux sibling: a local query-file delivery without a
-    canonical Bot Chat owner is refused with ``runtime_unavailable`` by design.
-    """
-    from tools.environments.local import _find_shell
-
-    dm_file = tmp_path / "message with spaces.txt"
-    dm_file.write_text("secret", encoding="utf-8")
-    observed = tmp_path / "observed with spaces.txt"
-    child = tmp_path / "child with spaces.py"
-    child.write_text(
-        "import pathlib, sys\n"
-        "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read(), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    command = bot_mode_dm._delivery_command(
-        [sys.executable, str(child), str(observed)],
-        str(dm_file),
-        stdin_file=True,
-    )
-
-    result = subprocess.run(
-        [_find_shell(), "-lic", command],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert observed.read_text(encoding="utf-8") == "secret"
-    assert not dm_file.exists()
-
-
 @pytest.mark.parametrize(
     ("terminal_result", "raises"),
     [

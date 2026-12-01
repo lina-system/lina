@@ -13,3 +13,6 @@ removed:
 - name: hermes-lcm
   reason: "Renamed to hermes-lcm-x, which is bundled in core as plugins/context_engine/lcm-x. Nothing to install: set context.engine: lcm-x."
   date: "2026-11-02"
+- name: honcho
+  reason: "Bundled in core as plugins/memory/honcho"
+  date: "2026-11-01"

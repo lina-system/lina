@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from hermes_cli import lina_deps, lina_runner_sync, lina_runner_sync_daily, lina_runners
+from hermes_cli import lina_deps, lina_runner_sync, lina_runner_sync_daily, lina_runner_sync_hub, lina_runners
 from hermes_cli import lina_runner_sync_state as state
 from tests.hermes_cli.test_lina_runner_sync import _hold_a_hub_slot, current, make_hub, release, run
 from tests.hermes_cli.test_lina_runner_sync_node import _Ended, _local
@@ -155,3 +155,46 @@ def test_a_retry_left_over_from_yesterday_does_not_run_today(daily):
     assert tick(_local(1, 4, 0)) is True
     assert starts == [None, None]
     assert "retry" not in state.daily(root) and current(root) == "1.0.71"
+
+
+def _sign_in_ask(runner: str, devices: list[str]) -> dict:
+    nodes = [{"node": name, "how": f"run `lina devices sign-in {name} {runner}` on the hub"} for name in devices]
+    listed = ", ".join(devices)
+    return {"runner": runner, "nodes": nodes, "question": f"Sign in to {runner} on {len(devices)} node(s): {listed}"}
+
+
+def test_a_retry_drops_the_sign_in_it_resolved_and_keeps_the_other_runner_s_hub(tmp_path):
+    """A retry merges sign-in questions per runner and device (lina#1013)."""
+    root = tmp_path / "hub"
+    started = 1_700_000_000.0
+    path = state.record_path(root, started)
+    earlier = {
+        "runners": {
+            "grok": {"hub": {"state": "hub busy"}},
+            "claude": {"hub": {"state": "hub sign-in needed"}},
+        },
+        "events": [],
+        "alerts": [],
+        "questions": [
+            _sign_in_ask("grok", ["build-a", "hub"]),
+            _sign_in_ask("claude", ["build-a", "build-b", "hub"]),
+        ],
+    }
+    state.write_json(path, earlier)
+    retry = {
+        "runners": {"grok": {"hub": {"state": "moved"}}},
+        "events": [],
+        "alerts": [],
+        "nodes": {"build-a": {"reachable": True}, "build-b": {"reachable": True}},
+        "questions": [_sign_in_ask("claude", ["build-a"])],
+    }
+
+    merged = lina_runner_sync_hub.day_record(path, retry)
+    state.write_json(path, merged)
+
+    assert [ask["runner"] for ask in merged["questions"]] == ["claude"]
+    claude = merged["questions"][0]
+    assert [node["node"] for node in claude["nodes"]] == ["build-a", "hub"]
+    assert "hub" in claude["question"]
+    sign_in = [line for line in lina_runner_sync.issue_lines(root)[0] if line.startswith("- sign-in:")]
+    assert sign_in == [f"- sign-in: {claude['question']}"]

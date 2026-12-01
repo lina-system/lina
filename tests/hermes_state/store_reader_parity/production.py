@@ -54,7 +54,6 @@ def check_production_reader(
 ) -> None:
     from psycopg.conninfo import make_conninfo
 
-    client = store_reader._Client()
     tag = "store-reader-parity-production"
     dsn = make_conninfo(dataset.dsn, application_name=tag)
     sessions_sql = "SELECT pid, backend_start FROM pg_stat_activity WHERE application_name = %s"
@@ -74,9 +73,9 @@ def check_production_reader(
 
     with ExitStack() as stack:
         patch = stack.enter_context(monkeypatch.context())
-        patch.setattr(store_reader, "_client", client)
+        store_reader.close()
         witness = stack.enter_context(_connect(dataset.dsn))
-        stack.callback(client.close)
+        stack.callback(store_reader.close)
         registry = stack.enter_context(closing(IdentityRegistry()))
         stores = {role: stack.enter_context(closing(MessageStore(agent, dsn=dsn)))
                   for role, agent in dataset.agents.items()}

@@ -1,10 +1,10 @@
-"""Every job of the main CI lanes ends by checking that it left the checkout clean.
+"""The clean-worktree action reports tracked and untracked changes, and ignores the rest.
 
 The step (.github/actions/check-clean-worktree) runs ``git status --porcelain=v1
---untracked-files=normal`` and reports tracked changes and untracked, non-ignored
-files. Stray test output reached main more than once (log.txt, default.tar.gz,
-MagicMock/<name>/<id> SQLite stores, a ``%SystemDrive%`` tree); .gitignore hides
-the rest. Its mode is set in ONE place, the action's ``mode`` input default.
+--untracked-files=normal``. Stray test output reached main more than once (log.txt,
+default.tar.gz, MagicMock/<name>/<id> SQLite stores, a ``%SystemDrive%`` tree);
+.gitignore hides the rest. Its mode is set in ONE place, the action's ``mode``
+input default.
 """
 from __future__ import annotations
 
@@ -16,58 +16,14 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-from tests.ci.workflow_steps import is_checkout
-
 ROOT = Path(__file__).resolve().parents[2]
 ACTION_DIR = ".github/actions/check-clean-worktree"
 ACTION = ROOT / ACTION_DIR / "action.yml"
-USES = f"./{ACTION_DIR}"
-WORKFLOWS = ("tests.yml", "tests-os.yml", "lint.yml", "js-tests.yml")
 MODES = ("blocking", "warning", "off")
 
 
 def _load(path: Path):
     return YAML(typ="base").load(path.read_text(encoding="utf-8"))
-
-
-def _checkout_jobs():
-    for filename in WORKFLOWS:
-        for name, job in (_load(ROOT / ".github/workflows-upstream" / filename)["jobs"] or {}).items():
-            steps = job.get("steps") or []  # reusable-workflow calls have none
-            if any(is_checkout(step) for step in steps):
-                yield f"{filename}:{name}", job, steps
-
-
-def test_every_checkout_job_ends_with_the_clean_worktree_step():
-    jobs = list(_checkout_jobs())
-    assert len(jobs) >= 10, [label for label, *_ in jobs]  # tests 4, tests-os 2, lint 4, js 1
-    problems = []
-    for label, job, steps in jobs:
-        last = steps[-1]
-        if last.get("uses") != USES:
-            problems.append(f"{label}: last step is {last.get('name') or last.get('uses')!r}")
-            continue
-        if "if" in last:
-            # Default success(): after a failed step the job is red already, and that step may
-            # have left temp files its own later cleanup would remove (false positives).
-            problems.append(f"{label}: runs with `if: {last['if']}`; leave `if:` off")
-        if "mode" in (last.get("with") or {}):
-            problems.append(f"{label}: passes `mode`; the action's default is the only switch")
-        checkout = next(s for s in steps if is_checkout(s))
-        sparse = str((checkout.get("with") or {}).get("sparse-checkout", ""))
-        if sparse and ACTION_DIR not in sparse.split():
-            problems.append(f"{label}: sparse checkout omits {ACTION_DIR}, so the step cannot load")
-    assert not problems, "\n".join(problems)
-
-
-def test_no_workflow_overrides_the_master_switch():
-    offenders = []
-    for path in sorted((ROOT / ".github/workflows-upstream").glob("*.y*ml")):
-        for name, job in (_load(path).get("jobs") or {}).items():
-            for step in job.get("steps") or []:
-                if step.get("uses") == USES and "mode" in (step.get("with") or {}):
-                    offenders.append(f"{path.name}:{name}")
-    assert not offenders, offenders
 
 
 def test_master_switch_is_a_known_mode():

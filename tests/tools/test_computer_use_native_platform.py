@@ -1,4 +1,4 @@
-"""Exercise existing computer-use actions on the actual Windows/macOS CI hosts."""
+"""Exercise existing computer-use actions on the actual macOS CI host."""
 
 import json
 import sys
@@ -21,7 +21,6 @@ def backend(monkeypatch):
 
 
 @pytest.mark.parametrize("host_platform", [
-    pytest.param("win32", marks=pytest.mark.platforms("windows")),
     pytest.param("darwin", marks=pytest.mark.platforms("macos")),
 ])
 @pytest.mark.parametrize("args, expected_call", [

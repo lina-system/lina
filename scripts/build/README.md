@@ -291,9 +291,7 @@ selects the persistent cache explicitly. Direct staging also accepts the
 provider's `UV_CACHE_DIR`; otherwise it uses the output parent's `.uv-cache`.
 The PM runtime and application dependency builds receive this same cache.
 General PM staging uses `setup-pm`, which restores and saves it automatically on
-success. Desktop composition
-instead prepares the full dependency set before its single dependency snapshot
-save. The packaged `uv-cache/` is a copy, not the writable build cache.
+success. The packaged `uv-cache/` is a copy, not the writable build cache.
 
 ### Windows ARM64 build prerequisites
 
@@ -302,8 +300,7 @@ static OpenSSL preparation. PM calls it through `pm/native_build.py` before any
 dependency build from a checkout, so every source install path gets it. Native
 build adapters use the same `scripts/build/windows-deps.ps1` entrypoint through
 `pm.native_build`, before
-isolating HOME or compiling Node/Python dependencies. CI uses the same script
-through `setup-windows-build-deps`, with an OpenSSL cache outside the product.
+isolating HOME or compiling Node/Python dependencies.
 The product compilers and assembler do not install these prerequisites.
 
 The PowerShell entrypoint accepts `-StateRoot` for persistent build-tool state

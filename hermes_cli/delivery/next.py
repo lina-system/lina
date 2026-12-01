@@ -54,7 +54,7 @@ def collect_repo(gh, full: str, base: str, workflow: str) -> dict:
         return repo
     # dev's CI only says whether merges wait; a red dev never holds a start, so neither does a failed read of it.
     try:
-        green, red = dev_state(gh, full, base, workflow)
+        green, red, _run = dev_state(gh, full, base, workflow)
         repo["dev_red"] = None if green else sorted(red) or [workflow]
     except (GhError, ValueError, KeyError, TypeError) as exc:
         repo["dev_error"] = str(exc) or type(exc).__name__

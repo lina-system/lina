@@ -84,27 +84,9 @@ All API routes follow the pattern: `/v3/{resource}/{id}/{action}`. Most "list/se
 - Run server: `uv run fastapi dev src/main.py`
 - Run tests: `uv run pytest tests/`
 - Run single test: `uv run pytest tests/path/to/test_file.py::test_function`
-- Reproduce an API bug (5xx, wrong status) as a property test: see the `property-repro` skill (`skills/property-repro/`)
 - Linting: `uv run ruff check src/`
 - Typechecking: `uv run basedpyright`
 - Format code: `uv run ruff format src/`
-
-### SDK Testing
-
-#### TypeScript SDK
-
-The TypeScript SDK tests run against a real Honcho server. `bun run test` (not bare `bun test`, which has no server to talk to) starts one for them: `scripts/run_ts_sdk_tests.py` creates a throwaway database on the Postgres named by `DB_CONNECTION_URI`, migrates it, starts the API and the mock LLM provider (`src/mock_provider`), runs `bun test`, and tears it all down. No provider key is needed. They are not part of `uv run pytest`.
-
-```bash
-cd sdks/typescript && bun run test             # whole suite
-cd sdks/typescript && bun run test peer.test   # bun test args pass through
-```
-
-**To type-check the TypeScript SDK (this is fine to run directly):**
-
-```bash
-cd sdks/typescript && bun run tsc --noEmit
-```
 
 ### Code Style
 
@@ -280,7 +262,7 @@ src/
     └── webhook_delivery.py
 ```
 
-- Tests in pytest with fixtures in tests/conftest.py; subdirs mirror src/ (`tests/deriver/`, `tests/dialectic/`, etc.) plus `tests/bench/` (perf benchmarks), `tests/integration/`, `tests/live_llm/` (gated by `--live-llm`), and `tests/unified/` (the unified runner).
+- Tests in pytest with fixtures in tests/conftest.py; subdirs mirror src/ (`tests/deriver/`, `tests/dialectic/`, etc.) plus `tests/integration/`.
 - Use environment variables via python-dotenv (.env). Config precedence: env > .env > config.toml > defaults.
 
 ### Database Design
@@ -314,7 +296,6 @@ src/
 - Use specific exception types (ResourceNotFoundException, ValidationException, etc.)
 - Proper logging with context instead of print statements
 - Global exception handlers defined in main.py
-- See docs/contributing/error-handling.mdx for details
 
 ### Notes
 

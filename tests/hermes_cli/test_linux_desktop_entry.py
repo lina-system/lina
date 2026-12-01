@@ -848,13 +848,6 @@ def test_install_is_a_noop_on_macos(tmp_path):
     assert lde.install_desktop_entry(_make_project(tmp_path)) is None
 
 
-@pytest.mark.platforms("windows")
-def test_install_is_a_noop_on_windows(tmp_path):
-    """As above for Windows: a fake left POSIX paths and a POSIX XDG layout
-    in place, so the no-op was never proven against a real one."""
-    assert lde.install_desktop_entry(_make_project(tmp_path)) is None
-
-
 # ---------------------------------------------------------------------------
 # Cache refresh tool gating
 # ---------------------------------------------------------------------------

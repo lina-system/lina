@@ -1,8 +1,7 @@
 """Release-folder holders are named, and closed only with consent (#101789).
 
 Real child processes on any host: the cwd detection and the consent rules are not
-Windows-specific (only the rename refusal is; that half runs in
-``test_desktop_release_holder_windows_live.py`` on a Windows runner).
+Windows-specific.
 """
 
 from __future__ import annotations

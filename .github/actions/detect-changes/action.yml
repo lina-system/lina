@@ -70,7 +70,7 @@ outputs:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
   macos:
-    description: Run LINA's macOS-marked tests (a marked test file or a module it imports changed, or the dev-red-fix label).
+    description: Run LINA's macOS-marked tests (a macOS-specific path, a macOS-not-Linux test file, or the dev-red-fix label).
     value: ${{ steps.classify.outputs.macos }}
 
 runs:
@@ -96,8 +96,9 @@ runs:
         # Only pull_request events are gated. Other events (push, release,
         # dispatch) leave CHANGED empty, so the classifier fails open and every
         # lane runs. Post-merge / on-demand validation is never weakened.
-        # A merge-queue entry (merge_group) compares its base and head the same way; the
-        # classifier then turns every test suite on for it (classify_changes.py, merge_group).
+        # A merge-queue entry (merge_group) compares its base and head the same way. The
+        # classifier forces the Python suite on and leaves macos on the lane
+        # (classify_changes.py, merge_group).
         if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
           # Use the compare endpoint with the pinned base/head SHAs from the
           # event payload instead of the "current PR files" endpoint. The SHAs

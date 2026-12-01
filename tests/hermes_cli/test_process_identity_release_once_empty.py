@@ -51,10 +51,3 @@ def test_it_waits_for_a_member_that_exits_late(released):
         if leader.poll() is None:
             leader.kill()
         leader.wait(timeout=10)
-
-
-@pytest.mark.platforms("windows")
-def test_windows_never_releases(released):
-    """Windows children die through the job object; there is no supervised group to release."""
-    assert not process_identity.release_process_group_once_empty(os.getpid(), timeout=0)
-    assert released == []

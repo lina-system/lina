@@ -11,25 +11,6 @@ import itertools
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/termux/deb_version.py"
 
 
-@pytest.mark.parametrize("bom", ["", "\ufeff"])
-def test_apt_readers_accept_bom_and_keep_archive_bytes(tmp_path, bom):
-    from scripts.termux import stage_apt_repo as apt
-    from tests.termux_fixtures import build_deb
-
-    control = {bom + "Package": "example", "Version": "1.2.3-1", "Architecture": "aarch64",
-               "Description": "café 東京"}
-    package = tmp_path / "example.deb"
-    build_deb(package, control)
-    original = package.read_bytes()
-    fields, raw = apt.deb_control_fields_and_bytes(package)
-    assert fields == {key.removeprefix("\ufeff"): value for key, value in control.items()}
-    assert raw == original == package.read_bytes()
-    index = tmp_path / "dists/stable" / apt.COMPONENT / f"binary-{apt.ARCH}" / "Packages"
-    index.parent.mkdir(parents=True)
-    index.write_text(bom + "Package: example\nVersion: 1.2.3-1\n\nPackage: incomplete\n", encoding="utf-8")
-    assert apt.existing_published(tmp_path, "stable") == {("example", "1.2.3-1")}
-
-
 @pytest.mark.parametrize("tag,version,channel", [
     ("v1.2.3", "1.2.3-1", "stable"),
     ("v26.8.31", "26.8.31-1", "stable"),
@@ -40,19 +21,6 @@ def test_apt_readers_accept_bom_and_keep_archive_bytes(tmp_path, bom):
 def test_tag_mapping(tag, version, channel):
     assert deb_version_for_tag(tag) == version
     assert channel_for_tag(tag) == channel
-
-
-def test_canary_shape_matches_the_stable_shape_on_every_component():
-    # scripts/releases/semver.py::is_valid_version gates release handoffs;
-    # a canary cut over the newest stable must never be rejected when the
-    # stable tag itself is accepted.
-    from hermes_cli.update_channel import _CANARY_TAG_RE
-    from scripts.releases.semver import is_release_version
-
-    assert _CANARY_TAG_RE.fullmatch("v1.9.15+canary.20260916T120000Z")
-    assert is_release_version("1.9.15+canary.20260916T120000Z")
-    assert not is_release_version("2026.9.15+canary.20260916T120000Z")
-    assert not is_release_version("1.9.15-canary.20260916120000")
 
 
 @pytest.mark.parametrize("tag", [

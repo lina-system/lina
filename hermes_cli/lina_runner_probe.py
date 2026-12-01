@@ -7,7 +7,8 @@ the version it runs failed. The static checks (installed, pinned, signed in) sta
 another version than the one installed is not shown.
 
 The hub asks a node through the ``runner-probe`` verb (``{"runners": {<name>: {...}}}``), the daily runner sync's
-step after the nodes followed; a node with a run holding a slot answers ``busy`` and is probed another day.
+step after the nodes followed; a node with a run holding a slot answers ``busy`` and is probed another day. The same
+care first puts back the block's seat files that were changed or removed (``lina_runner_seats``, lina#1017).
 """
 
 from __future__ import annotations
@@ -69,9 +70,11 @@ def probe(root: Path, runner: lina_runners.RunnerPin, *,
 
 def tend(root: Path, runner: lina_runners.RunnerPin, asked: dict, *,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run, **kw) -> dict:
-    """One device's daily care of one block: apply its route when asked, then probe."""
-    from hermes_cli import lina_runner_routes
+    """One device's daily care of one block: put back its seat files, apply its route when asked, then probe."""
+    from hermes_cli import lina_runner_routes, lina_runner_seats
     done: dict = {}
+    if written := lina_runner_seats.put_back(runner):
+        done["seats"] = {"put_back": written}
     if asked.get("route"):
         code = lina_runner_routes.apply(root, runner, run=run)
         done["route"] = {"state": "applied"} if code in (0, None) else {"state": "failed", "why": f"apply exit {code}"}

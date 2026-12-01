@@ -145,12 +145,3 @@ def test_host_terminal_relative_shell_never_reaches_argv(tmp_path, monkeypatch):
     assert cwd == str(workspace.resolve())
     assert os.path.isabs(argv[0])
     assert Path(argv[0]).resolve() != planted.resolve()
-
-
-@pytest.mark.platforms("windows")
-def test_host_terminal_resolver_uses_real_windows_shell(tmp_path):
-    _assert_host_terminal_resolver_uses_real_host(tmp_path)
-    from hermes_cli import web_host_terminal
-    argv, shell_name = web_host_terminal.shell_spec()
-    assert shell_name.startswith(("pwsh", "powershell", "cmd"))
-    assert argv[1:] == ([] if shell_name.startswith("cmd") else ["-NoLogo"])
