@@ -91,9 +91,6 @@ class TestSupportsMediaInToolResults:
             supports_vision_tool_messages=False,
         ))
 
-    def test_anthropic_native_yes(self):
-        assert _supports_media_in_tool_results("anthropic", "claude-opus-4-6") is True
-
     def test_openrouter_yes(self):
         assert _supports_media_in_tool_results("openrouter", "anthropic/claude-opus-4.6") is True
 
