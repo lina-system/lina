@@ -353,9 +353,9 @@ export function editedReport(report: SceneReport, now: number): void {
 }
 
 /** What the first agent sent in its window for the reports: a line and a reference each, and page links in a sentence. */
-export function reportMessages(at: number): { role: "assistant"; content: string; timestamp: number }[] {
+export function reportMessages(at: number): { id: string; role: "assistant"; content: string; timestamp: number }[] {
   return [
-    { role: "assistant", content: `중간 보고를 올렸어요.\n[[report:${REPORT_IDS.long}|${pageOf(REPORT_IDS.long)}|가상 릴리스 변경 정리 · 중간 보고]]`, timestamp: at },
-    { role: "assistant", content: `지난번 메모예요.\n[[report:${REPORT_IDS.legacy}|${pageOf(REPORT_IDS.legacy)}|가상 백업 점검 메모]]\n블록이 틀린 예시도 있어요: [오류 예시](${pageOf(REPORT_IDS.broken)}). 옛 주소는 그대로 열려요: [옛 보고서](https://hub.invalid/r/old-note).`, timestamp: at + 30 },
+    { id: "report-mid", role: "assistant", content: `중간 보고를 올렸어요.\n[[report:${REPORT_IDS.long}|${pageOf(REPORT_IDS.long)}|가상 릴리스 변경 정리 · 중간 보고]]`, timestamp: at },
+    { id: "report-note", role: "assistant", content: `지난번 메모예요.\n[[report:${REPORT_IDS.legacy}|${pageOf(REPORT_IDS.legacy)}|가상 백업 점검 메모]]\n블록이 틀린 예시도 있어요: [오류 예시](${pageOf(REPORT_IDS.broken)}). 옛 주소는 그대로 열려요: [옛 보고서](https://hub.invalid/r/old-note).`, timestamp: at + 30 },
   ];
 }

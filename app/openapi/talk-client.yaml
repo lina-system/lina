@@ -1,11 +1,12 @@
-# Copied unchanged from lina-system/lina docs/api/talk-client.yaml at dev commit 9c8523249305c86fcdd2cae6b5396175700f364d,
-# plus the history message id and AgentTalkStartedEvent's message_id (lina#753), copied from dev commit
-# b0ccb2a2f730e994b92354583bd91951b66a57ac but optional here: a hub on an older core sends neither (lina-app#210).
-# Talking with the agent that owns a to-do (lina#167), and with each agent in its own app window (lina#482). Served by hermes_cli/web_routers/lina_talk.py behind the
-# dashboard auth gate (session token); the turn runs on the agent's own gateway (hermes_cli/lina_talk.py).
-# tests/hermes_cli/test_lina_talk_api.py validates every streamed frame against TalkEvent, so a shape change here and
-# in the code land together. Frames other than talk.* are the gateway's own session chat stream
-# (POST /api/sessions/{id}/chat/stream, gateway/platforms/api_server.py), relayed as they are.
+# Talking with the agent that owns a to-do (lina#167), and with each agent in its own app window (lina#482).
+# The Python web server serves every path by relay: hermes_cli/web_routers/lina_talk.py behind the dashboard auth gate
+# (session token), the turn running on the agent's own gateway (hermes_cli/lina_talk.py). Its frames other than talk.*
+# are the gateway's own session chat stream (POST /api/sessions/{id}/chat/stream, gateway/platforms/api_server.py),
+# relayed as they are. The Rust core (`lina-core serve`, crates/lina-core) also serves `/agents/{agent}/talk`, POST
+# and GET, with the turn kept in the one store (lina#1114); `/work/items/{item_id}/talk` is served by the relay only.
+# tests/hermes_cli/test_lina_talk_api.py validates every relayed frame against TalkEvent, and
+# tests/hermes_cli/test_lina_agent_talk_api.py and crates/lina-core/tests/talk.rs validate every streamed frame against
+# AgentTalkEvent, so a shape change here and in the code land together.
 openapi: 3.0.3
 info:
   title: LINA talk API
@@ -19,8 +20,15 @@ info:
     they are. The owner's window on one agent (`/agents/{agent}/talk`) runs turns in the same app conversation with
     no to-do: its first line is "[LINA app]" and nothing is carried into the messenger chat; this window is not the
     messenger chat. The web server sends each agent's gateway the key in its environment variable
-    LINA_GATEWAY_KEY_<AGENT> (the agent name in upper case), else the shared API_SERVER_KEY; a key never appears in
-    any response, and a refused key answers 502 `gateway_refused_key`.
+    LINA_GATEWAY_KEY_<AGENT> (the agent name in upper case, a character a variable name cannot hold as `_`), else the
+    same variable in its own .env, else the shared API_SERVER_KEY. Creating an agent writes its profile's
+    API_SERVER_KEY and that variable together (hermes_cli/lina_gateway_key.py); `lina doctor` names an agent whose two
+    keys differ. A key never appears in any response, and a refused key answers 502 `gateway_refused_key`, whose
+    message says the key is the cause.
+
+    The Rust core serves the owner's window on one agent (`/agents/{agent}/talk`) itself. It keeps the conversation
+    in the one store, and `session_id` is that conversation's id. A turn runs against magpie and can deliver several
+    messages.
 servers:
   - url: /api/lina
 paths:
@@ -85,7 +93,7 @@ paths:
       - name: agent
         in: path
         required: true
-        description: One of the record's agents (`work.agents`), by profile name.
+        description: The agent's id.
         schema:
           type: string
         example: alpha
@@ -102,7 +110,10 @@ paths:
         "200":
           description: >
             The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no
-            `talk.carried`.
+            `talk.carried`. `talk.started` comes first, then `run.started`. Each `message.started` opens one message
+            of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. Once the
+            turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the
+            last message, then `done`; a failed turn ends with `error` and `done`.
           content:
             text/event-stream:
               schema:
@@ -126,19 +137,22 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
-          description: The agent's gateway is busy; its own response body, as it answered.
+          description: >
+            From the core: a turn of this conversation is still running (`busy`, in the Error shape). From the relay:
+            the agent's gateway is busy; its own response body, as it answered.
         "502":
           $ref: "#/components/responses/RefusedKey"
         "503":
-          description: The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+          description: The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
     get:
       operationId: agentTalkHistory
       summary: The earlier turns of the owner's app conversation with the agent, oldest first.
       responses:
         "200":
           description: >
-            The owner's and the agent's messages, every page of the gateway's and the turns a compaction archived
-            included; none (and no session) before the first turn.
+            The owner's and the agent's messages in the order they were said; none (and no session) before the first
+            turn. The core answers the stored rows of the conversation's turns; the relay answers every page of the
+            gateway's, the turns a compaction archived included.
           content:
             application/json:
               schema:
@@ -152,13 +166,14 @@ paths:
         "502":
           $ref: "#/components/responses/RefusedKey"
         "503":
-          description: The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+          description: The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
 components:
   responses:
     RefusedKey:
       description: >
-        The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the key for
-        <agent>"); the key itself is never in the body.
+        The relay only. The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the
+        key for <agent>: the web server's LINA_GATEWAY_KEY_<AGENT> does not match the API_SERVER_KEY in <agent>'s
+        profile .env (lina doctor names the mismatch)"); the key itself is never in the body.
       content:
         application/json:
           schema:
@@ -207,7 +222,7 @@ components:
           enum: [talk.started]
         data:
           type: object
-          required: [item, agent, session_id]
+          required: [item, agent, session_id, message_id]
           properties:
             item:
               type: object
@@ -223,8 +238,20 @@ components:
             session_id:
               type: string
               description: The agent's app conversation on its gateway.
+            message_id:
+              $ref: "#/components/schemas/SentMessageId"
+    SentMessageId:
+      type: string
+      description: >
+        The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once it is stored (on the relay,
+        the same id for a to-do's turn, which runs in the same app conversation). Sent once the turn was taken: the
+        core has stored the message by then, the relay sends it once the gateway took the turn. A turn whose message
+        never shows with this id in the history was not stored (it failed before the agent ran).
     AgentTalkEvent:
-      description: One frame of the owner's window on an agent, as {event, data}.
+      description: >
+        One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a
+        turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The
+        `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message.
       oneOf:
         - $ref: "#/components/schemas/AgentTalkStartedEvent"
         - $ref: "#/components/schemas/RunStartedEvent"
@@ -244,22 +271,16 @@ components:
           enum: [talk.started]
         data:
           type: object
-          required: [agent, session_id]
+          required: [agent, session_id, message_id]
           additionalProperties: false
           properties:
             agent:
               type: string
             session_id:
               type: string
-              description: The agent's app conversation on its gateway.
+              description: The agent's app conversation (the core's conversation id, the relay's gateway session).
             message_id:
               $ref: "#/components/schemas/SentMessageId"
-    SentMessageId:
-      type: string
-      description: >
-        The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once the gateway stores it (the
-        same id for a to-do's turn, which runs in the same app conversation). Sent once the gateway took the turn; a
-        turn whose message never shows with this id in the history was not stored (it failed before the agent ran).
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]
@@ -274,14 +295,14 @@ components:
           type: array
           items:
             type: object
-            required: [role, content, timestamp]
+            required: [id, role, content, timestamp]
             properties:
               id:
                 type: string
                 description: >
-                  The message's id, the same on every read: worked out from its role, its content and how many
-                  earlier messages of the conversation have the same role and content, so the same words twice
-                  have two ids and a turn a compaction archived keeps its id. The `talk` change event
+                  The message's id, the same on every read; the app compares ids only for equality. The core
+                  answers the stored row's `uid`. The relay works it out from the role, the content and how many
+                  earlier messages of the conversation have the same role and content. The `talk` change event
                   (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`.
               role:
                 type: string
@@ -398,7 +419,7 @@ components:
                   type: string
                 content:
                   type: string
-                  description: The whole reply.
+                  description: The whole message.
     RunEndedEvent:
       type: object
       required: [event, data]
@@ -414,6 +435,7 @@ components:
               properties:
                 message_id:
                   type: string
+                  description: The turn's last message.
                 usage:
                   type: object
     ProgressEvent:

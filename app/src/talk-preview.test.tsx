@@ -85,8 +85,8 @@ class HeldReply extends SyntheticSource {
   private async history(agent: string) {
     const result = await super.agentTalkHistory(agent);
     const at = Date.now() / 1000;
-    if (this.sent && result.kind === "data") result.data.messages.push({ role: "user", content: this.sent, timestamp: at });
-    if (this.reply && result.kind === "data") result.data.messages.push({ role: "assistant", content: this.reply, timestamp: at });
+    if (this.sent && result.kind === "data") result.data.messages.push({ id: `user-${agent}-${at}`, role: "user", content: this.sent, timestamp: at });
+    if (this.reply && result.kind === "data") result.data.messages.push({ id: `reply-${agent}-${at}`, role: "assistant", content: this.reply, timestamp: at });
     return result;
   }
 
@@ -190,7 +190,7 @@ test.each([
   class OtherDeviceTurn extends SyntheticSource {
     override async agentTalkHistory(agent: string) {
       const result = await super.agentTalkHistory(agent);
-      if (result.kind === "data") result.data.messages.push({ role: "user", content: "다른 기기에서 보낸 말", timestamp: Date.now() / 1000 });
+      if (result.kind === "data") result.data.messages.push({ id: "other-device", role: "user", content: "다른 기기에서 보낸 말", timestamp: Date.now() / 1000 });
       return result;
     }
   }
