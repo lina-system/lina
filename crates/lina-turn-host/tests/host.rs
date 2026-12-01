@@ -257,6 +257,8 @@ fn delayed_first_byte_obeys_each_turns_read_budget_and_request_deadline() {
         ("short-read", 0.1, 3.0, false),
         ("slow-prefill", 3.0, 3.0, true),
         ("short-request", 3.0, 0.1, false),
+        ("zero-read-uses-default", 0.0, 3.0, true),
+        ("negative-read-uses-default", -1.0, 3.0, true),
     ];
     let server = std::thread::spawn(move || {
         for (_, _, _, completes) in cases {
@@ -287,8 +289,7 @@ fn delayed_first_byte_obeys_each_turns_read_budget_and_request_deadline() {
             "text": "ping", "cwd": std::env::current_dir().unwrap(), "terminal_backend": "local",
             "turn_plan": {"system": "", "tools": [], "model": "local", "stream": true,
                           "base_url": base_url, "params": {"timeout": total,
-                          "stream_read_timeout": {"steps": [[0, read]], "image_tokens": 1500},
-                          "session_affinity": affinity}}
+                          "stream_read_timeout": read, "session_affinity": affinity}}
         }));
         assert_eq!(host.next()["type"], "turn.started");
         let end = loop {
@@ -298,97 +299,10 @@ fn delayed_first_byte_obeys_each_turns_read_budget_and_request_deadline() {
             }
         };
         if completes {
-            assert_eq!(end["new_messages"][1]["content"], "ready");
+            assert_eq!(end["new_messages"][1]["content"], "ready", "{id}");
         } else {
             assert_eq!(end["provider_error"]["transport"], "connection", "{id}");
         }
-    }
-    host.close();
-    server.join().unwrap();
-}
-
-const DELAYED_READY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-
-fn start_streaming_turn(host: &mut Host, id: &str, base_url: &str, read_policy: Value) -> Value {
-    let affinity: serde_json::Map<_, _> = AFFINITY
-        .into_iter()
-        .map(|name| (name.to_owned(), json!("session-17")))
-        .collect();
-    host.send(&json!({
-        "type": "turn.start", "sid": "session", "request_id": id, "turn_id": id,
-        "text": "ping", "cwd": std::env::current_dir().unwrap(), "terminal_backend": "local",
-        "turn_plan": {"system": "", "tools": [], "model": "local", "stream": true,
-                      "base_url": base_url, "params": {"timeout": 5,
-                      "stream_read_timeout": read_policy, "session_affinity": affinity}}
-    }));
-    assert_eq!(host.next()["type"], "turn.started");
-    loop {
-        let frame = host.next();
-        if frame["type"] == "turn.end" {
-            return frame;
-        }
-    }
-}
-
-fn delayed_first_byte(mut socket: TcpStream) {
-    std::thread::sleep(Duration::from_millis(400));
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{DELAYED_READY}",
-        DELAYED_READY.len()
-    )
-    .unwrap();
-}
-
-#[test]
-fn read_limit_is_recomputed_for_each_model_request_in_one_turn() {
-    let (listener, base_url) = model();
-    let server = std::thread::spawn(move || {
-        let (socket, first) = request(&listener);
-        assert_eq!(first["messages"].as_array().unwrap().len(), 2);
-        let call = json!({"index": 0, "id": "call", "type": "function", "function": {
-            "name": "other", "arguments": json!({"pad": "x".repeat(8000)}).to_string()}});
-        let chunk =
-            json!({"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]});
-        reply(
-            socket,
-            "text/event-stream",
-            &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
-        );
-        let (socket, second) = request(&listener);
-        assert_eq!(second["messages"][3]["tool_call_id"], "call");
-        delayed_first_byte(socket);
-    });
-    let mut host = Host::spawn();
-    // The first request estimates well under 1000 tokens, the second well over.
-    let policy = json!({"steps": [[0, 0.1], [1000, 3.0]], "image_tokens": 1500});
-    let end = start_streaming_turn(&mut host, "grows", &base_url, policy);
-    assert_eq!(
-        end["new_messages"].as_array().unwrap().last().unwrap()["content"],
-        "ready"
-    );
-    host.close();
-    server.join().unwrap();
-}
-
-#[test]
-fn non_positive_read_limit_falls_back_to_the_default_instead_of_failing_the_turn() {
-    let (listener, base_url) = model();
-    let server = std::thread::spawn(move || {
-        for _ in 0..2 {
-            let (socket, _) = request(&listener);
-            delayed_first_byte(socket);
-        }
-    });
-    let mut host = Host::spawn();
-    for (id, seconds) in [("zero", 0), ("negative", -1)] {
-        let policy = json!({"steps": [[0, seconds]], "image_tokens": 1500});
-        let end = start_streaming_turn(&mut host, id, &base_url, policy);
-        assert!(
-            end.get("provider_error").is_none_or(Value::is_null),
-            "{id}: {end}"
-        );
-        assert_eq!(end["new_messages"][1]["content"], "ready", "{id}");
     }
     host.close();
     server.join().unwrap();
