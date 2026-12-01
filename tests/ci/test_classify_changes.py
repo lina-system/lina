@@ -16,8 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_prune_list import is_pruned, load
-
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "classify_changes.py"
 _spec = importlib.util.spec_from_file_location("classify_changes", _PATH)
 if _spec is None or _spec.loader is None:
@@ -428,6 +426,25 @@ def test_run_e2e_label_turns_every_slow_lane_on_and_nothing_else(files):
         {k: v for k, v in unlabelled.items() if k not in SLOW_LANES}
 
 
+# The slow-lane tables still name these paths, and this tree does not carry
+# them. Every other prefix has to match a tracked file.
+_ABSENT_SLOW_LANE_ROOTS = (
+    "apps/desktop/",
+    "apps/shared/",
+    "docker/",
+    "nix/",
+    "tests/docker/",
+)
+_ABSENT_SLOW_LANE_FILES = frozenset({
+    "Dockerfile",
+    "flake.lock",
+    "flake.nix",
+    "package-lock.json",
+    "package.json",
+    "tests/tools/test_docker_backend_real.py",
+})
+
+
 def test_every_slow_lane_path_matches_a_tracked_file():
     """A renamed file silently stops starting its lane on pull requests.
 
@@ -442,12 +459,12 @@ def test_every_slow_lane_path_matches_a_tracked_file():
     files = tracked.stdout.splitlines()
     tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
               "remote_backends": _mod._REMOTE_BACKEND_PATHS}
-    rules = load(_REPO)
     dead = {
         (lane, prefix)
         for lane, prefixes in tables.items()
         for prefix in prefixes
-        if not is_pruned(rules, prefix.rstrip("/"))
+        if prefix not in _ABSENT_SLOW_LANE_FILES
+        and not prefix.startswith(_ABSENT_SLOW_LANE_ROOTS)
         and not any(f.startswith(prefix) for f in files)
     }
     assert dead == set()
