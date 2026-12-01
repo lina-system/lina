@@ -49,23 +49,12 @@ def _warn_memory_provider_unavailable(name: str, reason: str = "", say=None) -> 
 
 def resolve_memory_provider(name: str, say=None):
     """The configured provider ready to add, or None after telling the user why not (once per home)."""
-    from plugins.memory import find_provider_dir, load_memory_provider, parked_provider_notice
+    from plugins.memory import find_provider_dir, load_memory_provider
 
     provider = load_memory_provider(name)
     if provider is None:
-        parked = parked_provider_notice(name)
-        if parked:
-            # Installed but turned off (by the user or by an update): say so, never re-install it.
-            _warn_once(name, parked, say=say, kind="parked")
-            return None
-        if find_provider_dir(name) is None:
-            # The provider left core for the catalog (or was never installed): fetch it once.
-            from hermes_cli.memory_provider_migration import recover_at_startup
-
-            if recover_at_startup(name, say=say):
-                provider = load_memory_provider(name)
-        # Installed (now or before) yet not loading: neither "not installed" nor an install notice explains that.
-        if provider is None and find_provider_dir(name) is not None:
+        # Present yet not loading: the log alone would leave the user unaware memory is off.
+        if find_provider_dir(name) is not None:
             _warn_once(name, f"⚠ Memory provider '{name}' is installed but failed to load, so external memory is off "
                              "for this session (built-in memory still works). The log names the error; "
                              "`hermes memory status` shows the plugin's state.", say=say, kind="load")

@@ -117,7 +117,8 @@ def test_cold_cli_builds_own_runtime_discovers_plugins_and_repairs_app(tmp_path,
     )
     home = tmp_path / "home"
     hermes_home = home / ".hermes"
-    plugin = hermes_home / "plugins" / "cold-proof"
+    hermes_home.mkdir(parents=True)
+    plugin = repo / "plugins" / "cold-proof"  # a bundled plugin of the snapshot checkout
     plugin.mkdir(parents=True)
     config = hermes_home / "config.yaml"
     config.write_text("plugins:\n  enabled: [cold-proof]\n", encoding="utf-8")

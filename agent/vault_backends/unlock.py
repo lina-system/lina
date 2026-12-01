@@ -8,8 +8,7 @@ inside a closure, so no module attribute exposes it to a plain import or a
 dump of module state, and it reaches only the manager CLI call that uses it
 (as that child's ``BW_SESSION`` / ``OP_SESSION*``), never ``os.environ``.
 That stops casual and accidental access, not code running in this process,
-which can always read its memory: the boundary for third-party plugins is
-``plugins.isolation: host``. The master password itself is consumed by the
+which can always read its memory. The master password itself is consumed by the
 CLI call and dropped; nothing is written to disk or env.
 
 The surface owns the prompt: ``set_unlock_prompt_callback`` is installed by

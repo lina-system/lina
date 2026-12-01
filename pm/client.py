@@ -11,7 +11,7 @@ import uuid
 
 from pm import paths, plugin_inputs
 from pm.package import InstallError, Runner, StatePackage
-from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
+from pm.plugin_inputs import Candidates, Members, PluginInput
 from pm.runtime import is_runtime, runtime_command, runtime_environment
 from pm.worker_operations import OPERATIONS
 
@@ -230,10 +230,6 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
             f"{list(extras)}: this process is not running from the install's dependency environment "
             f"({sys.prefix}); only an explicit install may change what later processes boot into",
         )
-    if isinstance(plugins, Selection) and "expected_config" not in plugins.data:
-        from pm.filesystem import file_digest
-        plugins = Selection({**plugins.data,
-                             "expected_config": file_digest(Path(plugins.data["home"]) / "config.yaml") or "missing"})  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
     foreign = project_root is not None and Path(project_root).resolve() != paths.repo_root().resolve()
     if is_runtime() and not foreign:
         from pm.install import sync_venv as direct

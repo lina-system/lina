@@ -2,8 +2,8 @@
 
 Covers ``_scan_directory`` recursion into category namespaces
 (``plugins/image_gen/openai/``), ``kind`` parsing, path-derived registry
-keys, and the new gate logic (bundled backends auto-load; user backends
-still opt-in; exclusive kind skipped; unknown kinds → standalone warning).
+keys, and the gate logic (exclusive kind skipped; unknown kinds →
+standalone warning).
 """
 
 from __future__ import annotations
@@ -76,9 +76,10 @@ class TestCategoryNamespaceRecursion:
         ``image_gen/openai`` when the ``image_gen`` parent has no manifest."""
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
-        user_plugins = hermes_home / "plugins"
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
 
-        _write_plugin(user_plugins, ["image_gen", "openai"])
+        _write_plugin(bundled, ["image_gen", "openai"])
         _enable(hermes_home, "image_gen/openai")
 
         mgr = PluginManager()
@@ -97,20 +98,15 @@ class TestCategoryNamespaceRecursion:
         ``<root>/a/b/c/plugin.yaml`` should NOT be picked up — cap is
         two segments.
         """
-        import os
-        hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
-        user_plugins = hermes_home / "plugins"
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
 
-        _write_plugin(user_plugins, ["a", "b", "c"])
+        _write_plugin(bundled, ["a", "b", "c"])
 
         mgr = PluginManager()
         mgr.discover_and_load()
 
-        non_bundled = [
-            k for k, p in mgr._plugins.items()
-            if p.manifest.source != "bundled"
-        ]
-        assert non_bundled == []
+        assert mgr._plugins == {}
 
 
 # ── Foreign-harness manifest dirs (#101962) ────────────────────────────────
@@ -126,9 +122,9 @@ class TestForeignHarnessManifestDirs:
         Plugins v1 schema, so scanning them warned on every discovery pass.
         They must be skipped silently; the plugin's real Hermes manifest
         (``.hermes-plugin/plugin.yaml``) is still discovered."""
-        import os
-        hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
-        sp = hermes_home / "plugins" / "superpowers"
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+        sp = bundled / "superpowers"
         (sp / ".hermes-plugin").mkdir(parents=True)
         (sp / ".hermes-plugin" / "plugin.yaml").write_text(
             yaml.safe_dump(
@@ -162,25 +158,6 @@ class TestForeignHarnessManifestDirs:
         ]
         assert parse_warnings == []
 
-    def test_broken_portable_plugin_still_warns(self, tmp_path, monkeypatch, caplog):
-        """A genuinely broken portable plugin.json (not a foreign-harness
-        convention directory) must still surface its parse warning."""
-        import os
-        hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
-        broken = hermes_home / "plugins" / "broken-portable"
-        broken.mkdir(parents=True)
-        (broken / "plugin.json").write_text(json.dumps({"name": "broken"}))
-
-        with caplog.at_level("WARNING", logger="hermes_cli.plugins"):
-            mgr = PluginManager()
-            mgr.discover_and_load()
-
-        assert any(
-            "Failed to parse" in r.getMessage() and "broken-portable" in r.getMessage()
-            for r in caplog.records
-        )
-
-
 # ── Kind parsing ───────────────────────────────────────────────────────────
 
 
@@ -188,8 +165,10 @@ class TestKindField:
     def test_unknown_kind_falls_back_to_standalone(self, tmp_path, monkeypatch, caplog):
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
         _write_plugin(
-            hermes_home / "plugins",
+            bundled,
             ["p1"],
             manifest_extra={"kind": "bogus"},
         )
@@ -209,35 +188,15 @@ class TestKindField:
 
 
 class TestBackendGate:
-    def test_user_backend_still_gated_by_enabled(self, tmp_path, monkeypatch):
-        """User-installed ``kind: backend`` plugins still require opt-in —
-        they're not trusted by default."""
-        import os
-        hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
-        user_plugins = hermes_home / "plugins"
-
-        _write_plugin(
-            user_plugins,
-            ["image_gen", "fancy"],
-            manifest_extra={"kind": "backend"},
-        )
-        # Do NOT opt in.
-
-        mgr = PluginManager()
-        mgr.discover_and_load()
-
-        loaded = mgr._plugins["image_gen/fancy"]
-        assert loaded.enabled is False
-        assert "not enabled" in (loaded.error or "")
-
-
     def test_exclusive_kind_skipped(self, tmp_path, monkeypatch):
         """``kind: exclusive`` plugins are recorded but not loaded — the
         category's own discovery system handles them (memory today)."""
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
         _write_plugin(
-            hermes_home / "plugins",
+            bundled,
             ["some-backend"],
             manifest_extra={"kind": "exclusive"},
         )
@@ -274,8 +233,10 @@ class TestRegisterImageGenProvider:
 
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture
+        bundled = tmp_path / "bundled"
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
         _write_plugin(
-            hermes_home / "plugins",
+            bundled,
             ["my-img-plugin"],
             register_body=(
                 "from agent.image_gen_provider import ImageGenProvider\n"

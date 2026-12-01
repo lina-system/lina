@@ -2,8 +2,8 @@
 
 Contracts: a registered blueprint is listed next to the built-ins (``/blueprint`` and
 ``/api/cron/blueprints``) under a ``<plugin>:<key>`` key with a plugin source, instantiates
-into a normal job, can never shadow a built-in, and is visible only in the profile whose
-plugin registered it.
+into a normal job, can never shadow a built-in, and is visible only in the profile that
+enables the plugin.
 """
 
 from __future__ import annotations
@@ -41,7 +41,9 @@ _STANDUP = textwrap.dedent(
 
 
 def _write_plugin(home: Path, name: str, body: str, *, enable: bool = True) -> None:
-    plugin_dir = home / "plugins" / name
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    plugin_dir = get_bundled_plugins_dir() / name
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.yaml").write_text(f"name: {name}\nversion: 0.1.0\n")
     (plugin_dir / "__init__.py").write_text(body)
@@ -62,6 +64,7 @@ def homes(tmp_path, monkeypatch):
         (home / "cron").mkdir(parents=True, exist_ok=True)
         (home / "config.yaml").write_text("model: test-model\n")
     monkeypatch.setenv("HERMES_HOME", str(default_home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: default_home)
     monkeypatch.setattr(profiles, "_get_profiles_root", lambda: profiles_root)
     return {"default": default_home, "other": other_home}

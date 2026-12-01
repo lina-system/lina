@@ -254,8 +254,8 @@ def test_native_http_principal_satisfies_route_local_token_policy(tmp_path):
     """
     with daemon(tmp_path) as (home, descriptor), httpx.Client(
             base_url=descriptor['api_origin'], trust_env=False, timeout=30) as client:
-        hub = client.get('/api/dashboard/plugins/hub', headers=headers(ticket(home, descriptor)))
-        assert hub.status_code == 200, hub.text
+        idle = client.get('/api/health/idle', headers=headers(ticket(home, descriptor)))
+        assert idle.status_code == 200, idle.text
         oauth = client.delete('/api/providers/oauth/__not_a_real_provider__',
                               headers=headers(ticket(home, descriptor)))
         assert oauth.status_code == 400, oauth.text

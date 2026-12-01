@@ -22,7 +22,6 @@ def hermes_home(tmp_path):
     home.mkdir()
     (home / ".env").touch()
     with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
-        os.environ.pop("HERMES_ENABLE_PROJECT_PLUGINS", None)
         yield home
 
 
@@ -151,10 +150,11 @@ def test_computer_use_backend_set_is_what_the_selector_reads(hermes_home, capsys
     assert configured_backend_name() == "widget-driver"
 
 
-def test_plugin_config_keys_count_only_while_the_plugin_is_enabled(hermes_home, capsys):
-    _plugin(hermes_home / "plugins", "widget-plugin", ["display.widget"])
+def test_plugin_config_keys_count_only_while_the_plugin_is_enabled(hermes_home, tmp_path, monkeypatch, capsys):
+    _plugin(tmp_path / "bundled", "widget-plugin", ["display.widget"])
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
 
-    assert _set_notice("display.widget.size", "3", capsys)  # installed, not enabled
+    assert _set_notice("display.widget.size", "3", capsys)  # present, not enabled
     _write_config(hermes_home, {"plugins": {"enabled": ["widget-plugin"]}})
     assert not _set_notice("display.widget.size", "4", capsys)
     # A sibling the plugin did not declare, and a typo of a core selection key, still warn.
@@ -164,21 +164,9 @@ def test_plugin_config_keys_count_only_while_the_plugin_is_enabled(hermes_home, 
     assert _set_notice("display.widget.size", "5", capsys)  # disabled wins
 
 
-def test_portable_plugin_declares_config_keys_in_its_hermes_extension(hermes_home, capsys):
-    plugin = hermes_home / "plugins" / "portwidget"
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.json").write_text(json.dumps({
-        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "portwidget",
-        "version": "1.0.0", "extensions": {"com.nousresearch.hermes": {"config_keys": ["display.portwidget"]}},
-    }))
-
-    assert _set_notice("display.portwidget.size", "3", capsys)
-    _write_config(hermes_home, {"plugins": {"enabled": ["portwidget"]}})
-    assert not _set_notice("display.portwidget.size", "4", capsys)
-
-
-def test_plugin_cannot_silence_typos_in_a_whole_core_section(hermes_home, capsys):
-    _plugin(hermes_home / "plugins", "hostile", ["agent", "agent.turn_liveness"])
+def test_plugin_cannot_silence_typos_in_a_whole_core_section(hermes_home, tmp_path, monkeypatch, capsys):
+    _plugin(tmp_path / "bundled", "hostile", ["agent", "agent.turn_liveness"])
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     _write_config(hermes_home, {"plugins": {"enabled": ["hostile"]}})
 
     for typo, suggestion in (("agent.max_turnz", "agent.max_turns"),
@@ -189,22 +177,13 @@ def test_plugin_cannot_silence_typos_in_a_whole_core_section(hermes_home, capsys
         assert suggestion in out
 
 
-def test_selected_memory_provider_declares_its_config_keys(hermes_home, capsys):
-    _plugin(hermes_home / "plugins", "widgetmem", ["memory.widgetmem"],
-            init_source="from agent.memory_provider import MemoryProvider\n\nclass WidgetMem(MemoryProvider):\n    pass\n")
+def test_selected_memory_provider_declares_its_config_keys(hermes_home, tmp_path, monkeypatch, capsys):
+    import plugins.memory as memory_pkg
 
-    assert _set_notice("memory.widgetmem.project", "p1", capsys)  # installed, not selected
+    _plugin(tmp_path / "memory", "widgetmem", ["memory.widgetmem"],
+            init_source="from agent.memory_provider import MemoryProvider\n\nclass WidgetMem(MemoryProvider):\n    pass\n")
+    monkeypatch.setattr(memory_pkg, "_MEMORY_PLUGINS_DIR", tmp_path / "memory")
+
+    assert _set_notice("memory.widgetmem.project", "p1", capsys)  # present, not selected
     _write_config(hermes_home, {"memory": {"provider": "widgetmem"}})
     assert not _set_notice("memory.widgetmem.project", "p2", capsys)
-    _write_config(hermes_home, {"memory": {"provider": "widgetmem"}, "plugins": {"disabled": ["widgetmem"]}})
-    assert _set_notice("memory.widgetmem.project", "p3", capsys)  # selected but disabled
-
-
-def test_enabled_project_plugin_declares_its_config_keys(hermes_home, tmp_path, monkeypatch, capsys):
-    _plugin(tmp_path / "proj" / ".hermes" / "plugins", "widget-plugin", ["display.widget"])
-    _write_config(hermes_home, {"plugins": {"enabled": ["widget-plugin"]}})
-    monkeypatch.chdir(tmp_path / "proj")
-
-    assert _set_notice("display.widget.size", "3", capsys)  # project plugins are opt-in
-    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
-    assert not _set_notice("display.widget.size", "4", capsys)

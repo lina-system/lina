@@ -51,53 +51,28 @@ _EXAMPLE_PLUGIN_FIXTURE = (
 
 
 @pytest.fixture
-def _install_example_plugin(_isolate_hermes_home):
-    """Drop the example-dashboard fixture into the per-test HERMES_HOME
-    user-plugins directory and force the web_server's dashboard plugin
-    cache + API mount to rediscover it.
+def _install_example_plugin(_isolate_hermes_home, tmp_path, monkeypatch):
+    """Add the example-dashboard fixture as one more bundled dashboard plugin root and force the
+    web_server's dashboard plugin cache + API mount to rediscover it.
 
     The plugin used to live under ``<repo>/plugins/example-dashboard/``
     and was loaded for every install, putting an "Example" tab in every
     user's sidebar. It is now a tests-only fixture: any test that needs
     ``/api/plugins/example/hello`` or ``/dashboard-plugins/example/...``
-    requests this fixture so the plugin appears only for that test's
-    isolated ``HERMES_HOME``.
+    requests this fixture so the plugin appears only for that test.
 
-    The user-plugin source is preferred over a transient
-    ``HERMES_BUNDLED_PLUGINS`` override because the bundled dir is
-    resolved per-call (other tests in the suite implicitly rely on the
-    real bundled plugins — kanban, hermes-achievements, model providers
-    — being available, and globally swapping that root would yank them
-    all). User plugins are first in the discovery search order, so
-    laying down the fixture here is enough.
+    The extra root is appended to the dashboard's search dirs instead of a
+    ``HERMES_BUNDLED_PLUGINS`` override: other tests in the suite rely on the
+    real bundled plugins (kanban, hermes-achievements, model providers) being
+    available, and swapping that root would yank them all.
     """
-    from hermes_constants import get_hermes_home
     from hermes_cli import web_server
 
-    user_plugins_dir = get_hermes_home() / "plugins"
-    user_plugins_dir.mkdir(parents=True, exist_ok=True)
-    dst = user_plugins_dir / "example-dashboard"
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(_EXAMPLE_PLUGIN_FIXTURE, dst)
-
-    # The dashboard now gates user-plugin asset serving + backend import
-    # behind the ``plugins.enabled`` allow-list (GHSA-mcfc-hp25-cjv7).
-    # An installed-but-not-enabled user plugin has its API mount skipped
-    # and its assets 404'd — which is the whole point of the gate. These
-    # fixtures exist to exercise the *serving* paths, so opt the example
-    # plugin in exactly as a real operator would with `hermes plugins
-    # enable example`.
-    from hermes_cli.config import load_config, save_config
-    _cfg = load_config()
-    _plugins_cfg = _cfg.setdefault("plugins", {})
-    _enabled = _plugins_cfg.get("enabled")
-    if not isinstance(_enabled, list):
-        _enabled = []
-    if "example" not in _enabled:
-        _enabled.append("example")
-    _plugins_cfg["enabled"] = _enabled
-    save_config(_cfg)
+    extra_root = tmp_path / "extra-bundled"
+    shutil.copytree(_EXAMPLE_PLUGIN_FIXTURE, extra_root / "example-dashboard")
+    search_dirs = _web_server_dashboard._dashboard_plugin_search_dirs
+    monkeypatch.setattr(_web_server_dashboard, "_dashboard_plugin_search_dirs",
+                        lambda: [*search_dirs(), (extra_root, "bundled")])
 
     # Snapshot the existing routes BEFORE mounting so we can:
     #   1. Identify the routes the mount call appends.
@@ -257,6 +232,7 @@ class TestWebServerEndpoints:
         from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
         monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", get_hermes_home() / "state.db")
+        self._monkeypatch = monkeypatch
 
         self.client = TestClient(app)
         self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
@@ -641,9 +617,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
 """
 
     def _install_flatprov(self):
+        import plugins.memory as memory_pkg
         from hermes_constants import get_hermes_home
 
-        plugin_dir = get_hermes_home() / "plugins" / "flatprov"
+        root = get_hermes_home().parent / "bundled-memory"
+        self._monkeypatch.setattr(memory_pkg, "_MEMORY_PLUGINS_DIR", root)
+        plugin_dir = root / "flatprov"
         plugin_dir.mkdir(parents=True, exist_ok=True)
         (plugin_dir / "__init__.py").write_text(self._FLATPROV_INIT, encoding="utf-8")
         (plugin_dir / "config_schema.py").write_text(self._FLATPROV_SCHEMA, encoding="utf-8")
@@ -850,9 +829,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
 """
 
     def _install_hostprov(self):
+        import plugins.memory as memory_pkg
         from hermes_constants import get_hermes_home
 
-        plugin_dir = get_hermes_home() / "plugins" / "hostprov"
+        root = get_hermes_home().parent / "bundled-memory"
+        self._monkeypatch.setattr(memory_pkg, "_MEMORY_PLUGINS_DIR", root)
+        plugin_dir = root / "hostprov"
         plugin_dir.mkdir(parents=True, exist_ok=True)
         for module, source in (("__init__", self._HOSTPROV_INIT), ("client", self._HOSTPROV_CLIENT),
                                ("oauth", self._HOSTPROV_OAUTH), ("config_schema", self._HOSTPROV_SCHEMA)):
@@ -3276,45 +3258,23 @@ class TestDesktopHostRendezvousIsolation:
     """Desktop pool children have a private lifecycle, not a host ownership role."""
 
     def test_desktop_backend_does_not_claim_the_host_serve_record(self, monkeypatch, tmp_path):
-        """A Desktop child must not block a separately supervised public dashboard, yet a
-        terminal `hermes plugins install` on a Desktop-only box must still find it (#119644):
-        it publishes under its OWN role, which the attach ladder never reads."""
-        import io
-        import urllib.request
+        """A Desktop child must not block a separately supervised public dashboard: it publishes
+        under its OWN role, which the attach ladder never reads."""
         from gateway import host_rendezvous as hr
         from hermes_cli import web_server
         from hermes_cli.main_dashboard import _host_backend_attachment
-        from hermes_cli.plugins_activation import notify_serve_backend
 
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
         monkeypatch.setenv("HERMES_DESKTOP", "1")
         monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "desktop-spawn-token")
         monkeypatch.setattr(web_server, "_SESSION_TOKEN", "desktop-spawn-token")
         monkeypatch.setattr(hr, "cleanup_on_exit", lambda role: None)
-        dialed = []
-
-        class _Reply(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def _fake_urlopen(request, timeout=None):
-            dialed.append((request.full_url, request.get_header("X-hermes-session-token")))
-            return _Reply(b'{"ok": true}')
-
-        monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
         try:
             web_server._publish_host_rendezvous("127.0.0.1", 9231)
 
             # Not a host owner: the supervised public dashboard's attach ladder sees nobody.
             assert hr.read_record(hr.ROLE_SERVE) is None
             assert _host_backend_attachment() is None
-            # ...but a terminal `hermes plugins install` still lights up its open chats.
-            assert notify_serve_backend("demo", tmp_path) == {"ok": True}
-            assert dialed == [("http://127.0.0.1:9231/api/dashboard/agent-plugins/activate",
-                               "desktop-spawn-token")]
         finally:
             hr.clear_record(hr.ROLE_DESKTOP_SERVE)
             hr.release_host_lock(hr.ROLE_DESKTOP_SERVE)
@@ -4571,7 +4531,7 @@ class TestDashboardPluginManifestExtensions:
         return plug_dir
 
     def test_override_and_hidden_carried_through(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "plugins"))
         self._write_plugin(tmp_path, "skin-home", {
             "name": "skin-home",
             "label": "Skin Home",
@@ -4588,81 +4548,11 @@ class TestDashboardPluginManifestExtensions:
         assert entry["tab"]["hidden"] is True
         assert entry["slots"] == ["sidebar", "header-left"]
 
-    def test_user_plugins_ignore_profile_home_override(self, tmp_path, monkeypatch):
-        """Regression: user dashboard extensions are a dashboard-owned asset
-        (like theme YAML), so they must stay visible after a context-local
-        HERMES_HOME override scopes a request to another profile."""
-        from hermes_constants import (
-            reset_hermes_home_override,
-            set_hermes_home_override,
-        )
-        launch_home = tmp_path / "launch"
-        launch_home.mkdir()
-        self._write_plugin(launch_home, "skin-home", {
-            "name": "skin-home",
-            "label": "Skin Home",
-            "tab": {"path": "/skin-home"},
-            "entry": "dist/index.js",
-        })
-        other = tmp_path / "other-profile"
-        other.mkdir()
-
-        monkeypatch.setenv("HERMES_HOME", str(launch_home))
-        token = set_hermes_home_override(str(other))
-        try:
-            plugins = _web_server_dashboard._discover_dashboard_plugins()
-        finally:
-            reset_hermes_home_override(token)
-        assert any(p["name"] == "skin-home" for p in plugins)
-
-    def test_user_plugins_found_under_profile_scoped_process(self, tmp_path, monkeypatch):
-        """Regression #87197: a profile-scoped process (``--profile <name>``
-        sets HERMES_HOME=<root>/profiles/<name>) must still discover user
-        plugins installed in the hermes root's plugins/ directory."""
-        root = tmp_path / "hermes-root"
-        profile_home = root / "profiles" / "presale"
-        profile_home.mkdir(parents=True)
-        self._write_plugin(root, "meeting-intelligence", {
-            "name": "meeting-intelligence",
-            "label": "Meeting Intelligence",
-            "tab": {"path": "/meetings"},
-            "entry": "dist/index.js",
-        })
-
-        monkeypatch.setenv("HERMES_HOME", str(profile_home))
-        plugins = _web_server_dashboard._discover_dashboard_plugins()
-        assert any(p["name"] == "meeting-intelligence" for p in plugins)
-
-    def test_profile_local_plugin_wins_over_root_plugin(self, tmp_path, monkeypatch):
-        """A same-named plugin in the profile home takes precedence over the
-        root copy (seen_names dedupe, profile scanned first)."""
-        root = tmp_path / "hermes-root"
-        profile_home = root / "profiles" / "presale"
-        profile_home.mkdir(parents=True)
-        self._write_plugin(profile_home, "dupe", {
-            "name": "dupe",
-            "label": "Profile Copy",
-            "tab": {"path": "/from-profile"},
-            "entry": "dist/index.js",
-        })
-        self._write_plugin(root, "dupe", {
-            "name": "dupe",
-            "label": "Root Copy",
-            "tab": {"path": "/from-root"},
-            "entry": "dist/index.js",
-        })
-
-        monkeypatch.setenv("HERMES_HOME", str(profile_home))
-        plugins = _web_server_dashboard._discover_dashboard_plugins()
-        entries = [p for p in plugins if p["name"] == "dupe"]
-        assert len(entries) == 1
-        assert entries[0]["tab"]["path"] == "/from-profile"
-
     def test_unreadable_plugin_paths_do_not_block_discovery(self, tmp_path, monkeypatch):
         """A denied plugin directory or manifest must not prevent valid plugins loading."""
         from pathlib import Path
 
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "plugins"))
         self._write_plugin(tmp_path, "valid", {
             "name": "valid",
             "label": "Valid Plugin",
@@ -4680,7 +4570,7 @@ class TestDashboardPluginManifestExtensions:
         original_exists = Path.exists
 
         def search_dirs():
-            return [(denied_root, "user"), *original_search_dirs()]
+            return [(denied_root, "bundled"), *original_search_dirs()]
 
         def guarded_scandir(path):
             if Path(path) == denied_root:
@@ -4886,8 +4776,8 @@ class TestDashboardPluginStaticAssetAllowlist:
         they verify that ``/dashboard-plugins/example/manifest.json``
         is served while ``plugin_api.py`` and ``__pycache__/*.pyc``
         from the same directory are not. Since the example plugin is
-        no longer bundled, ``_install_example_plugin`` lays it down in
-        the per-test ``HERMES_HOME`` user-plugins dir.
+        no longer bundled, ``_install_example_plugin`` adds it as an extra
+        bundled dashboard root for the test.
         """
         try:
             from starlette.testclient import TestClient

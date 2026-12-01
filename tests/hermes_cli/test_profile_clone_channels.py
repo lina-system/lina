@@ -233,12 +233,11 @@ def test_ownership_inventory_strips_policy_relay_and_aliases_but_keeps_tool_cred
     ({"platforms": {"homeassistant": {"enabled": False}}}, False),  # tool-only: HASS_* is a tool key
 ])
 def test_left_core_platform_keeps_channel_ownership_while_its_plugin_is_absent(home, config, stripped):
-    """Home Assistant left core; with its plugin not installed yet (migration pending, declined,
-    failed) a channel-less clone still leaves the source's HA identity behind, like core did."""
+    """Home Assistant left core; a channel-less clone still leaves the source's HA identity behind,
+    like core did."""
     (home / ".env").write_text("OPENAI_API_KEY=sk\nHASS_TOKEN=ha-token\nHASS_URL=http://ha.local\n", encoding="utf-8")
     (home / "config.yaml").write_text(
         yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"}, **config}), encoding="utf-8")
-    assert not (home / "plugins" / "homeassistant").exists()
 
     profile_dir = create_profile(f"ha{len(config)}{int(stripped)}", clone_config=True, no_alias=True)
 
@@ -258,11 +257,12 @@ _SHARED_PLUGIN_INIT = (
 
 
 @pytest.mark.parametrize(("enabled", "stripped"), [(False, False), (True, True)])
-def test_plugin_platform_shared_env_prefixes_follow_the_ownership_rule(home, enabled, stripped):
+def test_plugin_platform_shared_env_prefixes_follow_the_ownership_rule(home, tmp_path, monkeypatch, enabled, stripped):
     """A plugin platform's ``shared_env_prefixes`` (Home Assistant's ``HASS_``) get the shared-with-tools
     rule: the keys leave with the channel only when the source runs that adapter."""
-    plugin = home / "plugins" / "sharedplat"
+    plugin = tmp_path / "bundled" / "sharedplat"
     plugin.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     (plugin / "plugin.yaml").write_text(_SHARED_PLUGIN_MANIFEST, encoding="utf-8")
     (plugin / "__init__.py").write_text(_SHARED_PLUGIN_INIT, encoding="utf-8")
     (home / ".env").write_text("OPENAI_API_KEY=sk\nSHP_TOKEN=tool-token\nSHP_URL=http://x\n", encoding="utf-8")

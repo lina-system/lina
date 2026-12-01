@@ -1,10 +1,9 @@
-"""Application-backed MCP liveness parsing and user-facing status descriptions."""
+"""Application-backed MCP liveness and user-facing status descriptions."""
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Literal
 
 from hermes_platform import declaration
 from hermes_platform.host import facts
@@ -12,8 +11,6 @@ from hermes_platform.resolver.app import AppDef, AppResolver
 from hermes_platform.resolver.availability import Availability, availability
 from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
-
-logger = logging.getLogger(__name__)
 
 LivenessKind = Literal["static", "server_json", "interactive_session"]
 LivenessState = Literal[
@@ -58,54 +55,9 @@ class Status:
     retry: Retry
 
 
-def parse_liveness(raw: Any) -> Liveness:
-    """Parse one portable-plugin liveness declaration."""
-    if not isinstance(raw, dict):
-        raise ValueError("liveness must be an object")
-    kind = raw.get("kind")
-    if kind == "static":
-        if set(raw) != {"kind"}:
-            raise ValueError("static liveness only accepts 'kind'")
-        return Liveness("static")
-    if kind == "interactive_session":
-        if set(raw) != {"kind"}:
-            raise ValueError("interactive_session liveness only accepts 'kind'")
-        return Liveness("interactive_session")
-    if kind != "server_json":
-        raise ValueError(f"unknown liveness kind: {kind!r}")
-    if set(raw) - {"kind", "path", "fields"}:
-        raise ValueError("server_json liveness has unknown fields")
-    path = raw.get("path")
-    fields = {"url": "http", "token": "token", "pid": "pid", **(raw.get("fields") or {})}
-    if not isinstance(path, str) or not path.strip():
-        raise ValueError("server_json liveness requires a non-empty path")
-    if set(fields) != {"url", "token", "pid"}:
-        raise ValueError("server_json liveness fields may only override url, token, and pid")
-    if any(not isinstance(value, str) or not value.strip() for value in fields.values()):
-        raise ValueError("server_json liveness field names must be non-empty strings")
-    return Liveness(
-        "server_json",
-        path=path.strip(),
-        url_field=fields["url"].strip(),
-        token_field=fields["token"].strip(),
-        pid_field=fields["pid"].strip(),
-    )
-
-
 def liveness_for(server_name: str) -> Liveness:
-    """Return a server's registered liveness declaration, defaulting to static."""
-    try:
-        from hermes_cli.agent_plugins import liveness_for as registered_liveness
-    except ImportError:
-        return Liveness("static")
-    raw = registered_liveness(server_name)
-    if raw is None:
-        return Liveness("static")
-    try:
-        return parse_liveness(raw)
-    except ValueError as exc:
-        logger.warning("MCP server '%s' has an invalid liveness declaration (%s); treating it as static", server_name, exc)
-        return Liveness("static")
+    """Return a server's liveness declaration; every configured server is static."""
+    return Liveness("static")
 
 
 def _action(state: LivenessState, app_name: str, gpu_label: str) -> tuple[str, Retry]:

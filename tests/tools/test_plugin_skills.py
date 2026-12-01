@@ -133,18 +133,6 @@ class TestPluginContextRegisterSkill:
         assert found == skill_md
         assert isinstance(found, Path)
 
-    def test_duplicate_qualified_name_is_rejected(self, ctx, tmp_path):
-        ctx.manifest.portable = True
-        first = tmp_path / "first" / "SKILL.md"
-        second = tmp_path / "second" / "SKILL.md"
-        first.parent.mkdir()
-        second.parent.mkdir()
-        first.write_text("test")
-        second.write_text("test")
-        ctx.register_skill("foo", first)
-        with pytest.raises(ValueError, match="already registered"):
-            ctx.register_skill("foo", second)
-
     def test_native_duplicate_preserves_overwrite_semantics(self, ctx, tmp_path):
         first = tmp_path / "first" / "SKILL.md"
         second = tmp_path / "second" / "SKILL.md"
@@ -344,8 +332,8 @@ class TestSkillViewQualifiedName:
 
         self._make_memory_provider_with_skill(tmp_path, "memtest")
         monkeypatch.setattr(
-            "plugins.memory._get_user_plugins_dir",
-            lambda: tmp_path / ".hermes" / "plugins",
+            "plugins.memory._MEMORY_PLUGINS_DIR",
+            tmp_path / ".hermes" / "plugins",
         )
         monkeypatch.setattr(
             "plugins.memory._get_active_memory_provider",
@@ -367,8 +355,8 @@ class TestSkillViewQualifiedName:
         self._make_memory_provider_with_skill(tmp_path, "memactive", "Active body.")
         self._make_memory_provider_with_skill(tmp_path, "meminactive", "Inactive body.")
         monkeypatch.setattr(
-            "plugins.memory._get_user_plugins_dir",
-            lambda: tmp_path / ".hermes" / "plugins",
+            "plugins.memory._MEMORY_PLUGINS_DIR",
+            tmp_path / ".hermes" / "plugins",
         )
         monkeypatch.setattr(
             "plugins.memory._get_active_memory_provider",

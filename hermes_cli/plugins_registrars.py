@@ -4,12 +4,9 @@ Every ``register_<category>_provider`` shares one body (:meth:`PluginContext._re
 type-check, register in the scope-keyed process-global registry, lease the slot so unload restores
 the displaced entry. ``hermes_cli.plugins`` generates one ctx method per row. Rows: (method, kind,
 registry module, base-class module:attr, label, docstring, options). ``normalize``: ``strip``
-(default), ``lower`` (strip+lowercase) or ``None`` (raw name). ``admit``: ``module:function`` taking
-the plugin's manifest and returning why it may not register this kind ("" = it may), judged under the
-manager's home before the registry is touched. ``identity``: a registry function judging the provider's
-name without running its code, before the shared body reads ``provider.name`` (``ValueError`` = refused,
-logged with ``reject_message``). Object-taking rows also need a
-``plugin_isolation.HOST_OBJECT_BASES`` entry so the provider works under ``plugins.isolation: host``.
+(default), ``lower`` (strip+lowercase) or ``None`` (raw name). ``identity``: a registry function
+judging the provider's name without running its code, before the shared body reads ``provider.name``
+(``ValueError`` = refused, logged with ``reject_message``).
 """
 
 from __future__ import annotations
@@ -18,7 +15,7 @@ import importlib
 import logging
 from typing import Any, Callable, Optional
 
-from hermes_cli.plugins_loader import _plugin_home_scope, _serialized_replacement
+from hermes_cli.plugins_loader import _serialized_replacement
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +24,14 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "agent.vault_backends.base:LoginBackend", "login backend",
      "Register a trusted in-process browser-vault LoginBackend; explicit vault.<name>.enabled "
      "is required. Registration is profile-scoped and removed on plugin unload. "
-     "Backend instances must read active-profile configuration lazily. Accepted only from bundled "
-     "plugins and catalog installs at tier verified or official.",
-     {"normalize": None, "reject_message": "Plugin '%s' login backend rejected: %s",
-      "admit": "hermes_cli.plugins_cmd_catalog:login_backend_provenance_error", "identity": "static_name"}),
+     "Backend instances must read active-profile configuration lazily.",
+     {"normalize": None, "reject_message": "Plugin '%s' login backend rejected: %s", "identity": "static_name"}),
     ("register_browser_page_backend", "browser_page_backend", "agent.browser_page_registry",
      "agent.browser_page_backend:BrowserPageBackend", "browser page backend",
      "Register an :class:`agent.browser_page_backend.BrowserPageBackend` so ``browser_vault`` inspects and "
      "fills the pages of a browser with no CDP endpoint (Camofox). Profile-scoped, removed on plugin "
-     "unload; accepted only from bundled plugins and catalog installs at tier verified or official.",
-     {"reject_message": "Plugin '%s' browser page backend rejected: %s",
-      "admit": "hermes_cli.plugins_cmd_catalog:browser_page_backend_provenance_error"}),
+     "unload.",
+     {"reject_message": "Plugin '%s' browser page backend rejected: %s"}),
     ("register_image_gen_provider", "image_gen_provider", "agent.image_gen_registry",
      "agent.image_gen_provider:ImageGenProvider", "image_gen provider",
      "Register an :class:`agent.image_gen_provider.ImageGenProvider`; "
@@ -104,15 +98,9 @@ def make_scoped_provider_registrar(method_name, kind, registry_mod, base_ref, la
     """Build one ``register_<category>_provider`` method from a ``_SCOPED_PROVIDER_REGISTRARS`` row."""
     normalize_fn = _NAME_NORMALIZERS[options.get("normalize", "strip")]
     register_name = options.get("register")
-    admit, identity = options.get("admit"), options.get("identity")
+    identity = options.get("identity")
 
     def register(self, provider):
-        if admit:
-            with _plugin_home_scope(self._manager.home_path):
-                refusal = _resolve(admit)(self.manifest)
-            if refusal:
-                logger.warning(options["reject_message"], self.manifest.name, refusal)
-                return None
         registry = importlib.import_module(registry_mod)
         if identity:
             try:

@@ -32,15 +32,23 @@ def test_local_review_reviews_the_stored_conversation_once_the_cached_agent_is_g
     home.mkdir(mode=0o700)
     user.mkdir()
     work.mkdir()
-    plugin = home / 'plugins' / 'model-providers' / 'review-test'
+    # Model-provider plugins load only from the repo's plugins/model-providers/, which a daemon child
+    # cannot be pointed away from, so an enabled bundled plugin registers the provider; the explicit
+    # ``kind: standalone`` keeps the loader from routing it to provider discovery instead.
+    bundled = tmp_path / 'bundled'
+    plugin = bundled / 'review-test'
     plugin.mkdir(parents=True)
+    # The reviewer's route comes from the bundled plugins/delegation/default, read from this same root.
+    (bundled / 'delegation').symlink_to(root / 'plugins' / 'delegation', target_is_directory=True)
+    (plugin / 'plugin.yaml').write_text('name: review-test\nkind: standalone\n')
     (plugin / '__init__.py').write_text(
         'from providers import register_provider\n'
         'from providers.base import ProviderProfile\n'
         'class ReviewProfile(ProviderProfile):\n'
         '    def build_extra_body(self, **context):\n'
         '        return {"provider": context["provider_preferences"]}\n'
-        'register_provider(ReviewProfile(name="review-test", env_vars=("REVIEW_TEST_API_KEY",)))\n'
+        'def register(ctx):\n'
+        '    register_provider(ReviewProfile(name="review-test", env_vars=("REVIEW_TEST_API_KEY",)))\n'
     )
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
@@ -55,13 +63,15 @@ def test_local_review_reviews_the_stored_conversation_once_the_cached_agent_is_g
         'auxiliary': {'title_generation': {'enabled': False}},
         'provider_routing': {'only': ['daemon-start'], 'data_collection': 'allow'},
         'prefill_messages_file': 'prefill.json',
+        'plugins': {'enabled': ['review-test']},
     }
     (home / 'prefill.json').write_text(json.dumps([{'role': 'user', 'content': 'PREFILL_EXAMPLE'},
                                                   {'role': 'assistant', 'content': 'Noted.'}]))
     (home / 'config.yaml').write_text(json.dumps(config))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
-               REVIEW_TEST_API_KEY='loopback-only', OPENAI_API_KEY='loopback-only', PYTHONUNBUFFERED='1')
+               REVIEW_TEST_API_KEY='loopback-only', OPENAI_API_KEY='loopback-only', PYTHONUNBUFFERED='1',
+               HERMES_BUNDLED_PLUGINS=str(bundled))
     out = {}
 
     def settled():

@@ -1,12 +1,10 @@
-"""Plugin manifest model and parsing (``plugin.yaml`` v1/v2, portable ``plugin.json``).
+"""Plugin manifest model and parsing (``plugin.yaml`` v1/v2).
 
 Split out of :mod:`hermes_cli.plugins`; validation warns and never fails a load.
 """
 
 from __future__ import annotations
 
-import hashlib
-import importlib.util
 import logging
 import re
 from contextlib import suppress
@@ -45,8 +43,7 @@ _CONFIG_SCHEMA_TYPES: dict[str, tuple] = {
     "str": (str,), "string": (str,), "int": (int,), "integer": (int,), "float": (int, float),
     "number": (int, float), "bool": (bool,), "boolean": (bool,), "list": (list,), "array": (list,),
     "dict": (dict,), "object": (dict,),
-    # ``secret`` values live in ``.env`` (see hermes_cli.plugins_settings), so a config.yaml copy is
-    # only ever a stray string.
+    # ``secret`` values live in ``.env``, so a config.yaml copy is only ever a stray string.
     "secret": (str,),
 }
 
@@ -54,29 +51,6 @@ _CONFIG_SCHEMA_TYPES: dict[str, tuple] = {
 def _plugins_debug() -> bool:
     from hermes_cli import plugins as _origin
     return _origin._PLUGINS_DEBUG
-
-
-def _portable_data_namespace(key: str) -> str:
-    """Return a readable, collision-resistant ``plugin-data`` directory name for a portable plugin."""
-    slug = _portable_slug(key)
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
-    return f"agent-plugin-{slug}-{digest}"
-
-
-def _portable_slug(key: str) -> str:
-    slug = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "_-") else "-" for ch in key.lower())
-    return slug.strip("-_") or "plugin"
-
-
-def portable_mcp_server_name(key: str, server: str) -> str:
-    """Internal name of a portable plugin's MCP server: exactly the name its ``mcp.json`` gives it, the same
-    rule a user's own ``mcp_servers`` block in config.yaml follows. The plugin's data namespace
-    (``agent-plugin-<slug>-<digest>``) is NOT prepended: it keeps plugin-data dirs collision-free
-    without coordination, but here it cost ~40 chars of every ``mcp__<server>__<tool>`` name, which providers
-    cap at 64, so the tool verb was hash-clamped away. A duplicate is refused at load (native config first,
-    then first-loaded plugin) with a warning naming both owners; that beats hiding it behind a digest."""
-    del key  # one signature for loader and card; the plugin identity is deliberately not part of the name
-    return _portable_slug(server)
 
 
 def _display_author(value: object) -> str:
@@ -141,7 +115,7 @@ def _manifest_int(raw: object, key: str, warn: str, fallback: Optional[int]) -> 
 
 def _config_schema_entries(key: str, raw: Any) -> dict[str, Any]:
     """``config_schema`` (key -> {type?, default?, description?, ...}) keeping only mapping entries;
-    warns on what it drops or cannot type-check. Shared by ``plugin.yaml`` and ``plugin.json``."""
+    warns on what it drops or cannot type-check."""
     schema: dict[str, Any] = {}
     for skey, spec in (raw if isinstance(raw, Mapping) else {}).items():
         if not isinstance(spec, Mapping):
@@ -257,9 +231,8 @@ def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[s
             resolved = dep_id if dep_id in manifests else by_name.get(dep_id)
             if resolved is None:
                 logger.warning(
-                    "Plugin %s requires plugin '%s' which is not enabled/"
-                    "installed; loading anyway (probe availability at runtime "
-                    "via ctx.has_plugin). Run `hermes plugins enable %s` if it is installed.",
+                    "Plugin %s requires plugin '%s' which is not enabled; loading anyway (probe "
+                    "availability at runtime via ctx.has_plugin). Add %s to plugins.enabled to load it.",
                     k, dep_id, dep_id,
                 )
             elif resolved == k:
@@ -298,60 +271,6 @@ def _detect_kind_from_source(source_text: str) -> Optional[str]:
     return None
 
 
-def _read_source_from_origin(origin: Optional[str], limit: int = 8192) -> str:
-    """First ``limit`` chars of a module's source (``.pyc`` mapped back to ``.py``); "" on failure."""
-    try:
-        if origin and origin.endswith((".pyc", ".pyo")):
-            origin = importlib.util.source_from_cache(origin)
-        if not origin or not origin.endswith(".py"):
-            return ""
-        return Path(origin).read_text(encoding="utf-8-sig", errors="replace")[:limit]
-    except Exception:
-        return ""
-
-
-def resolve_module_origin(module_name: str) -> Optional[str]:
-    """Return a module's source path WITHOUT importing it, or ``None``. ``find_spec`` on a dotted name imports
-    the parent package, so only the top-level name uses it; remaining segments are walked through
-    ``submodule_search_locations`` by hand. Namespace/zipped/extension modules return ``None``. Shared with
-    ``plugins/memory/__init__.py``."""
-    parts = [p for p in module_name.split(".") if p]
-    if not parts:
-        return None
-    try:
-        spec = importlib.util.find_spec(parts[0])
-        if spec is None or not spec.origin:
-            return None
-        if len(parts) == 1:
-            return spec.origin
-        search_paths = spec.submodule_search_locations
-        if not search_paths:
-            return None
-        for i, part in enumerate(parts[1:], start=2):
-            found_origin = next_paths = None
-            for base in map(Path, search_paths):
-                pkg_init, mod_file = base / part / "__init__.py", base / (part + ".py")
-                if pkg_init.is_file():
-                    found_origin, next_paths = str(pkg_init), [base / part]
-                    break
-                if mod_file.is_file():
-                    found_origin = str(mod_file)
-                    break
-            if found_origin is None:
-                return None
-            if i == len(parts) or next_paths is None:
-                return found_origin
-            search_paths = next_paths
-        return None
-    except Exception:
-        return None
-
-
-def _resolve_module_source(module_name: str, limit: int = 8192) -> str:
-    """First ``limit`` chars of a module's source without importing it ("" when unresolvable)."""
-    return _read_source_from_origin(resolve_module_origin(module_name), limit)
-
-
 def manifest_key(manifest: PluginManifest) -> str:
     """Registry id of a manifest: the path-derived ``key`` when set, else the bare ``name``."""
     return manifest.key or manifest.name
@@ -368,12 +287,11 @@ class PluginManifest:
     requires_env: list[str | dict[str, Any]] = field(default_factory=list)
     provides_tools: list[str] = field(default_factory=list)
     provides_hooks: list[str] = field(default_factory=list)
-    source: str = ""        # "bundled", "user", "project", or "entrypoint"
+    source: str = ""        # "bundled"
     path: Optional[str] = None
     # ``standalone`` (default; opt-in via plugins.enabled) | ``backend`` (pluggable backend for a core tool;
-    # bundled auto-load, user-installed gated) | ``exclusive`` (one active provider, selected via
-    # <category>.provider; own discovery, general scanner skips) | ``platform`` (gateway adapter; bundled
-    # auto-load, user-installed gated as untrusted code).
+    # auto-loads) | ``exclusive`` (one active provider, selected via <category>.provider; own discovery,
+    # general scanner skips) | ``platform`` (gateway adapter; auto-loads on first use).
     kind: str = "standalone"
     # Path-derived registry key used by plugins.enabled/disabled and `hermes plugins list`: ``disk-cleanup``
     # for a flat plugin, ``image_gen/openai`` for a category plugin. Empty -> name.
@@ -381,10 +299,6 @@ class PluginManifest:
     # Hermes version requirement (``">=0.19"``, comma-separated clauses allowed). Unsatisfied plugins are
     # recorded with an error and skipped before import — see ``requires_hermes_error``.
     requires_hermes: str = ""
-    portable: bool = False
-    # ``plugin-data/<data_namespace>`` for a portable plugin; its skills are named after the plugin
-    # itself (``<name>:<skill>``), like every native plugin's.
-    data_namespace: str = ""
     # Declared capability ids, normalized to KNOWN ids. Declaration is consent metadata, NOT a grant: live
     # only via plugins.entries.<id>.granted_capabilities or the legacy allow_* key.
     # See #64228.
@@ -508,22 +422,6 @@ def requires_hermes_error(manifest: PluginManifest | Mapping[str, Any]) -> Optio
     if version_satisfies(spec, current):
         return None
     return f"requires hermes {spec}, running {current}"
-
-
-def portable_plugin_manifest(child: Path, source: str, prefix: str) -> PluginManifest:
-    """Build the manifest for a portable Agent Plugin directory (``plugin.json``); diagnostics warn."""
-    from hermes_cli.agent_plugins import manifest_config_schema, manifest_hermes_extension, read_agent_plugin_manifest
-    data, diagnostics = read_agent_plugin_manifest(child)
-    for diagnostic in diagnostics:
-        logger.warning("Agent Plugin '%s': %s", child, diagnostic.message)
-    key = f"{prefix}/{child.name}" if prefix else data["name"]
-    return PluginManifest(
-        name=data["name"], version=data.get("version", ""), description=data.get("description", ""),
-        author=_display_author(data.get("author", "")), source=source, path=str(child), key=key,
-        portable=True, data_namespace=_portable_data_namespace(key),
-        config_schema=_config_schema_entries(key, manifest_config_schema(data)),
-        config_keys=manifest_config_keys(manifest_hermes_extension(data), key),
-    )
 
 
 def _manifest_kind(data: Mapping, key: str, plugin_dir: Path) -> str:

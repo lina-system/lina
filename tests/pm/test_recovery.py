@@ -159,20 +159,20 @@ def test_repair_restores_recorded_plugin_dependencies_without_config(tmp_path, m
     assert config.read_bytes() == config_before
 
 
-def test_uncertain_profile_selection_skips_sync_but_not_admission_or_recorded_repair(tmp_path, monkeypatch, recovery_graph, caplog):
+def test_uncertain_profile_selection_skips_sync_but_not_recorded_repair(tmp_path, monkeypatch, recovery_graph, caplog):
     from pm import paths
-    from hermes_cli.plugins_admission import AdmissionRefused, admit_plugin_set_change
-    from pm.environments import install_state_dir, selected_venv, site_packages
+    from pm.environments import selected_venv, site_packages
 
     engine = importlib.import_module("pm.install")
-    # Use the same engine for admission and repair with the offline uv fixture.
+    # Use the same engine for repair with the offline uv fixture.
     monkeypatch.setattr("pm.client.sync_venv", engine.sync_venv)
     uv = shutil.which("uv")
     assert uv
     core, original_plugin = recovery_graph
     home = tmp_path / "home"
     sibling = home / "profiles" / "worker"
-    plugin = sibling / "plugins" / "worker-deps"
+    sibling.mkdir(parents=True)
+    plugin = core / "plugins" / "worker-deps"
     plugin.parent.mkdir(parents=True)
     original_plugin.rename(plugin)
     active_config = home / "config.yaml"
@@ -188,19 +188,10 @@ def test_uncertain_profile_selection_skips_sync_but_not_admission_or_recorded_re
     subprocess.run([uv, "lock"], cwd=core, env=env, check=True, capture_output=True, timeout=60)
     engine.sync_venv([], explicit=True)
     old = selected_venv(core)
-    before_facts = paths.runtime_facts_path().read_bytes()
     before_config = active_config.read_bytes()
-    before_generations = set((install_state_dir(core) / "environments").iterdir())
     old_lock = Path(Facts(paths.runtime_facts_path()).get("venv")["resolved_lock"]).read_bytes()
     sibling_config.write_text("plugins:\n  enabled: [unclosed\n", encoding="utf-8")
     damaged_config = sibling_config.read_bytes()
-
-    with pytest.raises(AdmissionRefused, match="config.yaml"):
-        admit_plugin_set_change(set(), set(), active_plugins_dir=home / "plugins")
-    assert paths.runtime_facts_path().read_bytes() == before_facts
-    assert active_config.read_bytes() == before_config
-    assert selected_venv(core) == old
-    assert set((install_state_dir(core) / "environments").iterdir()) == before_generations
 
     shutil.rmtree(site_packages(old) / "plugin_dep")
     engine.sync_venv(repair=True)

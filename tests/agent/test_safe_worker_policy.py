@@ -117,8 +117,10 @@ def test_safe_worker_never_discovers_or_invokes_customizations(tmp_path, mode):
         events = home / "events"
         def mark(value):
             with events.open("a") as f: f.write(value + "\n")
-        for name, kind in (("sentinel", "standalone"), ("model-providers/nested", "model-provider"), ("flat", "model-provider")):
-            p = home / "plugins" / name
+        bundled = home / "bundled" / "plugins"
+        os.environ["HERMES_BUNDLED_PLUGINS"] = str(bundled)
+        for name, kind in (("sentinel", "standalone"), ("model-providers/nested", "model-provider")):
+            p = bundled / name
             p.mkdir(parents=True)
             (p / "plugin.yaml").write_text("name: " + name.split("/")[-1] + "\nversion: 1.0.0\nkind: " + kind + "\n")
             prefix = "from pathlib import Path\nimport os\ndef mark(s):\n    with (Path(os.environ['HERMES_HOME']) / 'events').open('a') as f: f.write(s + '\\n')\n"
@@ -136,6 +138,7 @@ def test_safe_worker_never_discovers_or_invokes_customizations(tmp_path, mode):
                 reads.append(str(args[0]))
         sys.addaudithook(audit)
         import providers
+        providers._BUNDLED_PLUGINS_DIR = bundled / "model-providers"
         from hermes_cli import plugins, lifecycle
         plugins.discover_plugins()
         providers.list_providers()
@@ -160,7 +163,7 @@ def test_safe_worker_never_discovers_or_invokes_customizations(tmp_path, mode):
     if mode == "safe":
         assert result == {"events": [], "reads": [], "injected": False}
     else:
-        assert {"plugin-import", "plugin-register", "plugin-hook", "model-providers/nested", "flat", "direct-hook", "middleware", "observer", "shell", "outbound"} <= set(result["events"])
+        assert {"plugin-import", "plugin-register", "plugin-hook", "model-providers/nested", "direct-hook", "middleware", "observer", "shell", "outbound"} <= set(result["events"])
         assert result["reads"] and result["injected"]
 
 

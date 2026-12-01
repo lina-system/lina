@@ -1,6 +1,6 @@
 """Turn leases for plugin side questions (``agent/side_question_lease.py``, ``ctx.side_question``).
 
-Plugins load through real discovery from a temp ``HERMES_HOME``. The lease rules (issued only
+Plugins load through real discovery from a temp bundled plugin dir. The lease rules (issued only
 for a consented plugin, one attempt per turn shared across plugins, expiry, invalid once the
 next turn starts, prompt cap) are checked against a recorded executor; the last test runs a real
 turn end to end and lets a plugin's ``post_llm_call`` hook redeem its token.
@@ -25,8 +25,13 @@ from hermes_cli.plugins import PluginContext
 CAP = "llm.side_question"
 
 
+@pytest.fixture(autouse=True)
+def _bundled_plugins(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
+
+
 def _install_plugin(name: str, *, declares: bool, hook_body: str = "pass") -> None:
-    plugin_dir = Path(os.environ["HERMES_HOME"]) / "plugins" / name
+    plugin_dir = Path(os.environ["HERMES_BUNDLED_PLUGINS"]) / name
     plugin_dir.mkdir(parents=True)
     manifest = {"name": name, **({"capabilities": [CAP]} if declares else {})}
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
@@ -282,7 +287,7 @@ def _observed_turn_with_side_question(monkeypatch, side_reply) -> list[dict]:
     from run_agent import AIAgent
 
     events = Path(os.environ["HERMES_HOME"]) / "events.jsonl"
-    plugin_dir = Path(os.environ["HERMES_HOME"]) / "plugins" / "observer"
+    plugin_dir = Path(os.environ["HERMES_BUNDLED_PLUGINS"]) / "observer"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(
         yaml.safe_dump({"name": "observer", "capabilities": [CAP]}), encoding="utf-8")
