@@ -235,7 +235,6 @@ def test_actual_background_tasks_reach_chat_completions(
         "switch",
         "fallback",
         "restore",
-        "rotation",
         "init_fallback",
         "init_auto",
     ],
@@ -280,8 +279,6 @@ def test_actual_runtime_transitions_reach_chat_completions(
         initial_provider = (
             "missing-provider" if entrypoint == "init_fallback" else "auto"
         )
-    elif entrypoint == "rotation":
-        initial_base = base_url.replace("api.actual.inc", "127.0.0.1")
     agent = AIAgent(
         provider=initial_provider,
         base_url=initial_base,
@@ -316,19 +313,6 @@ def test_actual_runtime_transitions_reach_chat_completions(
             agent._primary_runtime["api_mode"] = "codex_responses"
             agent._fallback_activated = True
             assert agent._restore_primary_runtime()
-        elif entrypoint == "rotation":
-            from agent.credential_pool import PooledCredential
-
-            agent._swap_credential(
-                PooledCredential.from_dict(
-                    provider,
-                    {
-                        "id": "rotated",
-                        "access_token": "actual-rotated-key",
-                        "base_url": base_url.removesuffix("/v1"),
-                    },
-                )
-            )
         assert agent.api_mode == "chat_completions"
         response = agent._interruptible_api_call(
             agent._build_api_kwargs([{"role": "user", "content": "Reply briefly."}], [])
