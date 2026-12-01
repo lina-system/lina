@@ -17,7 +17,7 @@ from tests.hermes_cli import _worker_fakes as fakes
 class Lane:
     """A command runner on a worker root with one local device."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, *, hard: float | None = None):
         self.tmp = tmp_path
         self.base = tmp_path / "lina"
         self.root = self.base / "worker"
@@ -26,7 +26,8 @@ class Lane:
         monkeypatch.setenv("FAKE_CLI_LOG", str(self.fake / "cli.jsonl"))
         runners = f"fakecli: {json.dumps({'type': 'command', 'argv': argv, 'access': 'workspace-write'})}\n"
         self.runners_yaml = runners
-        fakes.write_config(self.base, runners)
+        self.hard = hard
+        fakes.write_config(self.base, runners, hard=hard)
         self.runner = "fakecli"
         self.launcher = fakes.ThreadLauncher().install(monkeypatch)
         self.lines: list[str] = []
@@ -34,7 +35,7 @@ class Lane:
         serve.serve_once(self.root)
 
     def stall_grace(self, seconds: float) -> None:
-        fakes.write_config(self.base, self.runners_yaml, stall=seconds)
+        fakes.write_config(self.base, self.runners_yaml, stall=seconds, hard=self.hard)
 
     def submit(self, first: str) -> str:
         """Submit a brief whose fake CLI does *first* (``question`` asks, ``running`` hangs)."""
