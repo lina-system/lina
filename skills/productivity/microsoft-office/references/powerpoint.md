@@ -180,5 +180,3 @@ structure, just not visuals.
    and review each PNG with `vision_analyze` — this catches overlapping
    shapes, truncated text, and color problems the outline cannot. If the
    render tools are missing, the script says so; rely on the outline.
-4. The bundled test suite is the full contract:
-   `python -m pytest tests/ -q` (requires python-pptx + pytest).

@@ -30,9 +30,6 @@ def _install_telegram_mock_with_request(
 ) -> None:
     """Install a stub ``telegram`` package whose ``Bot`` and
     ``telegram.request.HTTPXRequest`` are the supplied mocks.
-
-    Mirrors ``_install_telegram_mock`` in test_send_message_tool.py but also
-    provides the ``telegram.request`` submodule that the proxy branch needs.
     """
     parse_mode = SimpleNamespace(MARKDOWN_V2="MarkdownV2", HTML="HTML")
     constants_mod = SimpleNamespace(ParseMode=parse_mode)

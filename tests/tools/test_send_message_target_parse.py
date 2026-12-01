@@ -1,8 +1,4 @@
-"""Parser-only and lightweight routing tests for send_message targets.
-
-These stay separate from ``test_send_message_tool.py`` because that module
-skips wholesale when optional Telegram dependencies are not installed.
-"""
+"""Parser-only and lightweight routing tests for send_message targets."""
 
 import asyncio
 import json

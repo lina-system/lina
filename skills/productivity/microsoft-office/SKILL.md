@@ -157,5 +157,3 @@ so rather than approximating. For other sheets use
   `vision_analyze` when the render tools exist.
 - Excel: `xlsx_read.py --formulas` lists written formulas; run
   `xlsx_recalc.py` when cached values matter.
-- The bundled tests are the full contract:
-  `"$PY" -m pytest tests/ -q` (needs pytest in that interpreter).
