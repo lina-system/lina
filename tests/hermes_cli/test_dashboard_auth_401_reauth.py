@@ -625,9 +625,9 @@ class TestAuthCallbackNext:
             follow_redirects=False,
         )
         assert r.status_code == 302
-        # No next= was in the PKCE cookie, so landing must be "/" —
+        # No next= was in the PKCE cookie, so landing must be the app —
         # NOT /internal-admin.
-        assert r.headers["location"] == "/"
+        assert r.headers["location"] == "/app/"
 
     def test_callback_with_api_next_lands_at_root(self, gated_app):
         """End-to-end repro of the analytics-redirect bug.
@@ -655,8 +655,8 @@ class TestAuthCallbackNext:
             follow_redirects=False,
         )
         assert r.status_code == 302
-        # Landing falls back to "/" — NOT the API URL.
-        assert r.headers["location"] == "/"
+        # Landing falls back to the app — NOT the API URL.
+        assert r.headers["location"] == "/app/"
 
 
 # ---------------------------------------------------------------------------

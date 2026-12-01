@@ -657,7 +657,7 @@ def test_password_login_without_broker_still_mints_cookies(pw_gated_client):
         json={"provider": "testpw", "username": "admin", "password": "hunter2"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["next"] == "/"
+    assert r.json()["next"] == "/app/"
     set_cookie = r.headers.get("set-cookie", "")
     assert "hermes_session_at" in set_cookie
 
