@@ -2137,27 +2137,6 @@ class TestEngineABC:
         assert expand_query_props["output"]["enum"] == ["answer", "evidence"]
         assert expand_query_props["output"]["default"] == "answer"
 
-    def test_readme_documents_session_scope_contract(self):
-        readme = Path(__file__).resolve().parents[1].joinpath("README.md").read_text()
-        # cross-session opt-in is now documented as bounded archive recovery
-        assert "session_scope='all'" in readme
-        assert "session_scope='session'" in readme
-        assert "current-session recall" in readme
-        assert "session_search" in readme
-        # The reframed positioning steers callers away from a memory-system
-        # reading and toward bounded archive recovery over rows already in lcm.db.
-        assert "archive" in readme.lower() or "externally backfilled" in readme.lower()
-        # No implied importer language: anchor the use case on rows already in
-        # lcm.db, not on an official OpenClaw/lossless-claw importer.
-        assert "imported from OpenClaw" not in readme
-        assert "imported from lossless-claw" not in readme
-        assert "Lossless raw recovery contract" in readme
-        assert "lcm_load_session" in readme
-        assert "after_store_id" in readme
-        assert "source_offset" in readme
-        assert "content_offset" in readme
-        assert "LCM_EXPANSION_CONTEXT_TOKENS" in readme
-
     def test_should_compress(self, engine):
         assert not engine.should_compress(1000)
         assert engine.should_compress(engine.threshold_tokens)

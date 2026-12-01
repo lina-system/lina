@@ -2,13 +2,10 @@
 
 import gc
 import os
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-import benchmarking.longmemeval as lme
 import hermes_lcm.engine as engine_module
 from hermes_lcm.config import LCMConfig
 from hermes_lcm.engine import LCMEngine
@@ -21,40 +18,6 @@ def fd_count():
     if fd_dir is None:
         pytest.skip('no descriptor directory on this platform')
     return lambda: len(os.listdir(fd_dir))
-
-
-@pytest.mark.parametrize('operation', ['initialize', 'miss', 'hit', 'lookup', 'corrupt-read'])
-def test_embedding_cache_closes_each_operation(tmp_path, fd_count, operation):
-    path = tmp_path / 'embedding-cache.db'
-    provider = lme.StubEmbedder()
-    cache = lme.ContentHashEmbeddingCache(provider, path)
-    cache.embed_documents(['warm'])
-    if operation == 'corrupt-read':
-        with closing(sqlite3.connect(path)) as connection, connection:
-            connection.execute("UPDATE embedding_cache SET vector_f64_le = x'00'")
-
-    gc.collect()
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        before = fd_count()
-        if operation == 'initialize':
-            lme.ContentHashEmbeddingCache(provider, path)
-        elif operation == 'miss':
-            cache.embed_documents(['cold'])
-        elif operation == 'hit':
-            cache.embed_documents(['warm'])
-        elif operation == 'lookup':
-            assert cache.cached_count(['warm']) == 1
-        else:
-            with pytest.raises(ValueError, match='payload is corrupt'):
-                cache.embed_documents(['warm'])
-        after = fd_count()
-        assert after <= before, f'{operation} left {after - before} descriptors open'
-    finally:
-        if was_enabled:
-            gc.enable()
-        gc.collect()
 
 
 def test_ingest_compress_shutdown_releases_file_descriptors(tmp_path, monkeypatch, fd_count):

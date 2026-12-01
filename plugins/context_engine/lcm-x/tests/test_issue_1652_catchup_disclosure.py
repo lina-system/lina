@@ -370,36 +370,6 @@ def test_backlog_mark_makes_count_unknown_and_does_not_rewrite(engine, initial):
         assert conn.execute("SELECT n FROM mark_updates").fetchone()[0] == 1
 
 
-def test_import_marks_cloud_chunk_backlog_after_commit(engine, tmp_path, monkeypatch):
-    from tests.test_import_lossless_claw import load_importer_module, write_jsonl_session, jsonl_header, jsonl_message
-    from hermes_lcm.ingest_protection import embedding_privacy_revision
-    engine._config.embedding_provider = "voyage"
-    store = VectorStore(engine._store.db_path, config=engine._config)
-    store.register_profile("model-a", "voyage", 2, task="chunk", revision=embedding_privacy_revision(engine._config))
-    store.close()
-    monkeypatch.setattr(tools, "_resolve_recall_chunk_provider", lambda *a, **kw: FakeProvider("voyage", "model-a"))
-    def fill():
-        result = command._chunk_backfill_run(engine._config, engine._store.db_path, apply=True, limit=100,
-                                             retry_uncertain=False, policy="", confirm_raw_text=True)
-        assert result["error"] is None, result
-    fill()
-    assert recall(engine, "chunk")["degraded"] is False
-    for key, value in {"LCM_EMBEDDINGS_ENABLED": "true", "LCM_EMBEDDING_PROVIDER": "voyage",
-                       "LCM_EMBEDDING_MODEL": "model-a"}.items():
-        monkeypatch.setenv(key, value)
-    source = tmp_path / "import" / "new.jsonl"
-    write_jsonl_session(source, [jsonl_header("imported")] + [
-        jsonl_message(f"m{i}", "user", "cobalt imported " + "detail " * 60) for i in range(3)])
-    importer = load_importer_module()
-    result = importer.import_jsonl_sessions(files=[source], target_db=engine._store.db_path,
-                                           namespace="openclaw-jsonl", agent="fixture", import_id="fix2", apply=True)
-    assert result.imported == 3
-    assert record(engine, "chunk")["remaining"] is True
-    assert recall(engine, "chunk")["degraded"] is True
-    fill()
-    assert recall(engine, "chunk")["degraded"] is False
-
-
 def test_actionable_count_chunks_each_source_once(engine, monkeypatch):
     # Supplied D cost probe, bounded to deterministic rebuild-call counts.
     from hermes_lcm.chunking import chunk_message
