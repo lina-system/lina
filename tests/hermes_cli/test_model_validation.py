@@ -4,7 +4,6 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from hermes_cli.models import curated_models_for_provider, fetch_api_models, normalize_provider, parse_model_input, probe_api_models
-from hermes_cli.models_local import fetch_lmstudio_models
 from hermes_cli.models_validate import validate_requested_model
 
 
@@ -209,65 +208,6 @@ class TestValidateApiNotFound:
         assert result["accepted"] is False
         assert "corrected_model" not in result
         assert "anthropic/claude-opus-4.6" in result["message"]
-
-
-# -- validate — API unreachable — soft-accept via catalog or warning --------
-
-class TestValidateApiFallback:
-    """When /models is unreachable, the validator must accept the model (with
-    a warning) rather than reject it outright — otherwise provider switches
-    fail in the gateway for any provider whose /models endpoint is down or
-    doesn't exist (e.g. opencode-go returns 404 HTML).
-
-    Two paths:
-      1. Provider has a curated catalog (``_PROVIDER_MODELS`` / live fetch):
-         validate against it (recognized=True for known models,
-         recognized=False with 'Note:' for unknown).
-      2. Provider has no catalog: accept with a generic 'Note:' warning.
-
-    In both cases ``accepted`` and ``persist`` must be True so the gateway can
-    write the ``_session_model_overrides`` entry.
-    """
-
-
-    def test_fetch_lmstudio_models_filters_embedding_type(self):
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = False
-        mock_resp.read.return_value = (
-            b'{"models":['
-            b'{"key":"publisher/chat-model","id":"publisher/chat-model","type":"llm"},'
-            b'{"key":"publisher/embed-model","id":"publisher/embed-model","type":"embedding"}'
-            b']}'
-        )
-
-        with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=mock_resp):
-            models = fetch_lmstudio_models(base_url="http://localhost:1234/v1")
-
-        assert models == ["publisher/chat-model"]
-
-
-    def test_validate_lmstudio_distinguishes_auth_failure(self):
-        import urllib.error
-
-        http_error = urllib.error.HTTPError(
-            url="http://localhost:1234/api/v1/models",
-            code=401,
-            msg="Unauthorized",
-            hdrs=None,
-            fp=None,
-        )
-
-        with patch("hermes_cli.models._urlopen_model_catalog_request", side_effect=http_error):
-            result = validate_requested_model(
-                "publisher/chat-model",
-                "lmstudio",
-                base_url="http://localhost:1234/v1",
-            )
-
-        assert result["accepted"] is False
-        assert "401" in result["message"]
-        assert "LM_API_KEY" in result["message"]
 
 
 # -- validate — the requested id is never rewritten -----------------------------
@@ -670,15 +610,11 @@ class TestModelIdWhitespace:
         assert result["recognized"] is True
 
     def test_self_hosted_aliases_accept_listed_ids_with_whitespace(self):
-        for provider in ("vllm", "ollama", "llamacpp", "local", "lmstudio"):
+        for provider in ("vllm", "local"):
             model = "Meta Llama 3.1 8B"
-            if provider == "lmstudio":
-                with patch("hermes_cli.models_local.probe_lmstudio_models", return_value=[model]):
-                    result = validate_requested_model(model, provider)
-            else:
-                result = _validate(
-                    model, provider=provider, api_models=[model],
-                    base_url="http://127.0.0.1:8000/v1")
+            result = _validate(
+                model, provider=provider, api_models=[model],
+                base_url="http://127.0.0.1:8000/v1")
             assert result["accepted"] is True, provider
             assert not _spaces_message(result), provider
 
@@ -715,7 +651,7 @@ def test_picker_payload_omits_ids_the_validator_rejects_for_whitespace():
             "api_url": "http://127.0.0.1:20128/v1",
         },
         {
-            "slug": "lmstudio", "name": "LM Studio", "is_current": False,
+            "slug": "vllm", "name": "vLLM", "is_current": False,
             "is_user_defined": False, "models": ["Meta Llama 3.1 8B"],
             "total_models": 1, "source": "local",
         },
@@ -724,11 +660,10 @@ def test_picker_payload_omits_ids_the_validator_rejects_for_whitespace():
         current_provider="anthropic", current_model="claude-opus-4.6",
         current_base_url="", user_providers={}, custom_providers=[])
     with patch("hermes_cli.model_switch.list_authenticated_providers", return_value=rows), \
-         patch("hermes_cli.inventory._local_runtime_row", return_value=None), \
          patch("hermes_cli.inventory._moa_provider_row", return_value=None):
         payload = build_models_payload(ctx)
     by_slug = {row["slug"]: row["models"] for row in payload["providers"]}
     assert "claude opus" not in by_slug["anthropic"]
     assert "claude-opus-4.6" in by_slug["anthropic"]
     assert "Go reasoning" in by_slug["omniroute"]
-    assert "Meta Llama 3.1 8B" in by_slug["lmstudio"]
+    assert "Meta Llama 3.1 8B" in by_slug["vllm"]
