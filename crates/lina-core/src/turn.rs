@@ -69,8 +69,9 @@ const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent
     VALUES ($1, 'agent', $2, $3, $3, $4, 'assistant', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())
     ON CONFLICT (uid) DO NOTHING";
 
+/// Also from `queued`: a turn whose start failed never became `running`.
 const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_at = now()
-    WHERE turn_id = $1 AND state = 'running'";
+    WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
 const NO_TEXT: &str = "the model answered with no text";
 pub const STORE_FAILED: &str = "the store failed; the core's log has the detail";
@@ -391,7 +392,7 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
     landed
 }
 
-/// Ends a running turn as failed; the owner's message stays and the next request carries it.
+/// Ends the turn as failed; the owner's message stays and the next request carries it.
 async fn fail(store: &Store, turn: &Turn, message: &str) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
