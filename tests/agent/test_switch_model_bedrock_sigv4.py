@@ -40,7 +40,7 @@ def aws_env(monkeypatch):
 def test_switch_to_bedrock_mantle_installs_sigv4_http_client(_ctx, aws_env):
     agent = _agent()
 
-    agent.switch_model("openai.gpt-5.6-terra", "bedrock", api_key="aws-sdk", base_url=MANTLE, api_mode="codex_responses")
+    agent.switch_model("openai.gpt-5.6-terra", "bedrock", api_key="aws-sdk", base_url=MANTLE, api_mode="chat_completions")
 
     auth = getattr(agent.client._client, "auth", None)
     assert isinstance(auth, BedrockOpenAISigV4Auth), f"switched client would send Bearer aws-sdk (auth={auth!r})"

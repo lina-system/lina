@@ -38,7 +38,6 @@ from hermes_cli.models_catalog_static import (
     PREFERRED_SILENT_DEFAULT_MODEL,
     VERCEL_AI_GATEWAY_MODELS,
     _AGGREGATOR_PROVIDERS,
-    _AZURE_FOUNDRY_RESPONSES_PREFIXES,
     _BORROWED_MODEL_PROVIDERS,
     _LIVE_FIRST_PICKER_PROVIDERS,
     _MODELS_DEV_PREFERRED,
@@ -623,7 +622,7 @@ _nous_caps_disk_checked = False
 _nous_caps_warm_started = False
 
 
-from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, clamp_effort as _clamp_effort, is_astra_model
+from agent.reasoning_effort import clamp_effort as _clamp_effort, is_astra_model
 
 
 def clamp_reasoning_effort_to_supported(
@@ -956,7 +955,7 @@ def curated_models_for_provider(
     if normalized == "openrouter":
         return fetch_openrouter_models(force_refresh=force_refresh)
 
-    # Try live API first (Codex, Nous, etc. all support /models)
+    # Try live API first (Nous etc. support /models)
     live = provider_model_ids(normalized)
     if live:
         # StepFun's Step Plan /models merge now lives in its provider fetcher
@@ -1051,9 +1050,8 @@ def detect_static_provider_for_model(
 def _static_catalog_matches(name: str, current_provider: str):
     """Yield every ``(provider_id, name)`` whose static catalog lists *name*, in ladder order.
 
-    Several first-party providers list the same slug (``gpt-5.6-luna`` on ``openai-api`` AND
-    ``openai-codex``); the first is only a guess, so callers that gate on credentials need the
-    siblings too (#102775)."""
+    Several first-party providers may list the same slug; the first is only a guess, so callers
+    that gate on credentials need the siblings too (#102775)."""
     name_lower = name.lower()
     current_keys = _provider_keys(current_provider)
     # Step 1: direct static-catalog match. Aggregators list other vendors' models — never
@@ -1127,7 +1125,7 @@ def detect_provider_for_model(
         return None
 
     # The current provider's LIVE catalog outranks every static guess: a model it already serves
-    # (Codex early-access ids, Portal-only slugs, Ollama Cloud models absent from _PROVIDER_MODELS)
+    # (Portal-only slugs, Ollama Cloud models absent from _PROVIDER_MODELS)
     # must never re-route the session to another vendor or to metered OpenRouter.
     served = current_provider_catalog_match(name, current_provider)
     if served is not None:
@@ -1161,8 +1159,8 @@ def _detection_candidates(name: str, current_provider: str):
     static_match = detect_static_provider_for_model(name, current_provider)
     if static_match:
         yield static_match
-        # Sibling catalogs listing the same slug (openai-api / openai-codex share the gpt-5.6
-        # family): the credential gate downstream takes the first one the user can actually use.
+        # Sibling catalogs listing the same slug: the credential gate downstream takes the first
+        # one the user can actually use.
         for sibling in _static_catalog_matches(name, current_provider):
             if sibling != static_match:
                 yield sibling
@@ -1215,8 +1213,8 @@ def provider_label(provider: Optional[str]) -> str:
 
 
 def _is_openai_fast_model(model_id: Optional[str]) -> bool:
-    """OpenAI flagship eligible for Priority Processing. Codex-series excluded — the Codex Responses
-    API doesn't accept ``service_tier``."""
+    """OpenAI flagship eligible for Priority Processing. ``*-codex`` model ids are excluded: they
+    don't accept ``service_tier``."""
     base = _strip_vendor_prefix(str(model_id or "")).split(":")[0]
     return bool(base) and "codex" not in base and base.startswith(tuple(_OPENAI_FAST_MODE_PREFIXES))
 
@@ -1260,7 +1258,6 @@ def _fast_mode_route_supported(
         allowed = {
             "openai": "api.openai.com",
             "openai-api": "api.openai.com",
-            "openai-codex": "chatgpt.com",
         }
     if provider and normalize_provider(provider) not in allowed:
         return False
@@ -1270,9 +1267,7 @@ def _fast_mode_route_supported(
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
     """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
-
-    base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
+    base = _strip_vendor_prefix(str(model_id or "")).split(":")[0]
     return base in _OPENAI_ULTRAFAST_MODELS
 
 
@@ -1337,28 +1332,6 @@ def _openai_discovery_base_url(provider: str) -> str:
     except Exception:
         pass
     return "https://api.openai.com/v1"
-
-
-def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    from hermes_cli.codex_models import get_codex_model_ids
-
-    # Live OAuth token so the picker matches what ChatGPT lists for this account; hardcoded
-    # catalog without a token / when unreachable. Read-only (#68004): a picker never imports,
-    # refreshes or persists a credential, so an expired stored token means the hardcoded catalog
-    # until the runtime lease refreshes it.
-    # The token and the host it is routed to come from the same resolution (#121486): a pooled
-    # gateway key is only ever sent to that gateway, never to the chatgpt.com default.
-    base_url = None
-    try:
-        from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_runtime_credentials
-
-        creds = resolve_codex_runtime_credentials(read_only=True)
-        access_token, base_url = creds.get("api_key"), creds.get("base_url")
-        if _codex_access_token_is_expiring(access_token, 0):
-            access_token = None
-    except Exception:
-        access_token = None
-    return get_codex_model_ids(access_token=access_token, base_url=base_url)
 
 
 def _nous_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1523,7 +1496,6 @@ def _azure_foundry_catalog(normalized: str, force_refresh: bool) -> Optional[lis
 # profile/curated path; a list is returned as-is (even empty).
 _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "openrouter": lambda normalized, force_refresh: model_ids(force_refresh=force_refresh),
-    "openai-codex": _codex_catalog,
     "nous": _nous_catalog,
     "stepfun": _stepfun_catalog,
     "gmi": _api_key_provider_live,
@@ -1665,7 +1637,7 @@ def _configured_relay_base_url(provider: str) -> str:
         return ""
     # A base_url equal to the provider's own endpoint (the profile's or the registry row's: TokenHub's
     # profile leaves it empty; OpenRouter has no registry row) is not a relay: setup persists
-    # canonical URLs, and OAuth providers (Codex) need native discovery.
+    # canonical URLs, and OAuth providers need native discovery.
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
         from providers import get_provider_profile
@@ -1862,9 +1834,7 @@ def _provider_models_cache_path() -> Path:
 def _credential_fingerprint(provider: str) -> str:
     """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
 
-    API-key providers include their configured values and credential-file mtimes. Codex uses the
-    stable principal selected by its read-only resolver: routine token and pool-state writes must
-    not discard an account-scoped catalog, while a real account switch must invalidate it.
+    API-key providers include their configured values and credential-file mtimes.
     """
     import hashlib
 
@@ -1938,21 +1908,17 @@ def _credential_fingerprint(provider: str) -> str:
         except Exception:
             pass
 
-    if provider == "openai-codex":
-        from hermes_cli.codex_models import codex_catalog_credential_identity
-        parts.append(f"codex_identity={codex_catalog_credential_identity()}")
-    else:
-        try:
-            from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
-        except Exception:
-            pass
-        from providers import list_providers
-        profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
-            path = os.path.expanduser(rel)
-            _mtime_part(path, path)
+    try:
+        from hermes_constants import get_hermes_home
+        for rel in ("auth.json", "credentials.json"):
+            _mtime_part(rel, get_hermes_home() / rel)
+    except Exception:
+        pass
+    from providers import list_providers
+    profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
+    for rel in ("~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
+        path = os.path.expanduser(rel)
+        _mtime_part(path, path)
 
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's
@@ -1997,7 +1963,7 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
 
 def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
     """Astra names cannot confer API/OAuth entitlement through picker state."""
-    return _normalized_cache_slug(provider) in {"openai", "openai-api", "openai-codex"} and is_astra_model(model)
+    return _normalized_cache_slug(provider) in {"openai", "openai-api"} and is_astra_model(model)
 
 
 def cached_provider_model_ids(
@@ -2184,13 +2150,6 @@ def _fetch_anthropic_models(
         return None
 
 
-def azure_foundry_model_api_mode(model_name: Optional[str]) -> Optional[str]:
-    """``"codex_responses"`` for families that only accept the Responses API on Azure Foundry (GPT-5.x
-    incl. gpt-5-mini, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
-    raw = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
-    return "codex_responses" if raw and raw.startswith(tuple(_AZURE_FOUNDRY_RESPONSES_PREFIXES)) else None
-
-
 _OPENCODE_FAMILIES = ("opencode-go", "opencode-zen")
 
 
@@ -2225,16 +2184,11 @@ def normalize_opencode_model_id(provider_id: Optional[str], model_id: Optional[s
 
 
 # Per-family (model-id prefix → api_mode) routing from OpenCode's published Zen/Go endpoint
-# tables, checked in order. GPT/Codex/Grok and Muse Spark use /v1/responses (Muse Spark 503s on
-# chat/completions); Claude, MiniMax (Go), Union Alpha, and Qwen use /v1/messages;
+# tables, checked in order. Claude, MiniMax (Go), Union Alpha, and Qwen use /v1/messages;
 # everything else falls through to /v1/chat/completions.
 _OPENCODE_API_MODE_PREFIXES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
-    "opencode-go": (
-        (("gpt-", "grok-", "muse-spark"), "codex_responses"),
-        (("claude-", "minimax-", "qwen", "union-alpha"), "anthropic_messages")),
-    "opencode-zen": (
-        (("claude-", "union-alpha"), "anthropic_messages"), (("gpt-", "grok-", "muse-spark"), "codex_responses"),
-        (("qwen",), "anthropic_messages"))}
+    "opencode-go": ((("claude-", "minimax-", "qwen", "union-alpha"), "anthropic_messages"),),
+    "opencode-zen": ((("claude-", "union-alpha", "qwen"), "anthropic_messages"),)}
 
 
 def opencode_model_api_mode(provider_id: Optional[str], model_id: Optional[str]) -> str:
@@ -2256,7 +2210,7 @@ def normalize_opencode_base_url(
     provider_id: Optional[str], api_mode: Optional[str], base_url: Optional[str]) -> str:
     """Normalize an OpenCode Zen / Go base URL for the API mode. Must be SYMMETRIC: the anthropic-
     stripped URL gets persisted to ``model.base_url`` after switching into an anthropic-routed model,
-    and chat/codex modes heal it by re-adding ``/v1`` — but only on opencode.ai hosts, so custom
+    and chat mode heals it by re-adding ``/v1`` — but only on opencode.ai hosts, so custom
     ``OPENCODE_*_BASE_URL`` proxies are left alone. On those hosts the relay path segment follows
     the resolved family too (``/zen`` vs ``/zen/go``): the two relays serve different model sets,
     so a ``model.base_url`` carried over from the other family 401s ("Model ... is not supported").

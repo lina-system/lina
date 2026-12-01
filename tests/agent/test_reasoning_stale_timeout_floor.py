@@ -84,9 +84,9 @@ def _make_agent(tmp_path: Path, **overrides):
     from run_agent import AIAgent
     kwargs = dict(
         model="gpt-5.5",
-        provider="openai-codex",
+        provider="openrouter",
         api_key="sk-dummy",
-        base_url="https://chatgpt.com/backend-api/codex",
+        base_url="https://openrouter.ai/api/v1",
         quiet_mode=True,
         skip_context_files=True,
         skip_memory=True,

@@ -1,8 +1,6 @@
 """Tests for hermes_cli.runtime_provider._detect_api_mode_for_url.
 
-The helper maps base URLs to api_modes for four cases:
-  * api.openai.com    → codex_responses
-  * api.x.ai          → codex_responses
+The helper maps base URLs to api_modes for two cases:
   * api.anthropic.com → anthropic_messages (Pro/Max OAuth is only billed
                                             against /v1/messages; the
                                             chat_completions shim counts
@@ -20,11 +18,6 @@ future update to the detection logic lives in one place.
 from __future__ import annotations
 
 from hermes_cli.runtime_provider import _detect_api_mode_for_url
-
-
-class TestCodexResponsesDetection:
-    def test_openai_api_returns_codex_responses(self):
-        assert _detect_api_mode_for_url("https://api.openai.com/v1") == "codex_responses"
 
 
 class TestDirectAnthropicHost:

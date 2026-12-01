@@ -17,13 +17,13 @@ def _agent_with_one_fallback():
         agent = AIAgent(
             api_key="test-key", provider="openrouter", base_url="https://openrouter.ai/api/v1",
             model="primary/model", quiet_mode=True, skip_context_files=True, skip_memory=True,
-            fallback_model=[{"provider": "openai-codex", "model": "gpt-5.5"}],
+            fallback_model=[{"provider": "xai", "model": "grok-4.3"}],
         )
     agent.client = None
     return agent
 
 def _fallback_client():
-    client = SimpleNamespace(base_url="https://chatgpt.com/backend-api/codex", api_key="fb-key")
+    client = SimpleNamespace(base_url="https://api.x.ai/v1", api_key="fb-key")
     client.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda *a, **k: None))
     return client
 
@@ -42,13 +42,13 @@ def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset
     the reset_at kwarg must reach the cooldown arming, not just the helper."""
     agent = _agent_with_one_fallback()
     with (
-        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "grok-4.3")),
         patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
         patch("agent.fallback_cooldown.time.monotonic", return_value=500),
     ):
         assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at) is True
 
-    assert agent.model == "gpt-5.5"
+    assert agent.model == "grok-4.3"
     assert agent._rate_limited_until == 500 + expected_seconds
 
 @pytest.mark.parametrize(("threshold", "switched"), [(0, True), (120, False)])
@@ -57,12 +57,12 @@ def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold
     threshold, so the turn stays on the primary and no cooldown is armed; 0 (default) switches."""
     agent = _agent_with_one_fallback()
     with (
-        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "grok-4.3")),
         patch("hermes_cli.config.load_config", return_value={"fallback": {"min_switch_reset_seconds": threshold}}),
         patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
     ):
         activated = agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=1_700_000_030)
 
     assert activated is switched
-    assert (agent.model == "gpt-5.5") is switched
+    assert (agent.model == "grok-4.3") is switched
     assert (getattr(agent, "_rate_limited_until", None) is not None) is switched

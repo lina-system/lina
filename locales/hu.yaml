@@ -160,9 +160,6 @@ gateway:
     hygiene_timeout: "⚠️ A beszélgetési előzmények rövidítése túl sokáig tartott, ezért kihagytam, és mindent változatlanul hagytam. Futtasd a /compress parancsot az újrapróbáláshoz, vagy a /new parancsot a tiszta kezdéshez."
     hygiene_timeout_doctor_hint: " Ha ez rendszeresen előfordul, futtasd a `hermes doctor` parancsot a gazdagépen."
     hygiene_failed: "⚠️ A beszélgetési előzmények rövidítése nem sikerült, ezért mindent változatlanul hagytam. Futtasd a /compress parancsot az újrapróbáláshoz, vagy a /new parancsot a tiszta kezdéshez. Ha ez rendszeresen előfordul, futtasd a `hermes doctor` parancsot a gazdagépen."
-    codex_nothing: "🗜️ Nincs mit tömöríteni: ez a munkamenet a Codex app-server futtatókörnyezeten fut, amelynek kontextusa egy Codex által kezelt szálban él, és csak addig létezik, amíg az ügynök aktív. Küldj előbb egy üzenetet, majd /compress — vagy /reset a tiszta kezdéshez."
-    codex_compacted: "🗜️ A Codex app-server szál tömörítve (thread/compact). Az átirat tükre szándékosan változatlan — a tömörített kontextust mostantól az app-server hordozza."
-    codex_incomplete: "⚠️ A Codex app-server tömörítése nem fejeződött be — a szál változatlan. Nézd meg az app-server naplóit, próbáld újra a /compress parancsot, vagy /reset a tiszta munkamenethez."
   debug:
     upload_failed: "✗ Nem sikerült feltölteni a hibakeresési jelentést: {error}"
     header: "**Hibakeresési jelentés feltöltve:**"
@@ -560,8 +557,7 @@ gateway:
     label_estimated_context: "Becsült kontextus: ~{count} token"
     detailed_after_first: "_(A részletes használat az első ügynökválasz után érhető el)_"
     no_data: "Ehhez a munkamenethez nincsenek elérhető használati adatok."
-    unknown_subcommand: "Ismeretlen /usage alparancs: `{args}`. Próbáld: `/usage` vagy `/usage reset [--force]`."
-    reset_wrong_provider: "A félretett limit-visszaállítások csak az openai-codex szolgáltatónál érhetők el. Válts először a `/model` paranccsal."
+    unknown_subcommand: "Ismeretlen /usage alparancs: `{args}`. Próbáld: `/usage`."
   credits:
     not_logged_in: "Nincs bejelentkezve a Nous Portalra. Jelentkezz be a kreditegyenleg megtekintéséhez és feltöltéséhez."
   verbose:
@@ -724,7 +720,6 @@ gateway:
     action_restarting: "újraindul"
     action_shutting_down: "leáll"
     reject_model: "Az ügynök fut — várj, vagy előbb /stop, aztán válts modellt."
-    reject_codex_runtime: "Az ügynök fut — várj, vagy előbb /stop, aztán válts futtatókörnyezetet."
     reject_moa: "Az ügynök fut — várj, vagy előbb /stop, aztán futtasd a /moa parancsot."
     drain_queued: "⏳ Az átjáró {action} — az üzenet a visszatérés utáni következő körre került sorba."
     drain_rejected: "⏳ Az átjáró {action}, és jelenleg nem fogad újabb kört."
@@ -965,8 +960,6 @@ gateway:
     title_matching: "Munkamenetek erre: „{query}”"
     title_all: "Munkamenetek"
     title_named: "Elnevezett munkamenetek"
-  codex_runtime:
-    config_load_failed: "❌ Nem sikerült betölteni a konfigurációt: {error}"
   topup:
     header: "💳 **Nous-egyenleg**"
     portal_link: "Számlázás kezelése a portálon: {url}"
@@ -1611,8 +1604,6 @@ slash:
     description: "Aktuális konfiguráció megjelenítése"
   model:
     description: "Modellváltás (munkamenetre érvényes; a --global tartósítja)"
-  codex-runtime:
-    description: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
   personality:
     description: "Előre definiált személyiség beállítása"
   statusbar:
@@ -1694,7 +1685,7 @@ slash:
   restart:
     description: "Az átjáró kíméletes újraindítása az aktív futások befejezése után"
   usage:
-    description: "Tokenhasználat és sebességkorlátok megjelenítése; a `reset` beváltja a félretett Codex limit-visszaállítást"
+    description: "Tokenhasználat és sebességkorlátok megjelenítése"
   subscription:
     description: "A Nous csomagod megtekintése és módosítása a böngészőben"
   login:
@@ -2044,8 +2035,6 @@ cli:
     normalized_model: "A(z) '{old}' modell normalizálva erre: '{new}' ({provider})."
     stripped_provider_prefix: "A szolgáltató-előtag eltávolítva a(z) '{old}' névről; a(z) '{new}' lesz használva ({provider})."
     restored_from_session: "Modell visszaállítva a munkamenetből: {model}"
-    could_not_load_config: "❌ nem sikerült betölteni a konfigurációt: {error}"
-    tip_reset_new_session: "Tipp: a `/reset` azonnal új munkamenetet indít."
   single_query:
     query_label: "Lekérdezés:"
     kanban_run_reclaimed: "kanban: ennek a workernek a futását indulás előtt visszavették; kilépés"
@@ -3322,11 +3311,7 @@ cli:
     tip_enable_all: "Tipp: az 'all' vagy a '*' minden eszközkészletet bekapcsol"
     example: "Példa: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "Ismeretlen /usage alparancs: {args}. Próbáld a /usage vagy a /usage reset [--force] parancsot."
-    reset_wrong_provider: "A felhalmozott használat visszaállítása csak az openai-codex szolgáltatónál érhető el."
-    reset_switch_hint: "Válts előbb a `/model` vagy a `hermes auth` paranccsal."
-    checking_reset_credits: "⏳ Felhalmozott visszaállítási kreditek ellenőrzése..."
-    codex_timeout: "❌ Időtúllépés a Codex háttérrendszer elérésekor — próbáld újra kicsit később."
+    unknown_subcommand: "Ismeretlen /usage alparancs: {args}. Próbáld a /usage parancsot."
     no_api_calls: "(._.) Ebben a munkamenetben még nem volt API-hívás."
     header_session: "📊 Munkamenet tokenhasználata"
     label_model: "Modell:"
@@ -3776,7 +3761,7 @@ tips:
   t209: "Egyedi szolgáltatók: nevesített végpontokat menthetsz a config.yaml custom_providers szekciójában."
   t210: "A HERMES_EPHEMERAL_SYSTEM_PROMPT olyan rendszerpromptot injektál, amely soha nem kerül az előzményekbe."
   t211: "A credential_pool_strategies támogatja a fill_first, round_robin, least_used és random rotációt."
-  t212: "A hermes auth add nous vagy a hermes auth add openai-codex OAuth-alapú szolgáltatókat állít be."
+  t212: "A hermes auth add nous OAuth-alapú szolgáltatókat állít be."
   t213: "Az API-szerver a Chat Completions és a Responses API-t is támogatja szerveroldali állapottal."
   t214: "A tool_preview_length: 0 a konfigurációban teljes fájlútvonalakat mutat a forgó ikon tevékenységlistájában."
   t215: "A hermes status --deep mélyebb diagnosztikai ellenőrzéseket futtat az összes komponensen."

@@ -77,8 +77,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -175,7 +175,7 @@ def test_full_mode_covers_one_shot_aggregate_moa_context(monkeypatch, tmp_path):
     aggregate_moa_context(
         user_prompt="review this",
         api_messages=[{"role": "user", "content": "review this"}],
-        reference_models=[{"provider": "openai-codex", "model": "gpt-5.5"}],
+        reference_models=[{"provider": "openrouter", "model": "openai/gpt-5.5"}],
         aggregator={"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
     )
 

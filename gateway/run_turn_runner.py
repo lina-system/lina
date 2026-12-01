@@ -254,7 +254,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         want_stream_deltas = not held and not ctx.scheduled_heartbeat and scfg.enabled_for(plat_streaming)
         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
         # CLI that never wired commentary. Commentary it cannot see must not be recorded as a
-        # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
+        # delivery, or a final that arrives as commentary suppresses the reply.
         want_interim_messages = (bool(ctx.interim_assistant_messages_enabled) and not ctx.scheduled_heartbeat
                                  and not held and not _finite_viewer_turn())
         if want_stream_deltas or want_interim_messages:
@@ -325,8 +325,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             unseen = False
             if local_viewer_route and not already_streamed and str(text or "").strip():
                 # LocalSessionAdapter.send publishes nothing, so unstreamed commentary handed to the
-                # consumer would be recorded as delivered while no viewer saw it. A codex app-server
-                # final that arrives with no deltas then suppresses the reply (message.complete "").
+                # consumer would be recorded as delivered while no viewer saw it. A final that arrives
+                # as commentary with no deltas then suppresses the reply (message.complete "").
                 # Publish the in-process TUI's message.interim contract instead, and count the text
                 # as delivered only when a viewer or observer actually took it.
                 payload = {"text": text, "already_streamed": False}
@@ -1367,12 +1367,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
-        if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
-            # The classic `chat -q` process exit bounded the codex app-server child; a finite turn
-            # hosted here must too, or every one-shot leaves one running until the idle-TTL sweep.
-            # Like a fresh process, the next turn respawns it and resumes the stored thread.
-            agent._close_codex_session()
-            agent._codex_session_prompt = None
         # The streaming-TTS consumer's finish() runs on the outer loop thread after the executor
         # returns, so early run_sync returns are also finalised.
         # See the outer finally/completion section below. See #60671.
@@ -1454,7 +1448,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "response_previewed": previewed,
             "response_transformed": result.get("response_transformed", False),
             "response_reused": result.get("response_reused", False),
-            # Lets the persistence block tell whether the codex app-server path self-persisted (it
-            # didn't — see codex_runtime.py); default True keeps skip-db for the standard runtime.
+            # Lets the persistence block tell whether the runtime self-persisted; default True keeps
+            # skip-db for the standard runtime.
             "agent_persisted": result.get("agent_persisted", True),
         }

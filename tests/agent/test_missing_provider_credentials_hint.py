@@ -54,19 +54,19 @@ def test_main_init_shares_helper_and_no_registry_provider_gets_an_invented_env_v
             assert "_API_KEY environment variable" not in message, (pid, message)
 
 
-def _write_exhausted_codex_pool(home, *, count: int, reset_at: float):
-    """Persist a Codex OAuth pool the way ``mark_exhausted`` leaves it after a 429."""
+def _write_exhausted_oauth_pool(home, *, count: int, reset_at: float):
+    """Persist an OAuth pool the way ``mark_exhausted`` leaves it after a 429."""
     import json
     import time
 
     from agent.credential_pool import PooledCredential
 
     entries = [PooledCredential(
-        provider="openai-codex", id=f"codex-{i}", label=f"acct{i}", auth_type="oauth", priority=i,
+        provider="minimax-oauth", id=f"oauth-{i}", label=f"acct{i}", auth_type="oauth", priority=i,
         source="manual", access_token=f"eyJ.fake.{i}", refresh_token="rt", last_status="exhausted",
         last_status_at=time.time() - 60, last_error_code=429, last_error_reason="usage_limit_reached",
         last_error_reset_at=reset_at).to_dict() for i in range(count)]
-    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": entries}}))
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"minimax-oauth": entries}}))
 
 
 def test_exhausted_oauth_pool_reports_cooldown_not_missing_credentials(tmp_path, monkeypatch):
@@ -81,18 +81,18 @@ def test_exhausted_oauth_pool_reports_cooldown_not_missing_credentials(tmp_path,
     from agent.agent_init import _routed_client_kwargs
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("HOME", str(tmp_path))  # never adopt the host's Codex CLI tokens
+    monkeypatch.setenv("HOME", str(tmp_path))  # never adopt the host's CLI tokens
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     reset_at = time.time() + 3 * 3600
-    _write_exhausted_codex_pool(tmp_path, count=2, reset_at=reset_at)
+    _write_exhausted_oauth_pool(tmp_path, count=2, reset_at=reset_at)
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
-        "model": {"provider": "openai-codex", "default": "test-model"},
-        "auxiliary": {"compression": {"provider": "openai-codex", "model": "test-model"}},
+        "model": {"provider": "minimax-oauth", "default": "test-model"},
+        "auxiliary": {"compression": {"provider": "minimax-oauth", "model": "test-model"}},
     }), encoding="utf-8")
     expected_time = time.strftime("%Y-%m-%d %H:%M", time.localtime(reset_at))
 
-    agent = SimpleNamespace(provider="openai-codex", model="test-model", base_url=None, api_key=None,
-                            _fallback_activated=False, _explicit_provider="openai-codex")
+    agent = SimpleNamespace(provider="minimax-oauth", model="test-model", base_url=None, api_key=None,
+                            _fallback_activated=False, _explicit_provider="minimax-oauth")
     with pytest.raises(RuntimeError) as excinfo:
         _routed_client_kwargs(agent, None, 60)
     message = str(excinfo.value)
@@ -114,6 +114,6 @@ def test_elapsed_cooldown_or_empty_pool_keeps_missing_credentials_text(tmp_path,
     import time
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    assert "cooling down" not in missing_provider_credentials_message("openai-codex")
-    _write_exhausted_codex_pool(tmp_path, count=1, reset_at=time.time() - 60)
-    assert "cooling down" not in missing_provider_credentials_message("openai-codex")
+    assert "cooling down" not in missing_provider_credentials_message("minimax-oauth")
+    _write_exhausted_oauth_pool(tmp_path, count=1, reset_at=time.time() - 60)
+    assert "cooling down" not in missing_provider_credentials_message("minimax-oauth")

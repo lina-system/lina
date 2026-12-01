@@ -1030,7 +1030,7 @@ class TestCustomProviderCompatibility:
                             "name": "OpenAI Direct",
                             "base_url": "https://api.openai.com/v1",
                             "api_key": "test-key",
-                            "api_mode": "codex_responses",
+                            "api_mode": "anthropic_messages",
                             "model": "gpt-5-mini",
                         }
                     ],
@@ -1049,7 +1049,7 @@ class TestCustomProviderCompatibility:
             "api_key": "test-key",
             "default_model": "gpt-5-mini",
             "name": "OpenAI Direct",
-            "transport": "codex_responses",
+            "transport": "anthropic_messages",
         }
         # custom_providers removed by migration — runtime reads via compat layer
         assert "custom_providers" not in raw
@@ -1133,7 +1133,7 @@ class TestCustomProviderCompatibility:
                             "api_key": "test-key",
                             "default_model": "gpt-5-mini",
                             "name": "OpenAI Direct",
-                            "transport": "codex_responses",
+                            "transport": "anthropic_messages",
                         }
                     },
                 }
@@ -1148,7 +1148,7 @@ class TestCustomProviderCompatibility:
         assert compatible[0]["name"] == "OpenAI Direct"
         assert compatible[0]["base_url"] == "https://api.openai.com/v1"
         assert compatible[0]["provider_key"] == "openai-direct"
-        assert compatible[0]["api_mode"] == "codex_responses"
+        assert compatible[0]["api_mode"] == "anthropic_messages"
 
 
     def test_compatible_custom_providers_prefers_base_url_then_url_then_api(self, tmp_path):
@@ -1756,28 +1756,6 @@ class TestConfigNormalizationDoesNotOverwriteUserValues:
         assert "max_turns" not in result.get("agent", {})
 
 
-
-
-class TestCodexAppServerAutoConfig:
-    """codex_app_server_auto ships a default and survives migration untouched."""
-
-    def _write(self, tmp_path, body):
-        (tmp_path / "config.yaml").write_text(body, encoding="utf-8")
-
-
-    def test_preserves_existing_codex_app_server_auto_value(self, tmp_path):
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            self._write(
-                tmp_path,
-                "_config_version: 31\n"
-                "compression:\n"
-                "  codex_app_server_auto: hermes\n",
-            )
-
-            migrate_config(interactive=False, quiet=True)
-
-            raw = yaml.safe_load((tmp_path / "config.yaml").read_text())
-            assert raw["compression"]["codex_app_server_auto"] == "hermes"
 
 
 class TestIsProviderEnabled:

@@ -30,7 +30,7 @@ def _resolve_vertex_arm(req: _ResolveRequest) -> _ResolveResult:
 
 def _resolve_bedrock_arm(req: _ResolveRequest) -> _ResolveResult:
     from agent.auxiliary_client import _build_bedrock_client, _route_client
-    client, final_model = _build_bedrock_client(req.provider, req.model, raw_codex=req.raw_codex)
+    client, final_model = _build_bedrock_client(req.provider, req.model)
     return _route_client(req, client, final_model) if client is not None else (None, None)
 
 
@@ -128,7 +128,7 @@ REGISTRY_AUTHTYPE_ARMS: dict[str, Callable[[_ResolveRequest], _ResolveResult]] =
     "vertex": _resolve_vertex_arm,
     "aws_sdk": _resolve_bedrock_arm,
     "oauth_minimax": _resolve_minimax_oauth_arm,
-    # Plugin OAuth: nous / openai-codex / xai-oauth returned from their explicit branches.
+    # Plugin OAuth: nous / xai-oauth returned from their explicit branches.
     "oauth_device_code": _resolve_plugin_oauth_arm,
     "oauth_external": _resolve_plugin_oauth_arm,
 }

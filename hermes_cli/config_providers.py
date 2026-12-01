@@ -35,8 +35,8 @@ def _warn_once_per_provider(provider_key: str, signature: str, msg: str, *args: 
 
 # Values accepted by earlier releases (and natural spellings) → canonical transport names consumed
 # by agent_init. Without this map an unrecognized api_mode was silently ignored and the transport
-# fell through to hostname-based guessing, so ``api_mode: openai`` could flip to
-# ``codex_responses`` after an update and break the provider.
+# fell through to hostname-based guessing, so ``api_mode: openai`` could flip transport after an
+# update and break the provider.
 _API_MODE_ALIASES = {
     # See #66543.
     "openai": "chat_completions",
@@ -44,9 +44,6 @@ _API_MODE_ALIASES = {
     "openai-chat": "chat_completions",
     "chat-completions": "chat_completions",
     "chatcompletions": "chat_completions",
-    "responses": "codex_responses",
-    "openai_responses": "codex_responses",
-    "openai-responses": "codex_responses",
     "anthropic": "anthropic_messages",
     "anthropic-messages": "anthropic_messages",
     "messages": "anthropic_messages",
@@ -399,7 +396,7 @@ def get_custom_provider_api_mode(
 ) -> str:
     """Canonical ``api_mode`` of the first custom entry serving *base_url*, or ``""``.
 
-    Route identity is the URL, not the host: a Codex proxy on ``127.0.0.1`` declares its wire
+    Route identity is the URL, not the host: a local proxy on ``127.0.0.1`` declares its wire
     protocol here and nowhere else, so metadata lookups keyed on the transport read it from the
     entry instead of guessing from the hostname (#116191).
     """

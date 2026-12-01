@@ -51,9 +51,9 @@ class OpenAIFactory:
 def _build_agent(shared_client=None):
     agent = run_agent.AIAgent.__new__(run_agent.AIAgent)
     agent.api_mode = "chat_completions"
-    agent.provider = "openai-codex"
-    agent.base_url = "https://chatgpt.com/backend-api/codex"
-    agent.model = "gpt-5-codex"
+    agent.provider = "openrouter"
+    agent.base_url = "https://openrouter.ai/api/v1"
+    agent.model = "openai/gpt-5.5"
     agent.log_prefix = ""
     agent.quiet_mode = True
     agent._interrupt_requested = False
@@ -197,11 +197,11 @@ def test_concurrent_requests_do_not_break_each_other_when_one_client_closes(monk
 def test_streaming_call_recreates_closed_shared_client_before_request(monkeypatch):
     chunks = iter([
         SimpleNamespace(
-            model="gpt-5-codex",
+            model="openai/gpt-5.5",
             choices=[SimpleNamespace(delta=SimpleNamespace(content="Hello", tool_calls=None), finish_reason=None)],
         ),
         SimpleNamespace(
-            model="gpt-5-codex",
+            model="openai/gpt-5.5",
             choices=[SimpleNamespace(delta=SimpleNamespace(content=" world", tool_calls=None), finish_reason="stop")],
         ),
     ])
@@ -216,8 +216,6 @@ def test_streaming_call_recreates_closed_shared_client_before_request(monkeypatc
 
     agent = _build_agent(shared_client=stale_shared)
     agent.stream_delta_callback = lambda _delta: None
-    # Force chat_completions mode so the streaming path uses
-    # chat.completions.create(stream=True) instead of Codex responses.stream()
     agent.api_mode = "chat_completions"
     response = agent._interruptible_streaming_api_call({"model": agent.model, "messages": []})
 

@@ -887,8 +887,7 @@ def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> 
     # OAuth (anthropic via Claude Code credential files).
     has_creds = has_creds or _auth_store_has_provider(pid, hermes_slug)
     if not has_creds:
-        # Full auto-seeding pool check catches external stores (Codex CLI ~/.codex/auth.json)
-        # not yet in auth.json.
+        # Full auto-seeding pool check catches external credential stores not yet in auth.json.
         try:
             if _credential_pool_is_usable(hermes_slug, for_picker=b.for_picker):
                 has_creds = True
@@ -909,7 +908,7 @@ def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> 
 
 
 def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
-    """Section 2: Hermes-only providers (nous, openai-codex, opencode-go, plugin overlays, ...)."""
+    """Section 2: Hermes-only providers (nous, opencode-go, plugin overlays, ...)."""
     from agent.models_dev import models_dev_provider_map
     from hermes_cli.model_switch import _declared_model_ids
     from hermes_cli.providers import hermes_overlays
@@ -922,12 +921,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             continue
         if not _overlay_has_creds(b, pid, hermes_slug, overlay):
             continue
-        if hermes_slug == "openai-codex":
-            # Live OAuth-backed discovery so Pro-only Codex slugs not in the static catalog
-            # appear; falls back to curated when unreachable (or not yet cached on the read path).
-            model_ids = _live_or_curated_ids(hermes_slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
-        elif overlay.auth_type == "aws_sdk":
+        if overlay.auth_type == "aws_sdk":
             model_ids = _aws_live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
                                                  non_blocking=b.non_blocking_catalogs)
         elif hermes_slug == "nous":

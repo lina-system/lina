@@ -1,11 +1,10 @@
 """Intent-ack continuation gate + detector behavior.
 
-Covers the config-driven generalization of the codex intent-ack continuation
-(issue #27881): the historical ``codex_responses``-only path is byte-stable
-under the default ``"auto"`` mode, while an explicit ``true``/model-list opt-in
-extends the "you announced an action but called no tool — keep going" nudge to
-every api_mode and relaxes the codebase/workspace requirement so general
-autonomous workflows ("I'll run a health check on the server") are caught.
+Covers the config-driven intent-ack continuation (issue #27881): the default
+``"auto"`` mode is off, while an explicit ``true``/model-list opt-in enables the
+"you announced an action but called no tool — keep going" nudge on every api_mode,
+with no codebase/workspace requirement, so general autonomous workflows ("I'll run
+a health check on the server") are caught.
 
 These are invariant assertions about how the mode string and the detector
 gates relate, not snapshots of the marker lists.
@@ -17,7 +16,7 @@ from unittest.mock import patch
 
 from agent.agent_runtime_helpers import (
     intent_ack_continuation_mode,
-    looks_like_codex_intermediate_ack,
+    looks_like_intermediate_ack,
 )
 from providers.base import ProviderProfile
 
@@ -46,10 +45,6 @@ REPRO_USER = (
 )
 REPRO_ACK = "I will start by running a health check command on the server to see its current status."
 
-# The codex-coding case the detector was originally built for.
-CODE_USER = "review the codebase in /app"
-CODE_ACK = "Let me inspect the repository files first."
-
 
 # ── mode resolution ────────────────────────────────────────────────────────
 
@@ -57,7 +52,7 @@ CODE_ACK = "Let me inspect the repository files first."
 
 
 def test_true_is_all_api_modes():
-    for am in ("chat_completions", "anthropic", "codex_responses"):
+    for am in ("chat_completions", "anthropic_messages", "bedrock_converse"):
         assert intent_ack_continuation_mode(_agent(True, am)) == "all"
     for s in ("true", "always", "yes", "on", "ON"):
         assert intent_ack_continuation_mode(_agent(s, "chat_completions")) == "all"
@@ -72,65 +67,17 @@ def test_true_is_all_api_modes():
 def test_missing_attr_defaults_to_auto():
     bare = SimpleNamespace(api_mode="chat_completions", model="x", _strip_think_blocks=lambda c: c)
     assert intent_ack_continuation_mode(bare) == "off"
-    bare_codex = SimpleNamespace(api_mode="codex_responses", model="x", _strip_think_blocks=lambda c: c)
-    assert intent_ack_continuation_mode(bare_codex) == "codex_only"
 
 # ── detector: workspace requirement ─────────────────────────────────────────
 
 
 
 
-def test_codex_only_path_accepts_pronounless_workspace_announcement():
-    """The default codex path keeps ACP-style action narration moving."""
-    a = _agent("auto", "codex_responses")
-    user = "add a migration"
-    msgs = [{"role": "user", "content": user}]
-    assert looks_like_codex_intermediate_ack(
-        a,
-        user,
-        "Creating the migration file in the repo now.",
-        msgs,
-        require_workspace=True,
-    )
-    assert not looks_like_codex_intermediate_ack(
-        a,
-        user,
-        "Testing complete. The repo is clean.",
-        msgs,
-        require_workspace=True,
-    )
-
-
-def test_multipart_user_message_does_not_crash_on_workspace_path():
-    """#9562: vision requests forward ``user_message`` as a multi-part list.
-
-    The OpenAI-compat API server passes the raw ``content`` field straight
-    through for vision turns, so ``user_message`` reaches the detector as
-    ``[{type:"text",...}, {type:"image_url",...}]``. The ``require_workspace``
-    path flattened it with ``(user_message or "").strip()`` — a truthy list
-    survived and ``.strip()`` raised ``AttributeError``, killing the turn.
-    The text part still has to drive workspace detection.
-    """
-    a = _agent("auto", "codex_responses")
-    multipart = [
-        {"type": "text", "text": CODE_USER},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-    ]
-    msgs = [{"role": "user", "content": multipart}]
-    # No crash, and the text part ("review the codebase in /app") still
-    # satisfies the workspace requirement so the ack fires.
-    assert looks_like_codex_intermediate_ack(
-        a, multipart, CODE_ACK, msgs, require_workspace=True
-    )
-
-
 def test_all_path_drops_workspace_requirement():
     """The #27881 fix: opted-in turns catch non-codebase intent acks."""
     a = _agent(True, "chat_completions")
     msgs = [{"role": "user", "content": REPRO_USER}]
-    assert looks_like_codex_intermediate_ack(
-        a, REPRO_USER, REPRO_ACK, msgs, require_workspace=False
-    )
+    assert looks_like_intermediate_ack(a, REPRO_ACK, msgs)
 
 
 def test_pronounless_action_announcements_continue_when_opted_in():
@@ -163,9 +110,7 @@ def test_pronounless_action_announcements_continue_when_opted_in():
     )
     with patch("providers.list_providers", return_value=[_ACP_AGENT]):
         for announcement in announcements:
-            assert looks_like_codex_intermediate_ack(
-                a, user, announcement, msgs, require_workspace=False
-            ), announcement
+            assert looks_like_intermediate_ack(a, announcement, msgs), announcement
 
 
 def test_pronounless_action_guardrails_reject_questions_and_finals():
@@ -253,9 +198,7 @@ def test_pronounless_action_guardrails_reject_questions_and_finals():
     )
     with patch("providers.list_providers", return_value=[_ACP_AGENT]):
         for final in final_answers:
-            assert not looks_like_codex_intermediate_ack(
-                a, user, final, msgs, require_workspace=False
-            ), final
+            assert not looks_like_intermediate_ack(a, final, msgs), final
 
 
 # ── detector: guardrails that hold regardless of workspace ───────────────────

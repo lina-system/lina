@@ -279,22 +279,6 @@ def has_named_custom_provider(requested_provider: str) -> bool:
         return False
 
 
-def codex_model_provider_id(requested_provider: str) -> Optional[str]:
-    """Codex ``[model_providers.<id>]`` key for a configured named custom provider — its ``custom:``
-    identity without the prefix (the ``providers:`` config key; legacy ``custom_providers:`` entries
-    use their normalized display name). None for bare ``custom``, aliases that resolve to custom
-    (ollama, vllm, …) and unknown names: codex has no stable id to look up for those (#75186)."""
-    if _normalize_custom_provider_name(requested_provider or "") in {"", "custom"}:
-        return None
-    try:
-        entry = _rp()._get_named_custom_provider(requested_provider)
-    except Exception:
-        return None
-    if not entry:
-        return None
-    return custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or "")).split(":", 1)[1] or None
-
-
 # ── identity recovery (bare "custom" -> durable ``custom:<name>``) ─────────────────────────
 
 
@@ -683,8 +667,8 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
 def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optional[str]:
     """OpenCode family by provider name, else by opencode.ai host (``/zen/go`` => opencode-go)."""
     # Custom providers in the OpenCode family (name extends opencode-go/zen, or base_url hosted on
-    # opencode.ai) serve models behind different API surfaces per model — a static api_mode 503s for
-    # /v1/responses-only models like grok-4.5 (#85589). Re-derive api_mode from the effective model and
+    # opencode.ai) serve models behind different API surfaces per model — a static api_mode fails for
+    # /v1/messages-only models like Claude (#85589). Re-derive api_mode from the effective model and
     # normalize the /v1 suffix, exactly like the built-in opencode-zen/go paths do.
     from hermes_cli.models import opencode_provider_family
     family = opencode_provider_family(requested_provider)
@@ -756,7 +740,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
                              requested_provider=requested_provider)
     _apply_custom_provider_extras(custom_provider, target_model, result)
     # OpenCode-family custom providers (opencode-go/zen names, or opencode.ai hosts) serve models
-    # on different API surfaces — a static api_mode 503s for /v1/responses-only models. Re-derive
+    # on different API surfaces — a static api_mode fails for /v1/messages-only models. Re-derive
     # api_mode from the model and normalize /v1 like the built-in paths.
     family = _opencode_family_for_custom(requested_provider, base_url)
     if family is not None and not custom_provider.get("api_mode"):

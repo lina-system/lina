@@ -15,7 +15,7 @@ class TestResolveRuntimeAgentKwargsAuthFallback:
         # Create a config with fallback
         config_path = tmp_path / "config.yaml"
         config_path.write_text(
-            "model:\n  provider: openai-codex\n"
+            "model:\n  provider: nous\n"
             "fallback_model:\n  provider: openrouter\n"
             "  model: meta-llama/llama-4-maverick\n"
         )

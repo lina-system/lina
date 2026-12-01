@@ -49,7 +49,7 @@ async def test_handle_model_command_stores_request_overrides_for_named_custom_pr
         """
 model:
   default: gpt-5.4
-  provider: openai-codex
+  provider: openrouter
 providers: {}
 custom_providers:
   - name: Local (127.0.0.1:4141)
@@ -76,7 +76,7 @@ custom_providers:
             provider_changed=True,
             api_key="no-key-required",
             base_url="http://127.0.0.1:4141/v1",
-            api_mode="codex_responses",
+            api_mode="chat_completions",
             request_overrides={
                 "extra_body": {"text": {"verbosity": "low"}},
             },

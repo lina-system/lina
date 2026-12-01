@@ -147,7 +147,6 @@ class TestBuildAssistantMessageDeepSeekReasoningContent:
                 SimpleNamespace(
                     id="call_1",
                     call_id=None,
-                    response_item_id=None,
                     type="function",
                     function=SimpleNamespace(name="terminal", arguments="{}"),
                 )
@@ -262,8 +261,7 @@ class TestReapplyReasoningEchoForProviderSwitch:
 
     ``api_messages`` is built once, before the retry loop, while the *primary*
     provider is active. When a fallback then switches to DeepSeek/Kimi/MiMo,
-    assistant turns that were built under a non-require primary (e.g. Codex,
-    which uses encrypted reasoning, not ``reasoning_content``) go out bare and
+    assistant turns that were built under a non-require primary go out bare and
     the new provider 400s with "reasoning_content must be passed back".
 
     ``reapply_reasoning_echo_for_provider`` re-applies the pad against the
@@ -272,8 +270,8 @@ class TestReapplyReasoningEchoForProviderSwitch:
     """
 
     @staticmethod
-    def _codex_built_history() -> list[dict]:
-        """Assistant turns as built under a Codex primary: some carry a
+    def _non_echo_built_history() -> list[dict]:
+        """Assistant turns as built under a non-require primary: some carry a
         reasoning summary (stored as reasoning_content), some are bare."""
         return [
             {"role": "system", "content": "sys"},
@@ -281,11 +279,11 @@ class TestReapplyReasoningEchoForProviderSwitch:
             {  # turn that emitted a reasoning summary
                 "role": "assistant",
                 "content": "",
-                "reasoning_content": "summary from codex",
+                "reasoning_content": "primary summary",
                 "tool_calls": [{"id": "c1", "function": {"name": "terminal"}}],
             },
             {"role": "tool", "tool_call_id": "c1", "content": "ok"},
-            {  # bare tool-call turn (Codex emitted no summary)
+            {  # bare tool-call turn (the primary emitted no summary)
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [{"id": "c2", "function": {"name": "terminal"}}],
@@ -297,17 +295,17 @@ class TestReapplyReasoningEchoForProviderSwitch:
         from agent.agent_runtime_helpers import reapply_reasoning_echo_for_provider
 
         agent = _make_agent(provider="deepseek", model="deepseek-v4-pro")
-        msgs = self._codex_built_history()
+        msgs = self._non_echo_built_history()
         padded = reapply_reasoning_echo_for_provider(agent, msgs)
         assert padded == 1
         bare = [m for m in msgs if m.get("role") == "assistant" and not m.get("reasoning_content")]
         assert bare == []
         # existing summary preserved verbatim, not clobbered with the pad
-        assert msgs[2]["reasoning_content"] == "summary from codex"
+        assert msgs[2]["reasoning_content"] == "primary summary"
         assert msgs[4]["reasoning_content"] == " "
 
     def test_strips_stale_pad_under_strict_provider(self) -> None:
-        """Switching TO a strict provider (Codex/Mistral/Cerebras) must STRIP
+        """Switching TO a strict provider (Mistral/Cerebras) must STRIP
         stale reasoning_content baked in under a reasoning primary, otherwise
         the fallback request 400/422s ("Extra inputs are not permitted").
         Refs #45655 — DeepSeek primary → Mistral fallback 422 on the " " pad.
@@ -315,14 +313,13 @@ class TestReapplyReasoningEchoForProviderSwitch:
         from agent.agent_runtime_helpers import reapply_reasoning_echo_for_provider
 
         agent = _make_agent(
-            provider="openai-codex",
-            model="gpt-5.5",
-            base_url="https://chatgpt.com/backend-api/codex",
+            provider="mistral",
+            model="mistral-small-latest",
+            base_url="https://api.mistral.ai/v1",
         )
-        agent.api_mode = "codex_responses"  # the Responses wire never reads reasoning_content
-        msgs = self._codex_built_history()
+        msgs = self._non_echo_built_history()
         changed = reapply_reasoning_echo_for_provider(agent, msgs)
-        # msgs[2] carried "summary from codex" — must be stripped for the
+        # msgs[2] carried "primary summary" — must be stripped for the
         # strict provider; the bare turn (msgs[4]) stays bare.
         assert changed == 1
         assert "reasoning_content" not in msgs[2]

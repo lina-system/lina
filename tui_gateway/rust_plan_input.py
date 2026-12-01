@@ -148,12 +148,9 @@ def _same_transport_provider(state: RustPlanState, target: tuple[str, str], cfg:
 
 def _adopt_provider_identity(session: dict, state: RustPlanState, provider: str) -> None:
     from agent.agent_runtime_helpers import _apply_switched_provider_request_overrides, _persist_switch_billing_route
-    from agent.native_compaction import resolve_native_compaction_capabilities
     from tui_gateway import server
 
     state.provider = state.requested_provider = provider
-    state.runtime_capabilities = resolve_native_compaction_capabilities(
-        model=state.model, provider=provider, base_url=state.base_url)
     _apply_switched_provider_request_overrides(state, state.provider)
     state.context_compressor.update_model(
         model=state.model, context_length=state.context_compressor.context_length,

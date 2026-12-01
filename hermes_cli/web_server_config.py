@@ -112,7 +112,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "auth.adopt_external_logins": {
         "type": "boolean",
         "description": (
-            "Borrow and refresh the Codex CLI / Claude Code logins when Hermes has no usable login of its own. "
+            "Borrow and refresh the Claude Code login when Hermes has no usable login of its own. "
             "Off: Hermes uses only its own logins (`hermes auth add <provider>`)."
         ),
         "category": "security",

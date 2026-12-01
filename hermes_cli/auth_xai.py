@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
-from hermes_cli.auth_codex import _load_auth_store_maybe_locked, _refresh_payload_access_token
 from hermes_cli.auth_constants import (
     AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_XAI_OAUTH_BASE_URL, DEVICE_CODE_GRANT_TYPE,
     XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_DEVICE_CODE_URL,
@@ -68,6 +67,15 @@ def _xai_oauth_state_from_store(auth_store: dict[str, Any]) -> Optional[dict[str
 
 def _xai_oauth_state_has_usable_tokens(state: Optional[dict[str, Any]]) -> bool:
     return isinstance(state, dict) and all(_token_pair(state.get("tokens")))
+
+
+def _load_auth_store_maybe_locked(lock: bool) -> dict[str, Any]:
+    """Load the auth store, taking the cross-process lock unless the caller already holds it."""
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store
+    if lock:
+        with _auth_store_lock():
+            return _load_auth_store()
+    return _load_auth_store()
 
 
 def _read_xai_oauth_tokens(*, _lock: bool = True) -> dict[str, Any]:
@@ -298,6 +306,39 @@ def _xai_tokens_from_payload(payload: dict[str, Any], access_token: str, fallbac
     }
 
 
+def _refresh_payload_access_token(
+    response: httpx.Response, *, provider: str, invalid_json: tuple[str, str],
+    invalid_response: Optional[tuple[str, str]], missing_access: tuple[str, str],
+    relogin_required: bool = True, invalid_json_relogin: Optional[bool] = None,
+    strict_str: bool = True) -> tuple[dict[str, Any], str]:
+    """Parse a 200 token-refresh response; return ``(payload, stripped access_token)``.
+
+    Each ``(message, code)`` pair keeps the provider's historical wording; ``{exc}`` in
+    *invalid_json*'s message is formatted with the JSON error. *strict_str* rejects non-string
+    access tokens; otherwise they are ``str()``-coerced.
+    """
+    def _err(message: str, code: str, relogin: bool = relogin_required) -> AuthError:
+        return AuthError(message, provider=provider, code=code, relogin_required=relogin)
+
+    try:
+        payload = response.json()
+    except Exception as exc:
+        relogin = relogin_required if invalid_json_relogin is None else invalid_json_relogin
+        raise _err(invalid_json[0].format(exc=exc), invalid_json[1], relogin) from exc
+    if not isinstance(payload, dict):
+        if invalid_response is not None:
+            raise _err(*invalid_response)
+        payload = {}
+    access = payload.get("access_token")
+    if strict_str:
+        access = access.strip() if isinstance(access, str) else ""
+    else:
+        access = str(access or "").strip()
+    if not access:
+        raise _err(*missing_access)
+    return payload, access
+
+
 def refresh_xai_oauth_pure(
     access_token: str, refresh_token: str, *, token_endpoint: str = "",
     timeout_seconds: float = 20.0,
@@ -395,9 +436,6 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
         tokens = dict(state.get("tokens") or {})
         tokens.pop("access_token", None)
         tokens.pop("refresh_token", None)
-        # Capture the previous singleton tokens BEFORE overwriting them. The pool-sync step uses this to
-        # distinguish legacy singleton-aliases (which should be refreshed) from independent accounts that
-        # ``hermes auth add openai-codex`` created (which must not be overwritten — see #39236).
         state["tokens"] = tokens
         state["last_auth_error"] = _last_auth_error_marker(
             "xai-oauth", exc, reason="runtime_refresh_failure", default_code="xai_refresh_failed",

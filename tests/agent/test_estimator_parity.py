@@ -1,5 +1,5 @@
 """Regression tests for #84371 — compaction dead-loop on reasoning-heavy
-codex_responses sessions.
+sessions whose route never replays stale thinking text.
 
 Root cause: the compaction TRIGGER (``estimate_messages_tokens_rough`` /
 ``estimate_request_tokens_rough``) charged stale ``reasoning`` /
@@ -11,10 +11,8 @@ trigger fires above threshold while the walk protects everything —
 compaction re-fires every turn, each attempt burning a full aux
 summarization.
 
-Wire truth (``_chat_messages_to_responses_input``): the codex_responses
-input builder never reads the text thinking keys; reasoning continuity rides
-the encrypted ``codex_reasoning_items`` sidecar, which both estimators charge
-unconditionally.  So the TRIGGER overcounted reality and the fix makes the
+Wire truth: a strict chat-completions route strips the stale text thinking
+keys before the wire.  So the TRIGGER overcounted reality and the fix makes the
 trigger route-aware (charge stale thinking only when the route echoes it),
 while echo-back chat-completions routes (DeepSeek/Kimi/MiMo thinking mode)
 now charge it in the walk too — one policy per session shape, chosen by
@@ -55,11 +53,6 @@ def _reasoning_heavy_session(n_turns: int = 40) -> list:
     return msgs
 
 class TestWireTruthPredicate:
-    def test_codex_responses_never_ships_stale_thinking_text(self):
-        assert stale_thinking_reaches_wire(
-            "codex_responses", "deepseek", "deepseek-v4-flash", ""
-        ) is False
-
     def test_chat_completions_echo_family_ships_it(self):
         # DeepSeek thinking mode over chat_completions echoes stored
         # reasoning_content back on every assistant turn.
@@ -78,16 +71,17 @@ class TestEstimatorParity:
     def test_trigger_fires_implies_walk_finds_middle(self):
         msgs = _reasoning_heavy_session()
         wire = stale_thinking_reaches_wire(
-            "codex_responses", "deepseek", "deepseek-v4-flash", ""
+            "", "mistral", "mistral-large", "https://api.mistral.ai"
         )
         trigger = estimate_messages_tokens_rough(
             msgs, charge_stale_thinking=wire
         )
 
         cc = ContextCompressor(
-            model="deepseek-v4-flash",
-            provider="deepseek",
-            api_mode="codex_responses",
+            model="mistral-large",
+            provider="mistral",
+            api_mode="",
+            base_url="https://api.mistral.ai",
             quiet_mode=True,
             config_context_length=200_000,
         )
@@ -105,7 +99,7 @@ class TestEstimatorParity:
             assert middle_tokens > 0
 
     def test_route_aware_trigger_matches_walk_size_class(self):
-        """On codex_responses the trigger no longer counts stale thinking
+        """On a strict route the trigger no longer counts stale thinking
         the walk excludes: both figures land in the same size class."""
         msgs = _reasoning_heavy_session()
         legacy = estimate_messages_tokens_rough(msgs)
@@ -142,7 +136,7 @@ class TestEstimatorParity:
     def test_walk_charges_stale_thinking_on_echo_route(self):
         """Echo-back chat_completions route: the walk now charges stale
         thinking on every turn, matching the trigger's full charge; the
-        codex_responses route keeps newest-turn-only.  Assert the per-route
+        strict route keeps newest-turn-only.  Assert the per-route
         charge policy directly — for each route, the walk's per-message sum
         must land in the same size class as that route's trigger estimate."""
         msgs = _reasoning_heavy_session()
@@ -156,15 +150,16 @@ class TestEstimatorParity:
             quiet_mode=True,
             config_context_length=200_000,
         )
-        cc_codex = ContextCompressor(
-            model="deepseek-v4-flash",
-            provider="deepseek",
-            api_mode="codex_responses",
+        cc_strict = ContextCompressor(
+            model="mistral-large",
+            provider="mistral",
+            api_mode="",
+            base_url="https://api.mistral.ai",
             quiet_mode=True,
             config_context_length=200_000,
         )
         assert cc_echo._stale_thinking_on_wire() is True
-        assert cc_codex._stale_thinking_on_wire() is False
+        assert cc_strict._stale_thinking_on_wire() is False
 
         newest = _last_assistant_index(msgs)
 
@@ -180,18 +175,18 @@ class TestEstimatorParity:
         trigger_echo = estimate_messages_tokens_rough(
             msgs, charge_stale_thinking=True
         )
-        trigger_codex = estimate_messages_tokens_rough(
+        trigger_strict = estimate_messages_tokens_rough(
             msgs, charge_stale_thinking=False
         )
         walk_echo = walk_sum(cc_echo)
-        walk_codex = walk_sum(cc_codex)
+        walk_strict = walk_sum(cc_strict)
 
         # Per route, trigger and walk agree within a small rough-estimator
-        # factor — the pre-fix codex disagreement was >3x.
+        # factor — the pre-fix strict-route disagreement was >3x.
         assert walk_echo <= trigger_echo * 2 and trigger_echo <= walk_echo * 2
-        assert walk_codex <= trigger_codex * 2 and trigger_codex <= walk_codex * 2
+        assert walk_strict <= trigger_strict * 2 and trigger_strict <= walk_strict * 2
         # And the echo route genuinely charges the stale thinking bulk.
-        assert walk_echo > 3 * walk_codex
+        assert walk_echo > 3 * walk_strict
 
 class TestReasoningDoubleCount:
     """``reasoning`` and ``reasoning_content`` carrying the same text must be
@@ -262,7 +257,7 @@ class TestNoProgressDeadLoopBreaker:
         cc = ContextCompressor(
             model="deepseek-v4-flash",
             provider="deepseek",
-            api_mode="codex_responses",
+            api_mode="chat_completions",
             quiet_mode=True,
             config_context_length=200_000,
         )

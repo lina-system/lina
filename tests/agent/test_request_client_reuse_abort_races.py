@@ -22,11 +22,7 @@ Invariants pinned here:
    ``direct_api_call``'s ``_abort_active_request`` (the cron inline path,
    reached cross-thread via ``AIAgent.interrupt()``).
 
-4. ``run_codex_stream``'s finally must poison the reuse slot when
-   ``event_stream.close()`` fails; otherwise a failed close caches the
-   client with a connection still checked out of the pool.
-
-5. Relay's managed stream wrapper must preserve the same close failure and
+4. Relay's managed stream wrapper must preserve the same close failure and
    request-client identity rather than masking the signal used to poison the
    slot.
 """
@@ -328,85 +324,3 @@ def test_direct_api_call_abort_is_atomic_with_holder_read():
     # ...and the inline finally still performed its close afterwards.
     assert close_reasons == ["request_complete"]
     assert result["response"] is not None
-
-
-class _FakeCodexEventStream:
-    """Codex Responses SSE stream stand-in (iterable, no ``output`` attr)."""
-
-    def __init__(self, events, close_raises=False):
-        self._events = events
-        self._close_raises = close_raises
-        self.close_calls = 0
-
-    def __iter__(self):
-        return iter(self._events)
-
-    def close(self):
-        self.close_calls += 1
-        if self._close_raises:
-            raise RuntimeError("close failed")
-
-
-def _codex_delta_event(text):
-    return SimpleNamespace(type="response.output_text.delta", delta=text)
-
-
-def _codex_completed_event():
-    return SimpleNamespace(
-        type="response.completed",
-        response=SimpleNamespace(usage=None, id="resp_1", status="completed"),
-    )
-
-
-def test_codex_stream_close_failure_poisons_slot():
-    """A failed ``event_stream.close()`` must poison the reuse slot.
-
-    Otherwise the connection stays checked out of the pool while the
-    worker's finally reports ``request_complete`` and caches the client
-    with the leaked connection (the codex sibling of the chat-streaming
-    interrupt-break leak).
-    """
-    from agent.codex_runtime import run_codex_stream
-
-    agent = _make_agent()
-    stream = _FakeCodexEventStream(
-        [_codex_delta_event("partial "), _codex_completed_event()],
-        close_raises=True,
-    )
-    client = MagicMock()
-    client.responses.create.return_value = stream
-    abort_reasons = []
-
-    with patch.object(
-        agent,
-        "_abort_request_openai_client",
-        side_effect=lambda c, *, reason: abort_reasons.append(reason),
-    ):
-        final = run_codex_stream(agent, {"model": "test/model"}, client=client)
-
-    assert final.output_text == "partial "
-    assert stream.close_calls == 1
-    assert abort_reasons == ["codex_stream_close_failed"]
-
-
-def test_codex_stream_close_failure_on_primary_client_does_not_abort():
-    """``client=None`` means the shared primary client — never reuse-cached,
-    and its sockets must not be force-shut by the close-failure handler."""
-    from agent.codex_runtime import run_codex_stream
-
-    agent = _make_agent()
-    stream = _FakeCodexEventStream(
-        [_codex_delta_event("hello"), _codex_completed_event()],
-        close_raises=True,
-    )
-    primary = MagicMock()
-    primary.responses.create.return_value = stream
-
-    with patch.object(
-        agent, "_ensure_primary_openai_client", return_value=primary
-    ), patch.object(agent, "_abort_request_openai_client") as abort_mock:
-        final = run_codex_stream(agent, {"model": "test/model"}, client=None)
-
-    assert final.output_text == "hello"
-    assert stream.close_calls == 1
-    abort_mock.assert_not_called()

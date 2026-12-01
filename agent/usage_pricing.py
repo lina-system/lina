@@ -7,7 +7,7 @@ from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
 
-from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
+from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # the snapshot below is priced from models.dev only on HTTPS:443 to that domain
 # (or with no base URL, i.e. the provider default): a proxy, relay or custom
 # endpoint serving the same model id may bill differently, and subscription
-# routes (openai-codex, xai-oauth) keep their own policy.
+# routes (xai-oauth) keep their own policy.
 _MODELS_DEV_DIRECT_HOSTS = {
     "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
     "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",
@@ -134,10 +134,6 @@ class CostResult:
 
 
 _UTC_NOW = lambda: datetime.now(UTC)
-_INCLUDED_ENTRY = PricingEntry(
-    input_cost_per_million=_ZERO, output_cost_per_million=_ZERO, cache_read_cost_per_million=_ZERO,
-    cache_write_cost_per_million=_ZERO, source="none", pricing_version="included-route",
-)
 
 
 def _snap(
@@ -351,14 +347,12 @@ _ANTHROPIC_FAST_MODE_PRICING: dict[str, PricingEntry] = {
 del _BEDROCK_URL, _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5
 
 # GPT-5.6 / GPT-6 tier "-pro" high-effort variants bill at the base tier's per-token
-# rates (more tokens per task, not a higher rate); the Hermes-side "-900k" Codex
-# picker variants are the same model with the suffix stripped on the wire.
+# rates (more tokens per task, not a higher rate).
 # The direct Gemini provider emits preview IDs for two models; key the snapshot
 # by both the documented stable name and the emitted ID.
 for _provider, _alias, _canonical in (
-    *(("openai", f"{m}-{suffix}", m)
-       for m in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol")
-       for suffix in ("pro", "900k")),
+    *(("openai", f"{m}-pro", m)
+       for m in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol")),
     ("google", "gemini-3.1-pro-preview", "gemini-3.1-pro"),
     ("google", "gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"),
 ):
@@ -423,8 +417,6 @@ def resolve_billing_route(
     def host(name: str) -> bool:
         return base_url_host_matches(url, name)
 
-    if provider_name == "openai-codex":
-        return BillingRoute(provider="openai-codex", model=model, base_url=url, billing_mode="subscription_included")
     if provider_name == "openrouter" or host("openrouter.ai"):
         return BillingRoute(provider="openrouter", model=model, base_url=url, billing_mode="official_models_api")
     if provider_name == "nous" or host("inference-api.nousresearch.com"):
@@ -439,8 +431,6 @@ def resolve_billing_route(
         elif provider_name == "fireworks" or host("api.fireworks.ai"):
             snapshot_provider = "fireworks"
     if snapshot_provider:
-        if snapshot_provider == "openai" and (not url or host("api.openai.com")):
-            bare = strip_codex_context_variant_suffix(bare)
         return BillingRoute(provider=snapshot_provider, model=bare, base_url=url, billing_mode="official_docs_snapshot")
     if provider_name in {"custom", "local"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
         return BillingRoute(provider=provider_name or "custom", model=model, base_url=url, billing_mode="unknown")
@@ -577,8 +567,6 @@ def get_pricing_entry(
     api_key: Optional[str] = None,
 ) -> Optional[PricingEntry]:
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
-        return _INCLUDED_ENTRY
     if route.provider == "openrouter":
         return _openrouter_pricing_entry(route)
 
@@ -601,12 +589,6 @@ def get_pricing_entry(
 _ANTHROPIC_USAGE_SHAPE = (
     (("input_tokens",),), (("output_tokens",),), (("cache_read_input_tokens",),), (("cache_creation_input_tokens",),)
 )
-# OpenAI's documented GPT-5.6+ field is `cache_write_tokens` (billed at 1.25x);
-# `cache_creation_tokens` is a fallback for older endpoints.
-_CODEX_USAGE_SHAPE = (
-    (("input_tokens",),), (("output_tokens",),), (("input_tokens_details", "cached_tokens"),),
-    (("input_tokens_details", "cache_write_tokens"), ("input_tokens_details", "cache_creation_tokens")),
-)
 # OpenAI-style names first, then Anthropic-style: local OpenAI-compatible
 # servers (e.g. mlx_vlm.server) emit input_tokens/output_tokens and the OpenAI
 # client preserves them as extra attributes. Cache reads: nested OpenAI shape,
@@ -626,8 +608,8 @@ _CHAT_USAGE_SHAPE = (
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
-    """Normalize raw API response usage into canonical token buckets (Anthropic,
-    Codex Responses, or OpenAI Chat Completions shape)."""
+    """Normalize raw API response usage into canonical token buckets (Anthropic or
+    OpenAI Chat Completions shape)."""
     if not response_usage:
         return CanonicalUsage()
 
@@ -637,14 +619,12 @@ def normalize_usage(
 
     if mode == "anthropic_messages" or provider_name == "anthropic":
         shape = _ANTHROPIC_USAGE_SHAPE
-    elif mode == "codex_responses":
-        shape = _CODEX_USAGE_SHAPE
     else:
         shape = _CHAT_USAGE_SHAPE
     prompt_total, output_tokens, cache_read_tokens, cache_write_tokens = (
         _first_nonzero(u, *paths) for paths in shape
     )
-    # Anthropic reports uncached input directly; Codex/Chat totals INCLUDE
+    # Anthropic reports uncached input directly; Chat totals INCLUDE
     # cached tokens, so the cache buckets are subtracted back out.
     input_tokens = prompt_total if shape is _ANTHROPIC_USAGE_SHAPE else max(
         0, prompt_total - cache_read_tokens - cache_write_tokens
@@ -693,12 +673,6 @@ def estimate_usage_cost(
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
-        return CostResult(
-            amount_usd=_ZERO, status="included", source="none", label="included",
-            pricing_version="included-route", notes=(_INCLUDED_NOTE,),
-        )
-
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
     if route.provider == "anthropic" and _served_fast(usage):
         entry = _anthropic_fast_mode_entry(route.model)

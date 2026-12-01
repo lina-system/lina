@@ -299,7 +299,7 @@ def _minimax_fresh_state() -> dict[str, Any]:
     token, gets ``refresh_token_reused``, and the quarantine wipes the winner's fresh
     tokens. Re-reading inside the lock makes the second caller see the first caller's
     new expiry and skip its own refresh. The lock timeout outlives the refresh POST so
-    a waiter adopts the rotated pair instead of timing out (codex pattern).
+    a waiter adopts the rotated pair instead of timing out.
     """
     from hermes_cli.auth import (
         AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, _refresh_minimax_oauth_state,

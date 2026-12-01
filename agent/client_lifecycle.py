@@ -45,8 +45,6 @@ _ROUTE_DEFAULT_HEADERS = (
     ("api.routermint.com", lambda self, url: _routermint_headers()),
     ("api.kimi.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "_ai_gateway_headers")()),
     ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
-    ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
-        self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
     ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
 )
@@ -191,7 +189,6 @@ class ClientLifecycleMixin:
     _create_openai_client = _forward("agent.agent_runtime_helpers", "create_openai_client")
     _force_close_tcp_sockets = _forward_static("agent.agent_runtime_helpers", "force_close_tcp_sockets")
     _cleanup_dead_connections = _forward("agent.agent_runtime_helpers_dead_connections", "cleanup_dead_connections")
-    _run_codex_stream = _forward("agent.codex_runtime", "run_codex_stream")
     _recover_with_credential_pool = _forward("agent.agent_runtime_helpers", "recover_with_credential_pool")
 
     def _close_openai_client(self, client: Any, *, reason: str, shared: bool) -> None:
@@ -213,8 +210,7 @@ class ClientLifecycleMixin:
         a recycled fd then gets a TLS record written into an unrelated file (SQLite-header corruption).
 
         The shared primary client has no single owning thread — worker threads from stale-killed attempts
-        may still be unwinding their SSL BIOs, and the codex-direct / MoA paths stream on the shared client
-        itself. If we release an FD while another thread's SSL layer still caches the raw integer fd, the
+        may still be unwinding their SSL BIOs, and the MoA path streams on the shared client itself. If we release an FD while another thread's SSL layer still caches the raw integer fd, the
         kernel can recycle it into an unrelated ``open()`` (e.g. ``kanban.db``) and the unwinding TLS flush
         then writes an application-data record into that file — the SQLite-header corruption documented in
         #29507/#70773.
@@ -238,12 +234,12 @@ class ClientLifecycleMixin:
 
         See #94248.
         A delegation deadline abandons this agent's daemon worker while it may still be blocked inside an
-        in-flight OpenSSL ``read`` (Codex Responses stream, httpx request). This helper only ``shutdown()``s
+        in-flight OpenSSL ``read`` (httpx request). This helper only ``shutdown()``s
         pooled sockets (safe from any thread), settling blocked reads with EOF/EPIPE so the worker can
         unwind and run the real close from its own thread. See #70773, #94248.
         """
         drained = 0
-        # Shared primary client (codex-direct / MoA stream on it directly).
+        # Shared primary client (MoA streams on it directly).
         try:
             client = getattr(self, "client", None)
             if client is not None:
@@ -264,13 +260,6 @@ class ClientLifecycleMixin:
                     abort(cached, reason=reason)
             except Exception:
                 logger.debug("Abandoned-worker drain: %s client abort failed", label, exc_info=True)
-        # Codex app-server session watches a private interrupt event.
-        try:
-            request_interrupt = getattr(getattr(self, "_codex_session", None), "request_interrupt", None)
-            if callable(request_interrupt):
-                request_interrupt()
-        except Exception:
-            logger.debug("Abandoned-worker drain: codex interrupt failed", exc_info=True)
         # Inline (cron-style) request abort hook, when registered.
         try:
             abort_active = getattr(self, "_active_request_abort", None)
@@ -303,8 +292,8 @@ class ClientLifecycleMixin:
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup
-        # run on the turn thread while stale-killed workers unwind; the codex-direct path streams on the
-        # shared client itself). Retire it instead: sockets are shut down (FD-safe), FD release deferred to
+        # run on the turn thread while stale-killed workers unwind; the MoA path streams on the shared
+        # client itself). Retire it instead: sockets are shut down (FD-safe), FD release deferred to
         # GC.
         self._retire_shared_openai_client(old_client, reason=f"replace:{reason}")
         return True
@@ -571,20 +560,17 @@ class ClientLifecycleMixin:
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
 
-    def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
-        if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
+    def _try_refresh_xai_oauth_client_credentials(self, *, force: bool = True) -> bool:
+        if self.provider != "xai-oauth":
             return False
         # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
         # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
         try:
             from hermes_cli import auth as _auth
-            resolve = (
-                _auth.resolve_codex_runtime_credentials if self.provider == "openai-codex"
-                else _auth.resolve_xai_oauth_runtime_credentials
-            )
+            resolve = _auth.resolve_xai_oauth_runtime_credentials
             singleton_now = resolve(refresh_if_expiring=False)
         except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc)
+            logger.debug("%s singleton read failed: %s", self.provider, exc, exc_info=True)
             return False
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
@@ -597,7 +583,7 @@ class ClientLifecycleMixin:
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc)
+            logger.debug("%s credential refresh failed: %s", self.provider, exc, exc_info=True)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
@@ -606,7 +592,7 @@ class ClientLifecycleMixin:
         if old_key and api_key.strip() == old_key:
             logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
             return False
-        return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
+        return self._adopt_openai_credentials(api_key, base_url, reason="xai-oauth_credential_refresh")
 
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
         # Portal serves anthropic/* on the native Messages route, so either client kind may hold the expiring JWT.

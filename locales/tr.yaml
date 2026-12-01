@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ Konuşma geçmişini kısaltmak çok uzun sürdü, bu yüzden atladım ve her şeyi olduğu gibi bıraktım. Tekrar denemek için /compress, sıfırdan başlamak için /new çalıştırın."
     hygiene_timeout_doctor_hint: " Bu sürekli tekrarlanıyorsa ana makinede `hermes doctor` çalıştırın."
     hygiene_failed: "⚠️ Konuşma geçmişini kısaltma başarısız oldu, bu yüzden her şeyi olduğu gibi bıraktım. Tekrar denemek için /compress, sıfırdan başlamak için /new çalıştırın. Bu sürekli tekrarlanıyorsa ana makinede `hermes doctor` çalıştırın."
-    codex_nothing: "🗜️ Sıkıştırılacak bir şey yok: bu oturum Codex app-server çalışma zamanında çalışıyor; bağlamı, yalnızca ajan aktifken var olan Codex'e ait bir thread'de tutulur. Önce bir mesaj gönderin, sonra /compress — ya da sıfırdan başlamak için /reset kullanın."
-    codex_compacted: "🗜️ Codex app-server thread'i sıkıştırıldı (thread/compact). Transkript aynası tasarım gereği değişmedi — sıkıştırılmış bağlamı artık app-server taşıyor."
-    codex_incomplete: "⚠️ Codex app-server sıkıştırması tamamlanmadı — thread değişmedi. App-server günlüklerini kontrol edin, /compress komutunu yeniden deneyin veya temiz bir oturum için /reset kullanın."
   debug:
     upload_failed: "✗ Hata ayıklama raporu yüklenemedi: {error}"
     header: "**Hata ayıklama raporu yüklendi:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "Tahmini bağlam: ~{count} token"
     detailed_after_first: "_(Ayrıntılı kullanım, ilk ajan yanıtından sonra kullanılabilir)_"
     no_data: "Bu oturum için kullanım verisi yok."
-    unknown_subcommand: "Bilinmeyen /usage alt komutu: `{args}`. `/usage` veya `/usage reset [--force]` deneyin."
-    reset_wrong_provider: "Biriktirilen limit sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir. Önce `/model` ile geçiş yapın."
+    unknown_subcommand: "Bilinmeyen /usage alt komutu: `{args}`. `/usage` deneyin."
   credits:
     not_logged_in: "Nous Portal'a giriş yapılmadı. Bakiyenizi görmek ve yükleme yapmak için giriş yapın."
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "yeniden başlatılıyor"
     action_shutting_down: "kapatılıyor"
     reject_model: "Ajan çalışıyor — bekleyin veya önce /stop kullanın, ardından model değiştirin."
-    reject_codex_runtime: "Ajan çalışıyor — bekleyin veya önce /stop kullanın, ardından çalışma zamanını değiştirin."
     reject_moa: "Ajan çalışıyor — bekleyin veya önce /stop kullanın, ardından /moa çalıştırın."
     drain_queued: "⏳ Gateway {action} — geri geldikten sonraki tur için sıraya alındı."
     drain_rejected: "⏳ Gateway {action} ve şu anda yeni bir tur kabul etmiyor."
@@ -951,8 +946,6 @@ gateway:
     title_matching: "“{query}” ile eşleşen oturumlar"
     title_all: "Oturumlar"
     title_named: "Adlandırılmış Oturumlar"
-  codex_runtime:
-    config_load_failed: "❌ Yapılandırma yüklenemedi: {error}"
   topup:
     header: "💳 **Nous bakiyesi**"
     portal_link: "Faturalandırmayı portalda yönetin: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "Geçerli yapılandırmayı göster"
   model:
     description: "Modeli değiştir (oturuma özel; kalıcı yapmak için --global)"
-  codex-runtime:
-    description: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
   personality:
     description: "Önceden tanımlı bir kişilik ayarla"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "Aktif çalışmalar bitince gateway'i düzgün biçimde yeniden başlat"
   usage:
-    description: "Token kullanımını ve hız sınırlarını göster; `reset` biriktirilmiş Codex sınır sıfırlamasını kullanır"
+    description: "Token kullanımını ve hız sınırlarını göster"
   subscription:
     description: "Nous planınızı görüntüleyin ve tarayıcıda değiştirin"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "'{old}' modeli {provider} için '{new}' olarak normalleştirildi."
     stripped_provider_prefix: "'{old}' içindeki sağlayıcı öneki kaldırıldı; {provider} için '{new}' kullanılıyor."
     restored_from_session: "Model oturumdan geri yüklendi: {model}"
-    could_not_load_config: "❌ yapılandırma yüklenemedi: {error}"
-    tip_reset_new_session: "İpucu: `/reset` hemen yeni bir oturum başlatır."
   single_query:
     query_label: "Sorgu:"
     kanban_run_reclaimed: "kanban: bu çalışanın çalıştırması başlamadan önce geri alındı; çıkılıyor"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "İpucu: Tüm araç setlerini etkinleştirmek için 'all' veya '*' kullanın"
     example: "Örnek: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "Bilinmeyen /usage alt komutu: {args}. /usage veya /usage reset [--force] deneyin."
-    reset_wrong_provider: "Birikmiş kullanım sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir."
-    reset_switch_hint: "Önce `/model` veya `hermes auth` ile geçiş yapın."
-    checking_reset_credits: "⏳ Birikmiş sıfırlama kredileri kontrol ediliyor..."
-    codex_timeout: "❌ Codex arka ucuyla iletişim zaman aşımına uğradı — kısa süre sonra yeniden deneyin."
+    unknown_subcommand: "Bilinmeyen /usage alt komutu: {args}. /usage deneyin."
     no_api_calls: "(._.) Bu oturumda henüz API çağrısı yapılmadı."
     header_session: "📊 Oturum Token Kullanımı"
     label_model: "Model:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "Özel sağlayıcılar: adlandırılmış uç noktaları config.yaml içinde custom_providers altına kaydedin."
   t210: "HERMES_EPHEMERAL_SYSTEM_PROMPT, geçmişe hiç kaydedilmeyen bir sistem istemi enjekte eder."
   t211: "credential_pool_strategies; fill_first, round_robin, least_used ve random rotasyonunu destekler."
-  t212: "hermes auth add nous veya hermes auth add openai-codex, OAuth tabanlı sağlayıcıları kurar."
+  t212: "hermes auth add nous, OAuth tabanlı sağlayıcıları kurar."
   t213: "API sunucusu, sunucu tarafı durumla hem Chat Completions hem Responses API'sini destekler."
   t214: "Yapılandırmada tool_preview_length: 0, dönen simgenin etkinlik akışında tam dosya yollarını gösterir."
   t215: "hermes status --deep, tüm bileşenlerde daha derin tanılama denetimleri çalıştırır."

@@ -1992,10 +1992,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         from cli import CLI_CONFIG, _parse_reasoning_config
         from agent.reasoning_effort import effort_display_label
         raw = _command_arg(cmd)
-        from hermes_cli.codex_runtime_switch import get_current_runtime
-        # The live agent's api_mode, else the configured runtime: ``ultra`` is verbatim on the Codex app-server.
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
-                  getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
+                  getattr(getattr(self, "agent", None), "api_mode", None))
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -2085,7 +2083,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         if arg not in _FAST_TIERS:
             return _cp(_dim_line(_t("shared.unknown_argument", arg=arg)), usage)
         if _FAST_TIERS[arg][0] == "ultrafast":
-            if not _probe("agent.codex_service_tiers", "ultrafast_offered_for", False, self, model):
+            if not _probe("agent.fast_mode", "ultrafast_offered_for", False, self, model):
                 return _cp(_dim_line(_t("fast.ultrafast_not_supported", model=model or "?")), usage)
             feature_name = _t("fast.feature_ultrafast")
         self.service_tier, saved_value = _FAST_TIERS[arg]

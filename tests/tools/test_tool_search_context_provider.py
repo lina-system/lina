@@ -1,12 +1,11 @@
 """Regression coverage for provider-aware context sizing in the tool-search gate.
 
 ``model_tools._resolve_active_context_length()`` feeds ``should_activate``'s
-window-fraction check. Providers like Codex OAuth enforce a lower context
-window than the direct API for the same slug (e.g. gpt-5.5 is 1.05M on the
-API but 272K on the Codex route), and ``get_model_context_length()`` only
-applies those provider-aware resolutions when it receives the provider,
+window-fraction check. A provider route can enforce a different context
+window than the direct API for the same slug, and ``get_model_context_length()``
+only applies those provider-aware resolutions when it receives the provider,
 base_url, and credential. Before this coverage existed the gate called the
-resolver with the model id alone, so Codex sessions sized activation against
+resolver with the model id alone, so such sessions sized activation against
 generic direct-API metadata.
 """
 
@@ -16,7 +15,7 @@ from unittest.mock import patch
 def _model_cfg(**overrides):
     cfg = {
         "model": "gpt-5.6-sol",
-        "provider": "openai-codex",
+        "provider": "openrouter",
         "base_url": "",
     }
     cfg.update(overrides)
@@ -39,17 +38,17 @@ class TestResolveActiveContextLengthProviderAware:
 
         with patch("hermes_cli.config.load_config", return_value=_model_cfg()), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                   return_value={"base_url": "https://chatgpt.com/backend-api/codex",
+                   return_value={"base_url": "https://openrouter.ai/api/v1",
                                  "api_key": "tok-live"}) as mock_rt, \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
             ctx = model_tools._resolve_active_context_length()
 
         assert ctx == 272_000
-        assert captured["provider"] == "openai-codex"
-        assert captured["base_url"] == "https://chatgpt.com/backend-api/codex"
+        assert captured["provider"] == "openrouter"
+        assert captured["base_url"] == "https://openrouter.ai/api/v1"
         assert captured["api_key"] == "tok-live"
         mock_rt.assert_called_once_with(
-            requested="openai-codex", target_model="gpt-5.6-sol"
+            requested="openrouter", target_model="gpt-5.6-sol"
         )
 
     def test_offline_credential_failure_degrades_to_config_values(self):
@@ -65,15 +64,15 @@ class TestResolveActiveContextLengthProviderAware:
             return 272_000
 
         with patch("hermes_cli.config.load_config",
-                   return_value=_model_cfg(base_url="https://chatgpt.com/backend-api/codex")), \
+                   return_value=_model_cfg(base_url="https://openrouter.ai/api/v1")), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=RuntimeError("no credentials")), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
             ctx = model_tools._resolve_active_context_length()
 
         assert ctx == 272_000
-        assert captured["provider"] == "openai-codex"
-        assert captured["base_url"] == "https://chatgpt.com/backend-api/codex"
+        assert captured["provider"] == "openrouter"
+        assert captured["base_url"] == "https://openrouter.ai/api/v1"
         assert captured["api_key"] == ""
 
     def test_no_provider_configured_skips_runtime_resolution(self):
@@ -110,7 +109,7 @@ class TestResolveActiveContextLengthProviderAware:
         with patch("hermes_cli.config.load_config",
                    return_value=_model_cfg(context_length=150_000)), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                   return_value={"base_url": "https://chatgpt.com/backend-api/codex",
+                   return_value={"base_url": "https://openrouter.ai/api/v1",
                                  "api_key": "tok"}), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
             ctx = model_tools._resolve_active_context_length()

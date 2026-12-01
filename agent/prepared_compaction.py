@@ -375,11 +375,7 @@ class PreparedCompaction:
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
         if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
             return True  # compression off, or a background-review fork of the live session
-        if (
-            getattr(agent, "api_mode", None) == "codex_app_server"
-            or getattr(agent, "codex_responses_native_compaction", False)
-            or getattr(compressor, "_micro_compact_enabled", False)
-        ):
+        if getattr(compressor, "_micro_compact_enabled", False):
             return True  # another path owns compaction, or history is rewritten every turn
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True

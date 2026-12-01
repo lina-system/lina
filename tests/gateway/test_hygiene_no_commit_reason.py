@@ -46,7 +46,7 @@ async def _adopt(agent, caplog):
 
 @pytest.mark.asyncio
 async def test_aborted_attempt_on_db_backed_agent_keeps_the_transcript(caplog):
-    # codex_app_server thread interrupted / summary aborted: the compressor never reached the
+    # Summary aborted: the compressor never reached the
     # commit boundary, so `_last_compression_attempt_in_place` stays None while `_session_db` is real.
     attempt, entry, (rotated, in_place, count, tokens) = await _adopt(_agent(), caplog)
     assert (rotated, in_place, count, tokens) == (False, False, len(_HISTORY), 4_000)

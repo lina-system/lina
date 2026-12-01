@@ -23,8 +23,6 @@ _FAST_LIMIT_HEADERS = ("anthropic-fast-input-tokens-limit", "anthropic-fast-outp
 #: Tiers sent on every request of the session (OpenAI ``service_tier`` values; ``priority`` also
 #: selects Anthropic/xAI fast mode). Ultrafast is OpenAI-only and gated per model.
 STATIC_TIERS = frozenset({"priority", "ultrafast"})
-# Codex app-server names for wire tiers it accepts (turn/start.serviceTier); a tier missing here is not sent.
-CODEX_TIER_WORDS: dict[str, str] = {"priority": "fast"}
 NORMAL_TIER_WORDS = frozenset({"", "normal", "default", "standard", "off", "none"})
 # User/config word -> agent.service_tier. The single table every surface (config loaders, /fast
 # on CLI / gateway / TUI) parses through, so a new tier is one edit.
@@ -88,9 +86,18 @@ def effective_request_overrides(agent: Any) -> dict[str, Any]:
         )
     if "speed" in overrides and getattr(agent, "model", None) in (getattr(agent, "_fast_mode_unavailable_models", None) or ()):
         overrides.pop("speed", None)
-    from agent.codex_service_tiers import negotiate_request_tier
-    negotiate_request_tier(agent, overrides)
     return overrides
+
+
+def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None) -> bool:
+    """Whether ``/fast ultrafast`` (and the Ultrafast picker row) is offered on this route."""
+    from hermes_cli.models import resolve_fast_mode_overrides
+    return resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast") is not None
+
+
+def ultrafast_offered_for(cli: Any, model: Any) -> bool:
+    """:func:`ultrafast_offered` on a CLI shell's resolved route (attributes absent before setup)."""
+    return ultrafast_offered(model, provider=getattr(cli, "provider", None), base_url=getattr(cli, "base_url", None))
 
 
 def fast_mode_unprovisioned(api_error: Any, api_kwargs: Any) -> bool:

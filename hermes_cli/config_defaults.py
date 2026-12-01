@@ -127,11 +127,6 @@ DEFAULT_CONFIG = {
         # visible "retrying automatically" countdown instead of ending the turn. Esc/interrupt stops
         # the wait; auth/format/billing/policy errors never enter. 0 disables.
         "auto_recovery_cycles": 5,
-        # Seconds the Codex/Responses stream may keep reading after its terminal frame so the relay
-        # finalizer can run. Relays that never close the SSE socket after response.completed would
-        # otherwise wedge the turn until the idle watchdog discards the already-billed response
-        # (#103864). 0 skips the drain. Well-behaved endpoints close immediately and never wait this long.
-        "stream_drain_timeout": 2.0,
         # Empty-response retry guard. Empty retries re-send the full input at full price; this stops
         # re-billing deterministic empties (unsignaled refusals, zero output tokens) while failing
         # open on ambiguous evidence (missing usage, any tokens, model/provider change).
@@ -160,7 +155,7 @@ DEFAULT_CONFIG = {
         "execution_guidance": "auto",
         # When the model narrates an action ("I'll go check the logs...") but emits no tool call,
         # inject a "continue now, execute the tools" nudge and loop (max 2 nudges/turn). Corrective
-        # sibling of tool_use_enforcement. "auto" = codex_responses api_mode only; true = all
+        # sibling of tool_use_enforcement. "auto" = off; true = all
         # api_modes (fixes Gemini/Claude "stops after stating intent"); false = never; or a list of
         # model-name substrings.
         "intent_ack_continuation": "auto",
@@ -650,23 +645,6 @@ DEFAULT_CONFIG = {
         # instead of dropping the middle with a "summary unavailable" placeholder; the session
         # freezes at its size until /compress (bypasses the cooldown) or /new.
         "abort_on_summary_failure": False,
-        # (Historical key name.) When True, gpt-5.4/5.5/5.6 and gpt-6 Astra (any slug containing
-        # "astra" without "900k") on the ChatGPT Codex OAuth route raise their compaction trigger to
-        # 85%: Codex hard-caps them at a 272K window, so the global 50% would compact at ~136K. False = global `threshold`. Only that route; the same models via
-        # OpenAI direct, OpenRouter or another relay keep the global value.
-        "codex_gpt55_autoraise": True,
-        # Show the one-time autoraise banner; False keeps the autoraise, hides the notice.
-        "codex_gpt55_autoraise_notice": True,
-        # Codex app-server thread compaction mode. The codex agent owns the thread context, so
-        # Hermes' summarizer cannot shrink it. native = codex decides; hermes = Hermes' threshold
-        # triggers thread/compact/start; off = never auto-trigger.
-        "codex_app_server_auto": "native",
-        # Opt in to OpenAI server-side compaction on the Responses API. Only gpt-5.6-family on
-        # api.openai.com or the Codex backend; local compression stays as fallback.
-        "codex_responses_native": False,
-        # Absolute server compaction trigger (input tokens). None follows the local trigger with a
-        # safety margin; explicit values only clamp downward so the server goes first.
-        "codex_responses_compact_threshold": None,
         # in_place: compaction rewrites the message list and system prompt WITHOUT rotating the
         # session id (no parent_session_id chain, no `name #N` renumbering), avoiding the session-rotation
         # bug cluster. Pre-compaction turns are soft-archived under the same id (active=0, compacted=1) —
@@ -674,7 +652,7 @@ DEFAULT_CONFIG = {
         "in_place": True,
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
         # replace the global `threshold`, e.g. {"glm-5.2": 0.40}. Prefix a key with "<provider>:" to
-        # scope it to one route ({"openai-codex:astra": 0.85} leaves Astra on OpenRouter/Nous at the
+        # scope it to one route ({"openrouter:astra": 0.85} leaves Astra on Nous at the
         # global value). The <512K floor (0.75) still applies raise-only on top.
         "model_thresholds": {},
         # Opt-in idle compaction (0 = off): a session resuming after this many idle seconds compacts up
@@ -757,7 +735,7 @@ DEFAULT_CONFIG = {
         "evidence_selector": _aux(30), "selective_evidence_selector": _aux(30),  # lcm-x evidence picks
         # /review reviewer: a full subagent on the async delegation rail, credentials resolved like
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
-        # chat_completions | anthropic_messages | codex_responses.
+        # chat_completions | anthropic_messages.
         "review": {"provider": "auto", "model": "", "base_url": "", "api_key": "", "api_mode": ""},
         "mcp": _aux(30),
         # prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
@@ -1333,7 +1311,7 @@ DEFAULT_CONFIG = {
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (falls back to OPENAI_API_KEY)
-        # Wire protocol for delegation.base_url: "chat_completions" | "codex_responses" |
+        # Wire protocol for delegation.base_url: "chat_completions" |
         # "anthropic_messages". Empty = auto-detect from URL (e.g. /anthropic suffix); set
         # explicitly for non-standard endpoints.
         "api_mode": "",
@@ -1452,7 +1430,7 @@ DEFAULT_CONFIG = {
         "presets": {
             "default": {
                 "reference_models": [
-                    {"provider": "openai-codex", "model": "gpt-5.5"},
+                    {"provider": "openrouter", "model": "openai/gpt-5.5"},
                     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"},
                 ],
                 "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
@@ -1769,19 +1747,11 @@ DEFAULT_CONFIG = {
     # "tone", "style"}}.
     "personalities": {},
     "auth": {  # Login policy (credentials themselves live in auth.json / .env).
-        # Borrow and refresh the Codex CLI (~/.codex/auth.json) and Claude Code (~/.claude/.credentials.json)
-        # logins automatically when Hermes has no usable login of its own. Their refresh tokens are single-use
-        # and rotate, so two programs on one login can log each other out; set false to make Hermes use only
-        # its own logins (`hermes auth add <provider>`). `hermes auth add openai-codex` still offers the import
-        # interactively.
+        # Borrow and refresh the Claude Code (~/.claude/.credentials.json) login automatically when
+        # Hermes has no usable login of its own. Its refresh tokens are single-use and rotate, so two
+        # programs on one login can log each other out; set false to make Hermes use only its own
+        # logins (`hermes auth add <provider>`).
         "adopt_external_logins": True,
-        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex.
-        # "device_code" (default): open a URL, enter a code. "browser": authorization-code + PKCE on
-        # the loopback listener http://localhost:1455/auth/callback (the redirect OpenAI registered
-        # for the Codex client) — for organizations that disable the device-code grant. Falls back
-        # to device code when that port is busy. `hermes auth add openai-codex --browser` opts in
-        # for one login without changing this key.
-        "codex_login_flow": "device_code",
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium

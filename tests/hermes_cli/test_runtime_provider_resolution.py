@@ -66,7 +66,7 @@ def test_resolve_runtime_provider_uses_credential_pool(monkeypatch):
     class _Entry:
         access_token = "pool-token"
         source = "manual"
-        base_url = "https://chatgpt.com/backend-api/codex"
+        base_url = "https://api.x.ai/v1"
 
     class _Pool:
         def has_credentials(self):
@@ -75,66 +75,15 @@ def test_resolve_runtime_provider_uses_credential_pool(monkeypatch):
         def select(self, **_kwargs):
             return _Entry()
 
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openai-codex")
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "xai")
     monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
 
-    resolved = rp.resolve_runtime_provider(requested="openai-codex")
+    resolved = rp.resolve_runtime_provider(requested="xai")
 
-    assert resolved["provider"] == "openai-codex"
+    assert resolved["provider"] == "xai"
     assert resolved["api_key"] == "pool-token"
     assert resolved["credential_pool"] is not None
     assert resolved["source"] == "manual"
-
-
-def test_codex_pool_honors_hermes_codex_base_url(monkeypatch):
-    """The profile-wide Codex endpoint override must apply to pool credentials too."""
-    class _Entry:
-        access_token = "pool-token"
-        source = "manual"
-        base_url = "https://chatgpt.com/backend-api/codex"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openai-codex")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
-    monkeypatch.setenv("HERMES_CODEX_BASE_URL", "http://127.0.0.1:8787/v1")
-
-    resolved = rp.resolve_runtime_provider(requested="openai-codex")
-
-    assert resolved["provider"] == "openai-codex"
-    assert resolved["base_url"] == "http://127.0.0.1:8787/v1"
-
-
-def test_codex_pool_honors_model_base_url(monkeypatch):
-    """#40913: model.base_url under provider openai-codex is the secondary proxy override; the
-    canonical URL stored on the pool row must not shadow it."""
-    class _Entry:
-        access_token = "pool-token"
-        source = "manual"
-        base_url = "https://chatgpt.com/backend-api/codex"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openai-codex")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
-    monkeypatch.delenv("HERMES_CODEX_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {
-        "provider": "openai-codex", "default": "gpt-5.3-codex", "base_url": "http://127.0.0.1:8400/backend-api/codex/"})
-
-    resolved = rp.resolve_runtime_provider(requested="openai-codex")
-
-    assert resolved["base_url"] == "http://127.0.0.1:8400/backend-api/codex"
-    assert resolved["api_mode"] == "codex_responses"
 
 
 def _xai_pool(url):
@@ -167,7 +116,7 @@ def test_xai_pool_honors_model_base_url_when_row_is_registry_host(monkeypatch):
     assert resolved["provider"] == "xai"
     assert resolved["api_key"] == "pool-token"
     assert resolved["base_url"] == "http://127.0.0.1:8765/v1"
-    assert resolved["api_mode"] == "codex_responses"
+    assert resolved["api_mode"] == "chat_completions"
 
 
 def test_xai_pool_keeps_explicit_credential_endpoint(monkeypatch):
@@ -181,7 +130,7 @@ def test_xai_pool_keeps_explicit_credential_endpoint(monkeypatch):
     resolved = rp.resolve_runtime_provider(requested="xai")
 
     assert resolved["base_url"] == "https://relay.example/v1"
-    assert resolved["api_mode"] == "codex_responses"
+    assert resolved["api_mode"] == "chat_completions"
 
 
 def test_xai_pool_ignores_another_providers_base_url(monkeypatch):
@@ -583,14 +532,14 @@ def test_resolve_runtime_provider_openrouter_explicit_api_key_skips_pool(monkeyp
     assert resolved.get("credential_pool") is None
 
 
-def test_resolve_runtime_provider_openrouter_ignores_codex_config_base_url(monkeypatch):
+def test_resolve_runtime_provider_openrouter_ignores_foreign_config_base_url(monkeypatch):
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(
         rp,
         "_get_model_config",
         lambda: {
-            "provider": "openai-codex",
-            "base_url": "https://chatgpt.com/backend-api/codex",
+            "provider": "xai",
+            "base_url": "https://api.x.ai/v1",
         },
     )
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
@@ -858,31 +807,6 @@ def test_bare_custom_uses_loopback_model_base_url_when_provider_not_custom(monke
     assert resolved["api_key"] == "no-key-required"
 
 
-def test_codex_app_server_opt_in_routes_only_named_custom_providers(monkeypatch):
-    """#75186: ``model.openai_runtime: codex_app_server`` reaches a configured ``providers.<name>``
-    entry (codex selects it by id from its own config); anonymous ``custom`` has no stable id and
-    stays on chat_completions, as does the named entry without the opt-in."""
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    config = {
-        "model": {"provider": "custom:my-gateway", "default": "gpt-5.4", "openai_runtime": "codex_app_server"},
-        "providers": {"my-gateway": {"api": "https://gateway.example.com/v1", "api_key": "test-key", "default_model": "gpt-5.4"}},
-    }
-    monkeypatch.setattr(rp, "load_config", lambda: config)
-
-    resolved = rp.resolve_runtime_provider(requested="custom:my-gateway")
-    assert (resolved["provider"], resolved["requested_provider"], resolved["api_mode"]) == (
-        "custom", "custom:my-gateway", "codex_app_server")
-    assert resolved["api_key"] == "test-key"  # Hermes' own aux/fallback client keeps the credential
-
-    anonymous = rp.resolve_runtime_provider(requested="custom", explicit_base_url="https://gateway.example.com/v1",
-                                            explicit_api_key="k")
-    assert anonymous["api_mode"] == "chat_completions"
-
-    config["model"].pop("openai_runtime")
-    assert rp.resolve_runtime_provider(requested="custom:my-gateway")["api_mode"] == "chat_completions"
-
-
 def test_named_custom_provider_uses_saved_credentials(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
@@ -896,7 +820,7 @@ def test_named_custom_provider_uses_saved_credentials(monkeypatch):
                     "base_url": "http://1.2.3.4:1234/v1",
                     "api_key": "local-provider-key",
                     "model": "gpt-5.6",
-                    "capabilities": {"openai_native_compaction": True},
+                    "capabilities": {"example_capability": True},
                 }
             ]
         },
@@ -918,7 +842,7 @@ def test_named_custom_provider_uses_saved_credentials(monkeypatch):
     assert resolved["base_url"] == "http://1.2.3.4:1234/v1"
     assert resolved["api_key"] == "local-provider-key"
     assert resolved["requested_provider"] == "local"
-    assert resolved["capabilities"] == {"openai_native_compaction": True}
+    assert resolved["capabilities"] == {"example_capability": True}
     assert resolved["source"] == "custom_provider:Local"
 
 
@@ -932,7 +856,7 @@ def test_named_custom_provider_filters_capabilities_at_lookup_boundary(monkeypat
                     "name": "Local",
                     "base_url": "http://1.2.3.4:1234/v1",
                     "capabilities": {
-                        "openai_native_compaction": True,
+                        "example_capability": True,
                         "invalid-value": "yes",
                         42: True,
                     },
@@ -952,7 +876,7 @@ def test_named_custom_provider_filters_capabilities_at_lookup_boundary(monkeypat
 
     provider = rp._get_named_custom_provider("local")
 
-    assert provider["capabilities"] == {"openai_native_compaction": True}
+    assert provider["capabilities"] == {"example_capability": True}
 
 
 def test_bare_custom_resolves_providers_dict_entry_named_custom(monkeypatch):
@@ -1116,7 +1040,7 @@ def test_named_custom_provider_same_url_uses_matching_key_env_and_api_mode(monke
                     "name": "gpt",
                     "base_url": "https://gateway.example.com",
                     "key_env": "GPT_KEY",
-                    "api_mode": "codex_responses",
+                    "api_mode": "chat_completions",
                     "model": "gpt-5.5",
                 },
                 {
@@ -1548,9 +1472,6 @@ class TestAzureFoundryResolution:
             "provider": "azure-foundry",
             "base_url": base_url,
             "api_mode": api_mode,
-            # GPT-4 speaks chat completions on Azure, so this test's assertion
-            # about chat_completions stays valid across the Apr 2026 fix that
-            # upgrades GPT-5.x / codex deployments to codex_responses.
             "default": "gpt-4.1",
         }
 
@@ -1564,47 +1485,6 @@ class TestAzureFoundryResolution:
 
         with pytest.raises(rp.AuthError, match="base URL"):
             rp.resolve_runtime_provider(requested="azure-foundry")
-
-
-    # -- Model-family api_mode inference -------------------------------------
-    # Azure rejects /chat/completions on GPT-5.x / codex / o-series with
-    # ``400 "The requested operation is unsupported."`` — the resolver must
-    # upgrade api_mode to ``codex_responses`` for those models even when the
-    # config was persisted as ``chat_completions`` (the default the setup
-    # wizard writes when the user didn't pick explicitly).
-
-    def _make_cfg_with_model(self, model: str, api_mode: str = "chat_completions"):
-        return {
-            "provider": "azure-foundry",
-            "base_url": "https://synopsisse.openai.azure.com/openai/v1",
-            "api_mode": api_mode,
-            "default": model,
-        }
-
-    def test_gpt5_codex_upgrades_chat_completions_to_responses(self, monkeypatch):
-        """Reproduces Bob's April 2026 bug: gpt-5.3-codex on chat_completions."""
-        monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "az-key")
-        monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "azure-foundry")
-        monkeypatch.setattr(rp, "_get_model_config",
-                            lambda: self._make_cfg_with_model("gpt-5.3-codex", "chat_completions"))
-        monkeypatch.setattr(rp, "load_pool", lambda provider: None)
-
-        resolved = rp.resolve_runtime_provider(requested="azure-foundry")
-
-        assert resolved["api_mode"] == "codex_responses"
-        assert resolved["base_url"] == "https://synopsisse.openai.azure.com/openai/v1"
-
-
-    def test_o3_mini_upgrades(self, monkeypatch):
-        monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "az-key")
-        monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "azure-foundry")
-        monkeypatch.setattr(rp, "_get_model_config",
-                            lambda: self._make_cfg_with_model("o3-mini", "chat_completions"))
-        monkeypatch.setattr(rp, "load_pool", lambda provider: None)
-
-        resolved = rp.resolve_runtime_provider(requested="azure-foundry")
-
-        assert resolved["api_mode"] == "codex_responses"
 
 
 # ──────────────────────────────────────────────────────────────────────────

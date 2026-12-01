@@ -1,11 +1,9 @@
-"""Two core decisions must key on the ``acp://`` scheme, not on one vendor.
+"""The no-stream decision must key on the ``acp://`` scheme, not on one vendor.
 
 An ACP client talks to a CLI over subprocess stdio: it returns a plain
-completion object rather than an iterable stream, and it does not implement the
-Responses API surface. Both exclusions used to spell out ``acp://copilot``,
-which meant the next ACP client silently inherited the wrong defaults — a
-Responses upgrade its shim cannot serve, and a streaming call that tries to
-iterate a ``SimpleNamespace``.
+completion object rather than an iterable stream. The exclusion used to spell
+out ``acp://copilot``, which meant the next ACP client silently inherited a
+streaming call that tries to iterate a ``SimpleNamespace``.
 """
 
 from __future__ import annotations
@@ -54,7 +52,7 @@ def _agent(monkeypatch, base_url: str, **kwargs):
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **_kw: client)
     monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
     agent = AIAgent(
-        model="gpt-5",  # a model that would normally trigger the Responses upgrade
+        model="gpt-5",
         api_key="test-key",
         base_url=base_url,
         platform="cli",
@@ -64,17 +62,6 @@ def _agent(monkeypatch, base_url: str, **kwargs):
         **kwargs,
     )
     return agent, client
-
-
-def test_an_acp_base_url_is_not_upgraded_to_the_responses_api(monkeypatch):
-    agent, _ = _agent(monkeypatch, "acp://somevendor")
-    assert agent.api_mode == "chat_completions"
-
-
-def test_a_non_acp_url_still_upgrades(monkeypatch):
-    """Guard against the exclusion being widened into a blanket opt-out."""
-    agent, _ = _agent(monkeypatch, "https://api.openai.com/v1")
-    assert agent.api_mode == "codex_responses"
 
 
 def test_an_acp_provider_turn_never_asks_for_a_stream(monkeypatch):

@@ -30,13 +30,13 @@ def _make_entry(
     return {
         "id": label,
         "label": label,
-        "provider": "openai-codex",
+        "provider": "xai-oauth",
         "auth_type": AUTH_TYPE_OAUTH,
         "source": source,
         "priority": priority,
         "access_token": access_token,
         "refresh_token": f"rt-{label}",
-        "base_url": "https://chatgpt.com/backend-api/codex",
+        "base_url": "https://api.x.ai/v1",
         "last_status": last_status,
         "last_status_at": last_status_at,
     }
@@ -47,8 +47,8 @@ def _build_mock_pool(entries: list[dict], *, strategy: str = "round_robin"):
     from agent.credential_pool import CredentialPool
 
     pool = CredentialPool(
-        provider="openai-codex",
-        entries=[PooledCredential.from_dict("openai-codex", e) for e in entries],
+        provider="xai-oauth",
+        entries=[PooledCredential.from_dict("xai-oauth", e) for e in entries],
     )
     pool._strategy = strategy
     return pool
@@ -62,14 +62,14 @@ class TestRestorePrimaryPoolReselect:
         from run_agent import AIAgent
 
         agent = AIAgent.__new__(AIAgent)
-        agent.model = "gpt-5.5"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent.api_mode = "codex_responses"
+        agent.model = "grok-4.3"
+        agent.provider = "xai-oauth"
+        agent.base_url = "https://api.x.ai/v1"
+        agent.api_mode = "chat_completions"
         agent.api_key = "original-key-entry-1"
         agent._client_kwargs = {
             "api_key": "original-key-entry-1",
-            "base_url": "https://chatgpt.com/backend-api/codex",
+            "base_url": "https://api.x.ai/v1",
         }
         agent._credential_pool = pool
         agent._fallback_activated = True
@@ -82,21 +82,21 @@ class TestRestorePrimaryPoolReselect:
 
         # Snapshot the original state
         agent._primary_runtime = {
-            "model": "gpt-5.5",
-            "provider": "openai-codex",
-            "base_url": "https://chatgpt.com/backend-api/codex",
-            "api_mode": "codex_responses",
+            "model": "grok-4.3",
+            "provider": "xai-oauth",
+            "base_url": "https://api.x.ai/v1",
+            "api_mode": "chat_completions",
             "api_key": "original-key-entry-1",
             "client_kwargs": {
                 "api_key": "original-key-entry-1",
-                "base_url": "https://chatgpt.com/backend-api/codex",
+                "base_url": "https://api.x.ai/v1",
             },
             "use_prompt_caching": False,
             "use_native_cache_layout": False,
-            "compressor_model": "gpt-5.5",
-            "compressor_base_url": "https://chatgpt.com/backend-api/codex",
+            "compressor_model": "grok-4.3",
+            "compressor_base_url": "https://api.x.ai/v1",
             "compressor_api_key": "original-key-entry-1",
-            "compressor_provider": "openai-codex",
+            "compressor_provider": "xai-oauth",
             "compressor_context_length": 128000,
             "compressor_threshold_tokens": 0.8,
         }
@@ -126,9 +126,6 @@ class TestRestorePrimaryPoolReselect:
         # entry-1 is exhausted, so pool should select entry-2
         assert agent.api_key == "key-2"
         assert agent._client_kwargs["api_key"] == "key-2"
-
-
-
 
 
     def test_restore_updates_base_url_from_pool_entry(self):

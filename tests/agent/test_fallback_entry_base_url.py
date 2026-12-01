@@ -47,7 +47,7 @@ def test_anthropic_fallback_entry_base_url_is_the_resolved_endpoint():
     fake_anthropic = MagicMock(name="anthropic_sdk_client")
     with patch("agent.anthropic_adapter.build_anthropic_client", return_value=fake_anthropic) as mock_build:
         client, _model = resolve_provider_client(
-            "anthropic", model="claude-haiku-4-5-20251001", raw_codex=True,
+            "anthropic", model="claude-haiku-4-5-20251001",
             explicit_base_url=_RELAY_ANTHROPIC, explicit_api_key="sk-test-not-a-real-key")
 
     assert client is not None
@@ -66,7 +66,7 @@ def test_anthropic_fallback_entry_refuses_a_non_anthropic_endpoint():
 
     with patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()) as mock_build:
         client, _model = resolve_provider_client(
-            "anthropic", model="claude-haiku-4-5-20251001", raw_codex=True,
+            "anthropic", model="claude-haiku-4-5-20251001",
             explicit_base_url="http://127.0.0.1:9002/openai/v1", explicit_api_key="sk-test-not-a-real-key")
 
     assert client is None, "an incompatible explicit endpoint must not yield a client"
@@ -78,7 +78,7 @@ def test_openrouter_fallback_entry_base_url_is_the_resolved_endpoint():
     from agent.auxiliary_client import resolve_provider_client
 
     client, _model = resolve_provider_client(
-        "openrouter", model="some/model", raw_codex=True,
+        "openrouter", model="some/model",
         explicit_base_url=_RELAY_OPENROUTER, explicit_api_key="sk-test-not-a-real-key")
 
     assert client is not None
@@ -90,7 +90,7 @@ def test_openrouter_without_an_entry_base_url_keeps_the_configured_default():
     from agent.auxiliary_client import OPENROUTER_BASE_URL, resolve_provider_client
 
     client, _model = resolve_provider_client(
-        "openrouter", model="some/model", raw_codex=True, explicit_api_key="sk-test-not-a-real-key")
+        "openrouter", model="some/model", explicit_api_key="sk-test-not-a-real-key")
 
     assert client is not None
     assert _client_base_url(client).rstrip("/") == OPENROUTER_BASE_URL.rstrip("/")

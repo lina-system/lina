@@ -79,47 +79,9 @@ def test_prune_keys_contract():
     assert "codex_message_items" not in _STALE_REPLAY_PRUNE_KEYS
 
 
-class TestInterimMergePreservesCheckpoints:
-    """Sibling site: the Codex incomplete-continuation dedup path must not
-    drop checkpoints when overwriting a visually-duplicate interim message."""
-
-    def test_prior_checkpoint_survives_overwrite(self):
-        from agent.native_compaction import merge_interim_reasoning_items
-
-        prior = [_compaction(), _reasoning("rs_old")]
-        newer = [_reasoning("rs_new")]
-        merged = merge_interim_reasoning_items(prior, newer)
-        assert _compaction() in merged
-        assert _reasoning("rs_new") in merged
-        assert _reasoning("rs_old") not in merged  # newer reasoning wins
-
-    def test_newer_checkpoint_wins_outright(self):
-        from agent.native_compaction import merge_interim_reasoning_items
-
-        prior = [{"type": "compaction", "encrypted_content": "old-ckpt"}]
-        newer = [{"type": "compaction", "encrypted_content": "new-ckpt"}, _reasoning("rs_new")]
-        merged = merge_interim_reasoning_items(prior, newer)
-        assert merged == newer
-
-    def test_no_prior_checkpoint_is_plain_overwrite(self):
-        from agent.native_compaction import merge_interim_reasoning_items
-
-        assert merge_interim_reasoning_items(
-            [_reasoning("rs_old")], [_reasoning("rs_new")]
-        ) == [_reasoning("rs_new")]
-
-    def test_non_list_inputs_are_safe(self):
-        from agent.native_compaction import merge_interim_reasoning_items
-
-        assert merge_interim_reasoning_items(None, None) == []
-        assert merge_interim_reasoning_items(None, [_reasoning("r")]) == [_reasoning("r")]
-        assert merge_interim_reasoning_items([_compaction()], None) == [_compaction()]
-
-
 class TestShadowedCheckpointsArePruned:
     """A checkpoint that a newer carrier shadows can never reach a request:
-    ``native_compaction.prune_pre_checkpoint_items`` rebuilds every wire
-    around the newest checkpoint run and drops each earlier one.  Retaining
+    only the newest checkpoint run was ever replayed.  Retaining
     the shadowed copies carried ~120 KB of unreachable ciphertext per
     assistant row into the compacted transcript and every child session.
     """
@@ -166,11 +128,10 @@ class TestShadowedCheckpointsArePruned:
         assert messages[3]["codex_reasoning_items"] == [_reasoning("rs_1")]
         assert messages[-1]["codex_reasoning_items"] == [self._checkpoint("live")]
 
-    def test_compress_retains_exactly_the_checkpoints_the_wire_builder_keeps(self):
+    def test_compress_retains_only_the_newest_checkpoint(self):
         """Through the production entry point: ``ContextCompressor.compress()`` hands back a
-        transcript whose checkpoints are exactly those ``prune_pre_checkpoint_items`` would keep."""
+        transcript whose only checkpoint is the newest one."""
         from agent.context_compressor import ContextCompressor
-        from agent.native_compaction import prune_pre_checkpoint_items
 
         cc = ContextCompressor(
             model="test-model", threshold_percent=0.75, protect_first_n=1, protect_last_n=12,
@@ -184,14 +145,4 @@ class TestShadowedCheckpointsArePruned:
 
         retained = self._retained_checkpoints(compressed)
         assert len(before) > len(retained) >= 1, "the protected tail must carry several shadowed checkpoints"
-        items = []
-        for msg in compressed:
-            items.extend(dict(i) for i in (msg.get("codex_reasoning_items") or []))
-            if msg["role"] == "user":
-                items.append({
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": msg["content"]}],
-                })
-        wire = [i for i in prune_pre_checkpoint_items(items) if i.get("type") == "compaction"]
-        assert retained == wire == [self._checkpoint(11)]
+        assert retained == [self._checkpoint(11)]

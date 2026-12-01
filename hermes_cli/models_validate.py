@@ -405,14 +405,13 @@ def _static_catalog(normalized: str) -> list[str]:
 _STATIC_FAMILY_PREFIXES = {
     # Plausibility gate (#45006): the soft-accept (#16172 / #19729) exists for entitlement-gated *hidden*
     # slugs the curated listing hasn't caught up with — but those are always the provider's own family
-    # (openai-codex -> gpt-*; xai-oauth -> grok-*). Accepting an unrelated typed name (e.g. `qwen3.5-4b`,
+    # (xai-oauth -> grok-*). Accepting an unrelated typed name (e.g. `qwen3.5-4b`,
     # `llama-3.1-8b`) here turns what should be an actionable "did you mean --provider <x>?" error into a
     # confusing success that 400s on the next turn. Only soft- accept names that share the provider's family
     # prefix; reject the rest with guidance to pin the right provider.
-    "openai-codex": ("gpt-", "codex-", "o1", "o3", "o4"),
     "xai-oauth": ("grok-",),
 }
-_STATIC_LABELS = {"openai-codex": "OpenAI Codex", "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)"}
+_STATIC_LABELS = {"xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)"}
 
 
 def _family_head(model_id: str) -> str:
@@ -451,25 +450,9 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
 
 
 def _validate_static_catalog(req: _Request) -> Optional[dict[str, Any]]:
-    """openai-codex / xai-oauth: no /v1/models probing — validate against the curated catalog.
+    """xai-oauth: no /v1/models probing — validate against the curated catalog.
     Returns None (fall through) when the catalog is empty."""
     catalog = _static_catalog(req.normalized)
-    if req.normalized == "openai-codex":
-        from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX, is_codex_context_variant
-
-        # Ineligible ``-900k`` aliases must be rejected BEFORE the hidden-slug soft-accept:
-        # the suffix is a Hermes picker convention, so an unknown `*-900k` can never be a real
-        # hidden provider slug — soft-accepting one silently runs at 272K on a different model.
-        if req.lookup.strip().lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX) and req.lookup not in set(catalog):
-            if is_codex_context_variant(req.lookup):
-                # Valid variant a stale catalog hasn't synthesized yet.
-                return _accept()
-            base_guess = req.lookup[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)]
-            return _reject(
-                f"`{req.requested}` is not a valid large-context variant — `{base_guess}` enforces the "
-                "standard 272K window on Codex, so no `-900k` option exists for it. Pick the base model, "
-                "or a verified variant from the `/model` picker (e.g. `gpt-5.6-sol-900k`)."
-            )
     if not catalog:
         return None
     match = _match_in_catalog(req.lookup, catalog)
@@ -478,7 +461,7 @@ def _validate_static_catalog(req: _Request) -> Optional[dict[str, Any]]:
         return verdict
     label = _STATIC_LABELS[req.normalized]
     # Plausibility gate: the soft-accept exists for entitlement-gated *hidden* slugs the curated
-    # listing hasn't caught up with — always the provider's own family (gpt-* / grok-*). An
+    # listing hasn't caught up with — always the provider's own family (grok-*). An
     # unrelated name (`qwen3.5-4b`) would turn an actionable "did you mean --provider <x>?" into
     # a confusing success that 400s on the next turn, so reject it with guidance instead.
     prefixes = _STATIC_FAMILY_PREFIXES.get(req.normalized, ())
@@ -755,7 +738,7 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
 # base_url) → OpenRouter preset parse → LM Studio → Ollama native → custom →
-# codex/xai static → MiniMax → managed local (staged library) → Anthropic native →
+# xai static → MiniMax → managed local (staged library) → Anthropic native →
 # Anthropic Messages → external process → live listing → Bedrock → curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
@@ -764,7 +747,7 @@ _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[d
     (_for("lmstudio"), _validate_lmstudio),
     (lambda req: True, _validate_ollama_native),
     (_is_custom, _validate_custom),
-    (_for("openai-codex", "xai-oauth"), _validate_static_catalog),
+    (_for("xai-oauth"), _validate_static_catalog),
     (_for("minimax", "minimax-cn"), _validate_minimax),
     (_for("llamacpp", "llama.cpp", "llama-cpp"), _validate_managed_local),
     (_for("anthropic"), _validate_anthropic),

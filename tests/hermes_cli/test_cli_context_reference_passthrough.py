@@ -16,10 +16,10 @@ def test_chat_submits_at_references_unexpanded(tmp_path, monkeypatch):
     (tmp_path / "example.py").write_text("CLIENT-SIDE-CONTENT", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     cli = HermesCLI.__new__(HermesCLI)
-    cli.model = "gpt-5.6-terra"
-    cli.base_url = "https://chatgpt.com/backend-api/codex"
+    cli.model = "anthropic/claude-sonnet-4.6"
+    cli.base_url = "https://openrouter.ai/api/v1"
     cli.api_key = "token"
-    cli.provider = "openai-codex"
+    cli.provider = "openrouter"
     cli.agent = SimpleNamespace(_config_context_length=None)
     cli._active_agent_route_signature = "route"
     cli._secret_capture_callback = lambda *_args, **_kwargs: None

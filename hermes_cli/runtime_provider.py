@@ -24,9 +24,9 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
 )
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
+    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
-    resolve_nous_runtime_credentials, resolve_codex_runtime_credentials, resolve_xai_oauth_runtime_credentials,
+    resolve_nous_runtime_credentials, resolve_xai_oauth_runtime_credentials,
     resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
     resolve_external_process_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
@@ -34,7 +34,7 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
-from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
+from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, nous_api_mode
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int
 
 
@@ -123,23 +123,16 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 # ── api_mode detection ─────────────────────────────────────────────────────────────────────
 
 # Hosts that only speak one wire protocol. Mirrors host_mandated_api_mode in hermes_cli/providers.py
-# so the runtime resolver stays in lockstep: api.meta.ai — prompt caching only on Responses;
-# api.router.com — /v1/chat/completions is a minimal shim; api.anthropic.com — native Messages.
-_HOST_MANDATED_API_MODES = {
-    "api.x.ai": "codex_responses", "api.meta.ai": "codex_responses", "api.actual.inc": "chat_completions",
-    "api.router.com": "codex_responses", "api.anthropic.com": "anthropic_messages",
-}
+# so the runtime resolver stays in lockstep: api.anthropic.com — native Messages.
+_HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions", "api.anthropic.com": "anthropic_messages"}
 
-# codex_app_server is opt-in: hand the whole turn to a `codex app-server` subprocess (Codex's own
-# tool runtime), gated on `model.openai_runtime == "codex_app_server"` AND provider in {openai, openai-codex}.
-_VALID_API_MODES = {"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse", "codex_app_server"}
+_VALID_API_MODES = {"chat_completions", "anthropic_messages", "bedrock_converse"}
 
 
 def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
     """Auto-detect api_mode from the resolved base URL, or None. Exact-hostname matches reject
     lookalike subdomains (api.anthropic.com.attacker.test) and path-segment spoofing
-    (proxy.test/api.anthropic.com/v1). Official OpenAI hosts (incl. us./eu. data-residency hosts)
-    need Responses for GPT-5.x tool calls with reasoning.
+    (proxy.test/api.anthropic.com/v1).
 
     - Direct api.anthropic.com endpoints must use the native Messages API (``/v1/messages``). Anthropic also
     exposes an OpenAI-compat ``/chat/completions`` shim on the same host, but Pro/Max OAuth subscriptions
@@ -153,7 +146,7 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
     """
     normalized = (base_url or "").strip().lower().rstrip("/")
     hostname = base_url_hostname(base_url)
-    mandated = _HOST_MANDATED_API_MODES.get(hostname) or ("codex_responses" if is_official_openai_host(base_url) else None)
+    mandated = _HOST_MANDATED_API_MODES.get(hostname)
     if mandated:
         return mandated
     path = base_url_path(normalized)
@@ -168,7 +161,7 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
 
 def _parse_api_mode(raw: Any) -> Optional[str]:
     """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
-    ``anthropic``, ``responses``, …) are canonicalized first so old configs keep their transport
+    ``anthropic``, ``bedrock``, …) are canonicalized first so old configs keep their transport
     instead of silently falling through to hostname-based detection. A mode with a registered
     transport (a provider plugin's own dialect) is valid too."""
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
@@ -220,16 +213,11 @@ def _on_declared_anthropic_endpoint(provider: str, base_url: str) -> bool:
 
 
 def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:
-    """api_mode for legacy/plain ``provider: custom`` endpoints — conservative by default: only
-    direct OpenAI/xAI/Meta URLs imply Responses; named custom providers opt in via ``api_mode``."""
+    """api_mode for legacy/plain ``provider: custom`` endpoints: the persisted ``api_mode``, else URL
+    detection, else ``chat_completions``."""
     if is_actual_route(base_url=base_url):
         return "chat_completions"
-    configured_mode = _parse_api_mode(model_cfg.get("api_mode"))
-    detected_mode = _detect_api_mode_for_url(base_url)
-    if configured_mode == "codex_responses" and detected_mode != "codex_responses":
-        logger.info("Ignoring persisted custom api_mode=codex_responses for non-OpenAI endpoint %s", base_url or "(unknown)")
-        configured_mode = None
-    return configured_mode or detected_mode or "chat_completions"
+    return _parse_api_mode(model_cfg.get("api_mode")) or _detect_api_mode_for_url(base_url) or "chat_completions"
 
 
 def _same_registered_provider(provider: str, configured_provider: str) -> bool:
@@ -273,37 +261,19 @@ def _per_model_profile(provider: str) -> Any:
 
 def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, *,
                               target_model: Optional[str] = None) -> str:
-    """api_mode for a provider that routes per model: its hard per-model wire wins over a stale persisted
-    ``codex_responses`` (pure check, no network); otherwise the profile decides with the live key."""
+    """api_mode for a provider that routes per model: a persisted mode wins; otherwise the profile
+    decides with the live key."""
     from agent.provider_route_hooks import model_api_mode
     profile = _per_model_profile(provider)
     configured_mode = _configured_api_mode(provider, model_cfg)
-    # Use the model being resolved, not the persisted default: a Claude MoA slot inheriting
-    # codex_responses from a GPT-5 default fails with "model ... does not support Responses API".
+    # Use the model being resolved, not the persisted default (a MoA slot resolves its own model).
     model_name = str(_effective_model(model_cfg, target_model)).strip()
     if configured_mode:
-        # A stale explicit ``codex_responses`` (written by setup for the model first picked, kept after a
-        # switch to a chat-only model) must not override the provider's per-model requirement: the
-        # Responses request silently succeeds but returns no reasoning content (#46527).
-        if (configured_mode == "codex_responses" and model_name and profile is not None
-                and model_api_mode(profile, model_name) == "chat_completions"):
-            return "chat_completions"
         return configured_mode
     if profile is None:
         return "chat_completions"
     declared = profile.api_mode or "chat_completions"  # the hook's None means "keep the static api_mode"
     return (model_api_mode(profile, model_name, api_key=api_key) or declared) if model_name else declared
-
-
-def _azure_inferred_api_mode(effective_model: str, api_mode: str) -> str:
-    """Upgrade api_mode for GPT-5.x / codex / o1-o4 deployments on Azure Foundry (Azure 400s
-    /chat/completions on these). Skipped when the user explicitly picked anthropic_messages."""
-    if not effective_model or api_mode == "anthropic_messages":
-        return api_mode
-    try:
-        return _models.azure_foundry_model_api_mode(effective_model) or api_mode
-    except Exception:
-        return api_mode
 
 
 def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], base_url: str, effective_model: Any, *,
@@ -326,28 +296,7 @@ def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key
     """api_mode for a registry ``api_key`` provider (explicit and env/config paths)."""
     if _per_model_profile(provider) is not None:
         return _profile_runtime_api_mode(provider, model_cfg, api_key, target_model=effective_model)
-    if provider == "xai":
-        # Ramp Router: Responses-native host — /v1/chat/completions is only a minimal compatibility shim,
-        # while reasoning and caching support live on /v1/responses (docs.router.com/api/endpoint). Mirrors
-        # the host_mandated_api_mode clause in hermes_cli/providers.py so the runtime resolver stays in
-        # lockstep. Exact hostname per #32243.
-        return "codex_responses"
     return _configured_or_fallback_api_mode(provider, model_cfg, base_url, effective_model, opencode_by_model=opencode_by_model)
-
-
-def _maybe_apply_codex_app_server_runtime(*, provider: str, api_mode: str, model_cfg: Optional[dict[str, Any]],
-                                          requested_provider: str = "") -> str:
-    """Opt-in rewrite to "codex_app_server" via ``model.openai_runtime``. Eligible: ``openai`` /
-    ``openai-codex``, and a configured named custom provider (``providers.<name>``) whose id codex
-    looks up in its own ``[model_providers.<name>]`` table (#75186). Anonymous ``custom`` has no
-    stable id and stays ineligible. No-op when unset, "auto", or empty. Applied once, on the
-    runtime ``resolve_runtime_provider`` picked — never inside an individual ladder rung."""
-    if not model_cfg or str(model_cfg.get("openai_runtime") or "").strip().lower() != "codex_app_server":
-        return api_mode
-    if provider in {"openai", "openai-codex"} or requested_provider in {"openai", "openai-codex"} \
-            or (provider == "custom" and codex_model_provider_id(requested_provider)):
-        return "codex_app_server"
-    return api_mode
 
 
 # ── base_url / credential helpers ──────────────────────────────────────────────────────────
@@ -382,7 +331,7 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     """True when ``base_url`` is another built-in provider's canonical endpoint, not ``provider``'s.
 
     A persisted session route that pairs one provider with another's endpoint is left over from a
-    switch that kept the old URL (openai-codex + the Nous Portal URL sent the Codex slug to the Portal).
+    switch that kept the old URL (a provider paired with the Nous Portal URL sent its slug to the Portal).
     Only registered providers are judged: a custom or proxy URL is never another provider's canonical one.
     """
     pconfig = PROVIDER_REGISTRY.get(str(provider or "").strip().lower())
@@ -557,7 +506,7 @@ from hermes_cli.runtime_provider_custom import (
     _LLAMACPP_ALIASES, _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
-    _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
+    _try_resolve_from_custom_pool, canonical_custom_identity, expand_direct_api_alias,
     find_custom_provider_identity,
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
@@ -574,10 +523,10 @@ from hermes_cli.runtime_provider_backends import (
 # are valid only against the Anthropic Messages endpoint, so a stale model.api_mode from a prior
 # OpenAI-compatible provider is never honoured for it (it would 404 on /chat/completions).
 _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
-    "openai-codex": ("codex_responses", DEFAULT_CODEX_BASE_URL), "xai-oauth": ("codex_responses", DEFAULT_XAI_OAUTH_BASE_URL),
+    "xai-oauth": ("chat_completions", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": ("chat_completions", DEFAULT_QWEN_BASE_URL), "openrouter": ("chat_completions", OPENROUTER_BASE_URL),
     "minimax-oauth": ("anthropic_messages", lambda: getattr(PROVIDER_REGISTRY.get("minimax-oauth"), "inference_base_url", "")),
-    "xai": ("codex_responses", ""),
+    "xai": ("chat_completions", ""),
 }
 
 
@@ -587,17 +536,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
         base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
     if provider in _POOL_ENTRY_SIMPLE_MODES:
         api_mode, default_url = _POOL_ENTRY_SIMPLE_MODES[provider]
-        if provider == "openai-codex":
-            # Pool entries retain the canonical ChatGPT URL, but the profile-wide
-            # HERMES_CODEX_BASE_URL override must apply consistently to every
-            # credential source, including pooled OAuth credentials.
-            override_url = get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
-            if override_url:
-                return api_mode, override_url
-            # model.base_url is the secondary proxy override (same rule as the generic tail below:
-            # only when the pool row still carries the canonical URL).
-            if base_url in ("", default_url):
-                base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
         if provider == "xai":
             # Env-seeded rows keep the registry host. model.base_url is the relay
             # override, and only while the row is still that host — an explicit
@@ -619,7 +557,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
         if _cfg_provider(model_cfg) == "azure-foundry":
             base_url = _config_base_url_for_provider(model_cfg, "azure-foundry") or base_url
             api_mode = _parse_api_mode(model_cfg.get("api_mode")) or api_mode
-        api_mode = _azure_inferred_api_mode(effective_model, api_mode)
         return api_mode, (re.sub(r"/v1/?$", "", base_url) if api_mode == "anthropic_messages" else base_url)
     # Missing and registry-default endpoints may use this provider's configured URL.
     # An explicit per-credential endpoint remains authoritative.
@@ -723,13 +660,6 @@ def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, re
     return creds.get("api_key", ""), explicit_base_url or creds.get("base_url", "").rstrip("/") or base_url, creds.get(expiry_key)
 
 
-def _explicit_codex(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
-    api_key, base_url, last_refresh = _creds_fallback(api_key, explicit_base_url, explicit_base_url or DEFAULT_CODEX_BASE_URL,
-                                                      None, "last_refresh", resolve_codex_runtime_credentials)
-    return _runtime("openai-codex", "codex_responses", base_url, api_key, source="explicit", last_refresh=last_refresh,
-                    requested_provider=requested_provider)
-
-
 def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
     # A supplied token is the credential: the Qwen CLI login is read only when none was given.
     api_key, base_url, expires_at_ms = _creds_fallback(api_key, explicit_base_url, explicit_base_url or _qwen_base_url(),
@@ -787,7 +717,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
 # Providers with a dedicated explicit-credential builder; everything else goes through the
 # registry ``api_key`` path (or None when the provider takes no explicit creds).
 _EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
-    "anthropic": _explicit_anthropic, "openai-codex": _explicit_codex, "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
+    "anthropic": _explicit_anthropic, "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
     "azure-foundry": lambda rq, mc, key, url, tm: _resolve_azure_foundry_runtime(requested_provider=rq, model_cfg=mc,
                                                                                  explicit_api_key=key, explicit_base_url=url),
 }
@@ -829,9 +759,7 @@ class _OAuthRuntimeSpec:
 _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
     "nous": _OAuthRuntimeSpec(_resolve_nous_creds, nous_api_mode, "portal", "expires_at",
                               "Auto-detected Nous provider but credentials failed"),
-    "openai-codex": _OAuthRuntimeSpec(lambda: resolve_codex_runtime_credentials(), "codex_responses", "hermes-auth-store",
-                                      "last_refresh", "Auto-detected Codex provider but credentials failed"),
-    "xai-oauth": _OAuthRuntimeSpec(lambda: resolve_xai_oauth_runtime_credentials(), "codex_responses", "hermes-auth-store",
+    "xai-oauth": _OAuthRuntimeSpec(lambda: resolve_xai_oauth_runtime_credentials(), "chat_completions", "hermes-auth-store",
                                    "last_refresh", "Auto-detected xAI OAuth provider but credentials failed", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
                                     "expires_at_ms", "Qwen OAuth credentials failed"),
@@ -874,7 +802,7 @@ def _azure_anthropic_env_key(model_cfg: dict[str, Any]) -> str:
 
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:
     """Native Anthropic (Messages API) from env/auth store; ``model.base_url`` honoured only when
-    the configured provider is anthropic (else a Codex endpoint would leak into Anthropic requests)."""
+    the configured provider is anthropic (else another provider's endpoint would leak into Anthropic requests)."""
     base_url = _anthropic_cfg_base_url(model_cfg) or _ANTHROPIC_DEFAULT_BASE_URL
     # Microsoft Foundry endpoints reject Claude Code OAuth tokens, which resolve_anthropic_token()
     # would return first — use the env key directly.
@@ -1023,15 +951,9 @@ def _tag(runtime: Optional[dict[str, Any]], requested_provider: str) -> Optional
 
 
 def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
-    """Rung 3: a configured named custom provider. Honours the ``model.openai_runtime`` opt-in like the
-    pool path does for openai/openai-codex (codex resolves the provider from its own config by id)."""
-    runtime = _tag(_resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                                explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
-    if runtime and runtime.get("provider") == "custom":
-        runtime["api_mode"] = _maybe_apply_codex_app_server_runtime(
-            provider="custom", api_mode=runtime.get("api_mode") or "chat_completions", model_cfg=_get_model_config(),
-            requested_provider=requested_provider)
-    return runtime
+    """Rung 3: a configured named custom provider."""
+    return _tag(_resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
+                                             explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
 
 
 def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
@@ -1049,12 +971,10 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
-      7. OAuth specs (nous/codex/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
+      7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → minimax-oauth
          → external-process → anthropic env → bedrock → registry api_key providers
       8. OpenRouter / bare-custom fallback
-      9. ``model.openai_runtime`` overlay (openai/openai-codex, named custom providers): rewrites the picked rung's
-         api_mode to ``codex_app_server``; the rung's credential/endpoint is then not used
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
     requested_provider = resolve_requested_provider(requested)
@@ -1063,23 +983,10 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     _raise_if_provider_disabled(requested_provider)
     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
-    # The pre-expansion name is what the codex_app_server overlay judges: ``openai`` is eligible,
-    # the anonymous ``custom`` it expands to is not.
-    requested_alias = requested_provider
     requested_provider, explicit_base_url = expand_direct_api_alias(requested_provider, explicit_base_url)
     _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
     runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
     _raise_for_credentialless_bare_custom(requested_provider, runtime)
-    # model.openai_runtime is applied ONCE, after the ladder: every rung (pool, OAuth store,
-    # explicit --api-key/--base-url, env key) hardcodes the wire api_mode for openai/openai-codex,
-    # so applying the opt-in inside one rung left the others on codex_responses (#115169).
-    api_mode = _maybe_apply_codex_app_server_runtime(
-        provider=runtime.get("provider", ""), api_mode=runtime.get("api_mode", ""), model_cfg=_get_model_config(),
-        requested_provider=requested_alias)
-    if api_mode != runtime.get("api_mode"):
-        logger.info("model.openai_runtime=codex_app_server overrides the %s runtime (source=%s); its credential/endpoint "
-                    "is not used — the app-server authenticates with its own login", runtime.get("provider"), runtime.get("source"))
-    runtime["api_mode"] = api_mode
     return runtime
 
 

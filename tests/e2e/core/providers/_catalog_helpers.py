@@ -47,15 +47,15 @@ FINAL = "CATALOG-TURN-COMPLETE"
 
 # Wire dialect the fake must see for each transport the runtime can resolve. A transport missing
 # here FAILS the matrix row (teach CatalogFake the dialect); it never becomes a skip.
-DIALECT_OF_API_MODE = {"chat_completions": "chat", "anthropic_messages": "anthropic", "codex_responses": "responses"}
+DIALECT_OF_API_MODE = {"chat_completions": "chat", "anthropic_messages": "anthropic"}
 # Header that must carry the key, per dialect (Anthropic Messages = x-api-key; OpenAI wire = Bearer).
-AUTH_HEADER_OF_DIALECT = {"chat": "authorization", "responses": "authorization", "anthropic": "x-api-key"}
+AUTH_HEADER_OF_DIALECT = {"chat": "authorization", "anthropic": "x-api-key"}
 # Where the documented base-URL override points, per dialect (Anthropic needs a ``/anthropic``
 # path: the product only trusts an Anthropic-protocol override that looks like one).
-URL_SUFFIX_OF_DIALECT = {"chat": "/v1", "responses": "/v1", "anthropic": "/anthropic"}
+URL_SUFFIX_OF_DIALECT = {"chat": "/v1", "anthropic": "/anthropic"}
 # Inference endpoint appended to the configured base URL, per dialect (the Anthropic SDK appends
 # ``/v1/messages`` to an unversioned base; the OpenAI SDK appends to a ``/v1`` base).
-ENDPOINT_OF_DIALECT = {"chat": "/chat/completions", "responses": "/responses", "anthropic": "/v1/messages"}
+ENDPOINT_OF_DIALECT = {"chat": "/chat/completions", "anthropic": "/v1/messages"}
 
 # The ONLY reasons a discovered provider may leave the matrix: auth types whose transport cannot
 # be pointed at a loopback HTTP fake by config/env alone, and named keyless providers.
@@ -109,8 +109,8 @@ class Row:
     base_url: str
     aliases: tuple[str, ...]
     supports_model_listing: bool
-    # The declared transport is mandated by the provider's OWN host (e.g. a Responses-native
-    # endpoint); at a foreign base URL the product speaks plain chat completions instead.
+    # The declared transport is mandated by the provider's OWN host; at a foreign base URL the
+    # product speaks plain chat completions instead.
     host_mandated: bool = False
 
     @property
@@ -134,7 +134,7 @@ class Row:
         assert self.dialect, f"{self.name}: transport {self.api_mode!r} has no loopback dialect"
         p = self.base_path
         out = {p + ENDPOINT_OF_DIALECT[self.dialect]: self.dialect}
-        if self.dialect == "responses" or self.host_mandated:
+        if self.host_mandated:
             out[p + ENDPOINT_OF_DIALECT["chat"]] = "chat"
         # Listing: ``/models`` under the configured base; under the Anthropic override also the
         # Anthropic API's own ``/v1/models`` (the SDK's versioned path).

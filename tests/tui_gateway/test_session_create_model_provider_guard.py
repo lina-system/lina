@@ -30,7 +30,6 @@ def _create(monkeypatch, tmp_path):
 @pytest.mark.parametrize("params", [
     {"model": "gpt-5.5", "provider": "anthropic"},
     {"model": "gpt-5.5"},  # provider implied by the profile config
-    {"model": "deepseek/deepseek-v4-flash-0731", "provider": "openai-codex"},  # the incident pair
 ])
 def test_session_create_rejects_incoherent_model_provider_pair_before_any_state(_create, params):
     response, sessions = _create(params)

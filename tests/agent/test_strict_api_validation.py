@@ -63,8 +63,8 @@ class TestStrictApiValidation:
                 "tool_calls": [
                     {
                         "id": "call_123",
-                        "call_id": "call_123",  # Codex-only field
-                        "response_item_id": "fc_123",  # Codex-only field
+                        "call_id": "call_123",  # Hermes-internal field
+                        "response_item_id": "fc_123",  # carried by older persisted rows
                         "type": "function",
                         "function": {"name": "terminal", "arguments": '{"command":"pwd"}'},
                     }
@@ -73,7 +73,7 @@ class TestStrictApiValidation:
             {"role": "tool", "tool_call_id": "call_123", "content": "/tmp"},
         ]
 
-        # After _build_api_kwargs, Codex fields should be stripped
+        # After _build_api_kwargs, Hermes-internal fields should be stripped
         kwargs = agent._build_api_kwargs(messages)
 
         assistant_msg = kwargs["messages"][1]

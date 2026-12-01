@@ -20,8 +20,8 @@ def _make_agent(fallback_model=None):
     ):
         agent = AIAgent(
             api_key="test-key",
-            provider="openai-codex",
-            base_url="https://chatgpt.com/backend-api/codex",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
@@ -31,7 +31,7 @@ def _make_agent(fallback_model=None):
         return agent
 
 
-def _mock_client(base_url="https://chatgpt.com/backend-api/codex", api_key="fb-key"):
+def _mock_client(base_url="https://api.x.ai/v1", api_key="fb-key"):
     mock = type("Client", (), {})()
     mock.base_url = base_url
     mock.api_key = api_key
@@ -47,7 +47,7 @@ class TestNousFallbackLocalAvailability:
         agent = _make_agent(
             fallback_model=[
                 {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
-                {"provider": "openai-codex", "model": "gpt-5.5"},
+                {"provider": "xai", "model": "grok-4.3"},
             ]
         )
         with patch(
@@ -55,11 +55,11 @@ class TestNousFallbackLocalAvailability:
             return_value={},
         ), patch(
             "agent.auxiliary_client.resolve_provider_client",
-            return_value=(_mock_client(api_key="fb"), "gpt-5.5"),
+            return_value=(_mock_client(api_key="fb"), "grok-4.3"),
         ):
             activated = agent._try_activate_fallback(None)
         assert activated is True
-        assert agent.model == "gpt-5.5"
+        assert agent.model == "grok-4.3"
 
 
     def test_present_nous_token_allows_activation(self):
@@ -67,7 +67,7 @@ class TestNousFallbackLocalAvailability:
         agent = _make_agent(
             fallback_model=[
                 {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
-                {"provider": "openai-codex", "model": "gpt-5.5"},
+                {"provider": "xai", "model": "grok-4.3"},
             ]
         )
         with patch(

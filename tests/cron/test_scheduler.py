@@ -1135,14 +1135,14 @@ class TestRunJobConfigEnvVarExpansion:
         assert kwargs["model"] == "grok-4.5"
 
     def test_auth_fallback_switches_provider_and_model_together(self, tmp_path):
-        """Codex auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
+        """Primary auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
         a pinned one does not walk the global chain, #100437)."""
         from hermes_cli.auth import AuthError
 
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: gpt-5.6-sol\n"
-            "  provider: openai-codex\n"
+            "  provider: openai-api\n"
             "fallback_providers:\n"
             "  - provider: anthropic\n"
             "  - provider: openrouter\n"
@@ -1159,8 +1159,8 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "openai-codex"):
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") in (None, "openai-api"):
+                raise AuthError("No OpenAI credentials stored")
             assert kwargs["requested"] == "openrouter"
             assert kwargs["target_model"] == "z-ai/glm-5.2"
             return {**self._RUNTIME, "provider": "openrouter"}

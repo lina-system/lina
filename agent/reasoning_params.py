@@ -244,10 +244,10 @@ class ReasoningParamsMixin:
     @staticmethod
     def _sanitize_tool_calls_for_strict_api(api_msg: dict, model: str | None = None, *, base_url: str | None = None,
                                             provider: str | None = None) -> dict:
-        """Strip Codex Responses fields from tool_calls for strict Chat Completions APIs (Mistral, Fireworks
-        400/422 on unknown fields). ``extra_content`` (Gemini thought_signature) is kept only on Gemini routes
-        (model family, Gemini host or provider). Builds new dicts so the internal history keeps the Codex
-        fields for a later fallback."""
+        """Strip Hermes-internal fields (``call_id``; ``response_item_id`` on older persisted rows) from
+        tool_calls for strict Chat Completions APIs (Mistral, Fireworks 400/422 on unknown fields).
+        ``extra_content`` (Gemini thought_signature) is kept only on Gemini routes (model family, Gemini host
+        or provider). Builds new dicts so the internal history keeps its fields."""
         tool_calls = api_msg.get("tool_calls")
         if not isinstance(tool_calls, list):
             return api_msg
@@ -259,7 +259,3 @@ class ReasoningParamsMixin:
         return api_msg
 
     _sanitize_tool_call_arguments = _forward_static("agent.agent_runtime_helpers", "sanitize_tool_call_arguments")
-
-    def _should_sanitize_tool_calls(self) -> bool:
-        """True for every non-Codex API: Codex Responses fields are not Chat Completions schema and 400 elsewhere."""
-        return self.api_mode != "codex_responses"

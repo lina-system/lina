@@ -1335,7 +1335,7 @@ def _get_usage(agent) -> dict:
         usage.update(context_usage_fields(comp))
         usage["compressions"] = getattr(comp, "compression_count", 0) or 0
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
-    # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
+    # data (no latency samples yet; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):
         # Mirrors the classic CLI bar (cli.py _get_status_bar_snapshot / PR #98250): hit =
         # session_cache_read_tokens / session_prompt_tokens (CanonicalUsage.prompt_tokens = input +

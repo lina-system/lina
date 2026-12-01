@@ -14,8 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.prompt_cache_scope import resolve_prompt_cache_scope
-from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
+from agent.prompt_cache_scope import (
+    _cache_scope_from_session_id,
+    _content_cache_key,
+    resolve_prompt_cache_scope,
+)
+from agent.transports.chat_completions import _add_prompt_cache_key
 from hermes_state import SessionDB
 
 
@@ -239,74 +243,9 @@ class TestRotationContinuityEndToEnd:
 
 
 class TestTransportWiring:
-    """cache_scope_id reaches the key derivation on both transports."""
-
-    def test_codex_build_kwargs_prefers_cache_scope_id(self):
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        base = dict(
-            model="gpt-5.5",
-            messages=[
-                {"role": "system", "content": "sys"},
-                {"role": "user", "content": "hi"},
-            ],
-            tools=[],
-        )
-        # Rotation: different physical ids, same logical scope -> same key.
-        k1 = transport.build_kwargs(
-            **base, session_id="root-sess", cache_scope_id="root-sess"
-        )
-        k2 = transport.build_kwargs(
-            **base, session_id="rotated-1", cache_scope_id="root-sess"
-        )
-        assert k1["prompt_cache_key"] == k2["prompt_cache_key"]
-        # Without the logical scope, rotation used to change the key.
-        k3 = transport.build_kwargs(**base, session_id="rotated-1")
-        assert k3["prompt_cache_key"] != k1["prompt_cache_key"]
-
-    def test_codex_session_header_keeps_physical_id(self):
-        """Transcript identity (#57012 contract) must NOT be rewritten."""
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        kwargs = transport.build_kwargs(
-            model="gpt-5.5",
-            messages=[
-                {"role": "system", "content": "sys"},
-                {"role": "user", "content": "hi"},
-            ],
-            tools=[],
-            session_id="rotated-1",
-            cache_scope_id="root-sess",
-            is_codex_backend=True,
-        )
-        assert kwargs["extra_headers"]["session_id"] == "rotated-1"
-        # Routing header mirrors the body's scoped cache key.
-        assert kwargs["extra_headers"]["x-client-request-id"] == kwargs[
-            "prompt_cache_key"
-        ]
-
-    def test_xai_conv_id_uses_logical_scope(self):
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        kwargs = transport.build_kwargs(
-            model="grok-4",
-            messages=[
-                {"role": "system", "content": "sys"},
-                {"role": "user", "content": "hi"},
-            ],
-            tools=[],
-            session_id="rotated-1",
-            cache_scope_id="root-sess",
-            is_xai_responses=True,
-        )
-        assert kwargs["extra_headers"]["x-grok-conv-id"] == "root-sess"
+    """cache_scope_id reaches the key derivation on the transport."""
 
     def test_chat_completions_prefers_cache_scope_id(self):
-        from agent.transports.chat_completions import _add_prompt_cache_key
-
         messages = [{"role": "system", "content": "sys"}]
 
         def key(session_id, cache_scope_id=None):
@@ -326,28 +265,20 @@ class TestTransportWiring:
 
     def test_cron_normalization_still_applies_to_scope(self):
         """cron_<job>_<ts> scopes still normalize per-fire timestamps away."""
-        from agent.transports.codex import ResponsesApiTransport
 
-        transport = ResponsesApiTransport()
-        base = dict(
-            model="gpt-5.5",
-            messages=[
-                {"role": "system", "content": "sys"},
-                {"role": "user", "content": "hi"},
-            ],
-            tools=[],
-        )
-        k1 = transport.build_kwargs(
-            **base,
-            session_id="cron_backup_20260814_120000",
-            cache_scope_id="cron_backup_20260814_120000",
-        )
-        k2 = transport.build_kwargs(
-            **base,
-            session_id="cron_backup_20260815_120000",
-            cache_scope_id="cron_backup_20260815_120000",
-        )
-        assert k1["prompt_cache_key"] == k2["prompt_cache_key"]
+        def key(scope):
+            kwargs: dict = {}
+            _add_prompt_cache_key(
+                kwargs,
+                messages=[{"role": "system", "content": "sys"}],
+                tools=None,
+                supports_prompt_cache_key=True,
+                session_id=scope,
+                cache_scope_id=scope,
+            )
+            return kwargs["prompt_cache_key"]
+
+        assert key("cron_backup_20260814_120000") == key("cron_backup_20260815_120000")
 
 
 class TestPerResponseRunNonceIsolation:
@@ -380,14 +311,15 @@ class TestPerResponseRunNonceIsolation:
 
     @staticmethod
     def _prompt_cache_key(session_id: str) -> str:
-        from agent.transports.codex import ResponsesApiTransport
-
-        return ResponsesApiTransport().build_kwargs(
-            model="gpt-5.5",
+        kwargs: dict = {}
+        _add_prompt_cache_key(
+            kwargs,
             messages=[{"role": "system", "content": "same"}],
-            tools=[],
+            tools=None,
+            supports_prompt_cache_key=True,
             session_id=session_id,
-        )["prompt_cache_key"]
+        )
+        return kwargs["prompt_cache_key"]
 
     def test_external_uuid_identity_remains_isolated(self):
         """Two independent API-supplied ids may differ only in a trailing hex.
@@ -469,30 +401,6 @@ class TestPerResponseRunNonceIsolation:
         provider profiles — and these call sites pass neither, exactly as an
         undeclared conversation would.
         """
-        from agent.transports.chat_completions import _add_prompt_cache_key
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        base = dict(model="gpt-5.5", messages=self.SYS, tools=[])
-        assert (
-            transport.build_kwargs(**base, session_id=self.RESPONSE_1)[
-                "prompt_cache_key"
-            ]
-            != transport.build_kwargs(**base, session_id=self.RESPONSE_2)[
-                "prompt_cache_key"
-            ]
-        )
-
-        xai = dict(model="grok-4", messages=self.SYS, tools=[], is_xai_responses=True)
-        assert (
-            transport.build_kwargs(**xai, session_id=self.RESPONSE_1)["extra_headers"][
-                "x-grok-conv-id"
-            ]
-            != transport.build_kwargs(**xai, session_id=self.RESPONSE_2)[
-                "extra_headers"
-            ]["x-grok-conv-id"]
-        )
-
         def chat_key(session_id):
             kwargs: dict = {}
             _add_prompt_cache_key(

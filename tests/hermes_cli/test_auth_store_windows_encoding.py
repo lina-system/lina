@@ -1,6 +1,6 @@
 """Regression tests for auth store encoding on Windows.
 
-``_load_auth_store`` and the Codex/Nous shared-store readers previously called
+``_load_auth_store`` and the Nous shared-store reader previously called
 ``Path.read_text()`` with no ``encoding=``, so the bytes were decoded with
 ``locale.getpreferredencoding()`` — cp1252 on Windows. The store is *written* as
 UTF-8 (``_save_auth_store`` uses ``encoding="utf-8"``), so any non-ASCII byte
@@ -85,8 +85,7 @@ class TestAuthStoreEncodingRoundTrip:
         store = {
             "version": auth.AUTH_STORE_VERSION,
             "providers": {
-                "openai-codex": {
-                    "auth_mode": "chatgpt",
+                "xai-oauth": {
                     "label": "工作账号 🔥",  # non-ASCII: CJK + emoji
                     "tokens": {"access_token": "a", "refresh_token": "r"},
                 }
@@ -98,8 +97,8 @@ class TestAuthStoreEncodingRoundTrip:
         loaded = auth._load_auth_store(auth_path)
 
         # The label round-trips exactly — the provider is NOT lost.
-        assert "openai-codex" in loaded["providers"]
-        assert loaded["providers"]["openai-codex"]["label"] == "工作账号 🔥"
+        assert "xai-oauth" in loaded["providers"]
+        assert loaded["providers"]["xai-oauth"]["label"] == "工作账号 🔥"
 
     def test_load_does_not_corrupt_store_on_non_ascii(self, hermes_home, windows_default_encoding):
         """The pre-fix bug wiped the store to empty on a UnicodeDecodeError.
@@ -244,10 +243,9 @@ class TestAuthJsonSiblingReaders:
         """
         store = {
             "version": auth.AUTH_STORE_VERSION,
-            "active_provider": "openai-codex",
+            "active_provider": "xai-oauth",
             "providers": {
-                "openai-codex": {
-                    "auth_mode": "chatgpt",
+                "xai-oauth": {
                     "label": "工作账号",  # non-ASCII CJK
                     "tokens": {"access_token": "a", "refresh_token": "r"},
                 }
@@ -264,7 +262,7 @@ class TestAuthJsonSiblingReaders:
         # provider's status. The active provider IS logged in, so the UTF-8
         # read must succeed and surface True.
         def fake_status(provider_id=None):
-            if provider_id == "openai-codex":
+            if provider_id == "xai-oauth":
                 return {"logged_in": True}
             return {"logged_in": False}
 

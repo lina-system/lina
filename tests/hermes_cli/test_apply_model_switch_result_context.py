@@ -3,8 +3,8 @@
 Bug (April 2026): after choosing a model from the interactive `/model` picker,
 ``HermesCLI._apply_model_switch_result()`` printed ``ModelInfo.context_window``
 straight from models.dev, which always reports the vendor-wide value (e.g.
-gpt-5.5 = 1,050,000 on ``openai``). That ignored provider-specific caps — in
-particular, ChatGPT Codex OAuth enforces 272K on the same slug. The sibling
+gpt-5.5 = 1,050,000 on ``openai``). That ignored provider-specific caps — a
+provider that serves the same slug with a 272K window. The sibling
 ``_handle_model_switch()`` (typed ``/model <name>``) was already fixed to use
 ``resolve_display_context_length()``; the picker path was missed, causing
 "sometimes 1M, sometimes 272K" for the same model across sibling UI paths.
@@ -59,20 +59,20 @@ def _run_display(monkeypatch, result):
     return captured
 
 
-def test_picker_path_uses_provider_aware_context_on_codex(monkeypatch):
+def test_picker_path_uses_provider_aware_context(monkeypatch):
     """``_apply_model_switch_result`` must prefer the provider-aware resolver
-    (272K on Codex) over the raw models.dev value (1.05M for gpt-5.5).
+    (a 272K provider cap) over the raw models.dev value (1.05M for gpt-5.5).
     """
     result = ModelSwitchResult(
         success=True,
         new_model="gpt-5.5",
-        target_provider="openai-codex",
+        target_provider="copilot",
         provider_changed=True,
         api_key="",
-        base_url="https://chatgpt.com/backend-api/codex",
-        api_mode="codex_responses",
+        base_url="https://api.githubcopilot.com",
+        api_mode="chat_completions",
         warning_message="",
-        provider_label="ChatGPT Codex",
+        provider_label="GitHub Copilot",
         resolved_via_alias=False,
         capabilities=None,
         model_info=_FakeModelInfo(),  # models.dev says 1.05M
@@ -86,10 +86,10 @@ def test_picker_path_uses_provider_aware_context_on_codex(monkeypatch):
 
     ctx_line = next((l for l in lines if "Context:" in l), "")
     assert "272,000" in ctx_line, (
-        f"picker-path display must show Codex's 272K cap, got: {ctx_line!r}"
+        f"picker-path display must show the provider's 272K cap, got: {ctx_line!r}"
     )
     assert "1,050,000" not in ctx_line, (
-        f"picker-path display leaked models.dev's 1.05M for Codex: {ctx_line!r}"
+        f"picker-path display leaked models.dev's 1.05M: {ctx_line!r}"
     )
 
 

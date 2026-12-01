@@ -15,7 +15,7 @@ import uuid
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
     SOURCE_MANUAL_DEVICE_CODE, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
-    STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
+    STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
 from agent.credential_pool_admin import CredentialNotSavedError
@@ -28,12 +28,12 @@ from hermes_cli.secret_prompt import masked_secret_prompt
 
 
 # Providers that support OAuth login in addition to API keys.
-_OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "openai-codex", "xai-oauth", "qwen-oauth", "minimax-oauth", "openrouter"}
+_OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "xai-oauth", "qwen-oauth", "minimax-oauth", "openrouter"}
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
 # Providers whose sibling CLI login Hermes may borrow (``auth.adopt_external_logins``).
-EXTERNAL_LOGIN_PROVIDERS = {"anthropic", "openai-codex"}
+EXTERNAL_LOGIN_PROVIDERS = {"anthropic"}
 
 
 def _get_custom_provider_entries() -> list[dict]:
@@ -225,25 +225,12 @@ class _OAuthAddSpec:
 
     login: Callable[[Any], dict]
     token: Callable[[dict], str]
-    # Pool ``source`` string, or a callable deriving it from the login result when one provider
-    # offers several flows (Codex: device code vs browser PKCE).
-    source: str | Callable[[dict], str]
+    source: str
     fields: Callable[[dict, str], dict]
     activate_first: bool = False
     # OpenRouter's PKCE exchange mints a plain API key (no refresh pair), so its pool entry is an
     # ``api_key`` row that happens to come from a browser login.
     auth_type: str = AUTH_TYPE_OAUTH
-
-
-def _codex_login(args) -> dict:
-    from hermes_cli.auth_codex_browser import codex_oauth_login
-    return codex_oauth_login(args)
-
-
-def _codex_pool_source(creds: dict) -> str:
-    if creds.get("source") == "loopback_pkce":
-        return f"{SOURCE_MANUAL}:loopback_pkce"
-    return SOURCE_MANUAL_DEVICE_CODE
 
 
 _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
@@ -255,15 +242,6 @@ _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
             "refresh_token": creds.get("refresh_token"),
             "expires_at_ms": creds.get("expires_at_ms"),
             "base_url": _provider_base_url(provider)}),
-    "openai-codex": _OAuthAddSpec(
-        login=_codex_login,
-        token=lambda creds: creds["tokens"]["access_token"],
-        source=_codex_pool_source,
-        fields=lambda creds, provider: {
-            "refresh_token": creds["tokens"].get("refresh_token"),
-            "base_url": creds.get("base_url"),
-            "last_refresh": creds.get("last_refresh")},
-        activate_first=True),
     "xai-oauth": _OAuthAddSpec(
         login=lambda args: auth_mod._xai_oauth_device_code_login(
             timeout_seconds=getattr(args, "timeout", None) or 20.0,
@@ -327,7 +305,7 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
             print(f"  {line}")
         return entry
 
-    # Codex-style auto-import: a shared Nous credential at <hermes-root>/shared/nous_auth.json
+    # Auto-import: a shared Nous credential at <hermes-root>/shared/nous_auth.json
     # (written by any previous login) makes `hermes --profile <name> auth add nous --type oauth`
     # a one-tap operation for multi-profile users.
     from hermes_cli.anon_auth import is_guest_state
@@ -360,7 +338,7 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
 def _unsuppress_provider_sources(provider: str) -> None:
     """Clear ALL suppressions for this provider — re-adding a credential is a strong signal the
     user wants auth re-enabled. Covers env:* (shell-exported vars), provider CLI tokens, claude_code,
-    qwen-cli, device_code (codex), etc. — one consistent re-engagement pattern."""
+    qwen-cli, device_code, etc. — one consistent re-engagement pattern."""
     try:
         suppressed = auth_mod._load_auth_store().get("suppressed_sources", {})
         for src in list(suppressed.get(provider, []) or []):
@@ -444,37 +422,16 @@ def _add_credential(args, provider: str, pool, requested_type: str) -> PooledCre
     # ``manual:*`` entries refresh from their own token pair, so they need no singleton shadow.
     entry = PooledCredential(
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=spec.auth_type, priority=0,
-        source=spec.source(creds) if callable(spec.source) else spec.source,
+        source=spec.source,
         access_token=token, **spec.fields(creds, provider))
     existing = pool.entries()
     entry = pool.add_entry(entry)
-    # The first Codex/xAI credential becomes the active provider (as the old singleton save path
+    # The first xAI credential becomes the active provider (as the old singleton save path
     # did implicitly); subsequent adds leave the active provider as-is.
     if spec.activate_first and not existing:
         auth_mod.mark_provider_active_if_unset(provider)
     print(f'Added {provider} OAuth credential #{len(pool.entries())}: "{entry.label}"')
-    if provider == "openai-codex":
-        _warn_same_codex_account(token, existing)
     return entry
-
-
-def _warn_same_codex_account(token: str, existing: list[PooledCredential]) -> None:
-    """Tell the user when a fresh Codex login is the same OpenAI account as a pooled credential.
-
-    Two logins of one account share a single token family upstream: the provider revokes the
-    older grant, so the second credential adds no quota and silently kills the first (#47096).
-    Only distinct accounts rotate independently — the pool cannot keep both alive.
-    """
-    identity = _codex_principal_identity(token)
-    if identity is None:
-        return
-    for position, sibling in enumerate(existing, start=1):
-        if _codex_principal_identity(sibling.access_token) == identity:
-            print(f'warning: this login is the same OpenAI account as openai-codex credential #{position} '
-                  f'("{sibling.label}"). Both logins share one token family, so OpenAI will revoke the older one '
-                  "and you gain no extra quota. Log into a different account instead, or keep just one "
-                  f"(`hermes auth remove openai-codex {position}`).", file=sys.stderr)
-            return
 
 
 def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep: str) -> None:
@@ -559,7 +516,7 @@ def auth_list_command(args) -> None:
 
 
 def _print_external_login_notice() -> None:
-    """One line telling the user why no Codex CLI / Claude Code login shows up when adoption is off."""
+    """One line telling the user why no Claude Code login shows up when adoption is off."""
     from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
     if not adopt_external_logins_enabled():
         print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)

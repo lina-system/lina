@@ -234,7 +234,7 @@ class TestAutoClientCacheModelCompatibility:
                 "model": "gpt-5.4",
                 "base_url": "https://aixj.vip/v1",
                 "api_key": "***",
-                "api_mode": "codex_responses",
+                "api_mode": "chat_completions",
             }
 
             with patch(
@@ -336,7 +336,7 @@ class TestCustomProviderAliasCollision:
         })
         from agent.auxiliary_client import resolve_provider_client
         from openai import OpenAI
-        client, model = resolve_provider_client("kimi", model="my-kimi-model", raw_codex=True)
+        client, model = resolve_provider_client("kimi", model="my-kimi-model")
         assert isinstance(client, OpenAI)
         assert "my-custom-kimi.example.com" in str(client.base_url)
         assert client.api_key == "my-kimi-key"
@@ -350,7 +350,7 @@ class TestCustomProviderAliasCollision:
         })
         monkeypatch.setenv("KIMI_API_KEY", "builtin-kimi-key")
         from agent.auxiliary_client import resolve_provider_client
-        client, _ = resolve_provider_client("kimi", model="kimi-k2-0905-preview", raw_codex=True)
+        client, _ = resolve_provider_client("kimi", model="kimi-k2-0905-preview")
         assert client is not None
         base_url = str(client.base_url)
         # Built-in kimi-coding points at api.moonshot.ai
@@ -372,7 +372,7 @@ class TestCustomProviderAliasCollision:
         from agent.auxiliary_client import resolve_provider_client
         from openai import OpenAI
 
-        client, model = resolve_provider_client(provider, model="local-model", raw_codex=True)
+        client, model = resolve_provider_client(provider, model="local-model")
 
         assert isinstance(client, OpenAI)
         assert str(client.base_url).rstrip("/") == "http://127.0.0.1:8081/v1"
@@ -390,7 +390,7 @@ class TestCustomProviderAliasCollision:
         from agent.auxiliary_client import resolve_provider_client
         from openai import OpenAI
         client, _ = resolve_provider_client(
-            "kimi-coding", model="kimi-k2", raw_codex=True,
+            "kimi-coding", model="kimi-k2",
             explicit_base_url="https://override.example.com",
             explicit_api_key="override-key",
         )

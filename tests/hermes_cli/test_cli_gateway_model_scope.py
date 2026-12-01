@@ -164,7 +164,7 @@ def test_a_second_once_before_the_turn_restores_the_route_before_the_first(monke
     conn = RecordingConnection({"model": "old/model", "provider": "openrouter"})
     cli_mod, stub, _printed = _chat_cli(monkeypatch, conn)
     cli_mod.HermesCLI._handle_model_switch(stub, "/model claude-sonnet-4.6 --provider anthropic --once")
-    _pick(monkeypatch, "gpt-5.4", "openai", "https://api.openai.com/v1", "codex_responses")
+    _pick(monkeypatch, "gpt-5.4", "openai", "https://api.openai.com/v1", "chat_completions")
     cli_mod.HermesCLI._handle_model_switch(stub, "/model gpt-5.4 --provider openai --once")
     stub.chat("the once turn")
     stub.chat("the turn after")

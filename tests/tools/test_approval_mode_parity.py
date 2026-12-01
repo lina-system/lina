@@ -7,9 +7,8 @@ must resolve identically on every surface that consults them:
     ``tools.approval_context._get_approval_timeout``
   - the TUI gateway: ``tui_gateway.server._load_approval_mode`` (delegates
     to the core as of the decision-core migration)
-  - the codex app-server surface: ``agent/codex_runtime.py`` feeds
-    ``auto_approve_*`` from ``tools.approval.is_approval_bypass_active()``,
-    which itself reads the core resolver — so parity there reduces to
+  - the bypass gate (MCP tool handlers): ``tools.approval.is_approval_bypass_active()``
+    reads the core resolver — so parity there reduces to
     ``is_approval_bypass_active() == (mode == "off")`` when no yolo
     source is active.
 
@@ -119,8 +118,7 @@ def test_mode_and_timeout_parity_across_surfaces(
     # TUI surface returns the identical mode (delegation invariant).
     assert tui_mode == core_mode
 
-    # Codex surface: auto-approve routing is derived from
-    # is_approval_bypass_active(), which must equal (mode == "off")
+    # Bypass gate: is_approval_bypass_active() must equal (mode == "off")
     # whenever no yolo source is active in this process.
     if not approval_mod._YOLO_MODE_FROZEN:
         with patch.object(

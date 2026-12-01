@@ -12,7 +12,7 @@ import time
 from contextlib import suppress
 from typing import Any, Callable, List, Optional, Tuple
 
-from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.message_content import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
@@ -557,7 +557,7 @@ def settle_held_final(agent, result: Any) -> None:
 
 def _settle_held_output(agent, result: Any) -> None:
     """A held turn's reply leaves only through its transform snapshot. ``finish_text_response``,
-    ``finalize_turn``, the Codex runtime and the truncation ceiling run it before persisting; every
+    ``finalize_turn`` and the truncation ceiling run it before persisting; every
     other exit (provider errors, retry exhaustion, interrupts, compression failures, ...) returns its
     text through ``run_conversation``, which calls this, so no path hands the user text the plugin
     did not see first, and a failed transform yields the withheld notice."""
@@ -671,7 +671,7 @@ def finalize_turn(
     if _exit_failure is not None and _exit_failure.fails_turn:
         failed = True
 
-    # Sibling producers (``turn_recovery``, ``codex_runtime``) return ``completed=False`` for an
+    # Sibling producers (``turn_recovery``) return ``completed=False`` for an
     # interrupted turn; the gateway stream gate and the API run status rely on that contract.
     completed = (
         final_response is not None

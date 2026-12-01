@@ -429,35 +429,6 @@ class TestFormatCostLabel:
         assert format_cost_label(Decimal("0.00005")) == "~$<0.0001"
 
 
-
-# ---------------------------------------------------------------------------
-# Subscription-included cost notes
-# ---------------------------------------------------------------------------
-
-
-class TestSubscriptionIncludedNotes:
-    """Subscription-included costs should carry a note clarifying no invoice."""
-
-    def test_included_cost_has_note(self):
-        """estimate_usage_cost for subscription-included route includes a note."""
-        # openai-codex is subscription_included
-        usage = CanonicalUsage(
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read_tokens=0,
-            cache_write_tokens=0,
-            reasoning_tokens=0,
-        )
-        result = estimate_usage_cost(
-            "gpt-5.4-mini",
-            usage,
-            provider="openai-codex",
-        )
-        assert result.status == "included"
-        assert result.amount_usd == Decimal(0)
-        assert len(result.notes) > 0
-
-
 def test_normalize_usage_reads_kimi_top_level_cached_tokens():
     """Kimi/Moonshot's native API reports context-cache hits as a top-level
     usage.cached_tokens, not OpenAI's nested
@@ -518,43 +489,8 @@ def test_usage_without_any_cache_fields_still_normalizes():
     assert normalized.input_tokens == 500
 
 
-def test_normalize_usage_handles_dict_shaped_usage():
-    """Regression test for #74314: when the Responses API returns usage as a
-    plain dict (e.g. from a middleware/proxy that deserialises JSON to dict
-    instead of a typed SDK object), normalize_usage() must read the same
-    token counts as it would from an attribute-style object.
-
-    Before this fix, getattr() on a dict silently returned 0 for every field,
-    so token counts and cost appeared as zero for dict-shaped usage.
-    """
-    # Same payload as both a dict and a SimpleNamespace
-    payload = {
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "input_tokens_details": {"cached_tokens": 60, "cache_creation_tokens": 10},
-    }
-    ns = SimpleNamespace(
-        input_tokens=100,
-        output_tokens=20,
-        input_tokens_details=SimpleNamespace(cached_tokens=60, cache_creation_tokens=10),
-    )
-
-    dict_result = normalize_usage(payload, api_mode="codex_responses")
-    ns_result = normalize_usage(ns, api_mode="codex_responses")
-
-    assert dict_result.input_tokens == ns_result.input_tokens, f"input_tokens: dict={dict_result.input_tokens} vs ns={ns_result.input_tokens}"
-    assert dict_result.output_tokens == ns_result.output_tokens, f"output_tokens: dict={dict_result.output_tokens} vs ns={ns_result.output_tokens}"
-    assert dict_result.cache_read_tokens == ns_result.cache_read_tokens, f"cache_read: dict={dict_result.cache_read_tokens} vs ns={ns_result.cache_read_tokens}"
-    assert dict_result.cache_write_tokens == ns_result.cache_write_tokens, f"cache_write: dict={dict_result.cache_write_tokens} vs ns={ns_result.cache_write_tokens}"
-    # Sanity: values must be non-zero (the whole point of the bug)
-    assert dict_result.input_tokens > 0
-    assert dict_result.cache_read_tokens > 0
-
-
 def test_normalize_usage_handles_dict_openai_chat_completions():
-    """Dict-shaped usage must also work in the default (OpenAI chat-completions)
-    branch, not just the codex_responses branch.
-    """
+    """Dict-shaped usage must work in the default (OpenAI chat-completions) branch."""
     payload = {
         "prompt_tokens": 500,
         "completion_tokens": 100,
@@ -645,25 +581,6 @@ def test_normalize_usage_mapping_anthropic_fields():
     assert normalized.reasoning_tokens == 7
 
 
-def test_normalize_usage_mapping_codex_fields():
-    usage = {
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "input_tokens_details": {
-            "cached_tokens": 60,
-            "cache_creation_tokens": 10,
-        },
-        "output_tokens_details": {"reasoning_tokens": 5},
-    }
-
-    normalized = normalize_usage(usage, provider="openai-codex", api_mode="codex_responses")
-
-    assert normalized.input_tokens == 30
-    assert normalized.cache_read_tokens == 60
-    assert normalized.cache_write_tokens == 10
-    assert normalized.reasoning_tokens == 5
-
-
 def test_normalize_usage_clamps_negative_counters():
     usage = SimpleNamespace(
         prompt_tokens=100,
@@ -698,39 +615,6 @@ def test_normalize_usage_clamps_inconsistent_cache_total():
 
     assert normalized.input_tokens == 0
     assert normalized.prompt_tokens == 130
-
-
-def test_normalize_usage_codex_responses_reads_cache_write_tokens():
-    """GPT-5.6+ explicit prompt caching reports cache writes as
-    input_tokens_details.cache_write_tokens (billed at 1.25x), per OpenAI's
-    documented Responses API schema. Before this fix, the codex_responses
-    branch only read the undocumented `cache_creation_tokens` name and always
-    normalized cache writes to 0."""
-    usage = SimpleNamespace(
-        input_tokens=2006,
-        output_tokens=400,
-        input_tokens_details=SimpleNamespace(cached_tokens=1920, cache_write_tokens=50),
-    )
-
-    normalized = normalize_usage(usage, provider="openai", api_mode="codex_responses")
-
-    assert normalized.cache_read_tokens == 1920
-    assert normalized.cache_write_tokens == 50
-    assert normalized.input_tokens == 2006 - 1920 - 50
-
-
-def test_normalize_usage_codex_responses_falls_back_to_cache_creation_tokens():
-    """If cache_write_tokens is absent, fall back to the legacy
-    cache_creation_tokens name rather than reporting 0."""
-    usage = SimpleNamespace(
-        input_tokens=1000,
-        output_tokens=100,
-        input_tokens_details=SimpleNamespace(cached_tokens=200, cache_creation_tokens=80),
-    )
-
-    normalized = normalize_usage(usage, provider="openai", api_mode="codex_responses")
-
-    assert normalized.cache_write_tokens == 80
 
 
 def test_normalize_usage_reads_qwen_flat_cached_tokens():

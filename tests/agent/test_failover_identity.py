@@ -5,7 +5,7 @@ identity lines.  When ``try_activate_fallback`` swaps the runtime, the
 prompt must be rewritten in place (and synced into the in-flight
 ``api_messages``) or the agent reports the primary model's name while a
 fallback model is answering — e.g. a local gemma fallback claiming to be
-gpt-5.4-mini after a Codex usage-limit 429.
+gpt-5.4-mini after a usage-limit 429.
 """
 
 from copy import deepcopy
@@ -29,7 +29,7 @@ _PROMPT = (
     "\n"
     "Conversation started: Wednesday, June 10, 2026\n"
     "Model: gpt-5.4-mini\n"
-    "Provider: openai-codex"
+    "Provider: openrouter"
 )
 
 
@@ -145,7 +145,7 @@ class TestSyncFailoverPreservesCacheDecoration:
         )
 
     def test_keeps_breakpoints_and_static_prefix(self):
-        prompt = self._STATIC + "Model: gpt-5.4-mini\nProvider: openai-codex"
+        prompt = self._STATIC + "Model: gpt-5.4-mini\nProvider: openrouter"
         agent = _agent(prompt=prompt)
         api_messages = self._decorated(prompt)
         assert isinstance(api_messages[0]["content"], list)
@@ -166,7 +166,7 @@ class TestSyncFailoverPreservesCacheDecoration:
         assert "Provider: custom" in content[1]["text"]
 
     def test_keeps_single_block_shape(self):
-        prompt = "Model: gpt-5.4-mini\nProvider: openai-codex"
+        prompt = "Model: gpt-5.4-mini\nProvider: openrouter"
         agent = _agent(prompt=prompt)
         # No static prefix match -> the single-block fallback layout.
         api_messages = apply_anthropic_cache_control(

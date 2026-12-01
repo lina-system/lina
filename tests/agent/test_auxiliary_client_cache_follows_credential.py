@@ -40,7 +40,7 @@ def isolated_home(tmp_path, monkeypatch):
 
 
 
-@pytest.mark.parametrize("provider", ["anthropic", "openai-codex"])
+@pytest.mark.parametrize("provider", ["anthropic", "xai-oauth"])
 def test_pool_token_rotation_changes_cache_key_and_hides_the_secret(isolated_home, provider):
     """Same entry id, new token -> different key; the token itself never enters the key."""
     _seed(provider, "tok-old")

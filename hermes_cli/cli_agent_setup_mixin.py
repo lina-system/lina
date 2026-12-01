@@ -244,9 +244,9 @@ def _resume_panel_colors() -> tuple:
 
 
 def _retire_agent(cli) -> None:
-    """Drop ``cli.agent`` so the next turn rebuilds it, releasing its LLM clients first: the Codex
-    app-server child (and MCP descendants) belongs to the instance, so ``self.agent = None`` alone
-    orphans it for the CLI process lifetime (#72548). Session tool state is kept (soft release)."""
+    """Drop ``cli.agent`` so the next turn rebuilds it, releasing its LLM clients first so
+    ``self.agent = None`` alone does not orphan them for the CLI process lifetime (#72548). Session
+    tool state is kept (soft release)."""
     agent = cli.agent
     if agent is not None and hasattr(agent, "release_clients"):
         agent.release_clients()
@@ -353,8 +353,7 @@ class CLIAgentSetupMixin:
             except Exception:
                 pass
 
-        # Normalize model for the resolved provider (e.g. swap non-Codex models on openai-codex).
-        # Fixes #651.
+        # Normalize model for the resolved provider. Fixes #651.
         model_changed = self._normalize_model_for_provider(resolved_provider)
 
         # Startup resolved reasoning_config for the launch model; whichever path above moved

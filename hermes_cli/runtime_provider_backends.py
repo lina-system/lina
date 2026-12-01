@@ -82,9 +82,6 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
         cfg_auth_mode = str(model_cfg.get("auth_mode") or "api_key").strip().lower() or "api_key"
         if isinstance(model_cfg.get("entra"), dict):
             cfg_entra = model_cfg["entra"]
-    # GPT-5.x / codex / o1-o4 deployments are Responses-API-only on Foundry.
-    effective_model = str(target_model or model_cfg.get("default") or "").strip()
-    cfg_api_mode = rp._azure_inferred_api_mode(effective_model, cfg_api_mode)
     env_base_url = get_secret_str("AZURE_FOUNDRY_BASE_URL", "").strip().rstrip("/")
     base_url = explicit_base_url_clean or cfg_base_url or env_base_url
     if not base_url:
@@ -241,7 +238,7 @@ def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any],
                           source=auth_source, region=region, requested_provider=requested_provider)
     if bedrock_openai_uses_mantle(current_model):
         bearer = resolve_bedrock_bearer_token()
-        runtime.update(api_mode="codex_responses", base_url=bedrock_openai_base_url(region), api_key=bearer or "aws-sdk",
+        runtime.update(api_mode="chat_completions", base_url=bedrock_openai_base_url(region), api_key=bearer or "aws-sdk",
                        source="AWS_BEARER_TOKEN_BEDROCK" if bearer else auth_source, model=current_model, bedrock_openai=True)
     elif is_anthropic_bedrock_model(current_model) and not has_bearer_token:
         runtime.update(api_mode="anthropic_messages", bedrock_anthropic=True)

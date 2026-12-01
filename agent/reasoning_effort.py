@@ -20,29 +20,15 @@ from typing import Optional, Sequence
 _KIMI_K3_SLUG_RE = re.compile(r"(?:^|[^a-z0-9])k3(?:[^a-z0-9]|$)")
 
 # Canonical low→high ordering for nearest-level clamping. Includes "none" so an explicit
-# disable can be clamped when a provider publishes it as a level. ``ultra`` is Hermes-internal
-# (the Codex product tier): no wire accepts it, every declared set stops at ``max``.
+# disable can be clamped when a provider publishes it as a level. ``ultra`` is Hermes-internal:
+# no wire accepts it, every declared set stops at ``max``.
 EFFORT_LADDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 #: Widest OpenAI-compatible wire vocabulary (OpenRouter, Nous Portal).
 OPENAI_COMPAT_WIRE_EFFORTS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-#: OpenAI/Codex Responses per model generation (live-verified): ``minimal`` is rejected by
-#: both (clamps to low); ``max`` is gpt-5.6 / gpt-6-tier only (legacy = 5.5 and older).
-CODEX_GPT56_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh", "max")
-CODEX_LEGACY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh")
-# GPT-6 Astra is account-gated and its Responses API accepts no disable/minimal
-# wire level; callers normalize those requests to ``low`` at the transport boundary.
-CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+# GPT-6 Astra is account-gated (picker gating keys off this slug set).
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
-#: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
-GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
-#: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
-#: account gating, so it stays in the static catalogs.
-NO_DISABLE_TIER_PREFIXES: tuple[str, ...] = ("gpt-6.1-sol",)
-DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
-    {"gpt-daybreak-blue-latest", "gpt-daybreak-blue-latest-900k"}
-)
 
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
@@ -101,18 +87,6 @@ def is_astra_model(model: Optional[str]) -> bool:
     return (model or "").strip().lower().rsplit("/", 1)[-1] in ASTRA_MODEL_IDS
 
 
-def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
-    """Supported effort set for an OpenAI/Codex Responses model."""
-    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
-        return CODEX_ASTRA_EFFORTS
-    return (
-        CODEX_GPT56_EFFORTS
-        if "gpt-5.6" in bare or bare.startswith(GPT6_TIER_PREFIXES) or bare in DAYBREAK_MODEL_IDS
-        else CODEX_LEGACY_EFFORTS
-    )
-
-
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for a Moonshot/Kimi slug (bare ``k3``, ``k3-256k``, ``kimi-k3*`` → K3).
 
@@ -160,14 +134,8 @@ def clamp_effort(
 def route_supported_efforts(
     provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels the (provider, model) route's ENTRY clamp accepts: the Codex/OpenAI Responses set per
-    model generation, else the widest OpenAI-compatible vocabulary (narrower providers clamp again
-    downstream, never upward). On the Codex app-server runtime ``ultra`` is codex's own harness mode,
-    accepted wherever the model's ladder reaches ``max`` (codex runs it at ``max``; a model without
-    ``max`` rejects it), so it is sent verbatim there."""
-    if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
-        return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
+    """Levels the (provider, model) route's ENTRY clamp accepts: the widest OpenAI-compatible
+    vocabulary (narrower providers clamp again downstream, never upward)."""
     return OPENAI_COMPAT_WIRE_EFFORTS
 
 

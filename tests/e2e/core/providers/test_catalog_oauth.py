@@ -11,8 +11,8 @@ Open bugs are merge-order-safe, message-gated run-time xfails (``KNOWN`` +
 ``tests.e2e.core._pending_fixes.known_failure``): a cell XFAILs only while its gated assertion
 fails with that bug's signature, any other failure stays red, and a fixed bug simply passes.
 
-NOT COVERED (not redirectable to a loopback fake): openai-codex and qwen-oauth refresh (token URLs
-are module constants, no env/config override) and the Copilot token exchange (hardcoded
+NOT COVERED (not redirectable to a loopback fake): qwen-oauth refresh (token URL is a module
+constant, no env/config override) and the Copilot token exchange (hardcoded
 api.github.com).
 """
 

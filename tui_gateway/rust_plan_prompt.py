@@ -41,7 +41,6 @@ class RustPlanPrompt:
     _copy_reasoning_content_for_api = runtime.copy_reasoning_content_for_api
     _reasoning_replay_route = ReasoningParamsMixin._reasoning_replay_route
     _reasoning_echo_opt_in = ReasoningParamsMixin._reasoning_echo_opt_in
-    _should_sanitize_tool_calls = ReasoningParamsMixin._should_sanitize_tool_calls
     _sanitize_tool_calls_for_strict_api = staticmethod(ReasoningParamsMixin._sanitize_tool_calls_for_strict_api)
     _anthropic_prompt_cache_policy = runtime.anthropic_prompt_cache_policy
     _direct_native_anthropic_tool_cache_capability = runtime._direct_native_anthropic_tool_cache_capability

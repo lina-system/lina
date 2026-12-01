@@ -52,12 +52,12 @@ def managed_server(monkeypatch):
 
 def test_fallback_resolution_uses_live_managed_server_or_nothing(managed_server):
     managed_server(18001, "key-a")
-    client, model = aux.resolve_provider_client("llamacpp", model=MODEL, raw_codex=True)
+    client, model = aux.resolve_provider_client("llamacpp", model=MODEL)
     assert str(client.base_url).startswith("http://127.0.0.1:18001/v1"), client.base_url
     assert client.api_key == "key-a" and model == MODEL
 
     state_path().unlink()  # server off: not configured, never the credentialed cloud provider
-    assert aux.resolve_provider_client("llamacpp", model=MODEL, raw_codex=True) == (None, None)
+    assert aux.resolve_provider_client("llamacpp", model=MODEL) == (None, None)
 
 
 def test_cached_client_follows_managed_endpoint_restart(managed_server):

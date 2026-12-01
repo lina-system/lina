@@ -34,7 +34,6 @@ class TestPatchV4AGate(unittest.TestCase):
     def test_family_detector(self):
         for prov, model, want in [
             ("openai", "gpt-5.2", True),
-            ("openai-codex", "codex-large", True),
             ("azure-openai", "deploy-x", True),
             ("openrouter", "openai/gpt-5.2", True),
             ("nous", "openai/o5-mini", True),

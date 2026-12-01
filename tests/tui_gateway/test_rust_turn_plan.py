@@ -332,7 +332,7 @@ def test_ineligible_routes_leave_frame_unstaged(turn, monkeypatch, change):
     session, frame, _ = turn
     agent = session["agent"]
     if change == "mode":
-        agent.api_mode = "codex_responses"
+        agent.api_mode = "anthropic_messages"
     elif change == "tools":
         agent.tools.append({"type": "function", "function": {"name": "terminal"}})
     elif change == "url":

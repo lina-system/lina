@@ -168,7 +168,7 @@ class TestLeavesNonEnvStateAlone:
         assert agent._try_refresh_env_client_credentials() is False
 
     def test_skipped_for_non_api_key_provider(self, env):
-        agent = _make_agent(provider="openai-codex")
+        agent = _make_agent(provider="nous")
         assert agent._try_refresh_env_client_credentials() is False
 
     def test_skipped_for_non_chat_completions_api_mode(self, env):

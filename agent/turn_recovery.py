@@ -34,7 +34,6 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.turn_retry_state import TurnRetryState
-from agent.turn_recovery_codex import _is_codex_token_expired, _recover_stale_codex_reasoning
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
 
@@ -78,7 +77,7 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
-    # OpenAI Codex Responses reports a tile-patch budget (ceil(w/32)×ceil(h/32))
+    # OpenAI reports a tile-patch budget (ceil(w/32)×ceil(h/32))
     # instead of a pixel ceiling. A square image is the worst case for the budget,
     # so a per-side cap of isqrt(limit)*32 px keeps isqrt(limit)² ≤ limit — for the
     # 30000-patch ceiling that is 5536 px. Without this the caller falls back to
@@ -401,22 +400,17 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """Per-provider one-shot credential refresh on 401 (codex/xai, vertex, nous, a profile's
+    """Per-provider one-shot credential refresh on 401 (xai-oauth, vertex, nous, a profile's
     ``refresh_runtime_credentials``, anthropic), printing user-facing diagnostics when the
     nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
 
     if status_code != 401:
         return False
-    if (
-        agent.api_mode == "codex_responses"
-        and agent.provider in {"openai-codex", "xai-oauth"}
-        and not _retry.codex_auth_retry_attempted
-    ):
-        _retry.codex_auth_retry_attempted = True
-        if agent._try_refresh_codex_client_credentials(force=True):
-            _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
-            agent._buffer_vprint(f"🔐 {_label} auth refreshed after 401. Retrying request...")
+    if agent.provider == "xai-oauth" and not _retry.xai_oauth_auth_retry_attempted:
+        _retry.xai_oauth_auth_retry_attempted = True
+        if agent._try_refresh_xai_oauth_client_credentials(force=True):
+            agent._buffer_vprint("🔐 xAI OAuth auth refreshed after 401. Retrying request...")
             return True
     if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not _retry.vertex_auth_retry_attempted:
         _retry.vertex_auth_retry_attempted = True
@@ -485,36 +479,6 @@ def _recover_format_errors(
             agent.log_prefix, detail, removed,
         )
         return True
-
-    # 400 ``invalid_encrypted_content`` on a stale ``codex_reasoning_items`` blob (the 401
-    # ``token_expired`` twin is taken ahead of the credential pool in the caller).
-    if classified.reason == FailoverReason.invalid_encrypted_content and _recover_stale_codex_reasoning(
-        agent, _retry, messages, api_messages
-    ):
-        return True
-
-    # Structured 400 naming ``context_management``: disable native compaction for the
-    # session, retry once; local compression takes over.
-    if (
-        agent.api_mode == "codex_responses"
-        and not _retry.native_compaction_reject_retry_attempted
-        and bool(getattr(agent, "codex_responses_native_compaction", False))
-    ):
-        from agent.native_compaction import is_native_compaction_rejection
-        if is_native_compaction_rejection(api_error, getattr(api_error, "status_code", None)):
-            _retry.native_compaction_reject_retry_attempted = True
-            agent.codex_responses_native_compaction = False
-            _vlines(
-                agent,
-                "⚠️  Provider rejected native compaction (context_management) — disabled for this session, "
-                "local compression stays active. Retrying...",
-            )
-            logger.warning(
-                "%sNative compaction rejection recovery: disabled "
-                "codex_responses_native for this session and retrying",
-                agent.log_prefix,
-            )
-            return True
 
     # llama.cpp ``json-schema-to-grammar`` rejects regex escapes and most ``format``
     # values: strip ``pattern``/``format`` from ``agent.tools``, retry once.
@@ -614,11 +578,6 @@ def _clamp_to_affordable_budget(agent: Any, api_error: Exception, classified: An
     return True
 
 
-def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
-    reject = getattr(agent._get_transport(), "reject_all_turns", None)
-    return bool(reject(api_error)) if callable(reject) else False
-
-
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
     credential, until its reset; every other failure passes the error context through unchanged."""
@@ -652,7 +611,7 @@ def recover_after_classification(
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
+    credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
     strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
     format-recovery strips.
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
@@ -663,15 +622,6 @@ def recover_after_classification(
     # would drop the whole reasoning config; omit only the all_turns opt-in, ahead of it.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
-    ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
-        return True, False
-
-    # 401 ``token_expired`` while the transcript still carries ``codex_reasoning_items`` is a
-    # stale replayed blob far more often than a dead bearer (#88510): strip BEFORE the pool
-    # refreshes/benches every healthy entry over a session-state problem. A real expiry pays
-    # one extra round-trip and then takes the credential path below as before.
-    if _is_codex_token_expired(agent, api_error) and _recover_stale_codex_reasoning(
-        agent, _retry, messages, api_messages
     ):
         return True, False
 
@@ -889,17 +839,8 @@ def _print_nonretryable_auth_guidance(
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
-    if provider in {"openai-codex", "xai-oauth", "nous"} and status_code == 401:
-        if provider == "openai-codex":
-            from agent.turn_failure_copy import oauth_relogin_command
-
-            _vlines(
-                agent,
-                "   💡 Codex OAuth token was rejected (HTTP 401). Your token may have been",
-                "      refreshed by another client (Codex CLI, VS Code) or another Hermes profile.",
-                f"      Sign this profile in again: `{oauth_relogin_command(provider)}`",
-            )
-        elif provider == "xai-oauth":
+    if provider in {"xai-oauth", "nous"} and status_code == 401:
+        if provider == "xai-oauth":
             _vlines(
                 agent,
                 "   💡 xAI OAuth token was rejected (HTTP 401). To fix:",
@@ -1517,9 +1458,9 @@ def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any
     return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S
 
 
-def _codex_soft_failure_error(response: Any) -> dict[str, Any]:
-    """``response.error`` of a Codex ``failed``/``cancelled`` Response as ``{"code", "message"}``
-    (the SDK types it as ``ResponseError``; the raw-SSE assembler keeps the dict); ``{}`` when absent."""
+def _response_error_fields(response: Any) -> dict[str, Any]:
+    """``response.error`` as ``{"code", "message"}`` (a typed SDK error object or a raw dict);
+    ``{}`` when absent."""
     error_obj = getattr(response, "error", None)
     if not error_obj:
         return {}
@@ -1532,70 +1473,13 @@ def _codex_soft_failure_error(response: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if isinstance(v, str) and v.strip()}
 
 
-class _CodexSoftFailure(Exception):
-    """A Codex HTTP-200 ``status=failed`` Response reshaped so ``classify_api_error`` and
-    ``extract_api_error_context`` read ``response.error`` exactly like an SDK error body."""
-
-    def __init__(self, error: dict[str, Any]) -> None:
-        super().__init__(error.get("message") or "")
-        self.body = {"error": error}
-
-
-def classify_codex_soft_failure(agent: Any, response: Any) -> tuple[Any, dict[str, Any]]:
-    """``(classified, error_context)`` for a Codex ``failed``/``cancelled`` Response, or
-    ``(None, {})`` when it is not one. The SDK never raises on these HTTP-200 soft failures,
-    so this is the only place their quota/billing/auth semantics reach the credential pool."""
-    if agent.api_mode != "codex_responses":
-        return None, {}
-    if str(getattr(response, "status", "") or "").strip().lower() not in {"failed", "cancelled"}:
-        return None, {}
-    exc = _CodexSoftFailure(_codex_soft_failure_error(response))
-    classified = classify_api_error(
-        exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
-        base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None),
-    )
-    return classified, agent._extract_api_error_context(exc)
-
-
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
     """Validate the raw provider response via the transport; ``(response_invalid,
-    error_details)``. A Codex ``failed``/``cancelled`` status (e.g. quota exhaustion) is
-    invalid so the fallback chain triggers; an empty Codex ``output`` with non-empty
-    ``output_text`` is deferred to normalization."""
+    error_details)``."""
     if agent._get_transport().validate_response(response):
         return False, []
     if response is None:
         return True, ["response is None"]
-    if agent.api_mode == "codex_responses":
-        _codex_resp_status = str(getattr(response, "status", "") or "").strip().lower()
-        if _codex_resp_status in {"failed", "cancelled"}:
-            _codex_error_msg = (
-                _codex_soft_failure_error(response).get("message")
-                or f"Responses API returned status '{_codex_resp_status}'"
-            )
-            logger.warning(
-                "Codex response status='%s' (error=%s). Routing to fallback. %s",
-                _codex_resp_status, _codex_error_msg, agent._client_log_context(),
-            )
-            return True, [f"response.status={_codex_resp_status}: {_codex_error_msg}"]
-        # Stream backfill may have failed but normalize can still recover from output_text.
-        _out_text = getattr(response, "output_text", None)
-        _out_text_stripped = _out_text.strip() if isinstance(_out_text, str) else ""
-        if _out_text_stripped:
-            logger.debug(
-                "Codex response.output is empty but output_text is present "
-                "(%d chars); deferring to normalization.",
-                len(_out_text_stripped),
-            )
-            return False, []
-        logger.warning(
-            "Codex response.output is empty after stream backfill "
-            "(status=%s, incomplete_details=%s, model=%s). %s",
-            getattr(response, "status", None), getattr(response, "incomplete_details", None),
-            getattr(response, "model", None),
-            f"api_mode={agent.api_mode} provider={agent.provider}",
-        )
-        return True, ["response.output is empty"]
     if agent.api_mode == "anthropic_messages":
         detail = "response.content invalid (not a non-empty list)"
     elif agent.api_mode == "bedrock_converse":
@@ -1618,7 +1502,7 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
     _has_error = bool(response and hasattr(response, 'error') and response.error)
     if _has_error:
         # A typed ``ResponseError`` stringifies as its repr; show the provider's message.
-        error_msg = _codex_soft_failure_error(response).get("message") or str(response.error)
+        error_msg = _response_error_fields(response).get("message") or str(response.error)
         if hasattr(response.error, 'metadata') and response.error.metadata:
             provider_name = response.error.metadata.get('provider_name', 'Unknown')
     elif response and hasattr(response, 'message') and response.message:
@@ -1743,24 +1627,6 @@ def _eager_fallback_status(classified: Any, is_upstream: bool, is_transport_fail
     if is_transport_failure:
         return "⚠️ Provider unreachable — switching to fallback provider..."
     return "⚠️ Rate limited — switching to fallback provider..."
-
-
-def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bool:
-    """The codex app-server runtime reports a failed turn as ``result["error"]`` text instead of
-    raising, so the generic classify -> ``fallback_providers`` chain never saw it (#71633).
-    Classify that text; on a billing / rate-limit verdict activate the configured fallback and
-    return True so the caller re-runs the same user turn on the generic loop."""
-    error = result.get("error")
-    if not error or result.get("interrupted") or not agent._has_pending_fallback():
-        return False
-    classified = classify_api_error(
-        RuntimeError(str(error)), provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
-    )
-    if classified.reason not in _RATE_LIMIT_REASONS:
-        return False
-    agent._buffer_diagnostic_status(
-        _eager_fallback_status(classified, classified.reason == FailoverReason.upstream_rate_limit, False))
-    return bool(agent._try_activate_fallback(reason=classified.reason))
 
 
 def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context: Any, classified: Any = None) -> bool:

@@ -56,19 +56,13 @@ def _agent(provider, base_url, model="gpt-4.1"):
                        skip_context_files=True, skip_memory=True)
 
 
-def test_api_mode_for_model_decides_responses_routing_per_model(wire_profile):
+def test_api_mode_for_model_decides_wire_per_model(wire_profile):
     from hermes_cli.model_switch import model_derived_api_mode
-    from run_agent import AIAgent
 
-    # The profile keeps this gpt-5 id on chat completions; the generic GPT-5 rule would upgrade it.
-    assert AIAgent._provider_model_requires_responses_api("gpt-5-lite", provider="wirefake") is False
-    # None defers to the generic rule.
-    assert AIAgent._provider_model_requires_responses_api("gpt-5.4", provider="wirefake") is True
     # /model re-derives the wire from the profile, handing it the credential for catalog-aware ids.
     assert model_derived_api_mode("wirefake", "gpt-5-lite", "tok") == "chat_completions"
     _, seen_keys = wire_profile
     assert seen_keys[-1] == "tok"
-    assert None in seen_keys  # the routing path asked the pure (no-credential) form
 
 
 def test_custom_route_to_profile_host_gets_client_headers_and_max_tokens_param(wire_profile):

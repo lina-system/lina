@@ -41,17 +41,12 @@ def _jwt_with_claims(claims: dict) -> str:
 
 def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    # Prevent auto-seeding from Codex CLI tokens on the host
-    monkeypatch.setattr(
-        "hermes_cli.auth._import_codex_cli_tokens",
-        lambda: None,
-    )
     _write_auth_store(
         tmp_path,
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-1",
                         "label": "weekly-reset",
@@ -72,7 +67,7 @@ def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     assert pool.has_available() is False
     assert pool.select() is None
 
@@ -264,7 +259,7 @@ def test_unmatched_api_key_hint_rotates_without_benching_innocent_key(tmp_path, 
 
 
 def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
-    """OpenAI Codex token_invalidated must mark the credential DEAD, not exhausted.
+    """An OAuth token_invalidated must mark the credential DEAD, not exhausted.
 
     Regression for #32849: when an OAuth credential is revoked upstream, the
     1-hour exhausted TTL means it re-enters rotation every hour and fails
@@ -278,7 +273,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -304,10 +299,10 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     assert pool.select().id == "cred-dead"
 
-    # Simulate the exact OpenAI Codex 401 token_invalidated response shape.
+    # Simulate the OpenAI-style 401 token_invalidated response shape.
     next_entry = pool.mark_exhausted_and_rotate(
         status_code=401,
         error_context={
@@ -322,7 +317,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     # The revoked credential is now permanently marked DEAD.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
     assert persisted["last_status"] == STATUS_DEAD
     assert persisted["last_error_code"] == 401
     assert persisted["last_error_reason"] == "token_invalidated"
@@ -346,7 +341,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -376,7 +371,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     selected = pool.select()
     # Should skip the dead entry and pick the healthy one — even though
     # the dead entry has priority 0 (would normally be picked first) and
@@ -386,7 +381,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     # The DEAD entry is still marked dead on disk — not cleared by TTL.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    dead_entry = next(e for e in auth_payload["credential_pool"]["openai-codex"]
+    dead_entry = next(e for e in auth_payload["credential_pool"]["xai-oauth"]
                        if e["id"] == "cred-dead")
     assert dead_entry["last_status"] == STATUS_DEAD
 
@@ -403,7 +398,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -429,7 +424,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     assert pool.select().id == "cred-1"
 
     next_entry = pool.mark_exhausted_and_rotate(
@@ -440,7 +435,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
     assert next_entry.id == "cred-2"
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
     # 429 stays exhausted (transient) — NOT dead.
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 429
@@ -459,7 +454,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -485,7 +480,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     pool.select()
 
     # 401 with no specific reason — stays exhausted, NOT dead.
@@ -495,7 +490,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
     )
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["xai-oauth"][0]
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 401
 
@@ -516,7 +511,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "xai-oauth": [
                     {
                         "id": "cred-old-dead",
                         "label": "ancient-dead",
@@ -546,7 +541,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("xai-oauth")
     # Trigger _available_entries via select; that runs the prune.
     selected = pool.select()
     assert selected is not None
@@ -554,7 +549,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     # On-disk pool should have the dead entry removed.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"]
+    persisted = auth_payload["credential_pool"]["xai-oauth"]
     assert len(persisted) == 1
     assert persisted[0]["id"] == "cred-ok"
 
@@ -1510,7 +1505,6 @@ def test_nous_seed_from_singletons_preserves_obtained_at_timestamps(tmp_path, mo
 
 
 
-# ── OpenAI Codex OAuth cross-process sync tests ────────────────────────────
 
 
 
@@ -1536,9 +1530,6 @@ def test_nous_seed_from_singletons_preserves_obtained_at_timestamps(tmp_path, mo
 
 
 
-# ---------------------------------------------------------------------------
-# Codex OAuth terminal error quarantine
-# ---------------------------------------------------------------------------
 
 
 

@@ -14,7 +14,7 @@ import pytest
 
 from agent.delegation_provider import DelegationProvider
 
-CODEX = {"base_url": "https://chatgpt.com/backend-api/codex", "api_key": "codex-key", "model": "gpt-6-astra"}
+OPENAI = {"provider": "openai", "api_key": "openai-key", "model": "gpt-6-astra"}
 LOCAL = {"base_url": "http://127.0.0.1:8080/v1", "api_key": "k", "model": "qwen3-local"}
 
 
@@ -73,7 +73,7 @@ def _spawn(routes, *, cfg=None, parent=None, construct=_construct, provider=None
 
 
 def test_route_tier_reaches_the_child_and_its_sibling_keeps_the_default():
-    result, (fast, plain), _ = _spawn([{**CODEX, "service_tier": "fast"}, None])
+    result, (fast, plain), _ = _spawn([{**OPENAI, "service_tier": "fast"}, None])
     assert result == {"status": "built"}
     assert fast["request_overrides"]["service_tier"] == "priority" and fast["service_tier"] == "priority"
     assert "service_tier" not in plain["request_overrides"] and plain.get("service_tier") is None
@@ -81,8 +81,8 @@ def test_route_tier_reaches_the_child_and_its_sibling_keeps_the_default():
 
 @pytest.mark.parametrize("route, needle", [
     ({**LOCAL, "service_tier": "fast"}, "not available"),  # a local route has no fast tier: never a silent normal
-    ({**CODEX, "service_tier": "turbo"}, "turbo"),
-    ({**CODEX, "service_tier": "auto"}, "auto"),  # bounded windows are per user turn, meaningless for a child
+    ({**OPENAI, "service_tier": "turbo"}, "turbo"),
+    ({**OPENAI, "service_tier": "auto"}, "auto"),  # bounded windows are per user turn, meaningless for a child
 ])
 def test_a_tier_the_route_does_not_offer_refuses_that_task_and_its_sibling_runs(route, needle):
     from tools.delegation_live_log import _manifest_path
@@ -95,33 +95,6 @@ def test_a_tier_the_route_does_not_offer_refuses_that_task_and_its_sibling_runs(
     assert [t["status"] for t in manifest["tasks"]] == ["error", "running"] and "completed" not in manifest
 
 
-@pytest.mark.parametrize("account_offers, expected", [(False, None), (True, "ultrafast"), (None, "ultrafast")])
-def test_ultrafast_follows_the_codex_account_like_the_fast_command(account_offers, expected):
-    """The Codex backend serves another tier to a plan without ultrafast; refuse unless the account lists it."""
-    with patch("agent.codex_service_tiers.codex_account_offers_tier", return_value=account_offers):
-        result, built, _ = _spawn([{**CODEX, "model": "gpt-6.1-sol", "service_tier": "ultrafast"}])
-    if expected is None:
-        assert "not available" in result["error"] and built == []
-    else:
-        assert built[0]["request_overrides"]["service_tier"] == expected
-
-
-def test_ultrafast_is_checked_against_the_routes_own_account():
-    """A backend's Codex route may carry another account's key: the ultrafast entitlement is read for that key,
-    never the profile's stored login."""
-    seen = []
-
-    def offers(model, tier, *, base_url=None, access_token=None):
-        seen.append(access_token)
-        return access_token == "routed-account-key"
-
-    with patch("agent.codex_service_tiers.codex_account_offers_tier", side_effect=offers):
-        result, built, _ = _spawn([{**CODEX, "api_key": "routed-account-key", "model": "gpt-6.1-sol",
-                                    "service_tier": "ultrafast"}])
-    assert seen == ["routed-account-key"]
-    assert result == {"status": "built"} and built[0]["request_overrides"]["service_tier"] == "ultrafast"
-
-
 def test_route_tier_survives_a_provider_extra_body_merged_at_construction():
     """Child setup can merge a custom provider's extra_body (carrying its own tier) after the route's overrides."""
     def construct(**kwargs):
@@ -130,7 +103,7 @@ def test_route_tier_survives_a_provider_extra_body_merged_at_construction():
         return child
 
     parent = _parent(request_overrides={"service_tier": "priority"})
-    _, _, (child,) = _spawn([{**CODEX, "service_tier": "normal"}], parent=parent, construct=construct)
+    _, _, (child,) = _spawn([{**OPENAI, "service_tier": "normal"}], parent=parent, construct=construct)
     assert child.request_overrides == {"extra_body": {"x": 1}}
     assert parent.request_overrides == {"service_tier": "priority"}  # the parent is untouched
 
@@ -138,7 +111,7 @@ def test_route_tier_survives_a_provider_extra_body_merged_at_construction():
 def test_default_backend_never_reads_a_tier_from_the_delegation_section():
     """``service_tier`` is not a delegation-section key: the default route stays exactly today's."""
     from agent.delegation_registry import get_active_provider
-    result, (child,), _ = _spawn([None], cfg={**CODEX, "service_tier": "fast"}, provider=get_active_provider({}))
+    result, (child,), _ = _spawn([None], cfg={**OPENAI, "service_tier": "fast"}, provider=get_active_provider({}))
     assert result == {"status": "built"}
     assert child.get("service_tier") is None and "service_tier" not in child["request_overrides"]
 
@@ -158,11 +131,11 @@ def test_the_delegation_sections_own_effort_keeps_its_warn_and_inherit_rule():
 def test_labelled_route_result_reports_what_the_child_ran_on():
     from tools.delegate_tool_child_run import _SchemaOutcome, _build_result_entry, _fabricated_entry
 
-    _, _, (deep, local) = _spawn([{**CODEX, "reasoning_effort": "high", "service_tier": "fast", "label": "deep"},
+    _, _, (deep, local) = _spawn([{**OPENAI, "reasoning_effort": "high", "service_tier": "fast", "label": "deep"},
                                   {**LOCAL, "reasoning_effort": "none", "label": "local"}])
     entry = _build_result_entry(deep, {"final_response": "ok", "completed": True}, 0, 1.0,
                                 _SchemaOutcome(None, None, [], 0))
-    assert entry["route"] == {"backend": "route-fields", "label": "deep", "provider": "openai-codex",
+    assert entry["route"] == {"backend": "route-fields", "label": "deep", "provider": "openai",
                               "model": "gpt-6-astra", "reasoning_effort": "high", "service_tier": "fast"}
     assert _fabricated_entry(1, "error", "boom", local)["route"] == {
         "backend": "route-fields", "label": "local", "provider": "custom", "model": "qwen3-local",

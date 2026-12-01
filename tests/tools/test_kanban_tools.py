@@ -572,13 +572,6 @@ def test_schedule_goal_mode_refused(monkeypatch, tmp_path):
         conn.close()
 
 
-def test_schedule_exposed_to_codex_runtime_workers():
-    """Codex app-server workers only reach Hermes tools named in EXPOSED_TOOLS."""
-    from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
-
-    assert "kanban_schedule" in EXPOSED_TOOLS
-
-
 def test_block_dependency_without_open_parent_is_rekinded(worker_env):
     """kind=dependency with no incomplete parent must not park in todo; the
     tool reports the landed kind and tells the worker why."""

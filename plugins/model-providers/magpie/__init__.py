@@ -9,8 +9,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from agent.portal_tags import get_affinity_scope, get_conversation_context
+from agent.prompt_cache_scope import _cache_scope_from_session_id
 from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
-from agent.transports.codex import _cache_scope_from_session_id
 from providers import register_provider
 from providers.base import ProviderProfile
 

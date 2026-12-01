@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from hermes_constants import LINA_HOME_DIRNAME, OPENROUTER_BASE_URL
 from hermes_cli.config import load_env
-from agent.secret_scope import get_secret as _get_secret, get_secret_str
+from agent.secret_scope import get_secret as _get_secret
 from agent.retry_utils import reset_delay_from_message
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from agent.credential_pool_plugin import apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh
@@ -32,11 +32,9 @@ from agent.credential_persistence import (
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state
 from hermes_cli.auth import (
-    CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
     SINGLE_USE_REFRESH_POOL_PROVIDERS,
     _auth_store_lock,
-    _codex_access_token_is_expiring,
     _decode_jwt_claims,
     _global_auth_file_path,
     _load_auth_store,
@@ -83,11 +81,11 @@ STATUS_EXHAUSTED = "exhausted"
 # Terminal failure — the credential will never recover on its own (upstream
 # ``token_invalidated`` / ``token_revoked``). DEAD entries are excluded from
 # rotation unconditionally and only clear when an explicit write-side sync
-# (e.g. ``_save_codex_tokens`` after a fresh device-code login) rewrites tokens.
+# (e.g. a fresh device-code login saving new tokens) rewrites tokens.
 STATUS_DEAD = "dead"
 
 # OAuth error reasons that mean the credential is permanently invalid
-# server-side (OpenAI Codex, Anthropic, xAI, Google OAuth, RFC 6749/6750/7009).
+# server-side (Anthropic, xAI, Google OAuth, RFC 6749/6750/7009).
 _TERMINAL_AUTH_REASONS = frozenset({
     "token_invalidated",
     "token_revoked",
@@ -308,11 +306,6 @@ class PooledCredential:
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
             return self.inference_base_url or self.base_url
-        if self.provider == "openai-codex":
-            # Pool rows keep the canonical ChatGPT URL; the profile-scoped proxy override must win
-            # for every reader of the row — initial resolution AND a 401/429 rotation
-            # (client_lifecycle._swap_credential), or a rotation silently leaves the proxy.
-            return get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/") or self.base_url
         return self.base_url
 
 
@@ -323,40 +316,6 @@ def label_from_token(token: str, fallback: str) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return fallback
-
-
-def _codex_principal_identity(access_token: Any) -> Optional[tuple[str, str]]:
-    """``(chatgpt_account_id, sub)`` of a Codex access token, or None when either claim is missing.
-
-    Decoded without signature verification: this only decides whether two credentials Hermes
-    already holds belong to the same principal, never whether a token is valid. Both claims are
-    required because members of one ChatGPT workspace share ``chatgpt_account_id`` yet have their
-    own subjects and quotas.
-    """
-    claims = _decode_jwt_claims(access_token)
-    auth_claims = claims.get("https://api.openai.com/auth") if isinstance(claims, dict) else None
-    account_id = auth_claims.get("chatgpt_account_id") if isinstance(auth_claims, dict) else None
-    subject = claims.get("sub") if isinstance(claims, dict) else None
-    if not (isinstance(account_id, str) and account_id.strip() and isinstance(subject, str) and subject.strip()):
-        return None
-    return account_id.strip(), subject.strip()
-
-
-def _codex_entry_tracks_singleton(entry: PooledCredential, singleton_tokens: dict[str, Any]) -> bool:
-    """Whether a Codex pool entry may adopt the auth.json singleton's token pair.
-
-    ``device_code`` IS the singleton. ``manual:device_code`` is ambiguous: a legacy alias of the
-    singleton (same account, must follow its rotations) or an independent account added with
-    ``hermes auth add openai-codex`` (must never be overwritten — adopting turned two logins into
-    one account, both hitting the same usage limit). Same principal proves the alias; unknown
-    identity fails closed.
-    """
-    if entry.source == "device_code":
-        return True
-    if entry.source != SOURCE_MANUAL_DEVICE_CODE:
-        return False
-    entry_identity = _codex_principal_identity(entry.access_token)
-    return entry_identity is not None and entry_identity == _codex_principal_identity(singleton_tokens.get("access_token"))
 
 
 def _next_priority(entries: list[PooledCredential]) -> int:
@@ -751,8 +710,8 @@ def _write_through_provider_state_to_global_root(
 ) -> None:
     """Persist a rotated OAuth ``state`` into the global-root auth.json.
 
-    Best-effort write-through for the multi-profile rotation hazard: nous,
-    openai-codex, and xai-oauth rotate the refresh_token on refresh, so when
+    Best-effort write-through for the multi-profile rotation hazard: nous
+    and xai-oauth rotate the refresh_token on refresh, so when
     a profile pool refresh rotates a grant it resolved from the root fallback,
     the rotated chain must land back in root. Otherwise root keeps a revoked
     refresh token and every other profile dies with ``refresh_token_reused``
@@ -914,11 +873,10 @@ def persist_pool_entries(
 # --- Per-provider singleton refresh plumbing -------------------------------
 #
 # Providers whose OAuth singleton lives in auth.json ``providers.<id>.tokens``
-# (Codex, xAI): log names (sync-message form, "<name> OAuth" form),
+# (xAI): log names (sync-message form, "<name> OAuth" form),
 # ``hermes_cli.auth`` refresh function and terminal-error predicate (looked
 # up at call time so tests can patch them).
 _TOKENS_SINGLETON_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
-    "openai-codex": ("Codex", "Codex", "refresh_codex_oauth_pure", "_is_terminal_codex_oauth_refresh_error"),
     "xai-oauth": ("xAI OAuth", "xAI", "refresh_xai_oauth_pure", "_is_terminal_xai_oauth_refresh_error"),
 }
 
@@ -932,7 +890,7 @@ REFRESHABLE_OAUTH_PROVIDERS = frozenset({"anthropic", "nous", *_TOKENS_SINGLETON
 # sequence must be serialized across processes under the auth-store flock.
 # ``nous`` is deliberately absent even though it is in SINGLE_USE_REFRESH_POOL_PROVIDERS:
 # its refresh path serializes on its own auth-store lock (``_refresh_entry_impl`` nous branch).
-_SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic")
+_SINGLE_USE_REFRESH_PROVIDERS = ("xai-oauth", "anthropic")
 
 # Lock-free window between consecutive auth-store holds in a deferred refresh sweep
 # (_refresh_pending_entries): a waiter with a shorter timeout (Desktop assistant start,
@@ -941,7 +899,6 @@ _SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic")
 _REFRESH_SWEEP_SPACING_SECONDS = 0.5
 
 _REFRESH_TIMEOUT_ENV_VARS = {
-    "openai-codex": "HERMES_CODEX_REFRESH_TIMEOUT_SECONDS",
     "xai-oauth": "HERMES_XAI_REFRESH_TIMEOUT_SECONDS",
 }
 
@@ -950,7 +907,6 @@ _REFRESH_TIMEOUT_ENV_VARS = {
 _RESYNC_SOURCE = {
     "anthropic": "claude_code",
     "nous": "device_code",
-    "openai-codex": "device_code",
     "xai-oauth": "device_code",
 }
 
@@ -1009,10 +965,9 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
             return bool(available)
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None) -> bool:
-        """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability.
+        """Clear cooldowns that have elapsed, then report availability.
 
-        The lift ``select()`` performs, without leasing an entry. ``has_available`` and
-        ``next_available_at`` never run the early-reopen probe.
+        The lift ``select()`` performs, without leasing an entry.
         """
         with self._lock:
             available, _pending = self._available_entries(clear_expired=True, model=model)
@@ -1304,7 +1259,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
     _sync_anthropic_entry_from_pool_store = _sync_entry_from_pool_store
 
     def _sync_entry_from_auth_store(self, entry: PooledCredential) -> PooledCredential:
-        """Sync a Codex / xAI device_code entry from auth.json ``providers.<id>.tokens``.
+        """Sync an xAI device_code entry from auth.json ``providers.<id>.tokens``.
 
         A fresh ``hermes model`` / ``hermes auth`` login writes new tokens
         under ``_auth_store_lock`` while the pool entry may sit frozen behind
@@ -1317,17 +1272,13 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
         if spec is None:
             return entry
         display = spec[0]
-        is_codex = self.provider == "openai-codex"
-        sources = ("device_code", "manual:device_code") if is_codex else ("device_code",)
-        if entry.source not in sources:
+        if entry.source != "device_code":
             return entry
         try:
             with _auth_store_lock():
                 state = _load_provider_state(_load_auth_store(), self.provider)
             tokens = state.get("tokens") if isinstance(state, dict) else None
             if not isinstance(tokens, dict):
-                return entry
-            if is_codex and not _codex_entry_tracks_singleton(entry, tokens):
                 return entry
             store_access = tokens.get("access_token", "")
             store_refresh = tokens.get("refresh_token", "")
@@ -1338,17 +1289,6 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
                 store_access != (entry.access_token or "")
                 or (store_refresh and store_refresh != entry_refresh)
             )
-            if not should_adopt and is_codex and store_refresh and store_refresh != entry_refresh and not store_access:
-                # Store has only a refresh_token — another process rotated the
-                # pair and the access_token was consumed. Adopt the
-                # refresh_token so we don't replay the consumed one.
-                logger.info(
-                    "Pool entry %s: auth.json has newer refresh_token "
-                    "but no access_token; adopting refresh_token to "
-                    "avoid replaying consumed token",
-                    entry.id,
-                )
-                should_adopt = True
             if should_adopt and _singleton_predates_entry(state, entry):
                 # #106705: manual:* entries never write back to the singleton
                 # (#39236), so after a pool-side rotation the singleton sits
@@ -1423,7 +1363,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
 
         Otherwise the next ``load_pool()`` re-seeds the stale singleton state
         over the fresh entry — potentially a consumed single-use refresh
-        token. Applies to Nous, OpenAI Codex and xAI OAuth singletons.
+        token. Applies to Nous and xAI OAuth singletons.
 
         ``set_active=False`` everywhere: a sync-back is a token-rotation side
         effect, not the user choosing a provider; ``_save_provider_state``
@@ -1506,11 +1446,6 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
         # cross-process auth-store flock; a waiter's in-lock re-sync picks up
         # the winner's rotated token and skips the POST.
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
-            if self.provider == "openai-codex":
-                synced = self._sync_entry_from_auth_store(entry)
-                if synced is not entry and not force and not self._entry_needs_refresh(synced):
-                    return synced
-                return self._refresh_entry_impl(synced, force=force)
             synced = self._sync_entry_from_pool_store(entry)
             if self.provider == "anthropic" and synced.source == "claude_code":
                 # claude_code entries are NOT profile-owned: the refresh token
@@ -1665,7 +1600,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
         return updated
 
     def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
-        """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
+        """xAI: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
         refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
         return replace(
@@ -1852,7 +1787,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
             )
 
     def _clear_terminal_tokens_state(self, entry: PooledCredential, exc: Exception) -> None:
-        """Drop the dead Codex/xAI token pair from auth.json unless a peer already rotated it."""
+        """Drop the dead xAI token pair from auth.json unless a peer already rotated it."""
         display = _TOKENS_SINGLETON_PROVIDERS[self.provider][1]
         try:
             with _auth_store_lock():
@@ -1899,54 +1834,11 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal Nous OAuth state: %s", clear_exc)
 
-    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
-        """Live-check whether an exhausted Codex entry's quota reset early.
-
-        A Codex 429 persists a ``last_error_reset_at`` that can be days out
-        (weekly windows), but the window can reopen before then (redeemed
-        reset, plan upgrade, OpenAI reset) — issue #43747. Only fires for
-        429/quota-shaped errors; the probe is throttled per token (5 min) so
-        it is safe on the hot selection path.
-        """
-        if self.provider != "openai-codex" or entry.last_status != STATUS_EXHAUSTED:
-            return False
-        if not auth_mod._is_codex_rate_limit_shaped(
-            entry.last_error_code, entry.last_error_reason, entry.last_error_message,
-        ):
-            return False
-        token = entry.access_token or ""
-        if not token:
-            return False
-        try:
-            # An exhausted entry is skipped by the refresh chain, so its stored token is usually
-            # expired by probe time (401 -> None -> cooldown kept, #89415): refresh it first.
-            fresh = auth_mod._refresh_expired_codex_probe_token(token, entry.refresh_token)
-            if fresh:
-                # Persist the rotated pair on both sides the way ``_refresh_entry`` does:
-                # ``last_refresh`` plus the singleton write-back, or the next selection's
-                # auth-store sync re-adopts the consumed pair from ``providers.openai-codex``
-                # and clears the cooldown with it.
-                entry = self._adopt(
-                    entry, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
-                    last_refresh=fresh.get("last_refresh") or entry.last_refresh,
-                )
-                self._sync_device_code_entry_to_auth_store(entry)
-                token = entry.access_token or token
-            # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).
-            from hermes_cli.auth_codex import _codex_pool_route_base_url
-            return bool(auth_mod._probe_codex_quota_restored(
-                token, base_url=_codex_pool_route_base_url(entry.base_url)))
-        except Exception:
-            logger.debug("Codex quota-restored probe failed", exc_info=True)
-            return False
-
     def _entry_needs_refresh(self, entry: PooledCredential) -> bool:
         if entry.auth_type != AUTH_TYPE_OAUTH:
             return False
         if self.provider == "anthropic" or plugin_refresh_hook(self.provider) is not None:
             return plugin_row_is_expiring(entry)  # expiry-stamped rows: rotate 2 min ahead of expires_at_ms
-        if self.provider == "openai-codex":
-            return _codex_access_token_is_expiring(entry.access_token, CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
         if self.provider == "xai-oauth":
             return auth_mod._xai_access_token_is_expiring(
                 entry.access_token, auth_mod._xai_proactive_refresh_skew_seconds(entry.access_token),
@@ -2034,8 +1926,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
 
         *clear_expired* resets elapsed cooldowns to STATUS_OK and persists.
         *refresh* refreshes entries needing a token refresh (skipped on
-        failure) — except single-use-token providers (openai-codex,
-        xai-oauth), which are returned as *pending_refresh* so the caller
+        failure) — except single-use-token providers (xai-oauth), which are returned as *pending_refresh* so the caller
         refreshes them outside the lock instead of stalling every pool
         consumer during cross-process flock acquisition + OAuth network I/O.
         """
@@ -2078,18 +1969,9 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                # Codex quota windows can reopen EARLY; a throttled live probe
-                # lifts a stale cooldown (issue #43747).
-                if (
-                    exhausted_until is not None
-                    and now < exhausted_until
-                    and not (clear_expired and self._codex_quota_restored_upstream(entry))
-                ):
+                if exhausted_until is not None and now < exhausted_until:
                     continue
                 if clear_expired:
-                    # The probe may have rotated this row's single-use token pair: clear the
-                    # cooldown on the live row, not on this pre-probe copy.
-                    entry = self._find(lambda e, i=entry.id: e.id == i) or entry
                     entry = self._adopt(entry, persist=False, **_MARK_OK)
                     cleared_any = True
             if refresh and self._entry_needs_refresh(entry):
@@ -2275,7 +2157,7 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
                 return None
             _label = entry.label or entry.id[:8]
             if self._is_model_scoped_failure(status_code, model, failure_reason):
-                # A generic Anthropic 429 (per-model rate limit) or a Codex account model
+                # A generic Anthropic 429 (per-model rate limit) or an account model
                 # entitlement rejection: bench this model only, the credential stays
                 # available for its siblings.
                 self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
@@ -2709,32 +2591,20 @@ def _seed_minimax_singleton(seed: _Seeder) -> None:
 
 
 def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
-    """Codex / xAI: surface the auth.json ``providers.<id>.tokens`` singleton as ``device_code``.
-
-    Hermes owns its own Codex auth state and does NOT auto-import
-    ~/.codex/auth.json: refresh tokens are single-use, so sharing them with
-    Codex CLI / VS Code causes refresh_token_reused races. Adoption is an
-    explicit one-time prompt via `hermes auth openai-codex`.
-    """
+    """xAI: surface the auth.json ``providers.<id>.tokens`` singleton as ``device_code``."""
     state, source_path = _load_provider_state_with_source(auth_store, seed.provider)
     if owned_profile_reads_root_state(auth_store, seed.provider, source_path):
         return
     tokens = state.get("tokens") if isinstance(state, dict) else None
     if not (isinstance(tokens, dict) and tokens.get("access_token")):
         return
-    if seed.provider == "openai-codex":
-        base_url = auth_mod.DEFAULT_CODEX_BASE_URL
-        custom_label = str(state.get("label") or "").strip()
-    else:
-        base_url = auth_mod.DEFAULT_XAI_OAUTH_BASE_URL
-        custom_label = ""
     seed.upsert("device_code", {
         "auth_type": AUTH_TYPE_OAUTH,
         "access_token": tokens.get("access_token", ""),
         "refresh_token": tokens.get("refresh_token"),
-        "base_url": base_url,
+        "base_url": auth_mod.DEFAULT_XAI_OAUTH_BASE_URL,
         "last_refresh": state.get("last_refresh"),
-        "label": custom_label or label_from_token(tokens.get("access_token", ""), "device_code"),
+        "label": label_from_token(tokens.get("access_token", ""), "device_code"),
     })
 
 
@@ -2750,10 +2620,6 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
     elif provider == "minimax-oauth":
         _seed_minimax_singleton(seed)
     elif provider in _TOKENS_SINGLETON_PROVIDERS:
-        # `hermes auth remove openai-codex` suppresses device_code; without
-        # this gate the removal is undone on the next load_pool().
-        if provider == "openai-codex" and seed.is_suppressed(provider, "device_code"):
-            return seed.result
         _seed_tokens_singleton(seed, auth_store)
     else:
         _seed_profile_singleton(seed)
@@ -2764,7 +2630,7 @@ def get_env_prefer_dotenv(key: str) -> str:
     """Resolve a credential env var, preferring ~/.hermes/.env over os.environ.
 
     The user's config file is authoritative; stale env vars from parent
-    processes (Codex CLI, test scripts) must not override deliberate .env
+    processes (other CLIs, test scripts) must not override deliberate .env
     changes. load_env() memoizes on mtime, so per-call reads cost a stat().
     An unresolved ``op://`` reference in .env yields to the already-resolved
     value from the active secret scope (set by apply_onepassword_secrets());

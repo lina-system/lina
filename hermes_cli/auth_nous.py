@@ -18,7 +18,6 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
-from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
@@ -593,6 +592,13 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
     _clear_shared_nous_state(reason)
     invalidate_nous_auth_status_cache()
+
+
+def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list[Any]]:
+    """``auth_store["credential_pool"][provider_id]`` when it is a list, else None."""
+    pool = auth_store.get("credential_pool")
+    entries = pool.get(provider_id) if isinstance(pool, dict) else None
+    return entries if isinstance(entries, list) else None
 
 
 def _quarantine_nous_pool_entries(
@@ -1356,12 +1362,11 @@ def get_nous_session_validity() -> str:
 
 def _pool_first_oauth_status(
     provider_id: str, *, is_expiring: Callable[[str, int], bool], auth_mode: str,
-    resolve: Callable[[], dict[str, Any]],
-    on_pool_miss: Optional[Callable[[], Optional[dict[str, Any]]]] = None) -> dict[str, Any]:
-    """Status snapshot for a store-backed OAuth provider (Codex, xAI).
+    resolve: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Status snapshot for a store-backed OAuth provider (xAI).
 
-    Pool first (where `hermes auth` / `hermes model` store device_code tokens), then
-    *on_pool_miss* for a pool-derived degraded status, then the legacy state via *resolve*.
+    Pool first (where `hermes auth` / `hermes model` store device_code tokens), then the legacy
+    state via *resolve*.
 
     The pool read is an observation (``peek``), not a lease: ``select()`` refreshes an expiring
     single-use token and, when that speculative POST fails transiently, benches the entry with a
@@ -1388,8 +1393,6 @@ def _pool_first_oauth_status(
                         # another provider default (#121486).
                         "base_url": str(getattr(entry, "runtime_base_url", None)
                                         or getattr(entry, "base_url", None) or "").rstrip("/")}
-            if on_pool_miss is not None and (degraded := on_pool_miss()):
-                return degraded
     except Exception:
         pass
     try:
@@ -1613,7 +1616,7 @@ def _pick_nous_model_after_login(
 
 
 def _offer_shared_nous_import(timeout_seconds: float) -> Optional[dict[str, Any]]:
-    """Codex-style auto-import: offer to rehydrate a Nous credential from another profile.
+    """Auto-import: offer to rehydrate a Nous credential from another profile.
 
     Checks the shared store before launching a fresh device-code flow. Returns the refreshed
     auth state when the user accepted and the import succeeded, else None.

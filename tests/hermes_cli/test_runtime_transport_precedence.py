@@ -10,13 +10,11 @@ Contract pinned here: when URL detection has no opinion, the runtime falls
 back to ``providers.determine_api_mode(provider, base_url, model)`` (the
 provider's declared transport), and lands on ``chat_completions`` for
 genuinely unknown providers/endpoints and for a declared ``anthropic_messages``
-off the provider's own endpoint (#76836). Covers the explicit-runtime path and
-the API-key-provider path; the pool-entry path shares the same helper.
+off the provider's own endpoint (#76836). The explicit-runtime, API-key-provider
+and pool-entry paths share the same helper.
 """
 
 from __future__ import annotations
-
-from unittest.mock import patch as mock_patch
 
 import pytest
 
@@ -24,26 +22,6 @@ from hermes_cli.runtime_provider import _fallback_api_mode
 
 
 class TestFallbackApiMode:
-    @pytest.mark.parametrize(
-        "base_url",
-        [
-            "https://api.openai.com/v1",
-            "https://us.api.openai.com/v1",
-            "https://eu.api.openai.com/v1",
-        ],
-    )
-    def test_openai_api_official_hosts_resolve_codex_responses(self, base_url):
-        assert _fallback_api_mode("openai-api", base_url) == "codex_responses"
-
-    def test_openai_api_unknown_custom_proxy_still_uses_declared_transport(self):
-        # Explicitly selected openai-api against a custom proxy keeps the
-        # provider's declared transport (mirrors determine_api_mode semantics;
-        # host identity is a separate question from provider selection).
-        assert (
-            _fallback_api_mode("openai-api", "https://proxy.corp.test/v1")
-            == "codex_responses"
-        )
-
     @pytest.fixture
     def catalog_defaults(self, monkeypatch):
         """Pin the models.dev default endpoints the predicate compares against, so the contract
@@ -118,25 +96,3 @@ class TestFallbackApiMode:
             _fallback_api_mode("openai-api", "https://gateway.test/anthropic")
             == "anthropic_messages"
         )
-
-
-class TestExplicitRuntimeIntegration:
-    """The explicit-runtime path resolves regional OpenAI to codex_responses."""
-
-    def test_explicit_openai_api_regional_host(self):
-        from hermes_cli.runtime_provider import _resolve_explicit_runtime
-
-        with mock_patch(
-            "hermes_cli.runtime_provider._get_model_config",
-            return_value={"provider": "openai-api", "default": "gpt-5.6-terra"},
-        ):
-            result = _resolve_explicit_runtime(
-                provider="openai-api",
-                requested_provider="openai-api",
-                explicit_api_key="sk-test",
-                explicit_base_url="https://us.api.openai.com/v1",
-                model_cfg={"provider": "openai-api", "default": "gpt-5.6-terra"},
-            )
-        assert result is not None
-        assert result["api_mode"] == "codex_responses"
-        assert result["base_url"] == "https://us.api.openai.com/v1"

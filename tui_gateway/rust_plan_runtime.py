@@ -25,7 +25,6 @@ class RustPlanState(RustPlanPrompt, RustPlanAccounting):
     _is_direct_openai_url = AIAgent._is_direct_openai_url
     _is_azure_openai_url = AIAgent._is_azure_openai_url
     _is_openrouter_url = AIAgent._is_openrouter_url
-    _is_codex_backend = AIAgent._is_codex_backend
     _max_tokens_param = AIAgent._max_tokens_param
     _resolved_api_call_timeout = AIAgent._resolved_api_call_timeout
     _apply_user_default_headers = ClientLifecycleMixin._apply_user_default_headers
@@ -102,9 +101,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     from agent import agent_init
     from agent.agent_runtime_helpers import _ensure_route_client_headers, _profile_for_base_url
     from agent.auxiliary_client import _to_openai_base_url
-    from agent.codex_headers import is_official_codex_base_url
     from agent.gemini_native_adapter import is_native_gemini_base_url
-    from agent.native_compaction import resolve_native_compaction_capabilities
     from agent.reasoning_promotion import answer_in_reasoning_capability
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
@@ -130,7 +127,6 @@ def _project_route(state, model, runtime, cfg) -> bool:
     if (_to_openai_base_url(state.base_url) != state.base_url.rstrip("/")
             or (host_profile is not None and host_profile is not profile) or state._is_openrouter_url()
             or state._is_qwen_portal() or is_native_gemini_base_url(state.base_url)
-            or is_official_codex_base_url(state.base_url)
             or "bedrock-mantle." in state.base_url):
         return False
     profile = profile or _profile_for_base_url(state.base_url)
@@ -148,9 +144,6 @@ def _project_route(state, model, runtime, cfg) -> bool:
     _ensure_route_client_headers(state._client_kwargs, state.provider)
     if _model_environment(state) is None:
         return False
-    state.runtime_capabilities = resolve_native_compaction_capabilities(
-        model=state.model, provider=state.provider, base_url=state.base_url,
-    )
     state.request_overrides = dict(runtime.get("request_overrides") or {})
     agent_init._merge_custom_provider_extra_body(state, state._custom_providers)
     return True

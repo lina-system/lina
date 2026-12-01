@@ -167,15 +167,6 @@ def _deep_merge(dst: dict, src: dict) -> None:
 # Provider configs ----------------------------------------------------------------
 
 
-def responses_provider_config(base_url: str, *, name: str = "resp-relay", model: str = "fake-responses-model") -> dict:
-    """A config-defined provider that opts into the Responses transport (a Responses relay)."""
-    return {
-        "model": {"provider": name, "default": model, "context_length": 128000},
-        "providers": {name: {"name": name, "base_url": base_url, "api_key": "sk-fake-relay",
-                             "transport": "codex_responses", "default_model": model}},
-    }
-
-
 def custom_chat_config(base_url: str, *, model: str = "fake-model") -> dict:
     """Plain ``provider: custom`` chat-completions endpoint (Ollama / vLLM / LiteLLM shape)."""
     return {"model": {"provider": "custom", "base_url": base_url, "default": model, "context_length": 128000}}
@@ -278,10 +269,6 @@ def tool_call_args(tc: dict[str, Any]) -> Any:
 
 
 # Wire inspection ---------------------------------------------------------------------
-
-
-def responses_input_items(body: dict[str, Any], item_type: str) -> list[dict[str, Any]]:
-    return [i for i in body.get("input") or [] if isinstance(i, dict) and i.get("type") == item_type]
 
 
 def chat_messages(body: dict[str, Any], role: str | None = None) -> list[dict[str, Any]]:

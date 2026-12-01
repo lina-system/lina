@@ -115,7 +115,7 @@ class TestIsUnsupportedTemperatureError:
     """The detector must match the phrasings providers actually return."""
 
     @pytest.mark.parametrize("message", [
-        # OpenAI / Codex Responses
+        # OpenAI
         "HTTP 400: Unsupported parameter: temperature",
         "Error code: 400 - {'error': {'message': \"Unsupported parameter: 'temperature'\"}}",
         # Copilot / OpenAI error-code form
@@ -170,7 +170,7 @@ class TestCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "relay-model-x", None, None, None)),
+                  return_value=("custom", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
                   return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
@@ -208,7 +208,7 @@ class TestCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "relay-model-x", None, None, None)),
+                  return_value=("custom", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
                   return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
@@ -238,7 +238,7 @@ class TestCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "relay-model-x", None, None, None)),
+                  return_value=("custom", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
                   return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
@@ -270,7 +270,7 @@ class TestAsyncCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "relay-model-x", None, None, None)),
+                  return_value=("custom", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
                   return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
@@ -305,7 +305,7 @@ class TestAsyncCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "relay-model-x", None, None, None)),
+                  return_value=("custom", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
                   return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",

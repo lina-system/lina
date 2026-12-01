@@ -233,7 +233,7 @@ class TestFallbackEvictionHonorsChannelOverrides:
         ("backing/model", "nous", ("nous/welcome", "backing/model"), False),  # the server's recorded move
         ("chan/model", "nous", None, True),  # a fallback that happens to land on the channel's model
         # The override's provider was unavailable, so this turn ran on the channel's model.
-        ("chan/model", "openai-codex", None, False),
+        ("chan/model", "deepseek", None, False),
     ], ids=["recorded-switch-off-the-session-model", "fallback-onto-the-channel-model", "override-unavailable"])
     def test_a_session_model_override_outranks_the_channel_model(
         self, monkeypatch, agent_model, session_provider, switch, evicted,
@@ -331,7 +331,7 @@ class TestOneTurnNeverPersisted:
                 api_key="sk-test",
                 base_url="https://openrouter.ai/api/v1",
                 api_mode="chat_completions",
-                runtime_capabilities={"openai_native_compaction": True},
+                runtime_capabilities={"proxy_feature": True},
                 provider_label="OpenRouter",
             ),
         )
@@ -378,7 +378,7 @@ class TestOneTurnNeverPersisted:
         # In-memory override installed for the next turn + restore queued...
         assert runner._session_model_overrides[sk]["model"] == "gpt-5.5"
         assert runner._session_model_overrides[sk]["capabilities"] == {
-            "openai_native_compaction": True
+            "proxy_feature": True
         }
         assert sk in runner._pending_one_turn_model_restores
         # ...but NEVER written through to the persistent session store.

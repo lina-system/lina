@@ -912,7 +912,7 @@ def test_review_fork_receives_configured_reasoning(curator_env, monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.runtime_provider.resolve_runtime_provider",
         lambda **kwargs: {"provider": "openai-api", "api_key": "k", "base_url": "https://api.openai.com/v1",
-                          "api_mode": "codex_responses"},
+                          "api_mode": "chat_completions"},
     )
     monkeypatch.setattr("run_agent.AIAgent", _StubAgent)
 

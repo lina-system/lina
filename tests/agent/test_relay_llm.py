@@ -41,7 +41,7 @@ def relay_turn(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "api_mode",
-    ["chat_completions", "codex_responses", "anthropic_messages"],
+    ["chat_completions", "anthropic_messages"],
 )
 def test_relay_request_body_omits_client_timeout(api_mode):
     request = {"model": "test-model", "timeout": 1800.0}
@@ -129,16 +129,16 @@ async def test_async_execution_uses_canonical_relay_operation_name(
     monkeypatch.setattr(relay_llm, "_codec", lambda *_args, **_kwargs: None)
 
     result = await relay_llm.execute_async(
-        {"model": "test-model", "input": "hello"},
+        {"model": "test-model", "messages": [{"role": "user", "content": "hello"}]},
         provider,
         session_id="session-1",
         name="custom",
         model_name="test-model",
-        metadata={"api_mode": "codex_responses"},
+        metadata={"api_mode": "chat_completions"},
     )
 
     assert result == {"content": "done"}
-    assert observed_names == ["openai.responses"]
+    assert observed_names == ["openai.chat_completions"]
 
 
 def test_stream_execution_uses_canonical_relay_operation_name(relay_turn, monkeypatch):
@@ -174,7 +174,6 @@ def test_stream_execution_uses_canonical_relay_operation_name(relay_turn, monkey
     ("api_mode", "operation", "codec_class"),
     [
         ("chat_completions", "openai.chat_completions", "OpenAIChatCodec"),
-        ("codex_responses", "openai.responses", "OpenAIResponsesCodec"),
         ("anthropic_messages", "anthropic.messages", "AnthropicMessagesCodec"),
     ],
 )
@@ -190,12 +189,12 @@ def test_relay_protocol_drives_operation_and_codec(
     assert isinstance(relay_llm._codec(relay, metadata), codec_type)
 
 
-def test_provider_request_overlays_interceptor_added_codex_field():
+def test_provider_request_overlays_interceptor_added_provider_field():
     """Relay rewrites may introduce provider fields absent from the original."""
-    original = {"model": "gpt-5.6-sol", "input": "hello"}
+    original = {"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hello"}]}
     relay_request_body = relay_llm._relay_request_body(
         original,
-        {"api_mode": "codex_responses"},
+        {"api_mode": "chat_completions"},
     )
     intercepted = SimpleNamespace(
         content={
@@ -210,7 +209,7 @@ def test_provider_request_overlays_interceptor_added_codex_field():
         intercepted,
         relay_request_body=relay_request_body,
         codec_baseline_body=dict(relay_request_body),
-        metadata={"api_mode": "codex_responses"},
+        metadata={"api_mode": "chat_completions"},
     )
 
     assert "prompt_cache_retention" not in original
@@ -219,10 +218,10 @@ def test_provider_request_overlays_interceptor_added_codex_field():
 
 def test_provider_request_overlays_interceptor_added_extra_body():
     """Relay rewrites may also carry provider fields through extra_body."""
-    original = {"model": "gpt-5.6-sol", "input": "hello"}
+    original = {"model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hello"}]}
     relay_request_body = relay_llm._relay_request_body(
         original,
-        {"api_mode": "codex_responses"},
+        {"api_mode": "chat_completions"},
     )
     provider_request = relay_llm._provider_request(
         original,
@@ -235,7 +234,7 @@ def test_provider_request_overlays_interceptor_added_extra_body():
         ),
         relay_request_body=relay_request_body,
         codec_baseline_body=dict(relay_request_body),
-        metadata={"api_mode": "codex_responses"},
+        metadata={"api_mode": "chat_completions"},
     )
 
     assert "extra_body" not in original
@@ -244,7 +243,7 @@ def test_provider_request_overlays_interceptor_added_extra_body():
 
 @pytest.mark.parametrize(
     "api_mode",
-    ["chat_completions", "codex_responses", "anthropic_messages"],
+    ["chat_completions", "anthropic_messages"],
 )
 def test_provider_request_maps_headers_for_supported_sdk_modes(api_mode):
     original = {"model": "test-model"}

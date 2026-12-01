@@ -23,8 +23,8 @@ _NOTICE_HEAD = "[System: Standing rules update for frozen section "
 
 
 def _notice_channel(agent: Any) -> bool:
-    """MoA and codex_app_server turns never stamp the api_content sidecar, so no turn notice can be read back."""
-    return not (getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server")
+    """MoA turns never stamp the api_content sidecar, so no turn notice can be read back."""
+    return getattr(agent, "provider", None) != "moa"
 
 
 def read_rule_lines(agent: Any) -> tuple[str, ...]:
@@ -94,9 +94,9 @@ def standing_rules_note(agent: Any, history: list) -> str:
     # A built or restored prompt can have an empty snapshot, which is a valid baseline.
     if snapshot is None or safe_worker_enabled():
         return ""
-    # MoA and codex_app_server turns never stamp the api_content sidecar, so a sent notice could not be
-    # read back from history and would repeat on every later turn (and replay would drop it from the
-    # cached prefix). Those modes skip it, as stage_skills_index_note does.
+    # MoA turns never stamp the api_content sidecar, so a sent notice could not be read back from
+    # history and would repeat on every later turn (and replay would drop it from the cached prefix).
+    # MoA skips it, as stage_skills_index_note does.
     if not _notice_channel(agent):
         return ""
     try:

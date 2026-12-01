@@ -1046,7 +1046,7 @@ async def test_session_model_lock_endpoint_then_chat_reuses_persisted_lock_and_p
         "endpoint-lock-chat",
         "api_server",
         model="gpt-5.5",
-        system_prompt="Conversation started:\nModel: gpt-5.5\nProvider: openai-codex\n",
+        system_prompt="Conversation started:\nModel: gpt-5.5\nProvider: openrouter\n",
     )
     captured = {}
 
@@ -1071,10 +1071,10 @@ async def test_session_model_lock_endpoint_then_chat_reuses_persisted_lock_and_p
         "_session_model_override_for",
         lambda *_: {
             "model": "session/override-model",
-            "provider": "openai-codex",
+            "provider": "openrouter",
             "api_key": "sk-session-override",
             "base_url": "https://override.example/v1",
-            "api_mode": "codex_responses",
+            "api_mode": "chat_completions",
         },
     )
 
@@ -1618,7 +1618,7 @@ async def test_worker_events_reach_the_session_stream_before_its_terminal_frames
         interim = kwargs["interim_assistant_callback"]
 
         class FakeAgent:
-            provider, model = "openai-codex", "gpt-5"
+            provider, model = "openrouter", "gpt-5"
             session_prompt_tokens = session_completion_tokens = session_total_tokens = 0
 
             def run_conversation(self, **_kw):
@@ -1637,7 +1637,7 @@ async def test_worker_events_reach_the_session_stream_before_its_terminal_frames
 
 @pytest.mark.asyncio
 async def test_interim_commentary_reaches_session_sse_and_responses_stream(adapter, session_db, monkeypatch):
-    """Codex commentary / mid-turn assistant text is a typed ``assistant.commentary`` event on the
+    """Commentary / mid-turn assistant text is a typed ``assistant.commentary`` event on the
     session SSE endpoint and a ``phase: commentary`` message item on /v1/responses, never part of
     the final answer; ``display.interim_assistant_messages: false`` installs no callback (#67580)."""
     import json as _json
@@ -1648,7 +1648,7 @@ async def test_interim_commentary_reaches_session_sse_and_responses_stream(adapt
         interim = kwargs["interim_assistant_callback"]
 
         class FakeAgent:
-            provider, model = "openai-codex", "gpt-5"
+            provider, model = "openrouter", "gpt-5"
             session_prompt_tokens = session_completion_tokens = session_total_tokens = 0
 
             def run_conversation(self, **_kw):

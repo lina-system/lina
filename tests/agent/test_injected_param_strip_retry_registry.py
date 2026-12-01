@@ -124,7 +124,7 @@ class TestClassifierPathRegistryWalk:
             message, body = msg_param.values
             err = MockAPIError(message, status_code=400, body=copy.deepcopy(body))
             verdict = classify_api_error(
-                err, provider="openai-codex", model="gpt-5.6-sol",
+                err, provider="openai", model="gpt-5.6-sol",
                 approx_tokens=546912, context_length=272000, num_messages=576,
             )
             assert verdict.reason == FailoverReason.server_error, message
@@ -157,14 +157,14 @@ class TestClassifierPathRegistryWalk:
                             "param": "frobnication_level"}},
         )
         verdict = classify_api_error(
-            err, provider="openai-codex", model="gpt-5.6-sol",
+            err, provider="openai", model="gpt-5.6-sol",
         )
         assert verdict.reason == FailoverReason.format_error
         assert verdict.retryable is False
         transport = _FlakyTransport(err)
         with pytest.raises(MockAPIError):
             _drive_conversation_retry(
-                transport, provider="openai-codex", model="gpt-5.6-sol",
+                transport, provider="openai", model="gpt-5.6-sol",
             )
         assert transport.calls == 1  # aborted on first attempt, no blind retry
 
@@ -196,7 +196,7 @@ def _aux_patches(client):
     # (#51083), which would leave the reactive strip rung nothing to strip.
     return (
         patch("agent.auxiliary_client._resolve_task_provider_model",
-              return_value=("openai-codex", "gpt-4.1", None, None, None)),
+              return_value=("openai", "gpt-4.1", None, None, None)),
         patch("agent.auxiliary_client._get_cached_client",
               return_value=(client, "gpt-4.1")),
         patch("agent.auxiliary_client._validate_llm_response",

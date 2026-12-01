@@ -1,8 +1,7 @@
 """Regression tests for cross-process races refreshing Anthropic OAuth tokens.
 
 ``CredentialPool._refresh_entry`` explicitly documents (see the comment
-above the ``if self.provider in ("openai-codex", "xai-oauth", "anthropic"):`` branch in
-``agent/credential_pool.py``) that single-use OAuth refresh tokens require
+above ``_SINGLE_USE_REFRESH_PROVIDERS`` in ``agent/credential_pool.py``) that single-use OAuth refresh tokens require
 the whole sync -> POST -> write-back sequence to be serialized across
 Hermes *processes* via the cross-process ``_auth_store_lock`` flock,
 otherwise "two processes can both adopt the same on-disk token, both POST
@@ -12,7 +11,7 @@ Anthropic's OAuth refresh tokens have the identical single-use property --
 ``agent.anthropic_credentials._refresh_oauth_token`` says so explicitly:
 "Claude Code's OAuth refresh tokens are single-use: a successful refresh
 rotates the pair and invalidates the old refresh token." Before the PR, ``"anthropic"`` was absent from the
-``("openai-codex", "xai-oauth")`` tuple that gets the cross-process flock,
+provider tuple that gets the cross-process flock,
 and the *only* on-failure recovery path
 (``CredentialPool._sync_anthropic_entry_from_credentials_file``) was
 hard-scoped to ``entry.source == "claude_code"``. Entries sourced from

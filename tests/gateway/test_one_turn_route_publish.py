@@ -74,19 +74,20 @@ def _same_provider_override(monkeypatch, provider, model, api_mode, base_url, se
 
 
 def test_same_provider_override_runs_on_the_targets_wire(monkeypatch):
-    """A provider serving GPT-5 on the Responses API and Claude on chat completions (``api_mode_for_model``)."""
+    """A provider serving Claude on the Anthropic Messages API and other models on chat completions
+    (``api_mode_for_model``)."""
     from providers.base import ProviderProfile
 
     class _PerModelWire(ProviderProfile):
         def api_mode_for_model(self, model, *, api_key=None):
-            return "codex_responses" if model.startswith("gpt-5") else "chat_completions"
+            return "anthropic_messages" if model.startswith("claude") else "chat_completions"
 
     acme = _PerModelWire(name="acme-wire", base_url="https://api.acme-wire.test")
     monkeypatch.setattr("providers.get_provider_profile", lambda name: acme if name == "acme-wire" else None)
     runtime = _same_provider_override(
-        monkeypatch, "acme-wire", "gpt-5.4", "codex_responses", "https://api.acme-wire.test",
+        monkeypatch, "acme-wire", "claude-sonnet-5", "anthropic_messages", "https://api.acme-wire.test",
         {"base_url": "https://api.acme-wire.test", "api_mode": "chat_completions"})
-    assert runtime["api_mode"] == "codex_responses"
+    assert runtime["api_mode"] == "anthropic_messages"
     assert (runtime["base_url"], runtime["api_key"]) == ("https://api.acme-wire.test", "tok-session")
 
 
@@ -183,10 +184,10 @@ def test_settled_info_pairs_model_and_provider_from_one_profile_read(monkeypatch
 
 def test_same_provider_override_keeps_the_sessions_wire_when_the_model_does_not_pick_one(monkeypatch):
     """Review of #140969: ``result.api_mode`` is derived from the provider's DEFAULT host. A session on
-    openai-api behind a chat-completions proxy kept the proxy but took ``codex_responses``, a wire the
+    openai-api behind a chat-completions proxy kept the proxy but took the default host's wire, which the
     proxy does not speak. Only a provider that picks its wire per model overrides the session's."""
     runtime = _same_provider_override(
-        monkeypatch, "openai-api", "gpt-5.4", "codex_responses", "https://api.openai.com/v1",
+        monkeypatch, "openai-api", "gpt-5.4", "anthropic_messages", "https://api.openai.com/v1",
         {"base_url": "https://proxy.example/v1", "api_mode": "chat_completions"})
     assert (runtime["base_url"], runtime["api_mode"]) == ("https://proxy.example/v1", "chat_completions")
 

@@ -1849,8 +1849,8 @@ CONFIG_SCHEMA = ProviderConfigSchema(
     def test_custom_endpoint_save_pins_api_mode_and_resolves_reasoning_alias(self):
         """Desktop's Custom Endpoints form pins the transport and keeps alias metadata (#93622).
 
-        A Responses-only host 404s on the runtime's Chat Completions default, so the chosen
-        ``api_mode`` must land on the providers entry and read back; a discovered reasoning
+        A host that 404s on the runtime's Chat Completions default needs the chosen ``api_mode``
+        to land on the providers entry and read back; a discovered reasoning
         alias resolves to its canonical model + ``agent.reasoning_overrides`` instead of being
         saved as a literal upstream model id.
         """
@@ -1861,7 +1861,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             json={
                 "id": "custom-responses", "name": "custom-responses",
                 "base_url": "https://responses-gateway.example.com/v1",
-                "model": "gpt-5.6-sol-high", "api_mode": "codex_responses", "make_default": True,
+                "model": "gpt-5.6-sol-high", "api_mode": "anthropic_messages", "make_default": True,
                 "models": ["gpt-5.6-sol", "gpt-5.6-sol-high"],
                 "model_details": [
                     {"id": "gpt-5.6-sol"},
@@ -1871,12 +1871,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         )
         assert response.status_code == 200
         row = next(e for e in response.json()["endpoints"] if e["id"] == "custom-responses")
-        assert row["api_mode"] == "codex_responses"
+        assert row["api_mode"] == "anthropic_messages"
         assert row["model"] == "gpt-5.6-sol"
 
         cfg = load_config()
         entry = cfg["providers"]["custom-responses"]
-        assert entry["api_mode"] == "codex_responses"
+        assert entry["api_mode"] == "anthropic_messages"
         assert entry["model"] == "gpt-5.6-sol"
         assert entry["models"]["gpt-5.6-sol-high"] == {"canonical_model": "gpt-5.6-sol", "reasoning_effort": "high"}
         assert cfg["model"]["default"] == "gpt-5.6-sol"
@@ -1886,7 +1886,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         self.client.post("/api/providers/custom-endpoints", json={
             "id": "custom-responses", "name": "custom-responses",
             "base_url": "https://responses-gateway.example.com/v1", "model": "gpt-5.6-sol"})
-        assert load_config()["providers"]["custom-responses"]["api_mode"] == "codex_responses"
+        assert load_config()["providers"]["custom-responses"]["api_mode"] == "anthropic_messages"
         self.client.post("/api/providers/custom-endpoints", json={
             "id": "custom-responses", "name": "custom-responses", "api_mode": "",
             "base_url": "https://responses-gateway.example.com/v1", "model": "gpt-5.6-sol"})
@@ -1975,16 +1975,6 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             assert body["models"] == ["gpt-5.6-sol"], "discovered models still returned so the user can re-pick"
         assert posted[-1][0] == "https://gw.example.com/v1/chat/completions"
         assert posted[-1][1]["model"] == "gpt-5.6-sol"
-
-    def test_custom_endpoint_validate_passes_when_the_pinned_transport_is_served(self, monkeypatch):
-        posted = []
-        self._responses_only_host(monkeypatch, posted)
-        body = self.client.post("/api/providers/custom-endpoints/validate", json={
-            "name": "x", "base_url": "https://gw.example.com/v1", "model": "", "api_mode": "codex_responses"}).json()
-        assert body["ok"] is True and body["message"] == ""
-        assert body["transport_checked"] == "codex_responses"
-        assert [url for url, _ in posted] == ["https://gw.example.com/v1/responses"]
-        assert posted[0][1]["model"] == "gpt-5.6-sol"
 
     def test_custom_endpoint_save_leaves_a_hand_written_env_ref_alone(self, monkeypatch):
         """``api_key: ${MY_KEY}`` is already safe — don't copy it elsewhere.

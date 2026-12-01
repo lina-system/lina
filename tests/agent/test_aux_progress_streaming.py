@@ -17,7 +17,6 @@ import pytest
 from agent.auxiliary_client import (
     _AnthropicCompletionsAdapter,
     _ChatStreamAccumulator,
-    _CodexCompletionsAdapter,
     _acreate_with_progress,
     _acreate_with_stream,
     _aggregate_chat_stream,
@@ -31,7 +30,6 @@ from agent.auxiliary_client import (
     _provider_requires_stream,
     aux_progress_hook,
 )
-from agent.codex_runtime import _codex_event_has_content
 from agent.conversation_compression import CompressionCommitFence
 
 
@@ -438,46 +436,6 @@ class TestAggregateChatStream:
 
 class TestContentBearingProgress:
     @pytest.mark.parametrize(
-        "event",
-        [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_item.added", item={"type": "message"}),
-            SimpleNamespace(type="response.content_part.added", part={"type": "output_text"}),
-            SimpleNamespace(type="response.output_text.delta", delta=""),
-            SimpleNamespace(type="response.reasoning_summary_text.delta", delta=""),
-            SimpleNamespace(type="response.function_call_arguments.delta", delta=""),
-            SimpleNamespace(
-                type="response.output_item.added",
-                item=SimpleNamespace(type="function_call"),
-            ),
-            {"type": "response.output_text.delta", "delta": ""},
-        ],
-    )
-    def test_codex_empty_and_structural_events_are_not_progress(self, event):
-        assert _codex_event_has_content(event) is False
-
-    @pytest.mark.parametrize(
-        "event",
-        [
-            SimpleNamespace(type="response.output_text.delta", delta="token"),
-            SimpleNamespace(type="response.reasoning_summary_text.delta", delta="thought"),
-            SimpleNamespace(type="response.function_call_arguments.delta", delta='{"x"'),
-            SimpleNamespace(
-                type="response.output_item.added",
-                item=SimpleNamespace(
-                    type="function_call",
-                    id="item_1",
-                    call_id="call_1",
-                    name="lookup",
-                ),
-            ),
-            {"type": "response.output_text.delta", "delta": "token"},
-        ],
-    )
-    def test_codex_nonempty_deltas_are_progress(self, event):
-        assert _codex_event_has_content(event) is True
-
-    @pytest.mark.parametrize(
         ("delta", "expected"),
         [
             (SimpleNamespace(type="text_delta", text="", thinking=None), False),
@@ -574,44 +532,6 @@ class TestContentBearingProgress:
             )
 
         assert ticks == []
-
-    def test_codex_adapter_updates_fence_only_for_substantive_events(self):
-        events = [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_text.delta", delta=""),
-            SimpleNamespace(type="response.output_text.delta", delta="token"),
-            SimpleNamespace(
-                type="response.output_item.added",
-                item=SimpleNamespace(
-                    type="function_call", id="item_1", call_id="call_1", name="lookup"
-                ),
-            ),
-        ]
-        real_client = SimpleNamespace(
-            base_url="https://chatgpt.com/backend-api/codex",
-            responses=SimpleNamespace(create=lambda **_kwargs: iter(events)),
-        )
-        adapter = _CodexCompletionsAdapter(real_client, "gpt-5.6-sol")
-        fence = CompressionCommitFence()
-        touches = []
-
-        def _touch():
-            touches.append(1)
-            fence.touch_progress()
-
-        def _consume(stream, *, model, on_event):
-            del model
-            for event in stream:
-                on_event(event)
-            return SimpleNamespace(output=[], usage=None)
-
-        with (
-            patch("agent.codex_runtime._consume_codex_event_stream", _consume),
-            aux_progress_hook(_touch),
-        ):
-            adapter.create(messages=[{"role": "user", "content": "summarize"}])
-
-        assert touches == [1, 1]
 
     def test_anthropic_adapter_updates_fence_only_for_substantive_events(self):
         events = [

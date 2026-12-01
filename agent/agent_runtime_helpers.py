@@ -276,9 +276,8 @@ def sanitize_tool_call_arguments(
                 json.loads(arguments)
                 continue
             # Canonical ``call_id || id`` precedence so scan and stub share the id the pipeline
-            # uses; bare ``id`` misses Codex call_id results and orphans a stub.
-            # Keying on bare ``id`` here would fail to find a result built with ``call_id`` (Codex Responses
-            # format) and insert a duplicate stub that itself becomes an orphan (#58168).
+            # uses; bare ``id`` misses a result keyed on ``call_id`` and inserts a duplicate stub
+            # that itself becomes an orphan (#58168).
             tool_call_id = _ra().AIAgent._get_tool_call_id_static(tool_call) or None
             function_name = function.get("name", "?")
             # Log the FULL (bounded) argument string: we are about to overwrite the only copy, which
@@ -375,13 +374,9 @@ def note_turn_persisted(agent):
     agent._inflight_turn_session_id = None
 
 
-def _is_codex_interim(m: dict) -> bool:
-    """Codex Responses interim turn: carries its own continuation state, replayed verbatim."""
-    return bool(
-        m.get("codex_reasoning_items")
-        or m.get("codex_message_items")
-        or m.get("finish_reason") == "incomplete"
-    )
+def _is_interim(m: dict) -> bool:
+    """Continuation interim (``finish_reason == "incomplete"``): replayed as its own turn."""
+    return m.get("finish_reason") == "incomplete"
 
 
 def _merge_assistant_into(prev: dict, msg: dict) -> bool:
@@ -548,7 +543,7 @@ def _retire_leading_drops(kept: list[dict], leading: list[dict]) -> None:
 
 
 def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int]:
-    """Pass 0: merge consecutive assistant turns (codex interims exempt)."""
+    """Pass 0: merge consecutive assistant turns (continuation interims exempt)."""
     repairs = 0
     collapsed: list[dict] = []
     for msg in messages:
@@ -556,7 +551,7 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
         if (
             prev is not None and prev.get("role") == "assistant"
             and isinstance(msg, dict) and msg.get("role") == "assistant"
-            and not _is_codex_interim(msg) and not _is_codex_interim(prev)
+            and not _is_interim(msg) and not _is_interim(prev)
         ):
             # A provisional verification candidate is superseded, not unioned.
             if prev.get("finish_reason") in {"verification_required", "verify_hook_continue"}:
@@ -621,7 +616,7 @@ def _drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
 def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 2: prune tool_calls not answered in the IMMEDIATELY following tool run (a displaced
     result masks the per-call stub pass and strict providers 400). Payload-empty turns are
-    dropped; codex interims exempt."""
+    dropped; continuation interims exempt."""
     from agent.context_compressor import _DB_PERSISTED_MARKER
 
     repairs = 0
@@ -630,7 +625,7 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
     for i, msg in enumerate(messages):
         if not (
             isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
-            and not _is_codex_interim(msg)
+            and not _is_interim(msg)
         ):
             pruned.append(msg)
             continue
@@ -1240,23 +1235,22 @@ _UNMERGEABLE = object()
 
 
 def drop_thinking_only_and_merge_users(
-    messages: list[dict[str, Any]], *, drop_codex_reasoning_items: bool = True,
-    drop_nudge_marker: Optional[str] = None,
+    messages: list[dict[str, Any]], *, drop_nudge_marker: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Drop thinking-only assistant turns and merge adjacent user messages left behind, on the
     per-call ``api_messages`` copy only (``agent.messages`` is never mutated). Drop-and-merge
     (not stub text) keeps history honest and preserves role alternation.
 
-    ``drop_nudge_marker`` (#67321): user rows equal to the marker — the synthetic Codex
-    continuation nudge — are dropped too once the turn has crossed to a non-Codex provider;
-    doing it in this pass keeps alternation valid when the nudge sat between dropped
-    reasoning-only interims and a tool result rather than next to the user's message."""
+    ``drop_nudge_marker`` (#67321): user rows equal to the marker — the synthetic continuation
+    nudge — are dropped too; doing it in this pass keeps alternation valid when the nudge sat
+    between dropped reasoning-only interims and a tool result rather than next to the user's
+    message."""
     if not messages:
         return messages
     kept = [
         m for m in messages
         if not (drop_nudge_marker is not None and m.get("role") == "user" and m.get("content") == drop_nudge_marker)
-        and not _ra().AIAgent._is_thinking_only_assistant(m, drop_codex_reasoning_items=drop_codex_reasoning_items)
+        and not _ra().AIAgent._is_thinking_only_assistant(m)
     ]
     dropped = len(messages) - len(kept)
     merged: list[dict[str, Any]] = []
@@ -1385,42 +1379,6 @@ def _revert_credential_rotation(agent) -> None:
     agent._credential_pool_revert_id = None
 
 
-def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
-    """True when a Codex quota window that the primary pool still has benched has reopened.
-
-    A Codex 429 benches the entry, and arms ``_rate_limited_until``, until a ``resets_at`` that can be
-    days out (weekly window). The window can reopen sooner (redeemed reset, top-up, plan change); the
-    pool's throttled usage probe notices, but only on ``select()``, which a session pinned to its
-    fallback never reaches. Fails closed: any doubt leaves both cooldowns in force.
-
-    At most one check per probe interval per agent: the probe caches its verdict and nothing clears
-    it on the next 429, so a "restored" answer the endpoint got wrong would otherwise restore,
-    fail, and fall back again on every turn of the cached window. Checks in between could only
-    replay that cached verdict, so they return before loading the pool.
-    """
-    if primary_provider != "openai-codex":
-        return False
-    from hermes_cli.auth_codex import CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
-    now = time.monotonic()
-    if now - getattr(agent, "_codex_reopen_checked_at", float("-inf")) < CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
-        return False
-    agent._codex_reopen_checked_at = now
-    try:
-        pool = getattr(agent, "_credential_pool", None)
-        if pool is None or not matches_primary(pool):
-            pool = load_primary_pool()
-        if pool is None:
-            return False
-        model = primary_model or None
-        benched_until = pool.next_available_at(model=model)
-        if benched_until is None or benched_until <= time.time():
-            return False
-        return pool.lift_reopened_cooldowns(model=model)
-    except Exception:
-        logger.debug("Early quota-reopen check failed; keeping the cooldown", exc_info=True)
-        return False
-
-
 def restore_primary_runtime(agent) -> bool:
     """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
     (long-lived CLI agents and the gateway's cached agents)."""
@@ -1452,8 +1410,6 @@ def restore_primary_runtime(agent) -> bool:
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
-    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
-        agent._rate_limited_until = 0
     if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
@@ -1566,9 +1522,7 @@ def dump_api_request_debug(
             api_key = getattr(live, "api_key", None) or getattr(live, "auth_token", None)
         except Exception as e:
             _ra().logger.debug("Could not extract API key for debug dump: %s", e)
-        endpoint = {"codex_responses": "/responses", "anthropic_messages": "/messages"}.get(
-            agent.api_mode, "/chat/completions"
-        )
+        endpoint = "/messages" if anthropic else "/chat/completions"
         dump_payload: dict[str, Any] = {
             "timestamp": datetime.now().isoformat(), "session_id": agent.session_id, "reason": reason,
             "request": {
@@ -1865,7 +1819,7 @@ def anthropic_prompt_cache_policy(
     # LiteLLM fronting Claude on the OpenAI wire supports cache_control but matched no grant above.
     # Claude-only: strict relays reject the block format for other models. Envelope layout: native
     # top-level markers are only relocated by the anthropic_messages adapter and 400 via LiteLLM.
-    # Gated on chat_completions; codex_responses/bedrock_converse have their own handling.
+    # Gated on chat_completions; bedrock_converse has its own handling.
     if litellm_openai_wire:
         return True, False
     # MiniMax's own models (M2.x) on its Anthropic-compatible endpoint support cache_control; opt
@@ -2075,13 +2029,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # keeps SDK retries because it is NOT wrapped by the conversation loop.
     client_kwargs.setdefault("max_retries", 0)
     _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
-    # All primary construction and recovery paths must identify Hermes to the official Codex
-    # endpoint, including snapshots with custom header overrides.
-    from agent.codex_headers import apply_required_codex_headers
-    apply_required_codex_headers(
-        client_kwargs, access_token=client_kwargs.get("api_key", ""),
-        base_url=str(client_kwargs.get("base_url", "")),
-    )
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
     client = process_bootstrap.OpenAI(**client_kwargs)
@@ -2123,7 +2070,6 @@ _SWITCH_SNAPSHOT_FIELDS = (
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id",
-    "_codex_reasoning_replay_enabled", "_codex_reasoning_replay_rejected",
 )
 _MISSING = object()
 
@@ -2149,7 +2095,6 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from agent.native_compaction import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
     # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:
@@ -2167,14 +2112,7 @@ def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mo
         if effective_base_url:
             from hermes_cli.auth import normalize_actual_base_url
             base_url = normalize_actual_base_url(effective_base_url)
-    destination_capabilities = (
-        dict(capabilities)
-        if isinstance(capabilities, dict)
-        else resolve_native_compaction_capabilities(
-            model=new_model, base_url=effective_base_url, provider=new_provider,
-            is_codex_backend=new_norm == "openai-codex",
-        )
-    )
+    destination_capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
     # Guard against a trailing /v1 on OpenCode base_url reaching the anthropic_messages client
     # (double-/v1 404); model_switch already strips it, direct callers may not.
     if (
@@ -2282,8 +2220,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
-    from agent.turn_recovery_codex import reset_codex_reasoning_replay
-    reset_codex_reasoning_replay(agent)
     if api_key:
         agent.api_key = api_key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
@@ -2674,16 +2610,12 @@ def _content_has_payload(content: Any) -> bool:
 
 def _msg_has_payload(msg: dict[str, Any]) -> bool:
     """True if ``msg`` carries anything the API treats as non-empty content (text, multimodal
-    blocks, tool_calls, reasoning). Role-agnostic counterpart of ``AIAgent._is_thinking_only_assistant``.
-    Codex Responses item carriers persist with content:"" by design (text lives in codex_*_items
-    and is replayed); treating them as payload keeps the repair from rewriting a designed-empty turn."""
+    blocks, tool_calls, reasoning). Role-agnostic counterpart of ``AIAgent._is_thinking_only_assistant``."""
     return _content_has_payload(msg.get("content")) or bool(
         msg.get("tool_calls")
         or (isinstance(msg.get("reasoning_content"), str) and msg["reasoning_content"].strip())
         or msg.get("reasoning")
         or msg.get("reasoning_details")
-        or msg.get("codex_message_items")
-        or msg.get("codex_reasoning_items")
     )
 
 
@@ -3038,9 +2970,9 @@ def _dedupe_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     #   result — it announces its next action and the turn dies with the work unfinished. Outstanding-call
     #   semantics keep both protections intact: a re-emitted result still answers no pending call and is
     #   still dropped, while a genuine new call that reuses the id re-arms that id first. Variant-group
-    #   tracking: answering or deduping one spelling consumes its siblings too. A Codex/Responses tool_call
-    #   registers ``id`` (fc_...), ``call_id`` (call_...), ``response_item_id``, and composite spellings
-    #   (#55626/#58168/#63000); tracking only the coalesced id here made a result keyed on any OTHER variant
+    #   tracking: answering or deduping one spelling consumes its siblings too. A persisted Responses-era
+    #   tool_call registers ``id`` (fc_...), ``call_id`` (call_...), ``response_item_id``, and composite
+    #   spellings (#55626/#58168/#63000); tracking only the coalesced id here made a result keyed on any OTHER variant
     #   look like it answered no outstanding call, so this pass deleted the very result step 2's
     #   variant-aware matching had just preserved (issue #93251 — whole parallel batches vanished).
     outstanding_groups: dict[int, frozenset] = {}
@@ -3159,21 +3091,13 @@ _ACK_ACTION_MARKERS = (
     "look into", "look at", "inspect", "scan", "check", "analyz", "review", "explore", "read", "open",
     "run", "test", "fix", "debug", "search", "find", "walkthrough", "report back", "summarize",
 )
-_ACK_WORKSPACE_MARKERS = (
-    "directory", "current directory", "current dir", "cwd", "repo", "repository", "codebase",
-    "project", "folder", "filesystem", "file tree", "files", "path",
-)
 
 
-def looks_like_codex_intermediate_ack(
-    agent, user_message: Any, assistant_content: str, messages: list[dict[str, Any]],
-    require_workspace: bool = True,
-) -> bool:
+def looks_like_intermediate_ack(agent, assistant_content: str, messages: list[dict[str, Any]]) -> bool:
     """Detect a planning/ack message that should continue instead of ending the turn.
-    ``require_workspace=False`` (opt-in for all api_modes) drops the filesystem/repo reference
-    requirement; short-content + no-prior-tools guardrails always apply. A response must then
-    contain either a first-person future acknowledgement with an action marker or a narrowly
-    bounded pronounless action clause with an explicit transition cue; this keeps ordinary
+    Short-content + no-prior-tools guardrails always apply. A response must then contain either
+    a first-person future acknowledgement with an action marker or a narrowly bounded
+    pronounless action clause with an explicit transition cue; this keeps ordinary
     conversational replies such as "I'll help you brainstorm" from tripping it."""
     if any(isinstance(msg, dict) and msg.get("role") == "tool" for msg in messages):
         return False
@@ -3303,22 +3227,8 @@ def looks_like_codex_intermediate_ack(
             break
     if not (_ACK_FUTURE_RE.search(assistant_text) or has_pronounless_action):
         return False
-    if not has_pronounless_action and not any(
+    return has_pronounless_action or any(
         marker in assistant_text for marker in _ACK_ACTION_MARKERS
-    ):
-        return False
-    # Opted-in (all-api_mode) path: future-ack + action verb + no prior tool call suffices.
-    if not require_workspace:
-        return True
-    # ``user_message`` may be a multi-part content list (vision via the OpenAI-compat server); a
-    # list survives ``or ""`` and ``.strip()`` raises, so flatten first.
-    from agent.codex_responses_adapter import _summarize_user_message_for_log
-    user_text = _summarize_user_message_for_log(user_message).strip().lower()
-    return (
-        any(marker in user_text for marker in _ACK_WORKSPACE_MARKERS)
-        or "~/" in user_text
-        or "/" in user_text
-        or any(marker in assistant_text for marker in _ACK_WORKSPACE_MARKERS)
     )
 
 
@@ -3351,7 +3261,7 @@ def looks_like_degenerate_final(text: str, user_message: Any = None) -> bool:
         return True
     if not any(ch.isalpha() for ch in t) or any(ch.isascii() and ch.isalnum() for ch in t):
         return False
-    from agent.codex_responses_adapter import _summarize_user_message_for_log
+    from agent.message_content import _summarize_user_message_for_log
     user_text = _summarize_user_message_for_log(user_message) if user_message else ""
     return not any(ch.isalpha() and not ch.isascii() for ch in user_text)
 
@@ -3437,9 +3347,9 @@ _INTENT_ACK_OFF = {"false", "never", "no", "off"}
 
 
 def intent_ack_continuation_mode(agent) -> str:
-    """Intent-ack continuation mode: ``"off"``, ``"codex_only"`` (workspace acks on codex_responses)
-    or ``"all"``. Mirrors ``agent.tool_use_enforcement``: ``"auto"`` -> codex_only; true-ish -> all;
-    false-ish -> off; ``list`` -> all when a substring matches the active model name, else off."""
+    """Intent-ack continuation mode: ``"off"`` or ``"all"``. Mirrors ``agent.tool_use_enforcement``:
+    true-ish -> all; ``"auto"`` / false-ish -> off; ``list`` -> all when a substring matches the
+    active model name, else off."""
     mode = getattr(agent, "_intent_ack_continuation", "auto")
     if mode is True or (isinstance(mode, str) and mode.lower() in _INTENT_ACK_ON):
         return "all"
@@ -3448,8 +3358,7 @@ def intent_ack_continuation_mode(agent) -> str:
     if isinstance(mode, list):
         model_lower = (agent.model or "").lower()
         return "all" if any(p.lower() in model_lower for p in mode if isinstance(p, str)) else "off"
-    # "auto" or any unrecognised value: historical codex-only behavior.
-    return "codex_only" if agent.api_mode == "codex_responses" else "off"
+    return "off"
 
 
 def copy_reasoning_content_for_api(agent, source_msg: dict, api_msg: dict) -> None:
@@ -3676,7 +3585,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         if reset is not None:
             context["reset_at"] = reset
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
-            # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
+            # Some usage-limit bodies carry a relative window beside (or instead of) the epoch.
             context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
         _set_reset_from_retry_after(context, payload.get("retry_after"))
     headers = getattr(getattr(error, "response", None), "headers", None)
@@ -3787,7 +3696,7 @@ __all__ = [
     "extract_reasoning",
     "force_close_tcp_sockets",
     "invoke_tool",
-    "looks_like_codex_intermediate_ack",
+    "looks_like_intermediate_ack",
     "plan_cache_sections_for_destination",
     "prompt_caching_disabled_from_config",
     "recover_with_credential_pool",

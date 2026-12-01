@@ -36,9 +36,9 @@ def test_moa_reference_passes_per_slot_reasoning_config(monkeypatch):
 
     monkeypatch.setattr("agent.moa_loop.call_llm", fake_call_llm)
     with patch("hermes_cli.runtime_provider.resolve_runtime_provider") as mock_resolve:
-        mock_resolve.return_value = {"provider": "openai-codex", "model": "gpt-5.6-sol"}
+        mock_resolve.return_value = {"provider": "openrouter", "model": "openai/gpt-5.6-sol"}
         _run_reference(
-            {"provider": "openai-codex", "model": "gpt-5.6-sol", "reasoning_effort": "low"},
+            {"provider": "openrouter", "model": "openai/gpt-5.6-sol", "reasoning_effort": "low"},
             [{"role": "user", "content": "judge this"}],
         )
 

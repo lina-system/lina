@@ -11,7 +11,6 @@ import pytest
 
 from agent.auxiliary_client import (
     _NOUS_MODEL,
-    CodexAuxiliaryClient,
     get_text_auxiliary_client,
     get_available_vision_backends,
     resolve_vision_provider_client,
@@ -20,7 +19,6 @@ from agent.auxiliary_client import (
     call_llm,
     async_call_llm,
     _build_call_kwargs,
-    _resolve_codex_credential_and_base,
     _is_payment_error,
     _is_rate_limit_error,
     _is_model_not_found_error,
@@ -34,7 +32,6 @@ from agent.auxiliary_client import (
     OPENROUTER_BASE_URL,
     _resolve_task_provider_model,
     _resolve_xai_oauth_for_aux,
-    _CodexCompletionsAdapter,
     _pool_runtime_base_url,
     _unwrap_data_envelope,
 )
@@ -93,7 +90,6 @@ class TestResolveTaskProviderModel:
             "anthropic",
             "minimax-oauth",
             "nous",
-            "openai-codex",
             "qwen-oauth",
             "xai-oauth",
         ],
@@ -489,77 +485,6 @@ class TestNormalizeAuxProvider:
             assert _normalize_aux_provider(alias) == canonical, alias
 
 
-class TestResolveCodexCredentialToken:
-    """Token half of ``_resolve_codex_credential_and_base`` with no pool (auth.json only)."""
-
-    def test_valid_auth_store(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": "tok-123", "refresh_token": "r-456"},
-                },
-            },
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            result = _resolve_codex_credential_and_base()[0]
-        assert result == "tok-123"
-
-    def test_expired_jwt_returns_none(self, tmp_path, monkeypatch):
-        """Expired JWT tokens should be skipped so auto chain continues."""
-        import base64
-        import time as _time
-
-        # Build a JWT with exp in the past
-        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').rstrip(b"=").decode()
-        payload_data = json.dumps({"exp": int(_time.time()) - 3600}).encode()
-        payload = base64.urlsafe_b64encode(payload_data).rstrip(b"=").decode()
-        expired_jwt = f"{header}.{payload}.fakesig"
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": expired_jwt, "refresh_token": "r"},
-                },
-            },
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            result = _resolve_codex_credential_and_base()[0]
-        assert result is None, "Expired JWT should return None"
-
-    def test_valid_jwt_returns_token(self, tmp_path, monkeypatch):
-        """Non-expired JWT tokens should be returned."""
-        import base64
-        import time as _time
-
-        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').rstrip(b"=").decode()
-        payload_data = json.dumps({"exp": int(_time.time()) + 3600}).encode()
-        payload = base64.urlsafe_b64encode(payload_data).rstrip(b"=").decode()
-        valid_jwt = f"{header}.{payload}.fakesig"
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": valid_jwt, "refresh_token": "r"},
-                },
-            },
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            result = _resolve_codex_credential_and_base()[0]
-        assert result == valid_jwt
-
-
 class TestResolveXaiOAuthForAux:
     def test_uses_pool_backed_credentials_without_singleton(self, tmp_path, monkeypatch):
         """Auxiliary xAI OAuth must see pool-only credentials.
@@ -685,117 +610,6 @@ class TestAnthropicOAuthFlag:
         assert mock_build.call_args.args[0] == "sk-ant-oat01-pooled"
 
 
-class TestBuildCodexClient:
-    def test_pool_without_selected_entry_falls_back_to_auth_store(self):
-        with (
-            patch("agent.auxiliary_client._select_pool_entry", return_value=(True, None)),
-            # A present pool with no usable row reads auth.json directly (no re-selection that
-            # could pair another row's key with the default host, #121486).
-            patch("agent.auxiliary_client._read_codex_singleton_token", return_value="codex-auth-token"),
-            patch("agent.auxiliary_client.OpenAI") as mock_openai,
-        ):
-            mock_openai.return_value = MagicMock()
-            from agent.auxiliary_client import _build_codex_client
-
-            client, model = _build_codex_client("gpt-5.4")
-
-        assert client is not None
-        assert model == "gpt-5.4"
-        assert mock_openai.call_args.kwargs["api_key"] == "codex-auth-token"
-        assert mock_openai.call_args.kwargs["base_url"] == "https://chatgpt.com/backend-api/codex"
-
-    def test_profile_codex_base_url_overrides_pool_endpoint(self, monkeypatch):
-        """Auxiliary Codex calls use the same profile endpoint override as the main client."""
-        entry = SimpleNamespace(
-            runtime_api_key="codex-pool-token",
-            runtime_base_url="https://chatgpt.com/backend-api/codex",
-        )
-        with (
-            patch("agent.auxiliary_client._select_pool_entry", return_value=(True, entry)),
-            patch("agent.auxiliary_client.OpenAI") as mock_openai,
-        ):
-            monkeypatch.setenv("HERMES_CODEX_BASE_URL", "http://127.0.0.1:8787/v1")
-            mock_openai.return_value = MagicMock()
-            from agent.auxiliary_client import _build_codex_client
-
-            client, model = _build_codex_client("gpt-5.4")
-
-        assert client is not None
-        assert model == "gpt-5.4"
-        assert mock_openai.call_args.kwargs["base_url"] == "http://127.0.0.1:8787/v1"
-
-    def test_profile_codex_base_url_applies_to_raw_codex_client(self, monkeypatch):
-        """The main agent's raw Codex client honours the same endpoint override."""
-        with (
-            patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)),
-            patch("agent.auxiliary_client._read_codex_singleton_token", return_value="codex-auth-token"),
-            patch("agent.auxiliary_client.OpenAI") as mock_openai,
-        ):
-            monkeypatch.setenv("HERMES_CODEX_BASE_URL", "http://127.0.0.1:8787/v1")
-            mock_openai.return_value = MagicMock()
-            from agent.auxiliary_client import resolve_provider_client
-
-            client, model = resolve_provider_client("openai-codex", "gpt-5.4", raw_codex=True)
-
-        assert client is not None
-        assert model == "gpt-5.4"
-        assert mock_openai.call_args.kwargs["base_url"] == "http://127.0.0.1:8787/v1"
-
-    def test_rejects_missing_model(self):
-        """Callers must pass an explicit model; no hardcoded default."""
-        from agent.auxiliary_client import _build_codex_client
-
-        client, model = _build_codex_client("")
-        assert client is None
-        assert model is None
-
-    def test_cached_codex_client_rebuilds_when_pool_entry_changes(self):
-        import agent.auxiliary_client as aux
-
-        class _Entry:
-            def __init__(self, entry_id, token):
-                self.id = entry_id
-                self.runtime_api_key = token
-                self.runtime_base_url = "https://chatgpt.com/backend-api/codex"
-
-        class _Pool:
-            def __init__(self):
-                self.entry = _Entry("cred-a", "tok-a")
-
-            def has_credentials(self):
-                return True
-
-            def current(self):
-                return self.entry
-
-            def peek(self):
-                return self.entry
-
-            def select(self):
-                return self.entry
-
-        pool = _Pool()
-        client_a = MagicMock(name="codex-client-a")
-        client_b = MagicMock(name="codex-client-b")
-
-        with (
-            patch("agent.auxiliary_client.load_pool", return_value=pool),
-            patch("agent.auxiliary_client.OpenAI", side_effect=[client_a, client_b]) as mock_openai,
-        ):
-            aux.shutdown_cached_clients()
-            try:
-                first_client, first_model = aux._get_cached_client("openai-codex", "gpt-5.4")
-                pool.entry = _Entry("cred-b", "tok-b")
-                second_client, second_model = aux._get_cached_client("openai-codex", "gpt-5.4")
-            finally:
-                aux.shutdown_cached_clients()
-
-        assert first_client is not second_client
-        assert first_model == "gpt-5.4"
-        assert second_model == "gpt-5.4"
-        assert mock_openai.call_count == 2
-
-
 class TestResolveProviderClientUniversalModelFallback:
     """resolve_provider_client() picks a sensible model when callers pass none (#31845).
 
@@ -810,42 +624,13 @@ class TestResolveProviderClientUniversalModelFallback:
         2. provider's catalog default   (cheap aux model, if registered)
         3. user's main model            (``model.model`` in config.yaml)
 
-    Pre-fix the OAuth providers (xai-oauth, openai-codex) returned
-    ``(None, None)`` on an empty model — both lack a catalog default
-    because their accepted-model lists drift on the backend.  That
+    Pre-fix the OAuth provider xai-oauth returned ``(None, None)`` on
+    an empty model — it lacks a catalog default because its accepted-model
+    list drifts on the backend.  That
     silent failure caused ``_resolve_auto_route`` to drop to its Step-2
     fallback chain (OpenRouter / Nous / etc.), so aux tasks billed
     against the wrong subscription.
     """
-
-
-    def test_empty_model_for_codex_also_uses_main_model(self):
-        """openai-codex: symmetric with xai-oauth — same universal fallback."""
-        from agent.auxiliary_client import resolve_provider_client
-
-        with (
-            patch(
-                "agent.auxiliary_client._read_main_model",
-                return_value="gpt-5.4",
-            ),
-            patch(
-                "agent.auxiliary_client._get_aux_model_for_provider",
-                return_value="",  # openai-codex has no catalog default either
-            ),
-            patch(
-                "agent.auxiliary_client._build_codex_client",
-                return_value=(MagicMock(), "gpt-5.4"),
-            ) as mock_build,
-            patch(
-                "agent.auxiliary_client._select_pool_entry",
-                return_value=(True, None),
-            ),
-        ):
-            client, model = resolve_provider_client("openai-codex", "")
-
-        assert client is not None
-        assert model == "gpt-5.4"
-        assert mock_build.call_args.args[0] == "gpt-5.4"
 
 
     def test_explicit_model_takes_precedence_over_fallbacks(self):
@@ -875,71 +660,6 @@ class TestResolveProviderClientUniversalModelFallback:
         assert model == "grok-4.20-multi-agent"
         mock_read_main.assert_not_called()
         assert mock_build.call_args.args[0] == "grok-4.20-multi-agent"
-
-
-class TestExpiredCodexFallback:
-    """Test that expired Codex tokens don't block the auto chain."""
-
-
-
-    def test_expired_codex_openrouter_wins(self, tmp_path, monkeypatch):
-        """With expired Codex + OpenRouter key, OpenRouter should win (1st in chain)."""
-        import base64
-        import time as _time
-
-        # Belt-and-suspenders: _try_openrouter marks openrouter unhealthy
-        # when OPENROUTER_API_KEY is absent (which the preceding test in
-        # this class exercises).  The file-level _clean_env autouse fixture
-        # clears the cache, but fixture ordering with the conftest
-        # _hermetic_environment autouse can leave a narrow window where
-        # the mark reappears.  Explicitly clear here so this test is
-        # independent of run order.
-        import agent.auxiliary_client as _aux_mod
-        _aux_mod._aux_unhealthy_until.clear()
-        _aux_mod._aux_unhealthy_logged_at.clear()
-
-        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').rstrip(b"=").decode()
-        payload_data = json.dumps({"exp": int(_time.time()) - 3600}).encode()
-        payload = base64.urlsafe_b64encode(payload_data).rstrip(b"=").decode()
-        expired_jwt = f"{header}.{payload}.fakesig"
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": expired_jwt, "refresh_token": "r"},
-                },
-            },
-        }))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")
-
-        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_openai.return_value = MagicMock()
-            from agent.auxiliary_client import _resolve_auto_route
-            client, _model, _provider = _resolve_auto_route()
-            assert client is not None
-            # OpenRouter is 1st in chain, should win
-            mock_openai.assert_called()
-
-
-
-
-
-
-    def test_claude_code_oauth_env_sets_flag(self, monkeypatch):
-        """CLAUDE_CODE_OAUTH_TOKEN env var should get is_oauth=True."""
-        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-cc-test-token")
-        monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
-        with patch("agent.anthropic_adapter.build_anthropic_client") as mock_build:
-            mock_build.return_value = MagicMock()
-            from agent.auxiliary_client import _try_anthropic
-            client, _model = _try_anthropic()
-            assert client is not None
-            adapter = client.chat.completions
-            assert adapter._is_oauth is True
 
 
 class TestExplicitProviderRouting:
@@ -1125,58 +845,15 @@ class TestOpenRouterPaidLaneGuard:
 class TestGetTextAuxiliaryClient:
     """Test the full resolution chain for get_text_auxiliary_client."""
 
-    def test_codex_pool_entry_takes_priority_over_auth_store(self):
-        class _Entry:
-            access_token = "pooled-codex-token"
-            base_url = "https://chatgpt.com/backend-api/codex"
-
-        class _Pool:
-            def has_credentials(self):
-                return True
-
-            def select(self):
-                return _Entry()
-
-        with (
-            patch("agent.auxiliary_client.load_pool", return_value=_Pool()),
-            patch("agent.auxiliary_client.OpenAI"),
-            patch("hermes_cli.auth._read_codex_tokens", side_effect=AssertionError("legacy codex store should not run")),
-        ):
-            from agent.auxiliary_client import _build_codex_client
-
-            client, model = _build_codex_client("gpt-5.4")
-
-        from agent.auxiliary_client import CodexAuxiliaryClient
-
-        assert isinstance(client, CodexAuxiliaryClient)
-        assert model == "gpt-5.4"
-
     def test_returns_none_when_nothing_available(self, monkeypatch):
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._resolve_codex_credential_and_base",
-                   return_value=(None, "https://chatgpt.com/backend-api/codex")), \
              patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)):
             client, model = get_text_auxiliary_client()
         assert client is None
         assert model is None
-
-    def test_custom_endpoint_uses_codex_wrapper_when_runtime_requests_responses_api(self):
-        with patch("agent.auxiliary_client._resolve_custom_runtime",
-                   return_value=("https://api.openai.com/v1", "sk-test", "codex_responses")), \
-             patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._resolve_nous_runtime_api", return_value=None), \
-             patch("agent.auxiliary_client._read_main_model", return_value="gpt-5.3-codex"), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            client, model = get_text_auxiliary_client()
-
-        from agent.auxiliary_client import CodexAuxiliaryClient
-        assert isinstance(client, CodexAuxiliaryClient)
-        assert model == "gpt-5.3-codex"
-        assert mock_openai.call_args.kwargs["base_url"] == "https://api.openai.com/v1"
-        assert mock_openai.call_args.kwargs["api_key"] == "sk-test"
 
 
 class TestVisionClientFallback:
@@ -1439,9 +1116,9 @@ class TestIsModelIncompatibleError:
     the model at all (capability mismatch), distinct from not-found and
     payment errors."""
 
-    def test_codex_chatgpt_account_model_gating(self):
-        """The exact incident: an openai-codex/ChatGPT-account fallback asked
-        to compress a glm-5.2 conversation."""
+    def test_account_tier_model_gating(self):
+        """The exact incident: an account-gated fallback asked to compress a
+        glm-5.2 conversation."""
         exc = Exception(
             "Error code: 400 - {'detail': \"The 'glm-5.2' model is not "
             "supported when using Codex with a ChatGPT account.\"}"
@@ -1547,23 +1224,6 @@ class TestTryPaymentFallback:
         assert model == "nous-model"
         assert label == "nous"
 
-
-
-    def test_codex_not_in_fallback_chain(self):
-        """Codex is deliberately NOT a fallback rung (shifting model allow-list).
-
-        When OR/Nous/custom/api-key all fail, payment-fallback returns None —
-        Codex is never tried with a guessed model.
-        """
-        with patch("agent.auxiliary_client._try_openrouter", return_value=(None, None)), \
-             patch("agent.auxiliary_client._try_nous", return_value=(None, None)), \
-             patch("agent.auxiliary_client._try_custom_endpoint", return_value=(None, None)), \
-             patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)), \
-             patch("agent.auxiliary_client._read_main_provider", return_value="auto"):
-            client, model, label = _try_payment_fallback("openrouter")
-        assert client is None
-        assert model is None
-        assert label == ""
 
 
 class TestCallLlmPaymentFallback:
@@ -1699,7 +1359,7 @@ class TestCallLlmPaymentFallback:
 class TestStaleFallbackCandidateSkip:
     """A fallback candidate with a stale credential must not abort the task.
 
-    Live case (mattalachia debug dump, Jul 2026): Codex compression timed out,
+    Live case (mattalachia debug dump, Jul 2026): primary compression timed out,
     the aux chain fell back to Anthropic using an expired ANTHROPIC_TOKEN, and
     the resulting 401 aborted compression with a 60s cooldown — five times in
     one session — even though refreshing or skipping the candidate would have
@@ -1708,16 +1368,16 @@ class TestStaleFallbackCandidateSkip:
 
     def _timeout_err(self):
         # Class name carries "Timeout" — matches _is_connection_error's
-        # type-name detection, like the real Codex stream-deadline error.
+        # type-name detection, like the real aux stream-deadline error.
         class _AuxStreamTimeoutError(Exception):
             pass
         return _AuxStreamTimeoutError(
-            "Codex auxiliary Responses stream exceeded 120.0s total timeout")
+            "auxiliary stream exceeded 120.0s total timeout")
 
     def test_stale_anthropic_fallback_refreshes_and_retries(self, monkeypatch):
         """401 from the fallback candidate → refresh its creds → retry succeeds."""
         primary_client = MagicMock()
-        primary_client.base_url = "https://chatgpt.com/backend-api/codex"
+        primary_client.base_url = "https://primary.example/v1"
         primary_client.chat.completions.create.side_effect = self._timeout_err()
 
         stale_fb = MagicMock()
@@ -1759,7 +1419,7 @@ class TestStaleFallbackCandidateSkip:
         """Refresh fails (expired setup token) → candidate quarantined, chain
         walked again, next candidate serves the request."""
         primary_client = MagicMock()
-        primary_client.base_url = "https://chatgpt.com/backend-api/codex"
+        primary_client.base_url = "https://primary.example/v1"
         primary_client.chat.completions.create.side_effect = self._timeout_err()
 
         stale_fb = MagicMock()
@@ -1806,7 +1466,7 @@ class TestStaleFallbackCandidateSkip:
     def test_non_auth_fallback_error_still_raises(self, monkeypatch):
         """A non-auth error from the fallback candidate propagates unchanged."""
         primary_client = MagicMock()
-        primary_client.base_url = "https://chatgpt.com/backend-api/codex"
+        primary_client.base_url = "https://primary.example/v1"
         primary_client.chat.completions.create.side_effect = self._timeout_err()
 
         broken_fb = MagicMock()
@@ -1967,7 +1627,7 @@ class TestAuxiliaryFallbackLayering:
         with patch("agent.auxiliary_client._get_cached_client",
                    return_value=(primary_client, "gpt-5.5")), \
              patch("agent.auxiliary_client._resolve_task_provider_model",
-                   return_value=("openai-codex", "gpt-5.5", None, None, None)), \
+                   return_value=("openrouter", "gpt-5.5", None, None, None)), \
              patch("agent.auxiliary_client._try_configured_fallback_chain",
                    return_value=(fallback_client, "deepseek-v4-pro", "fallback_chain[0](opencode-go)")) as mock_chain, \
              patch("agent.auxiliary_client._try_main_agent_model_fallback") as mock_main:
@@ -2020,7 +1680,7 @@ class TestAuxiliaryFallbackLayering:
              patch("agent.auxiliary_client._resolve_task_provider_model",
                    return_value=("ollama-cloud", "deepseek-v4-flash:cloud", None, None, None)), \
              patch("agent.auxiliary_client._try_configured_fallback_chain",
-                   return_value=(chain_client, "gpt-5.4-mini", "fallback_chain[0](openai-codex)")) as mock_chain:
+                   return_value=(chain_client, "gpt-5.4-mini", "fallback_chain[0](openrouter)")) as mock_chain:
             result = call_llm(
                 task="compression",
                 messages=[{"role": "user", "content": "hello"}],
@@ -2033,36 +1693,6 @@ class TestAuxiliaryFallbackLayering:
             "ollama-cloud",
             reason="provider unavailable",
         )
-
-
-    def test_fallback_entry_openai_codex_uses_oauth_pool_without_inline_key(self):
-        """Configured Codex fallback resolves through Hermes auth / credential pool."""
-        from agent.auxiliary_client import _resolve_fallback_entry
-
-        pool_entry = MagicMock()
-        pool_entry.id = "codex-pool-1"
-        pool_entry.runtime_api_key = "codex-oauth-token"
-        pool_entry.access_token = "codex-oauth-token"
-        pool_entry.runtime_base_url = "https://chatgpt.com/backend-api/codex"
-
-        real_client = MagicMock()
-        real_client.api_key = "codex-oauth-token"
-        real_client.base_url = "https://chatgpt.com/backend-api/codex"
-
-        with patch("agent.auxiliary_client._select_pool_entry",
-                   return_value=(True, pool_entry)), \
-             patch("agent.auxiliary_client._read_codex_singleton_token",
-                   side_effect=AssertionError("should use pool token")), \
-             patch("agent.auxiliary_client.OpenAI", return_value=real_client) as mock_openai:
-            client, model = _resolve_fallback_entry({
-                "provider": "openai-codex",
-                "model": "gpt-5.4-mini",
-            })
-
-        assert client is not None
-        assert model == "gpt-5.4-mini"
-        mock_openai.assert_called_once()
-        assert mock_openai.call_args.kwargs["api_key"] == "codex-oauth-token"
 
 
 class TestTryMainAgentModelFallback:
@@ -2350,10 +1980,10 @@ class TestTransientTransportRetry:
         """A stillborn stream (no-progress window, zero output) is cheap: it
         keeps the same-provider retry on the async site, mirroring sync."""
         primary = MagicMock()
-        primary.base_url = "https://chatgpt.com/backend-api/codex"
+        primary.base_url = "https://primary.example/v1"
         primary.chat.completions.create = AsyncMock(side_effect=[
             TimeoutError(
-                "Codex auxiliary Responses stream produced no output within "
+                "auxiliary stream produced no output within "
                 "60.0s (no-progress timeout, 60.2s elapsed)"
             ),
             {"retried": True},
@@ -2928,31 +2558,31 @@ class _FailingThenSuccessCompletions:
 
 
 class TestAuxiliaryAuthRefreshRetry:
-    def test_call_llm_refreshes_codex_on_401_for_vision(self):
+    def test_call_llm_refreshes_provider_on_401_for_vision(self):
         failing_client = MagicMock()
-        failing_client.base_url = "https://chatgpt.com/backend-api/codex"
+        failing_client.base_url = "https://api.x.ai/v1"
         failing_client.chat.completions = _FailingThenSuccessCompletions()
 
         fresh_client = MagicMock()
-        fresh_client.base_url = "https://chatgpt.com/backend-api/codex"
+        fresh_client.base_url = "https://api.x.ai/v1"
         fresh_client.chat.completions.create.return_value = _DummyResponse("fresh-sync")
 
         with (
             patch(
                 "agent.auxiliary_client.resolve_vision_provider_client",
-                side_effect=[("openai-codex", failing_client, "gpt-5.4"), ("openai-codex", fresh_client, "gpt-5.4")],
+                side_effect=[("xai-oauth", failing_client, "grok-4"), ("xai-oauth", fresh_client, "grok-4")],
             ),
             patch("agent.auxiliary_client._refresh_provider_credentials", return_value=True) as mock_refresh,
         ):
             resp = call_llm(
                 task="vision",
-                provider="openai-codex",
-                model="gpt-5.4",
+                provider="xai-oauth",
+                model="grok-4",
                 messages=[{"role": "user", "content": "hi"}],
             )
 
         assert resp.choices[0].message.content == "fresh-sync"
-        mock_refresh.assert_called_once_with("openai-codex")
+        mock_refresh.assert_called_once_with("xai-oauth")
 
 
 
@@ -3044,16 +2674,16 @@ class TestAuxiliaryAuthRefreshRetry:
 
 
 class TestAuxiliaryPoolRotationRetry:
-    def test_call_llm_rotates_explicit_codex_pool_on_429(self):
+    def test_call_llm_rotates_explicit_provider_pool_on_429(self):
         rate_err = Exception("usage limit reached")
         rate_err.status_code = 429
 
         stale_client = MagicMock()
-        stale_client.base_url = "https://chatgpt.com/backend-api/codex"
+        stale_client.base_url = "https://openrouter.ai/api/v1"
         stale_client.chat.completions.create.side_effect = [rate_err, rate_err]
 
         fresh_client = MagicMock()
-        fresh_client.base_url = "https://chatgpt.com/backend-api/codex"
+        fresh_client.base_url = "https://openrouter.ai/api/v1"
         fresh_client.chat.completions.create.return_value = _DummyResponse("rotated-sync")
 
         class _Pool:
@@ -3073,7 +2703,7 @@ class TestAuxiliaryPoolRotationRetry:
         pool = _Pool()
 
         with (
-            patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("openai-codex", "gpt-5.4", None, None, None)),
+            patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("openrouter", "gpt-5.4", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client", side_effect=[(stale_client, "gpt-5.4"), (fresh_client, "gpt-5.4")]),
             patch("agent.auxiliary_client._refresh_provider_credentials", return_value=False),
             patch("agent.auxiliary_client.load_pool", return_value=pool),
@@ -3081,7 +2711,7 @@ class TestAuxiliaryPoolRotationRetry:
         ):
             resp = call_llm(
                 task="compression",
-                provider="openai-codex",
+                provider="openrouter",
                 model="gpt-5.4",
                 messages=[{"role": "user", "content": "hi"}],
             )
@@ -3251,367 +2881,6 @@ class TestAuxiliaryProviderProfileReasoning:
         assert "reasoning" not in final_kwargs.get("extra_body", {})
 
 
-class TestCodexAdapterReasoningTranslation:
-    """Verify _CodexCompletionsAdapter translates extra_body.reasoning
-    into the Responses API's top-level reasoning + include fields, matching
-    agent/transports/codex.py::build_kwargs() behavior.
-
-    Regression for user feedback (Apr 26): auxiliary callers that configure
-    reasoning via auxiliary.<task>.extra_body.reasoning had that config
-    silently dropped because the adapter only forwarded messages/model/tools.
-    """
-
-    @staticmethod
-    def _build_adapter():
-        """Build a _CodexCompletionsAdapter with a mocked responses.create()."""
-        from agent.auxiliary_client import _CodexCompletionsAdapter
-        from types import SimpleNamespace
-
-        # The event-driven path consumes ``responses.create(stream=True)`` as a
-        # raw iterable of SSE events.  Emit a minimal stream containing one
-        # ``response.output_item.done`` (message) and a ``response.completed``
-        # terminal frame.
-        message_item = SimpleNamespace(
-            type="message",
-            role="assistant",
-            status="completed",
-            content=[SimpleNamespace(type="output_text", text="hi")],
-        )
-        events = [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_item.done", item=message_item),
-            SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(
-                    status="completed",
-                    id="resp_test",
-                    usage=SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2),
-                ),
-            ),
-        ]
-
-        class _FakeCreateStream:
-            def __iter__(self): return iter(events)
-            def close(self): pass
-
-        captured_kwargs = {}
-
-        def _create(**kwargs):
-            captured_kwargs.update(kwargs)
-            # #93650 routes bulk fields through extra_body; fold them back in
-            # so assertions read the effective wire body the SDK would send.
-            captured_kwargs.update(kwargs.get("extra_body") or {})
-            return _FakeCreateStream()
-
-        real_client = MagicMock()
-        real_client.responses.create = _create
-        adapter = _CodexCompletionsAdapter(real_client, "gpt-5.3-codex")
-        return adapter, captured_kwargs
-
-
-
-    def test_reasoning_effort_low_passed_through(self):
-        adapter, captured = self._build_adapter()
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"reasoning": {"effort": "low"}},
-        )
-        assert captured.get("reasoning") == {"effort": "low", "summary": "auto"}
-
-    def test_disabled_reasoning_is_sent_as_none_and_chat_era_models_get_no_field(self):
-        """#75227 / #76255 on the auxiliary Responses path: ``enabled: False`` goes on the wire as
-        ``effort: none`` (omitting it keeps the model's default effort on); a chat-era OpenAI model on
-        api.openai.com gets no ``reasoning`` key at all, since it 400s on the field."""
-        adapter, captured = self._build_adapter()
-        adapter._client.base_url = "https://api.openai.com/v1"
-        adapter.create(messages=[{"role": "user", "content": "hi"}], extra_body={"reasoning": {"enabled": False}})
-        assert captured.get("reasoning") == {"effort": "none"}
-        assert "include" not in captured
-
-        adapter, captured = self._build_adapter()
-        adapter._client.base_url = "https://api.openai.com/v1"
-        adapter._model = "gpt-4o-mini"
-        adapter.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
-                       extra_body={"reasoning": {"effort": "medium"}})
-        assert "reasoning" not in captured
-
-
-
-
-    def test_no_extra_body_means_no_reasoning_keys(self):
-        """Baseline: without extra_body, no reasoning/include is sent (preserves
-        current behavior for callers that don't opt in)."""
-        adapter, captured = self._build_adapter()
-        adapter.create(messages=[{"role": "user", "content": "hi"}])
-        assert "reasoning" not in captured
-        assert "include" not in captured
-
-
-
-    def test_reasoning_effort_null_falls_back_to_medium(self):
-        """Parity with agent/transports/codex.py::build_kwargs() — falsy
-        ``effort`` (None / empty / 0) keeps the default ``medium`` instead
-        of being forwarded to Codex.  Codex rejects ``{"effort": null}``
-        with HTTP 400 (Invalid value for parameter `reasoning.effort`)."""
-        adapter, captured = self._build_adapter()
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"reasoning": {"effort": None}},
-        )
-        assert captured.get("reasoning") == {"effort": "medium", "summary": "auto"}
-        assert captured.get("include") == ["reasoning.encrypted_content"]
-
-
-class TestCodexAdapterPromptCacheKey:
-    """_CodexCompletionsAdapter emits a stable content-addressed prompt_cache_key
-    on the Codex/Responses aux path, matching the main transport
-    (agent/transports/codex.py). Regression for issue #53735: MoA acting-
-    aggregator and other auxiliary Responses calls stayed cache-cold because
-    the adapter never set prompt_cache_key.
-    """
-
-    @staticmethod
-    def _build_adapter(base_url="https://chatgpt.com/backend-api/codex", model="gpt-5.5"):
-        from agent.auxiliary_client import _CodexCompletionsAdapter
-        from types import SimpleNamespace
-
-        message_item = SimpleNamespace(
-            type="message", role="assistant", status="completed",
-            content=[SimpleNamespace(type="output_text", text="hi")],
-        )
-        events = [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_item.done", item=message_item),
-            SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(
-                    status="completed", id="resp_test",
-                    usage=SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2),
-                ),
-            ),
-        ]
-
-        class _FakeCreateStream:
-            def __iter__(self): return iter(events)
-            def close(self): pass
-
-        captured_kwargs = {}
-
-        def _create(**kwargs):
-            captured_kwargs.update(kwargs)
-            # #93650 routes bulk fields through extra_body; fold them back in
-            # so assertions read the effective wire body the SDK would send.
-            captured_kwargs.update(kwargs.get("extra_body") or {})
-            return _FakeCreateStream()
-
-        real_client = MagicMock()
-        real_client.base_url = base_url
-        real_client.responses.create = _create
-        adapter = _CodexCompletionsAdapter(real_client, model)
-        return adapter, captured_kwargs
-
-
-
-
-
-
-    @pytest.mark.parametrize("model", [
-        "gpt-4.1",
-        "gpt-5.1-codex-max",
-        "openai.gpt-5.5-pro",
-    ])
-    def test_extended_cache_models_set_prompt_cache_retention(self, model):
-        adapter, captured = self._build_adapter(
-            base_url="https://bedrock-mantle.us-west-2.api.aws/v1",
-            model=model,
-        )
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert captured["prompt_cache_retention"] == "24h"
-
-    def test_meta_endpoint_includes_prompt_cache_retention(self):
-        adapter, captured = self._build_adapter(base_url="https://api.meta.ai/v1", model="muse-spark-1.2")
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert captured["prompt_cache_retention"] == "24h"
-
-    def test_prompt_cache_retention_skipped_for_codex_backend(self):
-        adapter, captured = self._build_adapter()
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert "prompt_cache_retention" not in captured
-
-    def test_astra_auxiliary_request_uses_official_contract(self):
-        adapter, captured = self._build_adapter(
-            base_url="https://api.openai.com/v1",
-            model="gpt-6-astra",
-        )
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"reasoning": {"effort": "none"}},
-        )
-        assert captured["reasoning"]["effort"] == "low"
-        assert "prompt_cache_retention" not in captured
-
-    def test_astra_auxiliary_proxy_keeps_legacy_effort_contract(self):
-        adapter, captured = self._build_adapter(
-            base_url="https://responses.example.com/v1",
-            model="gpt-6-astra",
-        )
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"reasoning": {"effort": "none"}},
-        )
-        assert captured["reasoning"]["effort"] == "none"
-
-    def test_codex_backend_forwards_auxiliary_service_tier(self):
-        adapter, captured = self._build_adapter(
-            base_url="https://chatgpt.com/backend-api/codex",
-            model="gpt-5.6-luna",
-        )
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"service_tier": "priority"},
-        )
-        assert captured["service_tier"] == "priority"
-
-    def test_xai_backend_drops_auxiliary_service_tier(self):
-        adapter, captured = self._build_adapter(
-            base_url="https://api.x.ai/v1",
-            model="grok-4.6",
-        )
-        adapter.create(
-            messages=[{"role": "user", "content": "hi"}],
-            extra_body={"service_tier": "priority"},
-        )
-        assert "service_tier" not in captured
-
-    @pytest.mark.parametrize("base_url", [
-        "https://api.openai.com/v1",
-        "https://example.services.ai.azure.com/openai/v1",
-        "https://responses.example.com/v1",
-    ])
-    def test_prompt_cache_retention_skipped_for_other_compatible_endpoints(self, base_url):
-        adapter, captured = self._build_adapter(base_url=base_url)
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert "prompt_cache_retention" not in captured
-
-    def test_prompt_cache_retention_skipped_for_xai_and_github_hosts(self):
-        adapter, captured = self._build_adapter(base_url="https://api.x.ai/v1")
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert "prompt_cache_retention" not in captured
-
-        adapter, captured = self._build_adapter(base_url="https://api.githubcopilot.com")
-        adapter.create(messages=[
-            {"role": "system", "content": "SYS"},
-            {"role": "user", "content": "hi"},
-        ])
-        assert "prompt_cache_retention" not in captured
-
-
-class TestCodexAdapterGithubResponsesMessageIdDrop:
-    """_CodexCompletionsAdapter must drop codex_message_items ``id`` when
-    talking to Copilot (githubcopilot.com), independent of the main
-    transport's build_kwargs path. Auxiliary calls (context compression,
-    flush_memories, MoA aggregation) route through this adapter instead of
-    agent/transports/codex.py, so they need the same #32716 guard applied
-    separately — Copilot binds replayed ids to a backend "connection" that
-    doesn't survive credential rotation/gateway restarts, and rejects a
-    stale id with HTTP 401 regardless of its length.
-    """
-
-    @staticmethod
-    def _build_adapter(base_url):
-        from agent.auxiliary_client import _CodexCompletionsAdapter
-        from types import SimpleNamespace
-
-        message_item = SimpleNamespace(
-            type="message", role="assistant", status="completed",
-            content=[SimpleNamespace(type="output_text", text="hi")],
-        )
-        events = [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_item.done", item=message_item),
-            SimpleNamespace(
-                type="response.completed",
-                response=SimpleNamespace(
-                    status="completed", id="resp_test",
-                    usage=SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2),
-                ),
-            ),
-        ]
-
-        class _FakeCreateStream:
-            def __iter__(self): return iter(events)
-            def close(self): pass
-
-        captured_kwargs = {}
-
-        def _create(**kwargs):
-            captured_kwargs.update(kwargs)
-            # #93650 routes bulk fields through extra_body; fold them back in
-            # so assertions read the effective wire body the SDK would send.
-            captured_kwargs.update(kwargs.get("extra_body") or {})
-            return _FakeCreateStream()
-
-        real_client = MagicMock()
-        real_client.base_url = base_url
-        real_client.responses.create = _create
-        adapter = _CodexCompletionsAdapter(real_client, "gpt-5.5")
-        return adapter, captured_kwargs
-
-    @staticmethod
-    def _replay_messages():
-        return [
-            {"role": "system", "content": "You are helpful."},
-            {
-                "role": "assistant",
-                "content": "pong",
-                "codex_message_items": [
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "status": "in_progress",
-                        "content": [{"type": "output_text", "text": "pong"}],
-                        "id": "msg_short_but_connection_scoped",
-                        "phase": "final_answer",
-                    }
-                ],
-            },
-            {"role": "user", "content": "continue"},
-        ]
-
-    def test_drops_message_id_for_connection_scoped_id_host(self):
-        from providers.base import ProviderProfile
-        acme = ProviderProfile(name="acme-replay", hostnames=("api.acme-replay.test",), responses_replay_item_ids=False)
-        adapter, captured = self._build_adapter(base_url="https://api.acme-replay.test")
-        with patch("providers.profile_for_host", side_effect=lambda url, **_kw: acme if "acme-replay" in str(url) else None):
-            adapter.create(messages=self._replay_messages())
-        message_item = next(item for item in captured["input"] if item.get("type") == "message")
-        assert "id" not in message_item
-        assert message_item["phase"] == "final_answer"
-        assert message_item["status"] == "in_progress"
-        assert message_item["content"] == [{"type": "output_text", "text": "pong"}]
-
-    def test_keeps_message_id_for_codex_backend_host(self):
-        adapter, captured = self._build_adapter(base_url="https://chatgpt.com/backend-api/codex")
-        adapter.create(messages=self._replay_messages())
-        message_item = next(item for item in captured["input"] if item.get("type") == "message")
-        assert message_item["id"] == "msg_short_but_connection_scoped"
-
-
 class TestVisionAutoSkipsKimiCoding:
     """_resolve_auto_route vision branch skips providers that have no vision on
     their main endpoint (e.g. Kimi Coding Plan /coding) and falls through
@@ -3659,468 +2928,6 @@ class TestVisionAutoSkipsKimiCoding:
         assert model == "google/gemini-3-flash-preview"
 
 
-class TestCodexAuxiliaryAdapterTimeout:
-    def test_forwards_timeout_to_responses_create(self):
-        message_item = SimpleNamespace(
-            type="message",
-            content=[SimpleNamespace(type="output_text", text="summary")],
-        )
-        events = [
-            SimpleNamespace(type="response.output_item.done", item=message_item),
-            SimpleNamespace(type="response.completed", response=SimpleNamespace(
-                status="completed", id="r1", usage=None,
-            )),
-        ]
-
-        class _FakeCreateStream:
-            def __iter__(self): return iter(events)
-            def close(self): pass
-
-        class FakeResponses:
-            def __init__(self):
-                self.kwargs = None
-
-            def create(self, **kwargs):
-                self.kwargs = kwargs
-                return _FakeCreateStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses())
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-
-        response = adapter.create(
-            messages=[{"role": "user", "content": "summarize this"}],
-            timeout=12.5,
-        )
-
-        assert fake_client.responses.kwargs["timeout"] == 12.5
-        assert fake_client.responses.kwargs["stream"] is True
-        assert response.choices[0].message.content == "summary"
-
-    def test_enforces_total_timeout_while_stream_keeps_emitting_events(self):
-        class _SlowAliveCreateStream:
-            def __iter__(self):
-                for _ in range(50):
-                    time.sleep(0.03)
-                    yield SimpleNamespace(type="response.in_progress")
-
-            def close(self): pass
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                return _SlowAliveCreateStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses(), close=lambda: None)
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-
-        started = time.monotonic()
-        with pytest.raises(TimeoutError):
-            adapter.create(
-                messages=[{"role": "user", "content": "summarize this"}],
-                timeout=0.05,
-            )
-
-        # The stream would keep emitting for ~1.5s; the 0.05s total timeout must cut it off.
-        assert time.monotonic() - started < 1.0
-
-    def test_no_progress_timeout_kwarg_overrides_default_window(self):
-        """#108104: an explicit ``no_progress_timeout`` kwarg (the task-scoped
-        ``auxiliary.<task>.no_progress_timeout`` config value) must set the
-        substantive-progress window itself, not just clamp against the overall
-        request ``timeout`` (the built-in default is 60s; here it's narrowed to
-        0.05s so a stalled-but-alive stream is cut off far sooner than the
-        5s overall timeout would otherwise force)."""
-        class _StallingStream:
-            def __iter__(self):
-                for _ in range(50):
-                    time.sleep(0.02)
-                    yield SimpleNamespace(type="response.in_progress")
-
-            def close(self): pass
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                return _StallingStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses(), close=lambda: None)
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-
-        started = time.monotonic()
-        with pytest.raises(TimeoutError):
-            adapter.create(
-                messages=[{"role": "user", "content": "summarize this"}],
-                timeout=5.0,
-                no_progress_timeout=0.05,
-            )
-        elapsed = time.monotonic() - started
-        assert elapsed < 1.0, (
-            f"no_progress_timeout=0.05 override should cut the stall off in well "
-            f"under 1s, took {elapsed:.2f}s (falling back to the 5s overall timeout "
-            f"instead of honoring the override)"
-        )
-
-
-class TestCodexAuxiliaryAdapterCacheScope:
-    """Regression for issue #78941: auxiliary Codex calls (compression,
-    flush_memories, MoA, session_search) must not bucket-share a prompt
-    cache slot across unrelated sessions just because their instructions
-    and tools happen to match.
-    """
-
-    def _create_and_capture(self, *, session_id):
-        import agent.auxiliary_client as aux
-
-        class _FakeCreateStream:
-            def __iter__(self):
-                return iter([
-                    SimpleNamespace(
-                        type="response.output_item.done",
-                        item=SimpleNamespace(
-                            type="message",
-                            content=[SimpleNamespace(type="output_text", text="ok")],
-                        ),
-                    ),
-                    SimpleNamespace(type="response.completed", response=SimpleNamespace(
-                        status="completed", id="r1", usage=None,
-                    )),
-                ])
-
-            def close(self):
-                pass
-
-        class FakeResponses:
-            def __init__(self):
-                self.kwargs = None
-
-            def create(self, **kwargs):
-                self.kwargs = kwargs
-                return _FakeCreateStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses(), base_url="")
-        adapter = aux._CodexCompletionsAdapter(fake_client, "gpt-5.5")
-        token = aux.set_runtime_main("openai", "gpt-5.5", session_id=session_id)
-        try:
-            adapter.create(
-                messages=[
-                    {"role": "system", "content": "You are a memory summarizer."},
-                    {"role": "user", "content": "Summarize the last turn."},
-                ],
-            )
-        finally:
-            aux.reset_runtime_main(token)
-        return fake_client.responses.kwargs["prompt_cache_key"]
-
-    def test_different_sessions_get_different_cache_keys(self):
-        key_a = self._create_and_capture(session_id="session-A")
-        key_b = self._create_and_capture(session_id="session-B")
-        assert key_a != key_b
-
-    def test_cron_refires_of_the_same_job_share_a_cache_key(self):
-        first = self._create_and_capture(session_id="cron_job42_20260801_090000")
-        second = self._create_and_capture(session_id="cron_job42_20260802_090000")
-        other_job = self._create_and_capture(session_id="cron_job99_20260801_090000")
-        assert first == second
-        assert first != other_job
-
-
-class TestCodexAuxiliaryToolMessageConversion:
-    """Regression for issue #5709.
-
-    The auxiliary Codex adapter used to maintain its own chat->Responses
-    conversion loop that forwarded every non-system message's ``role``
-    verbatim into Responses ``input[]``. When ``flush_memories()`` /
-    compression replayed real session history containing assistant
-    ``tool_calls`` and ``role="tool"`` results, the tool messages leaked
-    into the request and the Responses API rejected them with
-    ``HTTP 400: Invalid value: 'tool'. Supported values are: 'assistant',
-    'system', 'developer', and 'user'.``
-
-    The fix routes the auxiliary path through the SAME shared converter the
-    main agent transport uses (``_chat_messages_to_responses_input``), so
-    no Responses request ever includes a raw ``role="tool"`` input item.
-    """
-
-    def _capture_input(self, messages):
-        from agent.auxiliary_client import _CodexCompletionsAdapter
-
-        class _FakeCreateStream:
-            def __iter__(self):
-                return iter([
-                    SimpleNamespace(type="response.created"),
-                    SimpleNamespace(
-                        type="response.output_item.done",
-                        item=SimpleNamespace(
-                            type="message",
-                            content=[SimpleNamespace(type="output_text", text="ok")],
-                        ),
-                    ),
-                    SimpleNamespace(type="response.completed", response=SimpleNamespace(
-                        status="completed", id="r1", usage=None,
-                    )),
-                ])
-
-            def close(self):
-                pass
-
-        class FakeResponses:
-            def __init__(self):
-                self.kwargs = None
-
-            def create(self, **kwargs):
-                self.kwargs = kwargs
-                return _FakeCreateStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses())
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-        adapter.create(messages=messages, model="gpt-5.5")
-        # #93650 routes bulk fields through extra_body; fold them back in so
-        # assertions read the effective wire body the SDK would send.
-        kwargs = dict(fake_client.responses.kwargs)
-        kwargs.update(kwargs.pop("extra_body", None) or {})
-        return kwargs
-
-    def test_tool_history_never_leaks_role_tool(self):
-        messages = [
-            {"role": "system", "content": "You are a memory summarizer."},
-            {"role": "user", "content": "What files did I touch?"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{
-                    "id": "call_abc123",
-                    "type": "function",
-                    "function": {"name": "search_files", "arguments": '{"pattern":"foo"}'},
-                }],
-            },
-            {"role": "tool", "tool_call_id": "call_abc123", "content": "Found 3 matches"},
-            {"role": "assistant", "content": "You touched bar.py."},
-        ]
-        kwargs = self._capture_input(messages)
-        input_items = kwargs["input"]
-
-        # No raw role="tool" item reaches the Responses API (the 400 trigger).
-        assert not any(it.get("role") == "tool" for it in input_items)
-
-        # Assistant tool call -> function_call item with a call_id.
-        function_calls = [it for it in input_items if it.get("type") == "function_call"]
-        assert function_calls, "assistant tool_call must become a function_call item"
-        assert function_calls[0]["call_id"] == "call_abc123"
-        assert function_calls[0]["name"] == "search_files"
-
-        # Tool result -> function_call_output with the matching call_id.
-        outputs = [it for it in input_items if it.get("type") == "function_call_output"]
-        assert outputs, "tool result must become a function_call_output item"
-        assert outputs[0]["call_id"] == "call_abc123"
-
-        # System message is hoisted to instructions, not left in input[].
-        assert kwargs["instructions"] == "You are a memory summarizer."
-        assert not any(it.get("role") == "system" for it in input_items)
-
-    def test_plain_text_history_still_works(self):
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi there"},
-        ]
-        kwargs = self._capture_input(messages)
-        input_items = kwargs["input"]
-        roles = [it.get("role") for it in input_items]
-        assert "user" in roles and "assistant" in roles
-        assert not any(it.get("role") == "tool" for it in input_items)
-        assert kwargs["instructions"] == "sys"
-
-    def test_video_input_fails_before_responses_request(self):
-        responses = MagicMock()
-        adapter = _CodexCompletionsAdapter(SimpleNamespace(responses=responses), "gpt-5.5")
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},
-                {"type": "text", "text": "Describe the video"},
-            ],
-        }]
-
-        with pytest.raises(ValueError, match="does not support video_url input"):
-            adapter.create(messages=messages)
-
-        responses.create.assert_not_called()
-
-
-class TestCodexAuxiliaryAdapterNullOutputRecovery:
-    def test_recovers_output_item_when_terminal_event_has_null_output(self):
-        """Regression for #11179 in auxiliary calls.
-
-        The wire shape that broke the SDK is ``response.completed`` with
-        ``response.output = null``.  The event-driven path is structurally
-        immune because it reconstructs from ``response.output_item.done``
-        events and never reads the terminal event's ``output`` field for
-        content.  Assert the auxiliary path returns the streamed item even
-        when the terminal frame's output is ``null``.
-        """
-        output_item = SimpleNamespace(
-            type="message",
-            content=[SimpleNamespace(type="output_text", text="aux survived")],
-        )
-        events = [
-            SimpleNamespace(type="response.created"),
-            SimpleNamespace(type="response.output_item.done", item=output_item),
-            SimpleNamespace(type="response.completed", response=SimpleNamespace(
-                status="completed",
-                id="resp_null_output",
-                # This is the field the SDK helper would have iterated and crashed on:
-                output=None,
-                usage=None,
-            )),
-        ]
-
-        class _NullOutputCreateStream:
-            def __iter__(self): return iter(events)
-            def close(self): pass
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                return _NullOutputCreateStream()
-
-        fake_client = SimpleNamespace(responses=FakeResponses())
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-
-        response = adapter.create(messages=[{"role": "user", "content": "summarize"}])
-
-        assert response.choices[0].message.content == "aux survived"
-
-
-class TestCodexAuxiliaryAdapterCompletedResponse:
-    def test_accepts_completed_response_when_stream_was_requested(self):
-        completed = SimpleNamespace(
-            status="completed",
-            id="resp_completed",
-            output=[SimpleNamespace(
-                type="message",
-                content=[SimpleNamespace(
-                    type="output_text",
-                    text="completed response",
-                )],
-            )],
-            usage=SimpleNamespace(
-                input_tokens=11,
-                output_tokens=3,
-                total_tokens=14,
-            ),
-        )
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                assert kwargs["stream"] is True
-                return completed
-
-        fake_client = SimpleNamespace(responses=FakeResponses())
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.6-terra")
-
-        response = adapter.create(
-            messages=[{"role": "user", "content": "review this"}],
-        )
-
-        assert response.choices[0].message.content == "completed response"
-        assert response.usage.prompt_tokens == 11
-        assert response.usage.completion_tokens == 3
-        assert response.usage.total_tokens == 14
-
-    def test_completed_response_with_null_output_does_not_crash(self):
-        """Regression for #33368: a host that returns a completed Responses
-        object with ``output=None`` must yield an empty ``stop`` turn, not
-        ``TypeError: 'NoneType' object is not iterable``."""
-        completed = SimpleNamespace(
-            status="completed", id="r", output=None, output_text="", usage=None,
-            incomplete_details=None, error=None,
-        )
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                return completed
-
-        fake_client = SimpleNamespace(responses=FakeResponses())
-        adapter = _CodexCompletionsAdapter(fake_client, "gpt-5.5")
-
-        response = adapter.create(messages=[{"role": "user", "content": "x"}])
-
-        assert response.choices[0].message.content is None
-        assert response.choices[0].finish_reason == "stop"
-
-
-class TestCodexAuxiliaryAdapterReservedToolAliases:
-    """The aux adapter emits the same tool schemas as the main Responses transport: shared
-    converter (``strict: False``) plus provider-reserved-name aliasing (OpenCode, Perplexity),
-    reversed on the parsed tool_calls before Hermes dispatch (#114260)."""
-
-    _TOOLS = [
-        {"type": "function", "function": {"name": name, "description": name,
-                                          "parameters": {"type": "object", "properties": {}}}}
-        for name in ("web_search", "search_files", "people_search", "read_file", "tool_search")
-    ]
-    _HISTORY = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "find it"},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "search_files", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
-    ]
-
-    @pytest.mark.parametrize("base_url, aliased", [
-        ("https://api.perplexity.ai/v1", {"web_search", "search_files", "people_search"}),
-        ("https://opencode.ai/zen/v1", {"web_search", "search_files"}),
-        # xAI (client web-search mode): Grok's native ``web_search`` and ``tool_search`` collide.
-        ("https://api.x.ai/v1", {"web_search", "tool_search"}),
-        ("https://api.perplexity.ai.evil.com/v1", set()),
-        ("https://example.com/v1", set()),
-    ])
-    def test_wire_tools_match_main_transport_aliases_and_strict(self, base_url, aliased, monkeypatch):
-        from agent.codex_responses_adapter import classify_responses_route
-        from agent.transports.codex import ResponsesApiTransport
-
-        # Deterministic xAI branch: a non-xAI web backend keeps client dispatch under ``hermes_web_search``.
-        monkeypatch.setattr("agent.transports.codex._xai_prefers_native_web_search", lambda: False)
-        adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), "m")
-        resp_kwargs, _, _ = adapter._build_responses_kwargs(
-            {"model": "m", "messages": self._HISTORY, "tools": self._TOOLS}
-        )
-        # The main loop hands build_kwargs the route flags it classified from provider + base_url.
-        route = classify_responses_route(SimpleNamespace(provider="custom", base_url=base_url))
-        main_kwargs = ResponsesApiTransport().build_kwargs(
-            "m", self._HISTORY, self._TOOLS, provider="custom", base_url=base_url, **route._asdict()
-        )
-        assert resp_kwargs["tools"] == main_kwargs["tools"]
-        assert all(t["strict"] is False for t in resp_kwargs["tools"])
-        assert {t["name"] for t in resp_kwargs["tools"]} == {
-            f"hermes_{n}" if n in aliased else n
-            for n in ("web_search", "search_files", "people_search", "read_file", "tool_search")
-        }
-        # Replayed history names the tool the way this request declares it; the alias map rides on the payload.
-        history_names = [i["name"] for i in resp_kwargs["input"] if i.get("type") == "function_call"]
-        assert history_names == ["hermes_search_files" if "search_files" in aliased else "search_files"]
-        assert resp_kwargs.get("_wire_aliases", {}) == {f"hermes_{n}": n for n in aliased}
-
-    def test_create_maps_aliases_back_and_never_sends_alias_map(self):
-        sent = {}
-
-        class FakeResponses:
-            def create(self, **kwargs):
-                sent.update(kwargs)
-                return SimpleNamespace(
-                    status="completed", id="resp_1", usage=None,
-                    output=[SimpleNamespace(type="function_call", call_id="c9", id="fc_9",
-                                            name="hermes_search_files", arguments='{"pattern": "x"}')],
-                )
-
-        adapter = _CodexCompletionsAdapter(
-            SimpleNamespace(base_url="https://api.perplexity.ai/v1", responses=FakeResponses()), "m"
-        )
-        response = adapter.create(messages=[{"role": "user", "content": "find it"}], tools=self._TOOLS)
-
-        wire_tools = sent.get("tools") or sent.get("extra_body", {}).get("tools")  # SDK transform bypass moves bulk fields
-        assert "_wire_aliases" not in sent and "_wire_aliases" not in sent.get("extra_body", {})
-        assert "hermes_search_files" in {t["name"] for t in wire_tools}
-        assert [tc.function.name for tc in response.choices[0].message.tool_calls] == ["search_files"]
-
-
 # ---------------------------------------------------------------------------
 # Issue #23432 — auxiliary timeout poisons cached client; later aux calls fail
 # ---------------------------------------------------------------------------
@@ -4151,22 +2958,20 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         """
         from agent.auxiliary_client import (
             _client_cache, _client_cache_lock, _evict_cached_client_instance,
-            CodexAuxiliaryClient, AsyncCodexAuxiliaryClient,
+            AnthropicAuxiliaryClient, AsyncAnthropicAuxiliaryClient,
         )
 
-        real = SimpleNamespace(api_key="k", base_url="https://chatgpt.com/backend-api/codex",
-                               responses=SimpleNamespace(stream=lambda **k: None),
-                               close=lambda: None)
-        sync_wrapper = CodexAuxiliaryClient(real, "gpt-5.5")
-        async_wrapper = AsyncCodexAuxiliaryClient(sync_wrapper)
+        real = SimpleNamespace(close=lambda: None)
+        sync_wrapper = AnthropicAuxiliaryClient(real, "claude-haiku-4-5", "k", "https://api.anthropic.com")
+        async_wrapper = AsyncAnthropicAuxiliaryClient(sync_wrapper)
         with _client_cache_lock:
             _client_cache.clear()
-            _client_cache[("openai-codex", False, None, None, None)] = (sync_wrapper, "gpt-5.5", None)
-            _client_cache[("openai-codex", True, None, None, None)] = (async_wrapper, "gpt-5.5", None)
+            _client_cache[("anthropic", False, None, None, None)] = (sync_wrapper, "claude-haiku-4-5", None)
+            _client_cache[("anthropic", True, None, None, None)] = (async_wrapper, "claude-haiku-4-5", None)
         try:
             assert _evict_cached_client_instance(real) is True
-            assert ("openai-codex", False, None, None, None) not in _client_cache
-            assert ("openai-codex", True, None, None, None) not in _client_cache, (
+            assert ("anthropic", False, None, None, None) not in _client_cache
+            assert ("anthropic", True, None, None, None) not in _client_cache, (
                 "async cache entry survived eviction — wrapper is missing _real_client"
             )
         finally:
@@ -4178,7 +2983,7 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         """Connection error on an explicit provider must drop the cached client.
 
         Reporter scenario: ``auxiliary.compression.provider: main`` (resolves
-        to ``openai-codex``).  After #26803, capacity errors (payment/quota/
+        to the main provider).  After #26803, capacity errors (payment/quota/
         connection) DO trigger fallback even on explicit providers — so we
         also stub ``_try_payment_fallback`` to ``(None, None, "")`` so the
         connection error re-raises after eviction instead of escaping into
@@ -4188,10 +2993,10 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         from agent.auxiliary_client import _client_cache, _client_cache_lock
 
         poisoned = MagicMock(name="poisoned_client")
-        poisoned.base_url = "https://chatgpt.com/backend-api/codex"
+        poisoned.base_url = "https://openrouter.ai/api/v1"
         poisoned.chat.completions.create.side_effect = ConnectionError("transport closed")
 
-        cache_key = ("openai-codex", False, None, None, None)
+        cache_key = ("openrouter", False, None, None, None)
         with _client_cache_lock:
             _client_cache.clear()
             _client_cache[cache_key] = (poisoned, "gpt-5.5", None)
@@ -4199,7 +3004,7 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         try:
             with patch(
                 "agent.auxiliary_client._resolve_task_provider_model",
-                return_value=("openai-codex", "gpt-5.5", None, None, None),
+                return_value=("openrouter", "gpt-5.5", None, None, None),
             ), patch(
                 "agent.auxiliary_client._get_cached_client",
                 return_value=(poisoned, "gpt-5.5"),
@@ -4956,12 +3761,11 @@ class TestCustomEndpointApiKeyInheritance:
 
 
 class TestNoProgressTimeoutTaskConfigGating:
-    """#108104: ``auxiliary.<task>.no_progress_timeout`` must only reach the request kwargs
-    when the resolved client is a Codex Responses-shim client — forwarding it to a real
-    OpenAI-SDK-shaped client's ``chat.completions.create()`` would raise ``TypeError:
-    unexpected keyword argument 'no_progress_timeout'``."""
+    """#108104: ``auxiliary.<task>.no_progress_timeout`` must never reach the request kwargs —
+    forwarding it to an OpenAI-SDK-shaped client's ``chat.completions.create()`` would raise
+    ``TypeError: unexpected keyword argument 'no_progress_timeout'``."""
 
-    def test_non_codex_client_never_receives_the_kwarg(self, monkeypatch):
+    def test_chat_client_never_receives_the_kwarg(self, monkeypatch):
         client = MagicMock()
         client.base_url = "https://api.openai.com/v1"
         client.chat.completions.create.return_value = SimpleNamespace(
@@ -4981,102 +3785,6 @@ class TestNoProgressTimeoutTaskConfigGating:
             )
 
         assert "no_progress_timeout" not in client.chat.completions.create.call_args.kwargs
-
-    def test_real_config_value_reaches_the_stream_guard_per_task(self, tmp_path, monkeypatch, caplog):
-        """#108104: a REAL config.yaml ``auxiliary.compression.no_progress_timeout`` must set the
-        guard's substantive-progress window through the genuine call_llm -> _prepare_aux_request ->
-        CodexAuxiliaryClient path (both the first-output and between-output deadlines derive from
-        ``guard.no_progress_timeout``); other tasks keep the 60s default; a non-positive value
-        is rejected with a warning and falls back to the default."""
-        import hermes_yaml as yaml
-        from agent import auxiliary_client as aux
-
-        home = tmp_path / ".hermes"
-        home.mkdir()
-        monkeypatch.setenv("HERMES_HOME", str(home))
-
-        def _run(task):
-            captured = {}
-
-            class _Stop(Exception):
-                pass
-
-            def _start(self):
-                captured["window"] = self.no_progress_timeout
-                raise _Stop()
-
-            real_client = SimpleNamespace(
-                api_key="k", base_url="https://chatgpt.com/backend-api/codex/", close=lambda: None,
-                responses=SimpleNamespace(create=lambda **kw: None),
-            )
-            client = CodexAuxiliaryClient(real_client, "gpt-5.6-sol")
-            with (
-                patch.object(aux._CodexStreamGuard, "start", _start),
-                patch.object(aux, "_get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol")),
-            ):
-                try:
-                    call_llm(task=task, provider="openai-codex", model="gpt-5.6-sol",
-                             messages=[{"role": "user", "content": "summarize"}])
-                except Exception:
-                    pass
-            return captured["window"]
-
-        (home / "config.yaml").write_text(yaml.safe_dump(
-            {"auxiliary": {"compression": {"timeout": 600, "no_progress_timeout": 5}}}))
-        assert _run("compression") == 5.0
-        # Per-task: the compression override does not leak into another task (timeout 600 so the
-        # min(window, total_timeout) clamp cannot mask the default).
-        (home / "config.yaml").write_text(yaml.safe_dump(
-            {"auxiliary": {"compression": {"timeout": 600, "no_progress_timeout": 5},
-                           "title_generation": {"timeout": 600}}}))
-        assert _run("title_generation") == 60.0
-
-        (home / "config.yaml").write_text(yaml.safe_dump(
-            {"auxiliary": {"compression": {"timeout": 600, "no_progress_timeout": -3}}}))
-        with caplog.at_level(logging.WARNING, logger="agent.auxiliary_client"):
-            assert _run("compression") == 60.0
-        assert any(r.levelno == logging.WARNING for r in caplog.records)
-
-
-class TestMoaAggregatorStreamingBypass:
-    def test_moa_aggregator_stream_bypasses_relay_for_codex_auxiliary_client(self, monkeypatch):
-        """The MoA facade owns the streaming contract. For Codex Responses-shim
-        clients (openai-codex, xai-oauth), call_llm must return the provider's
-        direct create() result instead of routing through Relay's managed
-        stream, which cannot iterate a completed SimpleNamespace (#74903).
-        """
-
-        completed = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))]
-        )
-
-        real_client = SimpleNamespace(
-            api_key="test-key",
-            base_url="https://chatgpt.com/backend-api/codex/",
-            close=lambda: None,
-        )
-        client = CodexAuxiliaryClient(real_client, "gpt-5.6-sol")
-        direct_create = MagicMock(return_value=completed)
-        monkeypatch.setattr(client.chat.completions, "create", direct_create)
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._get_cached_client",
-            lambda *args, **kwargs: (client, "gpt-5.6-sol"),
-        )
-        relay_stream = MagicMock(side_effect=AssertionError("_relay_sync_stream must not be used"))
-        monkeypatch.setattr("agent.auxiliary_client._relay_sync_stream", relay_stream)
-
-        result = call_llm(
-            task="moa_aggregator",
-            provider="openai-codex",
-            model="gpt-5.6-sol",
-            messages=[{"role": "user", "content": "只回答 OK"}],
-            stream=True,
-        )
-
-        assert result is completed
-        direct_create.assert_called_once()
-        relay_stream.assert_not_called()
 
 
 class TestSynchronousFallbackCachePlans:

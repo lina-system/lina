@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ Accorciare la cronologia della conversazione ha richiesto troppo tempo, quindi ho saltato il passaggio e mantenuto tutto com'è. Esegui /compress per riprovare o /new per ricominciare da zero."
     hygiene_timeout_doctor_hint: " Se il problema si ripete, esegui `hermes doctor` sull'host."
     hygiene_failed: "⚠️ Accorciare la cronologia della conversazione non è riuscito, quindi ho mantenuto tutto com'è. Esegui /compress per riprovare o /new per ricominciare da zero. Se il problema si ripete, esegui `hermes doctor` sull'host."
-    codex_nothing: "🗜️ Niente da compattare: questa sessione usa il runtime app-server di Codex, il cui contesto vive in un thread gestito da Codex che esiste solo mentre l'agente è attivo. Invia prima un messaggio, poi /compress — oppure /reset per ricominciare da zero."
-    codex_compacted: "🗜️ Thread dell'app-server Codex compattato (thread/compact). La copia della trascrizione resta invariata per design — ora è l'app-server a contenere il contesto compattato."
-    codex_incomplete: "⚠️ La compattazione dell'app-server Codex non è stata completata — il thread è invariato. Controlla i log dell'app-server, riprova /compress oppure usa /reset per una sessione pulita."
   debug:
     upload_failed: "✗ Caricamento del report di debug non riuscito: {error}"
     header: "**Report di debug caricato:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "Contesto stimato: ~{count} token"
     detailed_after_first: "_(L'uso dettagliato sarà disponibile dopo la prima risposta dell'agente)_"
     no_data: "Nessun dato di utilizzo disponibile per questa sessione."
-    unknown_subcommand: "Sottocomando /usage sconosciuto: `{args}`. Prova `/usage` o `/usage reset [--force]`."
-    reset_wrong_provider: "I reset dei limiti accumulati sono disponibili solo con il provider openai-codex. Cambia prima con `/model`."
+    unknown_subcommand: "Sottocomando /usage sconosciuto: `{args}`. Prova `/usage`."
   credits:
     not_logged_in: "Non hai effettuato l'accesso a Nous Portal. Accedi per vedere il saldo dei crediti e ricaricare."
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "in riavvio"
     action_shutting_down: "in arresto"
     reject_model: "L'agente è in esecuzione — attendi o usa prima /stop, poi cambia modello."
-    reject_codex_runtime: "L'agente è in esecuzione — attendi o usa prima /stop, poi cambia runtime."
     reject_moa: "L'agente è in esecuzione — attendi o usa prima /stop, poi esegui /moa."
     drain_queued: "⏳ Gateway {action} — messo in coda per il prossimo turno, quando tornerà disponibile."
     drain_rejected: "⏳ Il gateway è {action} e al momento non accetta un altro turno."
@@ -951,8 +946,6 @@ gateway:
     title_matching: "Sessioni corrispondenti a “{query}”"
     title_all: "Sessioni"
     title_named: "Sessioni con nome"
-  codex_runtime:
-    config_load_failed: "❌ Impossibile caricare la configurazione: {error}"
   topup:
     header: "💳 **Saldo Nous**"
     portal_link: "Gestisci la fatturazione sul portale: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "Mostra la configurazione attuale"
   model:
     description: "Cambia modello (solo per la sessione; --global per renderlo permanente)"
-  codex-runtime:
-    description: "Attiva/disattiva il runtime app-server di codex per i modelli OpenAI/Codex"
   personality:
     description: "Imposta una personalità predefinita"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "Riavvia il gateway in modo controllato dopo aver completato le esecuzioni attive"
   usage:
-    description: "Mostra l'utilizzo dei token e i limiti di frequenza; `reset` riscatta un reset del limite Codex accumulato"
+    description: "Mostra l'utilizzo dei token e i limiti di frequenza"
   subscription:
     description: "Vedi il tuo piano Nous e modificalo nel browser"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "Modello '{old}' normalizzato in '{new}' per {provider}."
     stripped_provider_prefix: "Rimosso il prefisso del provider da '{old}'; uso '{new}' per {provider}."
     restored_from_session: "Modello ripristinato dalla sessione: {model}"
-    could_not_load_config: "❌ impossibile caricare la configurazione: {error}"
-    tip_reset_new_session: "Suggerimento: `/reset` avvia subito una nuova sessione."
   single_query:
     query_label: "Richiesta:"
     kanban_run_reclaimed: "kanban: l'esecuzione di questo worker è stata riassegnata prima dell'avvio; uscita"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "Suggerimento: usa 'all' o '*' per attivare tutti i toolset"
     example: "Esempio: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "Sottocomando /usage sconosciuto: {args}. Prova /usage oppure /usage reset [--force]."
-    reset_wrong_provider: "I reset dell'utilizzo accumulato sono disponibili solo con il provider openai-codex."
-    reset_switch_hint: "Prima cambia con `/model` o `hermes auth`."
-    checking_reset_credits: "⏳ Verifica dei crediti di reset accumulati..."
-    codex_timeout: "❌ Timeout nella comunicazione con il backend Codex — riprova tra poco."
+    unknown_subcommand: "Sottocomando /usage sconosciuto: {args}. Prova /usage."
     no_api_calls: "(._.) Nessuna chiamata API effettuata finora in questa sessione."
     header_session: "📊 Utilizzo token della sessione"
     label_model: "Modello:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "Provider personalizzati: salva endpoint con nome in config.yaml sotto custom_providers."
   t210: "HERMES_EPHEMERAL_SYSTEM_PROMPT inietta un prompt di sistema che non viene mai salvato nella cronologia."
   t211: "credential_pool_strategies supporta le rotazioni fill_first, round_robin, least_used e random."
-  t212: "hermes auth add nous oppure hermes auth add openai-codex configura i provider basati su OAuth."
+  t212: "hermes auth add nous configura i provider basati su OAuth."
   t213: "Il server API supporta sia la Chat Completions API sia la Responses API con stato lato server."
   t214: "tool_preview_length: 0 nella configurazione mostra i percorsi completi dei file nel feed di attività dello spinner."
   t215: "hermes status --deep esegue controlli diagnostici più approfonditi su tutti i componenti."

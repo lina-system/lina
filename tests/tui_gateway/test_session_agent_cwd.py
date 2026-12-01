@@ -1,4 +1,4 @@
-"""Workspace changes reach new Codex threads without rebinding memory or prompts."""
+"""Workspace changes reach the session agent without rebinding memory or prompts."""
 
 import socket
 import threading
@@ -8,8 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent import codex_runtime, runtime_cwd
-from agent.transports import codex_app_server_session
+from agent import runtime_cwd
 from agent.memory_provider import MemoryProvider
 from hermes_state import SessionDB
 from run_agent import AIAgent
@@ -60,7 +59,7 @@ def workspace_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr("model_tools.check_toolset_requirements", lambda *a, **k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"memory": {"provider": "cwd-recording"}})
-    providers, agents, starts, network_attempts = [], [], [], []
+    providers, agents, network_attempts = [], [], []
 
     def load_provider(*a, **k):
         provider = _CwdRecordingProvider()
@@ -71,24 +70,8 @@ def workspace_runtime(monkeypatch, tmp_path):
         network_attempts.append(address)
         raise AssertionError(f"unexpected network access: {address}")
 
-    class CodexClient:
-        def __init__(self, **kwargs):
-            pass
-
-        def initialize(self, **kwargs):
-            pass
-
-        def request(self, method, params, **kwargs):
-            assert method == "thread/start"
-            starts.append(params["cwd"])
-            return {"thread": {"id": "test-thread"}}
-
-        def close(self):
-            pass
-
     monkeypatch.setattr("plugins.memory.load_memory_provider", load_provider)
     monkeypatch.setattr(socket.socket, "connect", blocked_connect)
-    monkeypatch.setattr(codex_app_server_session, "CodexAppServerClient", CodexClient)
     db = SessionDB(tmp_path / "state.db")
     monkeypatch.setattr(server, "_get_db", lambda: db)
 
@@ -115,18 +98,16 @@ def workspace_runtime(monkeypatch, tmp_path):
 
     try:
         yield SimpleNamespace(old=old, new=new, other=other, build=build, move=move,
-                              providers=providers, starts=starts, server=server)
+                              providers=providers, server=server)
     finally:
         for agent in agents:
-            codex_runtime._close_codex_session(agent)
             agent.close()
         db.close()
         assert not network_attempts
 
 
 @pytest.mark.parametrize("action", ["project-tool", "session.cwd.set", "session.workspace.move"])
-@pytest.mark.parametrize("restart", [False, True], ids=["first-thread", "restarted-thread"])
-def test_explicit_workspace_moves_reach_new_codex_threads(workspace_runtime, action, restart):
+def test_explicit_workspace_moves_reach_the_session_agent(workspace_runtime, action):
     runtime = workspace_runtime
     server = runtime.server
     agent = runtime.build(str(runtime.old))
@@ -136,24 +117,10 @@ def test_explicit_workspace_moves_reach_new_codex_threads(workspace_runtime, act
     provider = runtime.providers[0]
     prompt, memory_key = agent._cached_system_prompt, provider._session_key
     assert memory_key == runtime.old.name
-    existing = None
-    if restart:
-        codex_runtime._ensure_codex_session(agent)
-        agent._codex_session.ensure_started()
-        assert runtime.starts[-1] == str(runtime.old)
-        existing = agent._codex_session
     runtime.move(action, session, runtime.new)
-    if restart:
-        # Moving the workspace must not replace an already-running Codex thread.
-        codex_runtime._ensure_codex_session(agent)
-        assert agent._codex_session is existing
-        codex_runtime._close_codex_session(agent)
     tokens = server._set_session_context(agent.session_id)
     try:
         assert runtime_cwd.resolve_agent_cwd() == runtime.new
-        codex_runtime._ensure_codex_session(agent)
-        agent._codex_session.ensure_started()
-        assert runtime.starts[-1] == str(runtime.new)
     finally:
         server._clear_session_context(tokens)
     assert terminal_tool._task_env_overrides[agent.session_id]["cwd"] == str(runtime.new)
@@ -164,7 +131,7 @@ def test_explicit_workspace_moves_reach_new_codex_threads(workspace_runtime, act
     assert agent._cached_system_prompt == prompt
 
 
-def test_workspace_move_during_deferred_build_reaches_first_codex_thread(workspace_runtime, monkeypatch):
+def test_workspace_move_during_deferred_build_reaches_the_built_agent(workspace_runtime, monkeypatch):
     runtime = workspace_runtime
     server = runtime.server
     constructed, release, ready = threading.Event(), threading.Event(), threading.Event()
@@ -192,9 +159,7 @@ def test_workspace_move_during_deferred_build_reaches_first_codex_thread(workspa
         assert ready.wait(timeout=15), "deferred build did not finish"
     assert not session.get("agent_error")
     agent = session["agent"]
-    codex_runtime._ensure_codex_session(agent)
-    agent._codex_session.ensure_started()
-    assert runtime.starts[-1] == str(runtime.new)
+    assert agent.session_cwd == str(runtime.new)
     assert runtime.providers[0]._session_key == runtime.old.name
     assert runtime.providers[0]._init_kwargs["cwd"] == str(runtime.old)
     assert agent._cached_system_prompt == f"Stable prompt for {agent.session_id}"

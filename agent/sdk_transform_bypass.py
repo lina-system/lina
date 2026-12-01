@@ -17,12 +17,11 @@ from __future__ import annotations
 import os
 from typing import Any
 
-# Bulk request fields carrying the conversation payload, per API family. Everything
-# else is scalar configuration the SDK transform handles in microseconds.
-RESPONSES_BYPASS_FIELDS = ("input", "tools")
+# Bulk request fields carrying the conversation payload. Everything else is scalar
+# configuration the SDK transform handles in microseconds.
 CHAT_COMPLETIONS_BYPASS_FIELDS = ("messages", "tools")
 
-# One hatch for both API families (established by #93650); restores the typed SDK path.
+# Escape hatch (established by #93650); restores the typed SDK path.
 ESCAPE_HATCH_ENV = "HERMES_CODEX_SDK_TRANSFORM"
 
 
@@ -39,7 +38,7 @@ def _is_plain_json_data(value: Any) -> bool:
 
 def bypass_sdk_request_transform(
     request_kwargs: dict,
-    fields: tuple[str, ...] = RESPONSES_BYPASS_FIELDS,
+    fields: tuple[str, ...],
     *,
     keep_slots: bool = False,
 ) -> dict:

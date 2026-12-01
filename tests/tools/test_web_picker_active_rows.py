@@ -83,18 +83,12 @@ def test_firecrawl_rows_split_by_the_credential_set(monkeypatch, env, active):
     assert lit == active
 
 
-def test_keyless_row_readiness_follows_registry_availability(monkeypatch):
-    """No-key rows used to read "ready" vacuously (#132526): OpenAI Native needs an openai-codex login,
-    while free-tier keyless rows really run on the public ring."""
-    import plugins.web.openai_native.provider as native
+def test_keyless_row_readiness_follows_registry_availability():
+    """No-key rows used to read "ready" vacuously (#132526): free-tier keyless rows really run on the
+    public ring."""
     from hermes_cli.tools_config_providers import provider_readiness_status
 
     rows = _web_rows()
-    native_row = next(p for name, p in rows.items() if p.get("web_backend") == "openai-native")
     free_rows = [p for p in rows.values() if p.get("web_tier") == "free"]
     assert free_rows
-    monkeypatch.setattr(native, "has_codex_credentials", lambda: False)
-    assert provider_readiness_status(native_row, {"web": {}}) == "needs_auth"
     assert {provider_readiness_status(p, {"web": {}}) for p in free_rows} == {"ready"}
-    monkeypatch.setattr(native, "has_codex_credentials", lambda: True)
-    assert provider_readiness_status(native_row, {"web": {}}) == "ready"

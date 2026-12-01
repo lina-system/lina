@@ -23,7 +23,6 @@ def live_catalog(monkeypatch):
 
 class TestCurrentProviderCatalogWins:
     @pytest.mark.parametrize("provider,model", [
-        ("openai-codex", "gpt-6-astra"),       # early-access id, static Codex list lags
         ("nous", "some-portal-only-model"),    # Portal serves it, static snapshot doesn't
         ("ollama-cloud", "glm-5.3-flash"),     # static list points at zai; OpenRouter has zai/…
     ])

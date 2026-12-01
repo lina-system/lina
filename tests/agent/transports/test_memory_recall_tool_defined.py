@@ -1,5 +1,5 @@
 """lina#21: the runtime's memory_recall round must name a tool the request defines, or strict providers
-reject it (Anthropic tool_use, Responses function_call). Builds each provider's request body, no network."""
+reject it (Anthropic tool_use, Chat Completions tool_calls). Builds each provider's request body, no network."""
 
 import pytest
 
@@ -44,16 +44,13 @@ def _names(mode, kwargs):
         defined = {t["name"] for t in kwargs.get("tools") or []}
         called = {b["name"] for m in kwargs["messages"] if isinstance(m["content"], list)
                   for b in m["content"] if b.get("type") == "tool_use"}
-    elif mode == "codex_responses":
-        defined = {t["name"] for t in kwargs.get("tools") or []}
-        called = {i["name"] for i in kwargs["input"] if i.get("type") == "function_call"}
     else:
         defined = {t["function"]["name"] for t in kwargs.get("tools") or []}
         called = {c["function"]["name"] for m in kwargs["messages"] for c in m.get("tool_calls") or []}
     return defined, called
 
 
-@pytest.mark.parametrize("mode", ["anthropic_messages", "chat_completions", "codex_responses"])
+@pytest.mark.parametrize("mode", ["anthropic_messages", "chat_completions"])
 def test_every_tool_call_in_the_history_names_a_defined_tool(mode):
     agent = Agent()
     messages = [{"role": "system", "content": "You help with the garden."},

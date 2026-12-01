@@ -288,14 +288,14 @@ def test_feasibility_check_passes_live_main_runtime():
     """Compression feasibility should probe using the live session runtime."""
     agent = _make_agent(main_context=200_000, threshold_percent=0.50)
     agent.model = "gpt-5.4"
-    agent.provider = "openai-codex"
-    agent.base_url = "https://chatgpt.com/backend-api/codex"
-    agent.api_key = "codex-token"
-    agent.api_mode = "codex_responses"
+    agent.provider = "openrouter"
+    agent.base_url = "https://openrouter.ai/api/v1"
+    agent.api_key = "or-token"
+    agent.api_mode = "chat_completions"
 
     mock_client = MagicMock()
-    mock_client.base_url = "https://chatgpt.com/backend-api/codex"
-    mock_client.api_key = "codex-token"
+    mock_client.base_url = "https://openrouter.ai/api/v1"
+    mock_client.api_key = "or-token"
 
     with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(mock_client, "gpt-5.4")) as mock_get_client, \
          patch("agent.model_metadata.get_model_context_length", return_value=200_000):
@@ -306,10 +306,10 @@ def test_feasibility_check_passes_live_main_runtime():
         "compression",
         main_runtime={
             "model": "gpt-5.4",
-            "provider": "openai-codex",
-            "base_url": "https://chatgpt.com/backend-api/codex",
-            "api_key": "codex-token",
-            "api_mode": "codex_responses",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "or-token",
+            "api_mode": "chat_completions",
             "auth_mode": "",
             "session_id": "",
         },
@@ -365,8 +365,8 @@ def test_no_unavailable_warning_when_configured_fallback_chain_resolves():
     """Primary compression provider can be down if configured fallback works."""
     agent = _make_agent(main_context=200_000, threshold_percent=0.50)
     fallback_client = MagicMock()
-    fallback_client.base_url = "https://chatgpt.com/backend-api/codex"
-    fallback_client.api_key = "codex-oauth-token"
+    fallback_client.base_url = "https://openrouter.ai/api/v1"
+    fallback_client.api_key = "or-token"
 
     messages = []
     agent._emit_status = lambda msg: messages.append(msg)
@@ -379,7 +379,7 @@ def test_no_unavailable_warning_when_configured_fallback_chain_resolves():
         return_value=(None, None),
     ), patch(
         "agent.auxiliary_client._try_configured_fallback_for_unavailable_client",
-        return_value=(fallback_client, "gpt-5.4-mini", "fallback_chain[0](openai-codex)"),
+        return_value=(fallback_client, "gpt-5.4-mini", "fallback_chain[0](openrouter)"),
     ) as mock_fallback, patch(
         "agent.model_metadata.get_model_context_length",
         return_value=200_000,
@@ -391,7 +391,7 @@ def test_no_unavailable_warning_when_configured_fallback_chain_resolves():
     mock_fallback.assert_called_once_with("compression", "ollama-cloud")
     mock_ctx_len.assert_called_once()
     assert mock_ctx_len.call_args.args == ("gpt-5.4-mini",)
-    assert mock_ctx_len.call_args.kwargs["provider"] == "openai-codex"
+    assert mock_ctx_len.call_args.kwargs["provider"] == "openrouter"
 
 
 

@@ -374,7 +374,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
 
     Read-only: entries are inspected via ``load_pool(slug)`` properties (no select/rotate/refresh).
     Dedupe is scoped to provider+host+trusted decoded account id where supported (several
-    credentials of one Codex account are ONE account), else per-credential token identity — never
+    credentials of one provider account are ONE account), else per-credential token identity — never
     a provider-wide singleton. Providers without a usage fetcher still get one metadata row per
     account with state unknown/limited/unavailable, so the chip can count honestly without bogus
     fetches. DEAD auth rows stay visible as ``unavailable`` (never a quota row). No secrets, raw
@@ -452,19 +452,11 @@ def _pool_entry_host(slug: str, entry) -> str:
     """Normalized route host of one entry, for account dedupe scoping. Never serialized."""
     from agent.credential_pool import _norm_url
 
-    if slug == "openai-codex":
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
-
-        return _norm_url(_codex_pool_route_base_url(entry.runtime_base_url))
     return _norm_url(getattr(entry, "runtime_base_url", None))
 
 
 def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
     """The base URL a usage fetch for *entry* must target (its own route, never a sibling's)."""
-    if slug == "openai-codex":
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
-
-        return _codex_pool_route_base_url(entry.runtime_base_url)
     return getattr(entry, "runtime_base_url", None) or None
 
 
@@ -544,7 +536,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work."""
-    from agent.codex_service_tiers import ultrafast_offered
+    from agent.fast_mode import ultrafast_offered
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
     try:

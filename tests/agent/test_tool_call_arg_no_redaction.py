@@ -55,12 +55,6 @@ class _FakeAgent:
     def _needs_thinking_reasoning_pad(self):
         return False
 
-    def _split_responses_tool_id(self, _raw):
-        return (None, None)
-
-    def _derive_responses_function_call_id(self, _call_id, _resp_id):
-        return None
-
     def _deterministic_call_id(self, _name, _args, idx):
         return f"det_{idx}"
 

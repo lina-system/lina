@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ Die verkorting van die gesprekgeskiedenis het te lank geneem, so ek het dit oorgeslaan en alles onveranderd gehou. Voer /compress uit om weer te probeer of /new om van voor te begin."
     hygiene_timeout_doctor_hint: " As dit aanhou gebeur, voer `hermes doctor` op die gasheer uit."
     hygiene_failed: "⚠️ Die verkorting van die gesprekgeskiedenis het misluk, so ek het alles onveranderd gehou. Voer /compress uit om weer te probeer of /new om van voor te begin. As dit aanhou gebeur, voer `hermes doctor` op die gasheer uit."
-    codex_nothing: "🗜️ Niks om saam te pers nie: hierdie sessie loop op die Codex app-server-looptyd, waarvan die konteks in 'n Codex-beheerde draad lê wat slegs bestaan terwyl die agent aktief is. Stuur eers 'n boodskap, dan /compress — of /reset om van voor te begin."
-    codex_compacted: "🗜️ Codex app-server-draad saamgepers (thread/compact). Die transkripsie-spieël is doelbewus onveranderd — die app-server dra nou die saamgeperste konteks."
-    codex_incomplete: "⚠️ Codex app-server-saampersing is nie voltooi nie — die draad is onveranderd. Kyk na die app-server-logs, probeer /compress weer, of /reset vir 'n skoon sessie."
   debug:
     upload_failed: "✗ Kon nie ontfoutverslag oplaai nie: {error}"
     header: "**Ontfoutverslag opgelaai:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "Geskatte konteks: ~{count} tokens"
     detailed_after_first: "_(Gedetailleerde gebruik beskikbaar na die eerste agent-antwoord)_"
     no_data: "Geen gebruiksdata beskikbaar vir hierdie sessie nie."
-    unknown_subcommand: "Onbekende /usage subopdrag: `{args}`. Probeer `/usage` of `/usage reset [--force]`."
-    reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex verskaffer. Skakel eers oor met `/model`."
+    unknown_subcommand: "Onbekende /usage subopdrag: `{args}`. Probeer `/usage`."
   credits:
     not_logged_in: "Nie by Nous Portal aangemeld nie. Meld aan om jou kredietsaldo te sien en op te laai."
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "besig om te herbegin"
     action_shutting_down: "besig om af te sluit"
     reject_model: "Agent loop — wag of gebruik eers /stop, en wissel dan modelle."
-    reject_codex_runtime: "Agent loop — wag of gebruik eers /stop, en verander dan die looptyd."
     reject_moa: "Agent loop — wag of gebruik eers /stop, en voer dan /moa uit."
     drain_queued: "⏳ Gateway is {action} — in die tou geplaas vir die volgende beurt nadat dit terug is."
     drain_rejected: "⏳ Gateway is {action} en aanvaar nie nou nog 'n beurt nie."
@@ -951,8 +946,6 @@ gateway:
     title_matching: "Sessies wat by “{query}” pas"
     title_all: "Sessies"
     title_named: "Benoemde Sessies"
-  codex_runtime:
-    config_load_failed: "❌ Kon nie konfigurasie laai nie: {error}"
   topup:
     header: "💳 **Nous-saldo**"
     portal_link: "Bestuur fakturering op die portaal: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "Wys huidige konfigurasie"
   model:
     description: "Verander model (sessie-omvang; --global om permanent te stoor)"
-  codex-runtime:
-    description: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
   personality:
     description: "Stel 'n voorafbepaalde persoonlikheid"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "Herbegin die gateway ordelik nadat aktiewe lopies voltooi is"
   usage:
-    description: "Wys tokengebruik en tariefperke; `reset` los 'n gebankte Codex-limiet-terugstelling in"
+    description: "Wys tokengebruik en tariefperke"
   subscription:
     description: "Bekyk jou Nous-plan en verander dit in die blaaier"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "Model '{old}' genormaliseer na '{new}' vir {provider}."
     stripped_provider_prefix: "Verskaffervoorvoegsel van '{old}' verwyder; gebruik '{new}' vir {provider}."
     restored_from_session: "Model vanaf sessie herstel: {model}"
-    could_not_load_config: "❌ kon nie konfigurasie laai nie: {error}"
-    tip_reset_new_session: "Wenk: `/reset` begin dadelik 'n nuwe sessie."
   single_query:
     query_label: "Navraag:"
     kanban_run_reclaimed: "kanban: hierdie werker se lopie is teruggeëis voordat dit begin het; sluit af"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "Wenk: Gebruik 'all' of '*' om alle gereedskapstelle te aktiveer"
     example: "Voorbeeld: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "Onbekende /usage-subopdrag: {args}. Probeer /usage of /usage reset [--force]."
-    reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex-verskaffer."
-    reset_switch_hint: "Skakel eers oor met `/model` of `hermes auth`."
-    checking_reset_credits: "⏳ Gaan gebankte terugstelkrediete na..."
-    codex_timeout: "❌ Tyd verstryk tydens kommunikasie met die Codex-agterkant — probeer netnou weer."
+    unknown_subcommand: "Onbekende /usage-subopdrag: {args}. Probeer /usage."
     no_api_calls: "(._.) Nog geen API-oproepe in hierdie sessie gemaak nie."
     header_session: "📊 Sessie-tokengebruik"
     label_model: "Model:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "Eie verskaffers: stoor benoemde eindpunte in config.yaml onder custom_providers."
   t210: "HERMES_EPHEMERAL_SYSTEM_PROMPT spuit 'n stelselprompt in wat nooit in die geskiedenis bewaar word nie."
   t211: "credential_pool_strategies ondersteun fill_first-, round_robin-, least_used- en random-rotasie."
-  t212: "hermes auth add nous of hermes auth add openai-codex stel OAuth-gebaseerde verskaffers op."
+  t212: "hermes auth add nous stel OAuth-gebaseerde verskaffers op."
   t213: "Die API-bediener ondersteun beide die Chat Completions- en Responses API met bedienerkant-toestand."
   t214: "tool_preview_length: 0 in die konfigurasie wys volledige lêerpaaie in die spinner se aktiwiteitsvoer."
   t215: "hermes status --deep voer dieper diagnostiese kontroles oor alle komponente uit."

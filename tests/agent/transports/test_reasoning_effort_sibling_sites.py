@@ -12,12 +12,10 @@ sibling sites fixed in the same sweep:
 - Tencent TokenHub: accepts low/medium/high; upper-ladder levels previously
   dropped to the "high" default (accidentally right) but "minimal" also
   dropped to high — asked for the least, got the most.
-- Codex/Responses transport: ultra → max for EVERY model, not just gpt-5.6.
 """
 
 from agent.transports import get_transport
 import agent.transports.chat_completions
-import agent.transports.codex
 
 
 def _cc():
@@ -107,24 +105,3 @@ class TestTokenHubEffortVocabulary:
             kw = self._kwargs({"enabled": True, "effort": level})
             assert kw["reasoning_effort"] == level
 
-
-class TestCodexUltraForEveryModel:
-    def test_ultra_never_leaks_and_respects_per_model_ceiling(self):
-        """'ultra' must never reach the Codex wire. Live-verified vocabulary
-        (#68365): gpt-5.6 accepts max (its ceiling), gpt-5.5/o5 do not —
-        their ceiling is xhigh."""
-        transport = get_transport("codex_responses")
-        expected = {
-            "gpt-5.6-codex": "max",
-            "o5-pro": "xhigh",
-            "gpt-5.5": "xhigh",
-            "some-responses-model": "xhigh",
-        }
-        for model, wire in expected.items():
-            kw = transport.build_kwargs(
-                model=model,
-                messages=[{"role": "user", "content": "hi"}],
-                tools=[],
-                reasoning_config={"enabled": True, "effort": "ultra"},
-            )
-            assert kw["reasoning"]["effort"] == wire, model

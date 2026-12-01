@@ -586,7 +586,7 @@ _CLI_CASES = [
     ("documented-existing", 401, lambda c: _cli_key(next(p for p in c.leaf_lines if p[0] != "providers" and p[0] != "_config_version")), "c18-cli-value", "c18-cli-value"),
     ("documented-absent-float", 402, lambda c: "compression.threshold", "0.61", 0.61),
     ("documented-absent-bool", 408, lambda c: "compression.enabled", "false", False),
-    ("dotted-provider-name", 403, lambda c: f"providers.{_dotted_provider(c)}.api_mode", "codex_responses", "codex_responses"),
+    ("dotted-provider-name", 403, lambda c: f"providers.{_dotted_provider(c)}.api_mode", "anthropic_messages", "anthropic_messages"),
     ("yaml11-word-stays-a-string", 404, lambda c: "approvals.mode", "off", "off"),
     ("unicode-value", 405, lambda c: "agent.system_prompt", "Réponds en français — 日本語 😀", "Réponds en français — 日本語 😀"),
     ("custom-top-level-key", 406, lambda c: "c18_custom_root", "changed ü", "changed ü"),

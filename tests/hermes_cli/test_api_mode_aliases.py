@@ -3,7 +3,7 @@
 Regression coverage for the silent api_mode vocabulary break: earlier
 releases accepted ``api_mode: openai`` on custom provider entries. The
 canonical set consumed by ``agent_init`` is now {chat_completions,
-codex_responses, anthropic_messages, bedrock_converse, codex_app_server},
+anthropic_messages, bedrock_converse},
 and an unrecognized value was silently ignored at BOTH consumption sites:
 
 * ``hermes_cli.config._normalize_custom_provider_entry`` passed the raw
@@ -12,11 +12,8 @@ and an unrecognized value was silently ignored at BOTH consumption sites:
 * ``hermes_cli.runtime_provider._parse_api_mode`` returned None, with the
   same fall-through.
 
-For a host with a detection rule (e.g. api.router.com -> codex_responses)
-the provider silently switched transports after an update and broke:
-observed live as every reasoning-bearing request to a relay's untested
-/v1/responses endpoint failing while chat_completions worked. See the
-#66543 discussion.
+For a host with a detection rule the provider silently switched transports
+after an update and broke. See the #66543 discussion.
 
 The fix canonicalizes known legacy/alias spellings through one shared map
 (``_canonical_api_mode``) at both sites. Unknown values still pass through
@@ -43,8 +40,6 @@ class TestCanonicalApiMode:
             (" openai ", "chat_completions"),
             ("openai_chat", "chat_completions"),
             ("chat-completions", "chat_completions"),
-            ("responses", "codex_responses"),
-            ("openai_responses", "codex_responses"),
             ("anthropic", "anthropic_messages"),
             ("messages", "anthropic_messages"),
             ("bedrock", "bedrock_converse"),
@@ -89,9 +84,9 @@ class TestNormalizedEntryCanonicalizes:
 
     def test_canonical_value_unchanged(self):
         normalized = _normalize_custom_provider_entry(
-            self._entry("codex_responses"), provider_key="relay"
+            self._entry("anthropic_messages"), provider_key="relay"
         )
-        assert normalized["api_mode"] == "codex_responses"
+        assert normalized["api_mode"] == "anthropic_messages"
 
     def test_transport_key_also_canonicalized(self):
         entry = {

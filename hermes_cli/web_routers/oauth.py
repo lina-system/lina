@@ -18,7 +18,6 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (
     _external_process_cli_command, _oauth_profile_name, _oauth_sessions, _oauth_sessions_lock, _truncate_token,
@@ -30,7 +29,6 @@ _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _require_token = late("_require_token")
 _resolve_profile_dir = late("_resolve_profile_dir", "hermes_cli.web_server_profiles")
 _OAUTH_PROVIDER_CATALOG = LateState("_OAUTH_PROVIDER_CATALOG", "hermes_cli.web_server_oauth")
@@ -43,49 +41,7 @@ _minimax_poller = late("_minimax_poller", "hermes_cli.web_server_oauth")
 _xai_device_poller = late("_xai_device_poller", "hermes_cli.web_server_oauth")
 _profile_device_poller = late("_profile_device_poller", "hermes_cli.web_server_oauth")
 
-_CODEX_ISSUER = "https://auth.openai.com"
-_JSON_HEADERS = {"Content-Type": "application/json"}
-_CODEX_EXPIRES_IN = 15 * 60  # OpenAI's effective limit
-_CANCELLED: Any = object()
 _OAUTH_SESSION_TTL_SECONDS = 15 * 60
-
-
-def _http_response_error_detail(resp: Any) -> str:
-    """Best-effort extraction of a short provider error detail."""
-    try:
-        payload = resp.json()
-    except Exception:
-        payload = None
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            parts = [s for s in (str(error.get(k, "")).strip() for k in ("message", "error_description", "code", "type")) if s]
-            if parts:
-                return ": ".join(parts)
-        for value in (error, *(payload.get(k) for k in ("detail", "message", "error_description"))):
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return str(getattr(resp, "text", "") or "").strip()[:500]
-
-
-def _codex_device_code_start_error(resp: Any) -> str:
-    """Dashboard-facing OpenAI Codex device-code start failure."""
-    status = getattr(resp, "status_code", "unknown")
-    detail = _http_response_error_detail(resp)
-    lower = detail.lower()
-    if "device" in lower and ("authori" in lower or "enable" in lower):
-        message = (
-            "OpenAI rejected the device-code login request. Your OpenAI "
-            "account may need device-code authorization enabled before Hermes "
-            "can start this dashboard login. Enable device-code authorization "
-            "in OpenAI, then return here and click Login again."
-        )
-    else:
-        message = (
-            "OpenAI rejected the device-code login request. Please try Login "
-            "again from the dashboard after checking your OpenAI account settings."
-        )
-    return f"{message} (HTTP {status}: {detail})" if detail else f"{message} (HTTP {status})"
 
 
 def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
@@ -167,194 +123,6 @@ async def _httpx_call(fn: Callable[[Any], Any], timeout: float = 15.0, **client_
     return await asyncio.to_thread(_call)
 
 
-# OpenAI Codex device-code worker. Codex's own deviceauth/usercode (returns
-# device_auth_id) + deviceauth/token (polled until 200) endpoints yield
-# authorization_code + code_verifier exchanged at CODEX_OAUTH_TOKEN_URL. Replicated
-# here rather than calling ``_codex_device_code_login``, which prints/blocks/polls in
-# one function — the dashboard needs the user_code before polling completes.
-
-
-def _codex_cancelled(sess: dict[str, Any], session_id: str, stage: str = "") -> bool:
-    if not sess.get("cancelled"):
-        return False
-    _log.info("oauth/device: openai-codex login cancelled%s (session=%s)", stage, session_id)
-    return True
-
-
-def _codex_client(httpx) -> Any:
-    """15s ``httpx.Client`` for the device-login flow with the CLI flow's 1 MiB auth-body cap (#55253).
-
-    The helpers take the ``httpx`` module as a parameter (tests inject a scripted one), so the
-    dashboard builds its own client here and only shares the response hook, not the client factory.
-    """
-    from hermes_cli.auth_codex import _cap_codex_response_body
-
-    return httpx.Client(timeout=httpx.Timeout(15.0), event_hooks={"response": [_cap_codex_response_body]})
-
-
-def _codex_post(httpx, url: str, **kwargs: Any) -> Any:
-    """One 15s POST for the device-login flow, mirroring ``auth_codex._codex_login_post``.
-
-    A transient transport blip (a dropped connection mid-flow) is retried twice with a small
-    linear backoff before propagating: losing the token exchange to a single SSL EOF wastes a
-    device-code approval the user already completed in the browser (#114610).
-    """
-    from hermes_cli.auth_codex import _is_transient_transport_error
-
-    attempt, attempts = 1, 3
-    while True:
-        try:
-            with _codex_client(httpx) as client:
-                return client.post(url, **kwargs)
-        except Exception as exc:
-            if attempt == attempts or not _is_transient_transport_error(exc):
-                raise
-            time.sleep(attempt)
-            attempt += 1
-
-
-def _codex_http_error(status: int) -> Callable[[str], Exception]:
-    """Exception type for a non-200 Codex reply: 401/403 is OpenAI refusing this account/client;
-    408/429/5xx is the service down or shedding load (a network-class failure)."""
-    if status in {401, 403}:
-        return _codex_err
-    return ConnectionError if status in {408, 429} or status >= 500 else RuntimeError
-
-
-def _codex_request_user_code(httpx) -> dict[str, Any]:
-    """Step 1: request device code; returns device_data with ``interval`` clamped (>= 3s)."""
-    from hermes_cli.auth import CODEX_OAUTH_CLIENT_ID
-
-    resp = _codex_post(
-        httpx, f"{_CODEX_ISSUER}/api/accounts/deviceauth/usercode", json={"client_id": CODEX_OAUTH_CLIENT_ID},
-        headers=_JSON_HEADERS,
-    )
-    if resp.status_code != 200:
-        raise _codex_http_error(resp.status_code)(_codex_device_code_start_error(resp))
-    device_data = resp.json()
-    device_data["interval"] = max(3, int(device_data.get("interval", "5")))
-    if not device_data.get("user_code") or not device_data.get("device_auth_id"):
-        raise RuntimeError("device-code response missing user_code or device_auth_id")
-    return device_data
-
-
-def _codex_poll_authorization(httpx, sess: dict[str, Any], session_id: str) -> Any:
-    """Step 2: poll until authorized. ``None`` = expired; ``_CANCELLED`` = user cancelled."""
-    from hermes_cli.auth_codex import _is_transient_transport_error
-
-    deadline = time.monotonic() + sess["expires_in"]
-    payload = {"device_auth_id": sess["device_auth_id"], "user_code": sess["user_code"]}
-    max_consecutive_blips = 6  # same cap as the CLI poll loop: survives drops, fails fast on a dead network
-    consecutive_blips = 0
-    with _codex_client(httpx) as client:
-        while time.monotonic() < deadline:
-            if _codex_cancelled(sess, session_id):
-                return _CANCELLED
-            time.sleep(sess["interval"])
-            if _codex_cancelled(sess, session_id):
-                return _CANCELLED
-            try:
-                poll = client.post(
-                    f"{_CODEX_ISSUER}/api/accounts/deviceauth/token", json=payload, headers=_JSON_HEADERS)
-            except Exception as exc:
-                if not _is_transient_transport_error(exc):
-                    raise
-                consecutive_blips += 1
-                if consecutive_blips >= max_consecutive_blips:
-                    raise RuntimeError(
-                        f"deviceauth/token poll failed after {consecutive_blips} consecutive"
-                        f" transport errors: {exc}") from exc
-                _log.info("oauth/device: openai-codex poll transport blip, retrying (session=%s)", session_id)
-                continue
-            consecutive_blips = 0
-            if poll.status_code == 200:
-                return poll.json()
-            if poll.status_code in {403, 404}:
-                continue  # user hasn't authorized yet
-            raise RuntimeError(f"deviceauth/token poll returned {poll.status_code}")
-    return None
-
-
-def _codex_exchange_tokens(httpx, code_resp: dict[str, Any]) -> dict[str, str]:
-    """Step 3: exchange authorization_code for tokens."""
-    from hermes_cli.auth import CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL
-
-    authorization_code = code_resp.get("authorization_code", "")
-    code_verifier = code_resp.get("code_verifier", "")
-    if not authorization_code or not code_verifier:
-        raise RuntimeError("device-auth response missing authorization_code/code_verifier")
-    token_resp = _codex_post(
-        httpx, CODEX_OAUTH_TOKEN_URL,
-        data={
-            "grant_type": "authorization_code", "code": authorization_code,
-            "redirect_uri": f"{_CODEX_ISSUER}/deviceauth/callback",
-            "client_id": CODEX_OAUTH_CLIENT_ID, "code_verifier": code_verifier,
-        },
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    if token_resp.status_code != 200:
-        raise _codex_http_error(token_resp.status_code)(f"token exchange returned {token_resp.status_code}")
-    tokens = token_resp.json()
-    if not tokens.get("access_token"):
-        raise RuntimeError("token exchange did not return access_token")
-    return {"access_token": tokens.get("access_token", ""), "refresh_token": tokens.get("refresh_token", "")}
-
-
-def _codex_full_login_worker(session_id: str) -> None:
-    """Run the complete OpenAI Codex device-code flow (see comment above)."""
-    try:
-        import httpx
-
-        device_data = _codex_request_user_code(httpx)
-        with _oauth_sessions_lock:
-            sess = _oauth_sessions.get(session_id)
-            if not sess:
-                return
-            sess.update(
-                user_code=device_data["user_code"], verification_url=f"{_CODEX_ISSUER}/codex/device",
-                device_auth_id=device_data["device_auth_id"], interval=device_data["interval"],
-                expires_in=_CODEX_EXPIRES_IN, expires_at=time.time() + _CODEX_EXPIRES_IN,
-            )
-            # Captured now (not re-derived after cancel pops the session) so a
-            # cancelled session can never fall back to the caller's current
-            # profile scope at save time.
-            session_profile = sess.get("profile")
-
-        code_resp = _codex_poll_authorization(httpx, sess, session_id)
-        if code_resp is None:
-            with _oauth_sessions_lock:
-                sess["status"] = "expired"
-                sess["error_message"] = "Device code expired before approval"
-            return
-        if code_resp is _CANCELLED or _codex_cancelled(sess, session_id, " before token exchange"):
-            return
-
-        tokens = _codex_exchange_tokens(httpx, code_resp)
-        from hermes_cli.auth import _save_codex_tokens
-
-        # The cancellation check and the save are one atomic critical section
-        # under the lock cancel_oauth_session() uses; otherwise DELETE could
-        # flip "cancelled" between the check and the save and tokens would be
-        # persisted after the user believed the login was aborted. The profile scope
-        # (which holds _SKILLS_PROFILE_LOCK) is entered first, as in every other saver:
-        # the reverse order deadlocks against a Nous/xAI/MiniMax save finishing at once.
-        with _profile_scope(session_profile), _oauth_sessions_lock:
-            if _codex_cancelled(sess, session_id, " before token save"):
-                return
-            _save_codex_tokens(tokens)
-            sess["status"] = "approved"
-        _log.info("oauth/device: openai-codex login completed (session=%s)", session_id)
-    except Exception as e:
-        from hermes_cli.observability.shared_metrics_setup import note_oauth_failure
-        _log.warning("codex device-code worker failed (session=%s): %s", session_id, e)
-        with _oauth_sessions_lock:
-            s = _oauth_sessions.get(session_id)
-            note_oauth_failure(s, e)
-            if s:
-                s["status"] = "error"
-                s["error_message"] = str(e)
-
-
 _OMIT: Any = object()
 
 
@@ -385,10 +153,6 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
         r, "nous_portal", r.get("portal_base_url") or "Nous Portal",
         _truncate_token(r.get("access_token")), r.get("access_expires_at"), bool(r.get("has_refresh_token")),
     ), "free_tier": bool(r.get("free_tier")), "account_tier": r.get("account_tier")}),
-    "openai-codex": ("get_codex_auth_status", lambda r: _status_card(
-        r, r.get("source") or "openai_codex", r.get("auth_mode") or "OpenAI Codex",
-        _truncate_token(r.get("api_key")), None, False, r.get("last_refresh"),
-    )),
     "qwen-oauth": ("get_qwen_auth_status", lambda r: _status_card(
         r, "qwen_cli", r.get("auth_file") or "Qwen CLI",
         _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
@@ -499,34 +263,6 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
     }
 
 
-async def _start_codex_device_code(profile: Optional[str]) -> dict[str, Any]:
-    # The full Codex helper polls inline, so it runs in a worker thread and
-    # proxies user_code + verification_url back via the session dict; block
-    # briefly until the worker has populated the user_code, OR errored.
-    sid, _ = _new_oauth_session("openai-codex", "device_code", profile=profile)
-    _start_poller(_codex_full_login_worker, sid, prefix="oauth-codex")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        with _oauth_sessions_lock:
-            s = _oauth_sessions.get(sid)
-        if s and (s.get("user_code") or s["status"] != "pending"):
-            break
-        await asyncio.sleep(0.1)
-    with _oauth_sessions_lock:
-        s = _oauth_sessions.get(sid, {})
-    if s.get("status") == "error":
-        from hermes_cli.observability.shared_metrics_setup import _OAUTH_FAILURE_KEY
-        err = HTTPException(status_code=500, detail=s.get("error_message") or "device-auth failed")
-        err.setup_failure_class = s.get(_OAUTH_FAILURE_KEY) or "other"  # the worker's class, not "500"
-        raise err
-    if not s.get("user_code"):
-        raise HTTPException(status_code=504, detail="device-auth timed out before returning a user code")
-    return {
-        "session_id": sid, "flow": "device_code", "user_code": s["user_code"], "verification_url": s["verification_url"],
-        "expires_in": int(s.get("expires_in") or 900), "poll_interval": int(s.get("interval") or 5),
-    }
-
-
 async def _start_minimax_device_code(profile: Optional[str]) -> dict[str, Any]:
     # Device-code flow with a PKCE extension: verifier + challenge from
     # _minimax_pkce_pair bind the token exchange to the original session.
@@ -580,7 +316,7 @@ async def _start_xai_device_code(profile: Optional[str]) -> dict[str, Any]:
 
 
 _DEVICE_CODE_STARTERS = {
-    "nous": _start_nous_device_code, "openai-codex": _start_codex_device_code,
+    "nous": _start_nous_device_code,
     "minimax-oauth": _start_minimax_device_code, "xai-oauth": _start_xai_device_code,
 }
 
@@ -977,7 +713,7 @@ async def cancel_oauth_session(session_id: str, request: Request, profile: Optio
     """Cancel a pending OAuth session. Token-protected.
 
     Marks the session dict ``cancelled`` before popping it so a background
-    worker still holding that dict (e.g. the Codex poller) stops
+    worker still holding that dict (e.g. a device-code poller) stops
     polling/exchanging/saving instead of completing the login after the user
     believed it was aborted.
     """

@@ -426,15 +426,15 @@ class TestClassifyApiError:
             assert result.reason == FailoverReason.rate_limit, msg
             assert result.retryable is True, msg
 
-    def test_codex_weekly_usage_limit_resets_in_stays_rate_limit(self):
-        # Codex surfaces "Weekly usage limit reached. Resets in 6hr 29min."
+    def test_weekly_usage_limit_resets_in_stays_rate_limit(self):
+        # Providers surface "Weekly usage limit reached. Resets in 6hr 29min."
         # "resets in" was NOT a transient signal before, so this wrongly read
         # as terminal billing. (transient-signal credit #63021)
         e = MockAPIError(
             "Weekly usage limit reached. Resets in 6hr 29min.",
             status_code=429,
         )
-        result = classify_api_error(e, provider="openai-codex", model="gpt-5-codex")
+        result = classify_api_error(e, provider="openrouter", model="openai/gpt-5")
         assert result.reason == FailoverReason.rate_limit
         assert result.retryable is True
 
@@ -719,7 +719,7 @@ class TestClassifyApiError:
             "seems wrong, try rephrasing your request. To get authorized for "
             "security work, join the Trusted Access for Cyber program."
         )
-        result = classify_api_error(e, provider="openai-codex", model="gpt-5.5")
+        result = classify_api_error(e, provider="openai", model="gpt-5.5")
         assert result.reason == FailoverReason.content_policy_blocked
         assert result.retryable is False
         assert result.should_fallback is True
@@ -857,43 +857,6 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.invalid_encrypted_content
         assert result.retryable is True
         assert result.should_fallback is False
-
-    # ── Codex masked encrypted-reasoning replay rejection (#92353) ──
-
-    _CODEX_MASKED = {"message": "Request blocked.", "type": "invalid_request_error", "param": None, "code": "invalid_prompt"}
-
-    @pytest.mark.parametrize("error", [
-        MockAPIError("Error code: 400 - Request blocked.", status_code=400, body=_CODEX_MASKED),  # SDK unwraps body["error"]
-        MockAPIError("Request blocked.", status_code=None, body={"error": _CODEX_MASKED}),  # SSE ``error`` frame
-        RuntimeError("invalid_prompt: Request blocked."),  # ``response.failed`` terminal frame
-    ], ids=["http400", "sse-frame", "response-failed"])
-    def test_codex_masked_replay_rejection_reaches_replay_strip(self, error):
-        result = classify_api_error(error, provider="openai-codex", model="gpt-5.5")
-        assert result.reason == FailoverReason.invalid_encrypted_content
-        assert result.retryable is False and result.should_fallback is True  # format_error's terminal hints kept
-
-    @pytest.mark.parametrize(("provider", "body", "expected"), [
-        ("custom", _CODEX_MASKED, FailoverReason.format_error),  # same envelope, other provider
-        ("openai-codex", {**_CODEX_MASKED, "message": "Invalid prompt: too long."}, FailoverReason.format_error),
-        ("openai-codex", {**_CODEX_MASKED, "code": "server_error"}, FailoverReason.format_error),
-        ("openai-codex", {**_CODEX_MASKED, "message": "Request blocked. Your request was flagged by our safety system."},
-         FailoverReason.content_policy_blocked),  # #18028 refusal still wins
-    ], ids=["other-provider", "other-message", "other-code", "safety-refusal"])
-    def test_codex_masked_replay_rejection_stays_narrow(self, provider, body, expected):
-        e = MockAPIError("Error code: 400 - " + body["message"], status_code=400, body=body)
-        assert classify_api_error(e, provider=provider, model="gpt-5.5").reason == expected
-
-    @pytest.mark.parametrize(("provider", "body", "expected"), [
-        ("openai-codex", {"detail": "Unsupported content type"}, FailoverReason.invalid_encrypted_content),
-        # Some SDK paths surface only the wrapped message text, no parsed body.
-        ("openai-codex", None, FailoverReason.invalid_encrypted_content),
-        ("openai", {"detail": "Unsupported content type"}, FailoverReason.format_error),  # elsewhere a genuine shape 400
-    ], ids=["codex-dict-body", "codex-message-only", "other-provider"])
-    def test_codex_unsupported_content_type_detail_reaches_replay_strip(self, provider, body, expected):
-        """#51512: the ChatGPT Codex backend rejects a replayed encrypted-reasoning item as a bare
-        ``{"detail": "Unsupported content type"}`` 400; only the codex provider maps it to the replay strip."""
-        e = MockAPIError("Error code: 400 - {'detail': 'Unsupported content type'}", status_code=400, body=body)
-        assert classify_api_error(e, provider=provider, model="gpt-5.5").reason == expected
 
     def test_thinking_signature_invalid_uses_encrypted_replay_recovery(self):
         """#70595: the OpenAI code contains "thinking" + "signature", so it must beat the Anthropic
@@ -1154,7 +1117,7 @@ class TestClassifyApiError:
         """Codex 'Failed to extract accountId from token' without a status is an
         auth failure: no retry on the same credential, rotate, fall back (#72911)."""
         e = Exception("Failed to extract accountId from token")
-        result = classify_api_error(e, provider="openai-codex")
+        result = classify_api_error(e, provider="openrouter")
         assert result.reason == FailoverReason.auth
         assert result.retryable is False
         assert result.should_rotate_credential is True
@@ -1223,7 +1186,7 @@ class TestClassifyApiError:
         ``str(error)`` is the SDK's ``Error code: 400 - {...}`` form, exactly as on the wire.
         Salvaged from #100783 (@i-Hun)."""
         detail = "The 'gpt-5.5-codex' model is not supported when using Codex with a ChatGPT account."
-        large = dict(provider="openai-codex", model="gpt-5.5-codex",
+        large = dict(provider="custom", model="gpt-5.5-codex",
                      approx_tokens=109_962, context_length=272_000, num_messages=223)
         for body in ({"detail": detail}, {"detail": {"message": detail}}):
             e = MockAPIError(f"Error code: 400 - {body!r}", status_code=400, body=body)
@@ -1512,7 +1475,7 @@ class TestProviderCodeOnlyErrors:
         ("google", "DEADLINE_EXCEEDED", FailoverReason.timeout),
         ("vertex", "INTERNAL", FailoverReason.server_error),
         ("anthropic", "API_ERROR", FailoverReason.server_error),
-        ("openai-codex", "SERVER_ERROR", FailoverReason.server_error),
+        ("openai", "SERVER_ERROR", FailoverReason.server_error),
     ])
     def test_provider_native_code_maps_to_structured_reason(self, provider, code, reason):
         e = MockAPIError(code, body={"error": {"code": code}})
@@ -1887,10 +1850,9 @@ class TestExpandedOverflowPatterns:
 class TestServerInjectedParameterRejection:
     """A 400 blaming a parameter the client never sent is a server-side flake.
 
-    The Codex backend (chatgpt.com/backend-api/codex) intermittently adds
-    ``prompt_cache_retention`` to its own upstream call and then rejects it,
-    so an identical request succeeds on retry ~80% of the time.  Hermes never
-    sends that field on this route, so the 400 is not a deterministic
+    A gateway can add ``prompt_cache_retention`` to its own upstream call and
+    then reject it (seen on the Codex backend), so an identical request succeeds
+    on retry ~80% of the time.  Hermes never sends that field on this route, so the 400 is not a deterministic
     request-shape error and must stay retryable instead of aborting the turn.
     """
 
@@ -1901,7 +1863,7 @@ class TestServerInjectedParameterRejection:
         "code": "invalid_parameter",
     }
 
-    def test_codex_retention_400_is_retryable_server_error(self):
+    def test_retention_400_is_retryable_server_error(self):
         e = MockAPIError(
             "Error code: 400 - {'error': {'message': 'prompt_cache_retention "
             "is not supported on this model', 'type': 'invalid_request_error', "
@@ -1911,7 +1873,7 @@ class TestServerInjectedParameterRejection:
         )
         result = classify_api_error(
             e,
-            provider="openai-codex",
+            provider="openrouter",
             model="gpt-5.6-sol",
             approx_tokens=546912,
             context_length=272000,
@@ -1923,7 +1885,7 @@ class TestServerInjectedParameterRejection:
         # compression loop (the context was never the problem).
         assert result.should_compress is False
 
-    def test_codex_retention_400_nested_error_body_is_retryable(self):
+    def test_retention_400_nested_error_body_is_retryable(self):
         """The same rejection arrives wrapped in an ``error`` envelope too."""
         e = MockAPIError(
             "prompt_cache_retention is not supported on this model",
@@ -1931,20 +1893,20 @@ class TestServerInjectedParameterRejection:
             body={"error": dict(self.RETENTION_BODY)},
         )
         result = classify_api_error(
-            e, provider="openai-codex", model="gpt-5.6-sol",
+            e, provider="openrouter", model="gpt-5.6-sol",
         )
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True
 
-    def test_codex_gateway_terse_retention_400_is_retryable(self):
-        """The Codex gateway's own validator uses a bare ``detail`` body."""
+    def test_gateway_terse_retention_400_is_retryable(self):
+        """A gateway's own validator can use a bare ``detail`` body."""
         e = MockAPIError(
             "Unsupported parameter: prompt_cache_retention",
             status_code=400,
             body={"detail": "Unsupported parameter: prompt_cache_retention"},
         )
         result = classify_api_error(
-            e, provider="openai-codex", model="gpt-5.6-sol",
+            e, provider="openrouter", model="gpt-5.6-sol",
         )
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True
@@ -1959,7 +1921,7 @@ class TestServerInjectedParameterRejection:
         )
         result = classify_api_error(
             e,
-            provider="openai-codex",
+            provider="openrouter",
             model="gpt-5.6-sol",
             approx_tokens=50,
             num_messages=1,
@@ -1982,7 +1944,7 @@ class TestServerInjectedParameterRejection:
             },
         )
         result = classify_api_error(
-            e, provider="openai-codex", model="gpt-5.6-sol",
+            e, provider="openrouter", model="gpt-5.6-sol",
         )
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
@@ -2013,7 +1975,7 @@ class TestServerInjectedParameterRejection:
             body={"error": dict(self.RETENTION_BODY)},
         )
         result = classify_api_error(
-            e, provider="openai-codex", model="gpt-5.6-sol",
+            e, provider="openrouter", model="gpt-5.6-sol",
         )
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True

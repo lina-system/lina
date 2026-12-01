@@ -143,9 +143,9 @@ class TestRuntimeProvider:
         assert result["provider"] == "bedrock"
         assert result["api_mode"] == "bedrock_converse"
 
-    def test_bedrock_openai_models_route_to_mantle_responses(self, monkeypatch):
+    def test_bedrock_openai_models_route_to_mantle(self, monkeypatch):
         """Bedrock's OpenAI models (GPT-5.5 / GPT-5.6 family) are not Converse
-        models — they only answer on the Mantle /openai/v1 Responses surface.
+        models — they only answer on the Mantle /openai/v1 surface.
         Every allowlisted ID must route there, with the aws-sdk IAM sentinel."""
         from agent.bedrock_adapter import BEDROCK_OPENAI_RESPONSES_MODEL_IDS
         from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -164,7 +164,7 @@ class TestRuntimeProvider:
                  }):
                 result = resolve_runtime_provider(requested="bedrock")
 
-            assert result["api_mode"] == "codex_responses", model_id
+            assert result["api_mode"] == "chat_completions", model_id
             assert result["model"] == model_id
             assert result["base_url"] == "https://bedrock-mantle.us-east-2.api.aws/openai/v1"
             assert result["api_key"] == "aws-sdk"
@@ -509,20 +509,20 @@ class TestAuxiliaryClientBedrockResolution:
             "Mantle auxiliary base_url ignored config.yaml bedrock.region"
         )
 
-    def test_bedrock_openai_aux_uses_responses_client(self, monkeypatch):
-        """Auxiliary tasks on Bedrock GPT models use the Mantle Responses
-        path (SigV4 http client + aws-sdk sentinel), not the Anthropic shim."""
+    def test_bedrock_openai_aux_uses_mantle_client(self, monkeypatch):
+        """Auxiliary tasks on Bedrock GPT models use the Mantle OpenAI
+        client (SigV4 http client + aws-sdk sentinel), not the Anthropic shim."""
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
         monkeypatch.setenv("AWS_REGION", "us-east-2")
 
         with patch("agent.auxiliary_client.OpenAI", return_value=MagicMock()) as mock_openai, \
              patch("agent.bedrock_adapter.build_bedrock_openai_http_client", return_value=MagicMock()):
-            from agent.auxiliary_client import resolve_provider_client, CodexAuxiliaryClient
+            from agent.auxiliary_client import resolve_provider_client
             client, model = resolve_provider_client("bedrock", "openai.gpt-5.5")
 
         assert model == "openai.gpt-5.5"
-        assert isinstance(client, CodexAuxiliaryClient)
+        assert client is mock_openai.return_value
         kwargs = mock_openai.call_args.kwargs
         assert kwargs["api_key"] == "aws-sdk"
         assert kwargs["base_url"] == "https://bedrock-mantle.us-east-2.api.aws/openai/v1"

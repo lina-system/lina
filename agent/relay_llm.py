@@ -30,7 +30,6 @@ _ACLOSE_TIMEOUT = 10.0
 # api_mode -> (Relay operation name, codec class name on ``relay.codecs``)
 _RELAY_PROTOCOL_BY_API_MODE = {
     "chat_completions": ("openai.chat_completions", "OpenAIChatCodec"),
-    "codex_responses": ("openai.responses", "OpenAIResponsesCodec"),
     "anthropic_messages": ("anthropic.messages", "AnthropicMessagesCodec"),
 }
 
@@ -792,7 +791,7 @@ def _provider_request(
     final = dict(original)
     if codec_baseline_body is not None and not _json_equal(content, relay_request_body):
         baseline = codec_baseline_body
-        intercepted = _provider_request_body(content, metadata)
+        intercepted = dict(content)
         # Typed codecs may not represent provider-specific fields: overlay only values that changed
         # from the codec-facing baseline so unrelated intercepts cannot delete/normalize unknown arguments.
         for key in baseline.keys() | intercepted.keys():
@@ -822,23 +821,12 @@ def _rewrite_tools(body: dict[str, Any], match: Callable[[dict], bool], rewrite:
         body["tools"] = [rewrite(t) if isinstance(t, dict) and match(t) else t for t in tools]
 
 
-def _codex_codec_tools(body: dict[str, Any]) -> None:
-    # The Responses SDK accepts ``tools=None`` as "no tools" while Relay's typed codec
-    # wants an array or an absent field; only the codec-facing copy is normalized.
-    if body.get("tools") is None:
-        body.pop("tools", None)
-    _rewrite_tools(
-        body, lambda t: t.get("type") == "function" and "function" not in t,
-        lambda t: {"type": "function", "function": {k: v for k, v in t.items() if k != "type"}},
-    )
-
-
 def _chat_codec_tools(body: dict[str, Any]) -> None:
     _rewrite_tools(body, lambda t: "function" in t and "type" not in t, lambda t: {"type": "function", **t})
 
 
 # api_mode -> in-place normalizer producing the codec-facing ``tools`` shape.
-_CODEC_TOOL_NORMALIZERS = {"codex_responses": _codex_codec_tools, "chat_completions": _chat_codec_tools}
+_CODEC_TOOL_NORMALIZERS = {"chat_completions": _chat_codec_tools}
 
 
 def _relay_request_body(request: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -875,7 +863,7 @@ def _codec_round_trip_request_body(
     """Return the codec-only request shape used to identify real rewrites."""
     codec = _codec(relay, metadata)
     if codec is None:
-        return _provider_request_body(relay_request_body, metadata)
+        return dict(relay_request_body)
     try:
         encoded = codec.encode(codec.decode(relay_request), relay_request)
         content = getattr(encoded, "content", encoded)
@@ -883,19 +871,9 @@ def _codec_round_trip_request_body(
         logger.warning("NeMo Relay request codec baseline failed; ignoring request rewrites", exc_info=True)
         return None
     if isinstance(content, dict):
-        return _provider_request_body(content, metadata)
+        return dict(content)
     logger.warning("NeMo Relay request codec returned an unsupported baseline; ignoring request rewrites")
     return None
-
-
-def _provider_request_body(content: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
-    body = dict(content)
-    if _api_mode(metadata) == "codex_responses":
-        _rewrite_tools(
-            body, lambda t: t.get("type") == "function" and isinstance(t.get("function"), dict),
-            lambda t: {"type": "function", **dict(t["function"])},
-        )
-    return body
 
 
 def _codec(relay: Any, metadata: dict[str, Any] | None) -> Any:

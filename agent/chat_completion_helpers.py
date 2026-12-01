@@ -396,10 +396,9 @@ def _payload_chars(value: Any, image_cost: int) -> int:
 
 
 def estimate_request_context_tokens(api_payload: Any) -> int:
-    """Cheap char/4 context estimate for the stale-call detectors. Handles both
-    wire shapes so Codex turns don't report ~0 tokens: list -> Chat ``messages``;
-    dict with ``messages`` (+``tools``); dict with ``input`` (Responses API,
-    +``instructions``/``tools``); any other dict -> sum of its values. Image parts
+    """Cheap char/4 context estimate for the stale-call detectors: list -> Chat
+    ``messages``; dict with ``messages`` (+``tools``); dict with ``input``
+    (+``instructions``/``tools``); any other dict -> sum of its values. Image parts
     cost the learned per-image price, not their base64 length."""
     from agent.image_token_cost import current_image_token_cost
 
@@ -421,35 +420,6 @@ def estimate_request_context_tokens(api_payload: Any) -> int:
     if "input" in api_payload:
         return sum(_chars(api_payload.get(k)) for k in ("input", "instructions", "tools")) // 4
     return sum(_chars(value) for value in api_payload.values()) // 4
-
-
-def _is_openai_codex_backend(agent) -> bool:
-    from agent.codex_responses_adapter import classify_responses_route
-    return classify_responses_route(agent).is_codex_backend
-
-
-def openai_codex_stale_timeout_floor(est_tokens: int) -> float:
-    """Minimum wall-clock stale timeout for openai-codex by estimated context:
-    subscription-backed Codex can spend minutes in admission/prefill on
-    gateway-scale payloads, so the generic default would abort healthy calls.
-    The floor engages above 10k estimated tokens."""
-    for threshold, floor in ((100_000, 1200.0), (50_000, 900.0), (10_000, 600.0)):
-        if est_tokens > threshold:
-            return floor
-    return 0.0
-
-
-def _bound_openai_codex_stale_timeout(stale_timeout: float, est_tokens: int) -> float:
-    """Apply the openai-codex stale bounds: raise to ``openai_codex_stale_timeout_floor``
-    so healthy gateway-scale requests aren't aborted mid-prefill, then clamp to the flat
-    HERMES_CODEX_HARD_TIMEOUT_SECONDS ceiling (#64507, default 1500s — above the max
-    floor, a backstop for a request that emits SOME events then wedges; 0 disables).
-    Shared by the worker watchdogs and the inline cron path (#69734)."""
-    floor = openai_codex_stale_timeout_floor(est_tokens)
-    if floor:
-        stale_timeout = max(stale_timeout, floor)
-    hard_timeout = env_float("HERMES_CODEX_HARD_TIMEOUT_SECONDS", 1500.0)
-    return min(stale_timeout, hard_timeout) if hard_timeout > 0 else stale_timeout
 
 
 def _validated_openrouter_provider_sort(raw_sort: Any) -> Optional[str]:
@@ -583,7 +553,7 @@ def _record_interrupted_provider_wait(agent, elapsed: float, *, response_started
 
 
 def _report_stale_nonstream_kill(agent, api_kwargs: dict, elapsed: float, stale_timeout: float, *,
-    inline: bool = False, hint: Optional[str] = None) -> None:
+    inline: bool = False) -> None:
     """Log + status message for a stale non-streaming kill, shared by the worker
     poll loop and the inline ``direct_api_call`` watchdog (their kill/state
     sequences differ deliberately: different locking models)."""
@@ -593,7 +563,7 @@ def _report_stale_nonstream_kill(agent, api_kwargs: dict, elapsed: float, stale_
         stale_timeout, model, f"{estimate_request_context_tokens(api_kwargs):,}")
     try:
         agent._buffer_diagnostic_status(
-            f"⚠️ No response from provider for {int(elapsed)}s (non-streaming, model: {model}). {hint or 'Aborting call.'}")
+            f"⚠️ No response from provider for {int(elapsed)}s (non-streaming, model: {model}). Aborting call.")
     except Exception:
         logger.debug("stale status buffering failed", exc_info=True)
 
@@ -633,8 +603,8 @@ def _configured_stale_base(agent) -> float:
 
 def _local_stream_stale_timeout_default() -> float:
     """Local-provider stale ceiling: ``agent.local_stream_stale_timeout`` (900s) or
-    HERMES_LOCAL_STREAM_STALE_TIMEOUT. Shared by the stream stale detector and the
-    Responses first-event watchdog so both give a local server the same prefill grace."""
+    HERMES_LOCAL_STREAM_STALE_TIMEOUT, used by the stream stale detector so a local
+    server gets its prefill grace."""
     local_default = 900.0
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config_readonly
@@ -765,9 +735,6 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
-    if agent.api_mode == "codex_responses":
-        return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
-            on_first_delta=getattr(agent, "_codex_on_first_delta", None))
     if agent.api_mode == "anthropic_messages":
         # Request-local client so the stale/interrupt watchdog aborts sockets
         # from the stranger thread while the worker owns the SDK close (#67142).
@@ -801,23 +768,15 @@ def should_use_direct_api_call(agent) -> bool:
     thread pools that wedge before the socket opens when the request is pushed onto
     yet another daemon worker. Running inline drops the deepest layer; interrupts
     still work because the inline path registers ``agent._active_request_abort``,
-    which ``interrupt()`` invokes cross-thread (#72227). Cron also inlines Codex
-    Responses (#69734): both Codex paths (non-stream, and streaming via
-    ``_stream_codex_passthrough`` -> ``_interruptible_api_call``) reach
-    ``direct_api_call``, whose client comes from ``make_client`` so the inline stale
-    watchdog can abort it; the stale budget keeps the openai-codex floor/hard cap.
-    Trade-off: the worker-only Codex TTFB/progress/idle watchdogs don't run inline, so
-    a Codex call that never sends a first byte waits the full wall-clock stale budget
-    (600-1200s on large contexts) instead of the ~120s TTFB cutoff. Delegated children
-    and Native/Bedrock/MoA keep their workers: cancellation and client ownership differ.
+    which ``interrupt()`` invokes cross-thread (#72227). Native/Bedrock/MoA keep
+    their workers: cancellation and client ownership differ.
     """
-    api_mode = getattr(agent, "api_mode", None)
     if getattr(agent, "provider", None) == "moa":
         return False
-    if getattr(agent, "platform", None) == "cron":
-        return api_mode in {"chat_completions", "codex_responses"}
-    if api_mode != "chat_completions":
+    if getattr(agent, "api_mode", None) != "chat_completions":
         return False
+    if getattr(agent, "platform", None) == "cron":
+        return True
     # Delegated child — via the execution ContextVar set by _run_single_child,
     # with the agent's platform stamp as a fallback for callers that bypass it.
     with contextlib.suppress(Exception):
@@ -833,17 +792,13 @@ _DIRECT_API_ACTIVITY_HEARTBEAT_SECONDS = 15.0
 
 
 def _resolve_direct_stale_timeout(agent, api_kwargs: dict) -> float:
-    """Stale budget for the inline call via ``agent._compute_non_stream_stale_timeout``,
-    plus the same openai-codex floor/hard cap the worker path applies (inline cron Codex,
-    #69734). A non-numeric result (stub agent) leaves the watchdog disarmed; a resolver
-    that *raises* propagates — swallowing into ``inf`` would reinstate the hang."""
+    """Stale budget for the inline call via ``agent._compute_non_stream_stale_timeout``.
+    A non-numeric result (stub agent) leaves the watchdog disarmed; a resolver that
+    *raises* propagates — swallowing into ``inf`` would reinstate the hang."""
     resolver = getattr(agent, "_compute_non_stream_stale_timeout", None)
     value = resolver(api_kwargs) if callable(resolver) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return float("inf")
-    base_url = getattr(agent, "base_url", None)
-    if getattr(agent, "api_mode", None) == "codex_responses" and not (base_url and is_local_endpoint(base_url)):
-        return _bound_openai_codex_stale_timeout(float(value), estimate_request_context_tokens(api_kwargs))
     return float(value)
 
 
@@ -950,7 +905,7 @@ class _InlineRequest:
             return newly_stale
 
     def make_client(self, reason: str, kind: str = "openai"):
-        # Only OpenAI-wire / Codex requests reach direct_api_call; ``kind`` exists
+        # Only OpenAI-wire requests reach direct_api_call; ``kind`` exists
         # for signature parity with the dispatch helper.
         client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
         with self.lock:
@@ -1116,147 +1071,6 @@ class _RequestClientRegistry:
             self.agent._close_request_openai_client(request_client, reason=reason)
 
 
-# Silence budget for high-or-above reasoning effort on a Codex request. GPT-5-family models at
-# high effort think server-side for 100-170s before the first substantive SSE event even on a
-# ~6KB prompt (#112909), while the token-sized tiers below hand such a prompt 12s/120s/90s; the
-# watchdog killed healthy requests three times in a row and blamed the provider. Applies as a
-# floor to the IMPLICIT defaults only -- explicit env/config values keep winning, and the stale
-# timeout's run-budget cap is applied AFTER this floor (AIAgent._compute_non_stream_stale_timeout).
-HIGH_EFFORT_SILENCE_FLOOR_SECONDS = 300.0
-
-# First-progress budget for a lifecycle-only stream on an official-Codex large request: the
-# stream opened but no substantive model event has arrived. Measured from the physical-attempt
-# start (a reconnect restarts it; lifecycle frames do not), and applied regardless of reasoning
-# effort. Equal to the high-effort floor today, but a separate knob so tuning one cannot silently
-# retune the other.
-CODEX_FIRST_PROGRESS_TIMEOUT_SECONDS = 300.0
-
-
-def _high_effort_silence_floor(agent) -> float:
-    """``HIGH_EFFORT_SILENCE_FLOOR_SECONDS`` when the wire reasoning config is enabled at ``high`` or any
-    stronger :data:`~agent.reasoning_effort.EFFORT_LADDER` level (xhigh/max/ultra), else 0."""
-    from agent.reasoning_effort import EFFORT_LADDER
-
-    cfg = getattr(agent, "reasoning_config", None)
-    if not isinstance(cfg, dict) or cfg.get("enabled") is False:
-        return 0.0
-    effort = str(cfg.get("effort") or "").strip().lower()
-    if effort not in EFFORT_LADDER or EFFORT_LADDER.index(effort) < EFFORT_LADDER.index("high"):
-        return 0.0
-    return HIGH_EFFORT_SILENCE_FLOOR_SECONDS
-
-
-@dataclass
-class _NonStreamWatchdogs:
-    """Poll-loop thresholds for one non-streaming request."""
-    stale_timeout: float
-    codex: bool            # api_mode == codex_responses (codex watchdogs armed)
-    est_tokens: int
-    ttfb_enabled: bool
-    ttfb_timeout: float
-    idle_enabled: bool
-    idle_timeout: float
-    idle_requires_progress: bool
-    progress_timeout: float = 0.0
-
-
-def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs:
-    """Stale-call timeout plus the Codex Responses stream watchdogs.
-
-    The stale detector kills a hung provider early so the retry loop can rotate
-    credentials / fall back. Codex adds two failure modes: accepting the connection
-    but never emitting an event (no-event TTFB cutoff; a reconnect succeeds in ~2s)
-    and stalling after substantive model progress begins (event-idle gap; any parsed SSE
-    event remains transport activity). Only the implicit official OpenAI Codex policy
-    for large contexts defers arming until progress; small requests, compatible backends,
-    and explicit overrides retain the legacy first-event semantics. Tunables:
-    HERMES_CODEX_TTFB_TIMEOUT_SECONDS,
-    HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS (0 disables each),
-    HERMES_CODEX_TTFB_DISABLE_ABOVE_TOKENS / HERMES_CODEX_TTFB_STRICT,
-    HERMES_CODEX_TTFB_MAX_SECONDS (opt-in ceiling, default 0 = none), HERMES_CODEX_HARD_TIMEOUT_SECONDS.
-    """
-    # The effort floor on the STALE timeout lives inside _compute_non_stream_stale_timeout so the
-    # run-budget cap still bounds it; here the floor only raises the TTFB/idle implicit defaults.
-    stale_timeout = agent._compute_non_stream_stale_timeout(api_kwargs)
-    codex = agent.api_mode == "codex_responses"
-    openai_codex_backend = _is_openai_codex_backend(agent)
-    est_tokens = estimate_request_context_tokens(api_kwargs)
-    effort_floor = _high_effort_silence_floor(agent) if codex else 0.0
-    codex_floor = 0.0
-    # Local Responses servers keep their configured local stale/TTFB grace: the hosted
-    # large-context floor, hard ceiling and TTFB scale-up/cap below must not tighten it.
-    base_url = getattr(agent, "base_url", None)
-    local = bool(base_url) and is_local_endpoint(base_url)
-    if codex and not local:
-        codex_floor = openai_codex_stale_timeout_floor(est_tokens)
-        stale_timeout = _bound_openai_codex_stale_timeout(stale_timeout, est_tokens)
-
-    idle_default = max(effort_floor, next(
-        (default for threshold, default in ((100_000, 180.0), (50_000, 120.0), (10_000, 60.0)) if est_tokens > threshold),
-        12.0))
-
-    # No-event TTFB cutoff. Default 120s: the SDK's own read timeout is 600s,
-    # and a tight 12s killed subscription-backed requests mid-prefill.
-    ttfb_enabled = codex
-    ttfb_explicit = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", -1.0) != -1.0
-    ttfb_timeout = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", 120.0)
-    if ttfb_timeout <= 0:
-        ttfb_enabled = False
-    elif codex and not local:
-        # Large requests legitimately spend tens of seconds in admission/prefill before the
-        # first SSE event: scale the cutoff up to the idle default unless TTFB_STRICT is set.
-        disable_above = env_float("HERMES_CODEX_TTFB_DISABLE_ABOVE_TOKENS", 10_000.0)
-        strict = os.environ.get("HERMES_CODEX_TTFB_STRICT", "").strip().lower() in {"1", "true", "yes", "on"}
-        if not strict and disable_above > 0 and est_tokens >= disable_above and ttfb_timeout < idle_default:
-            logger.info("Scaling codex-responses no-event TTFB watchdog from %.0fs to %.0fs "
-                "for large request (context=~%s tokens >= %.0f). "
-                "Set HERMES_CODEX_TTFB_STRICT=1 to keep the smaller cutoff.", ttfb_timeout, idle_default,
-                f"{est_tokens:,}", disable_above)
-            ttfb_timeout = idle_default
-        # Opt-in ceiling (0 = off): a 120s default here silently undid the scale-up above (#91621).
-        ttfb_cap = env_float("HERMES_CODEX_TTFB_MAX_SECONDS", 0.0)
-        if ttfb_cap > 0 and ttfb_timeout > ttfb_cap:
-            logger.info("Capping codex-responses no-event TTFB timeout from %.0fs to %.0fs "
-                "(context=~%s tokens) per HERMES_CODEX_TTFB_MAX_SECONDS.", ttfb_timeout, ttfb_cap,
-                f"{est_tokens:,}")
-            ttfb_timeout = ttfb_cap
-    elif not ttfb_explicit and local:
-        # A local server prefills for minutes before its first event; the chat-completions
-        # siblings already grant local endpoints the local stale ceiling, so the Responses
-        # transport gets the same grace instead of the 120s hosted cutoff (#92302).
-        local_ceiling = _local_stream_stale_timeout_default()
-        if local_ceiling > ttfb_timeout:
-            logger.info("Local provider detected (%s) — no-event TTFB watchdog raised from %.0fs to %.0fs "
-                "(agent.local_stream_stale_timeout); set HERMES_CODEX_TTFB_TIMEOUT_SECONDS for an explicit cutoff.",
-                base_url, ttfb_timeout, local_ceiling)
-            ttfb_timeout = local_ceiling
-    if ttfb_enabled and not ttfb_explicit:
-        # High-effort thinking precedes the first event; the floor outranks the cap.
-        ttfb_timeout = max(ttfb_timeout, effort_floor)
-
-    # An operator-set idle timeout keeps first-event semantics; only the implicit
-    # default defers arming until model progress. Sentinel: env_float returns the
-    # default for unset AND unparseable values, so both count as implicit.
-    idle_explicit = env_float("HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS", -1.0) != -1.0
-    idle_timeout = env_float("HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS", idle_default)
-    progress_gated = codex and openai_codex_backend and codex_floor > 0 and not idle_explicit
-    return _NonStreamWatchdogs(stale_timeout=stale_timeout, codex=codex, est_tokens=est_tokens,
-        ttfb_enabled=ttfb_enabled, ttfb_timeout=ttfb_timeout, idle_enabled=codex and idle_timeout > 0,
-        idle_timeout=idle_timeout, idle_requires_progress=progress_gated,
-        # A lifecycle frame proves transport liveness, not model progress. Bound that phase
-        # from the physical-attempt start; events cannot restart the grace period.
-        progress_timeout=CODEX_FIRST_PROGRESS_TIMEOUT_SECONDS if progress_gated else 0.0)
-
-
-def _codex_silent_hang_hint(agent, api_kwargs: dict) -> Optional[str]:
-    hint_fn = getattr(agent, "_codex_silent_hang_hint", None)
-    with contextlib.suppress(Exception):
-        if callable(hint_fn):
-            return hint_fn(model=api_kwargs.get("model"))
-    return None
-
-
-
 def interruptible_api_call(agent, api_kwargs: dict):
     """Run the API call on a worker thread so the caller can detect interrupts
     without waiting for the full HTTP round-trip. Each worker gets its own
@@ -1399,41 +1213,6 @@ def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
         guardrail_config=getattr(agent, "_bedrock_guardrail_config", None), reasoning_config=reasoning_config)
 
 
-def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    from agent.codex_responses_adapter import classify_responses_route
-    from agent.native_compaction import native_compaction_context_management
-    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
-    # Native server-side compaction (gpt-5.6 on direct OpenAI / ChatGPT Codex routes
-    # only) — None on every other route/model, leaving the request unchanged.
-    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
-        is_xai_responses=is_xai_responses, endpoint=endpoint)
-    # xAI's /responses endpoint 400s on ``pattern``/``format`` schema keywords and on
-    # ``enum`` values containing ``/`` — strip them (#27197). Deep-copy first: the
-    # sanitizers mutate in place and tools_for_api aliases agent.tools (#27907).
-    if is_xai_responses:
-        try:
-            import copy as _copy
-            from tools.schema_sanitizer import strip_pattern_and_format, strip_slash_enum
-            tools_for_api = _copy.deepcopy(tools_for_api)
-            tools_for_api, _ = strip_pattern_and_format(tools_for_api)
-            tools_for_api, _ = strip_slash_enum(tools_for_api)
-        except Exception as exc:
-            logger.warning("%s⚠️ Failed to sanitize tool schemas for xAI: %s", getattr(agent, "log_prefix", ""), exc)
-    ephemeral_out = _consume_ephemeral_max_output(agent)
-    return agent._get_transport().build_kwargs(model=agent.model,
-        messages=agent._prepare_messages_for_non_vision_model(api_messages), tools=tools_for_api,
-        reasoning_config=reasoning_config, session_id=getattr(agent, "session_id", None),
-        cache_scope_id=cache_scope_id, base_url=agent.base_url,
-        max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
-        timeout=agent._resolved_api_call_timeout(), request_overrides=request_overrides,
-        provider=getattr(agent, "provider", None),
-        is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
-        profile_reasoning=agent._endpoint_reasoning_payload() if endpoint.profile_reasoning else None,
-        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
-        context_management=context_management, text_verbosity=getattr(agent, "text_verbosity", None))
-
-
-
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     transport = agent._get_transport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
@@ -1505,8 +1284,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
 
     Wraps the per-api_mode builder so the conversation-affinity headers (OpenCode's
     ``x-opencode-session``, a custom provider's opt-in ``session_affinity_header``) ride on
-    every request regardless of transport (chat_completions / codex_responses /
-    anthropic_messages). No-op for every other provider.
+    every request regardless of transport (chat_completions / anthropic_messages). No-op for every other provider.
     """
     from agent.opencode_affinity import merge_session_affinity_headers
 
@@ -1532,11 +1310,10 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
         return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
     if agent.api_mode == "bedrock_converse":
         return _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config)
-    # Rotation-stable logical cache scope shared by every OpenAI-wire branch
-    # (memoized on the agent); anthropic/bedrock above don't use it.
+    # Rotation-stable logical cache scope (memoized on the agent); anthropic/bedrock above don't use it.
     cache_scope_id = _prompt_cache_scope_for_agent(agent)
-    builder = _build_codex_kwargs if agent.api_mode == "codex_responses" else _build_chat_completions_kwargs
-    return builder(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id)
+    return _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config,
+        request_overrides, cache_scope_id)
 
 
 def _model_dump_safe(obj):
@@ -1587,27 +1364,17 @@ def _assistant_content_for_storage(agent, assistant_message):
 
 
 def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
-    raw_id = getattr(tool_call, "id", None)
     call_id = getattr(tool_call, "call_id", None)
     if not isinstance(call_id, str) or not call_id.strip():
-        call_id, _ = agent._split_responses_tool_id(raw_id)
+        call_id = getattr(tool_call, "id", None)
     if not isinstance(call_id, str) or not call_id.strip():
-        if isinstance(raw_id, str) and raw_id.strip():
-            call_id = raw_id.strip()
-        else:
-            _fn = getattr(tool_call, "function", None)
-            call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
-                getattr(_fn, "arguments", "{}") if _fn else "{}", index)
+        _fn = getattr(tool_call, "function", None)
+        call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
+            getattr(_fn, "arguments", "{}") if _fn else "{}", index)
     call_id = call_id.strip()
-
-    response_item_id = getattr(tool_call, "response_item_id", None)
-    if not isinstance(response_item_id, str) or not response_item_id.strip():
-        _, response_item_id = agent._split_responses_tool_id(raw_id)
-    response_item_id = agent._derive_responses_function_call_id(call_id,
-        response_item_id if isinstance(response_item_id, str) else None)
     # Arguments are deliberately NOT redacted: this dict is replayed to the model every
     # turn, so a ``***`` mask would break credential-dependent commands (#43083).
-    tc_dict = {"id": call_id, "call_id": call_id, "response_item_id": response_item_id,
+    tc_dict = {"id": call_id, "call_id": call_id,
         "type": tool_call.type,
         "function": {"name": tool_call.function.name, "arguments": tool_call.function.arguments}}
     # Preserve extra_content (Gemini thought_signature) or Gemini 3 thinking
@@ -1639,8 +1406,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
     """Build a normalized assistant message dict (reasoning, reasoning_details,
     optional tool_calls) shared by the tool-call and final-response paths.
     Textless turns are NOT padded here: ``repair_empty_non_final_messages`` is the
-    single owner — write-time padding broke codex commentary turns and cannot
-    survive ``_rows_to_conversation``."""
+    single owner — write-time padding cannot survive ``_rows_to_conversation``."""
     assistant_tool_calls = getattr(assistant_message, "tool_calls", None)
     reasoning_text = _assistant_reasoning_text(agent, assistant_message)
     msg = stamp_message_timestamp({"role": "assistant",
@@ -1697,36 +1463,11 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
 
     # Provider-native carriers replayed verbatim on later turns:
     # anthropic_content_blocks keeps interleaved thinking + tool_use order
-    # (reconstruction reorders signed blocks -> HTTP 400); codex_* items are
-    # the encrypted reasoning / exact message items Responses prefix caching
-    # needs.
-    for attr in ("anthropic_content_blocks", "bedrock_content_blocks", "codex_reasoning_items", "codex_message_items"):
+    # (reconstruction reorders signed blocks -> HTTP 400).
+    for attr in ("anthropic_content_blocks", "bedrock_content_blocks"):
         value = getattr(assistant_message, attr, None)
         if value:
             msg[attr] = value
-            if attr == "codex_reasoning_items":
-                from agent.codex_responses_adapter import (
-                    has_replayable_native_compaction_checkpoint,
-                )
-
-                if has_replayable_native_compaction_checkpoint(agent, [msg]):
-                    note_checkpoint = getattr(
-                        agent.context_compressor, "note_native_compaction_checkpoint", None
-                    )
-                    if callable(note_checkpoint):
-                        note_checkpoint()
-                        # The response priced the pre-checkpoint input, not the next
-                        # compacted request. A matching durable prefix is now stale.
-                        from agent.usage_anchor import set_usage_anchor
-
-                        set_usage_anchor(agent, None)
-                    # The next request drops every item before this checkpoint, so a repeat
-                    # read must serve content again, not an "unchanged" stub (#32106).
-                    # Without a task id the reset would clear every task's caches.
-                    if task_id := getattr(agent, "_current_task_id", None):
-                        from agent.conversation_compression import _reset_read_dedup_caches
-
-                        _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "")
 
     from agent.reasoning_carriers import carrier_record
     if record := carrier_record(assistant_message):
@@ -1844,8 +1585,6 @@ def _fallback_api_mode_hint(fb: dict, fb_provider: str, fb_base_url_hint: Option
 def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_url: str) -> str:
     """Re-detect api_mode from provider / resolved base URL / model when the hint pass
     landed on the chat_completions default (never called for an explicit api_mode)."""
-    if fb_provider == "openai-codex":
-        return "codex_responses"
     from hermes_cli.models import opencode_model_api_mode
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom
     opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
@@ -1863,9 +1602,6 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
         return "anthropic_messages"
     if agent._is_azure_openai_url(fb_base_url):
         return "chat_completions"  # Azure serves gpt-5.x on /chat/completions — no Responses API.
-    # Per-model provider exceptions stay inside the requires-responses predicate.
-    if agent._is_direct_openai_url(fb_base_url) or agent._provider_model_requires_responses_api(fb_model, provider=fb_provider):
-        return "codex_responses"
     host = base_url_hostname(fb_base_url)
     if fb_provider == "bedrock" or (host.startswith("bedrock-runtime.") and base_url_host_matches(fb_base_url, "amazonaws.com")):
         return "bedrock_converse"
@@ -2100,9 +1836,6 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             # The stale-call streak measured the OLD provider; carrying it over would
             # short-circuit the fresh fallback before its first stream attempt.
             _reset_stale_streak(agent)
-            from agent.native_compaction import resolve_native_compaction_capabilities
-            agent.runtime_capabilities = resolve_native_compaction_capabilities(
-                model=agent.model, base_url=agent.base_url, provider=fb_provider, is_codex_backend=fb_provider == "openai-codex")
             return True
         except Exception as e:
             if fb_provider == "nous":
@@ -2123,9 +1856,8 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     """Mirror the main request. Keep reasoning_details for transports that rebuild signed thinking blocks."""
     from agent.turn_context_taste import request_taste_view
 
-    needs_sanitize = agent._should_sanitize_tool_calls()
     sanitize_model = agent.model
-    if needs_sanitize and agent.provider == "moa":
+    if agent.provider == "moa":
         # MoA: agent.model is the virtual preset; use the real aggregator so Gemini keeps thought_signature.
         agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
         sanitize_model = (agg_slot or {}).get("model") or sanitize_model
@@ -2151,8 +1883,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
         # gateway user replay entries for the stale-confirmation expiry check — #47868 rejection class), and
         # every Hermes-internal underscore-prefixed scaffolding key.
         substitute_api_content(api_msg)
-        if needs_sanitize:
-            agent._sanitize_tool_calls_for_strict_api(api_msg, model=sanitize_model)
+        agent._sanitize_tool_calls_for_strict_api(api_msg, model=sanitize_model)
         api_messages.append(api_msg)
 
     if agent.ephemeral_system_prompt:
@@ -2219,21 +1950,6 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
     return (normalized.content or "").strip()
 
 
-def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
-    def _attempt(retry_count: int) -> str:
-        codex_kwargs = agent._build_api_kwargs(api_messages)
-        # The transport emits these three as one block (transports/codex.py build_kwargs);
-        # strict Responses backends 400 on tool_choice/parallel_tool_calls without tools.
-        codex_kwargs.pop("tools", None)
-        codex_kwargs.pop("tool_choice", None)
-        codex_kwargs.pop("parallel_tool_calls", None)
-        # Route through the same seam as normal Codex turns: a direct _run_codex_stream
-        # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
-        # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
-    return _attempt
-
-
 def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         ant_kw = agent._get_transport().build_kwargs(
@@ -2270,7 +1986,7 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
     return _attempt
 
 
-_SUMMARY_ATTEMPT_BUILDERS = {"codex_responses": _codex_summary_attempt, "anthropic_messages": _anthropic_summary_attempt}
+_SUMMARY_ATTEMPT_BUILDERS = {"anthropic_messages": _anthropic_summary_attempt}
 
 
 def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
@@ -2501,17 +2217,6 @@ def _with_stream_emitters(agent, run):
     if end is not None:
         end(final_text=_stream_final_text(response), finished=True, error=None)
     return response
-
-
-def _stream_codex_passthrough(agent, api_kwargs: dict, on_first_delta):
-    """Codex streams internally via _run_codex_stream (reached through
-    _interruptible_api_call); park ``on_first_delta`` on the agent so it can pick
-    it up, and bracket the call with the stream start/end emitters."""
-    agent._codex_on_first_delta = on_first_delta
-    try:
-        return _with_stream_emitters(agent, lambda: agent._interruptible_api_call(api_kwargs))
-    finally:
-        agent._codex_on_first_delta = None
 
 
 def _finalize_bedrock_relay_events(events):
@@ -3974,12 +3679,9 @@ class _StreamingCall(StreamingWaitMonitor):
 def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None):
     """Streaming variant of _interruptible_api_call: fires the delta callbacks per
     text token (tool-call turns suppress them) and returns a SimpleNamespace in
-    the non-streaming response shape. codex_responses delegates to the already-
-    streaming codex runner; cron turns and delegated children run inline."""
+    the non-streaming response shape; cron turns and delegated children run inline."""
     if agent._interrupt_requested:
         raise InterruptedError("Agent interrupted before streaming API call")
-    if agent.api_mode == "codex_responses":
-        return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
     if agent.api_mode == "bedrock_converse":
         return _BedrockStream(agent, api_kwargs, on_first_delta).run()
     # Cross-turn stale-stream circuit breaker (see ``_stale_streak()``).

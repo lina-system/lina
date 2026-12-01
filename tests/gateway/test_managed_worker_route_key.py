@@ -110,10 +110,6 @@ def test_bound_launch_key_wins_over_the_route_key(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('model, block, env, expected', [
-    # opencode-go serves this model only on its Responses API (#141861).
-    ('muse-spark-1.3-contributor', {'provider': 'opencode-go', 'base_url': 'https://opencode.ai/zen/go/v1'},
-     {'OPENCODE_GO_API_KEY': 'fake-opencode-go-key'},
-     {'api_mode': 'codex_responses', 'base_url': 'https://opencode.ai/zen/go/v1'}),
     # Bedrock stores no base_url: the runtime builds the regional endpoint (#143073).
     ('eu.amazon.nova-pro-v1:0', {'provider': 'bedrock'}, {'AWS_REGION': 'eu-west-1'},
      {'api_mode': 'bedrock_converse', 'base_url': 'https://bedrock-runtime.eu-west-1.amazonaws.com'}),
@@ -170,14 +166,6 @@ def _constructed_agent(frame, monkeypatch):
     return made[0]
 
 
-def test_worker_without_a_configured_mode_keeps_the_agents_gpt5_responses_upgrade(tmp_path, monkeypatch):
-    """The resolver's chat_completions is a default, not a choice: the agent still moves GPT-5 on
-    OpenRouter to Responses."""
-    monkeypatch.setenv('OPENROUTER_API_KEY', 'fake-or-' + secrets.token_hex(8))
-    frame = _routed_frame(tmp_path, monkeypatch, 'openai/gpt-5.5', {'provider': 'openrouter'})
-    assert _constructed_agent(frame, monkeypatch).api_mode == 'codex_responses'
-
-
 RELAY_URL = 'https://relay.example.test/v1'
 
 
@@ -213,7 +201,7 @@ def _kanban_failures():
     from hermes_cli import kanban_db as kb
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE
-    return [(AuthError('quota', provider='openai-codex', code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
+    return [(AuthError('quota', provider='xai-oauth', code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
             (AuthError('relogin', provider='nous', relogin_required=True), kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)]
 
 

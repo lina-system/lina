@@ -73,8 +73,8 @@ async def test_adopted_legacy_tui_session_keeps_saved_route_and_runtime_settings
     bind_native_transport(authority, actor, {'provider': 'local', 'profile_id': str(tmp_path),
                                              'instance_id': 'fixture'})
     authority.db.create_session('old-tui-session', source='tui', model='gpt-6.1-sol-900k', model_config={
-        'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex',
-        'api_mode': 'codex_responses', 'reasoning_config': {'enabled': True, 'effort': 'xhigh'},
+        'provider': 'deepseek', 'base_url': 'https://api.deepseek.com/v1',
+        'api_mode': 'chat_completions', 'reasoning_config': {'enabled': True, 'effort': 'xhigh'},
         'service_tier': 'priority'})
     try:
         resolve_local_target(authority, actor, 'old-tui-session')
@@ -82,8 +82,8 @@ async def test_adopted_legacy_tui_session_keeps_saved_route_and_runtime_settings
         config = json.loads(policy['config_json'])
         assert policy['source'] == 'tui' and policy['model'] == 'gpt-6.1-sol-900k'
         assert config['model'] == {
-            'default': 'profile-model', 'provider': 'openai-codex',
-            'base_url': 'https://chatgpt.com/backend-api/codex', 'api_mode': 'codex_responses'}
+            'default': 'profile-model', 'provider': 'deepseek',
+            'base_url': 'https://api.deepseek.com/v1', 'api_mode': 'chat_completions'}
         assert config['agent']['reasoning_effort'] == 'xhigh'
         assert config['agent']['service_tier'] == 'priority'
     finally:

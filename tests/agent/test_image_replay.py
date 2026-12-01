@@ -18,7 +18,7 @@ _PNG = bytes.fromhex(
 
 class _Agent:
     api_mode = "chat_completions"
-    provider, model = "custom", "fake-vision"
+    provider, model, base_url = "custom", "fake-vision", ""
     ephemeral_system_prompt = None
     _compression_warning = None
     _current_turn_timestamp = 10_000.0
@@ -28,8 +28,8 @@ class _Agent:
         return None
 
     @staticmethod
-    def _should_sanitize_tool_calls():
-        return False
+    def _sanitize_tool_calls_for_strict_api(api_msg, *_args, **_kwargs):
+        return api_msg
 
 
 def _config(**vision):

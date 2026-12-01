@@ -93,25 +93,6 @@ class TestOpenCodeGoV1Strip:
         )
 
 
-class TestOpenCodeZenV1Strip:
-    """OpenCode Zen: ``/model claude-*`` must strip /v1."""
-
-
-    def test_switch_to_gpt_uses_codex_responses_keeps_v1(self):
-        """GPT on opencode-zen uses codex_responses api_mode — /v1 kept."""
-        result = _run_opencode_switch(
-            raw_input="gpt-5.4",
-            current_provider="opencode-zen",
-            current_model="claude-sonnet-4-6",
-            current_base_url="https://opencode.ai/zen",
-            runtime_base_url="https://opencode.ai/zen/v1",
-        )
-
-        assert result.success
-        assert result.api_mode == "codex_responses"
-        assert result.base_url == "https://opencode.ai/zen/v1"
-
-
 class TestAgentSwitchModelDefenseInDepth:
     """run_agent.AIAgent.switch_model() also strips /v1 as defense-in-depth."""
 

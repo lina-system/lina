@@ -4,7 +4,7 @@ Three behaviors salvaged from PR #79787:
 
 1. An explicit ``api_mode`` on the fallback entry is honored — and always
    wins, including an explicit ``chat_completions`` that would otherwise be
-   overridden by codex_responses / bedrock re-detection.
+   overridden by bedrock re-detection.
 2. ``fb_api_mode`` is detected from the ORIGINAL ``base_url`` hint before
    ``resolve_provider_client`` / ``_to_openai_base_url`` can rewrite a
    dual-surface ``/anthropic`` base to ``/v1``.
@@ -93,11 +93,7 @@ class TestExplicitApiModeHonored:
         assert mock_rpc.call_args.kwargs["api_mode"] == "anthropic_messages"
 
     def test_explicit_chat_completions_not_overridden_by_redetection(self):
-        """An explicit chat_completions must survive re-detection.
-
-        api.openai.com would normally re-detect to codex_responses via
-        _is_direct_openai_url; the explicit config field must win.
-        """
+        """An explicit chat_completions must survive re-detection."""
         fbs = [{
             "provider": "custom",
             "model": "gpt-5.2",
@@ -195,11 +191,11 @@ class TestNamedProviderDeclaredWire:
         assert mock_rpc.call_args.kwargs["api_mode"] == "anthropic_messages"
 
     def test_entry_transport_alias_is_honored(self):
-        fbs = [{"provider": "custom", "model": "custom/responses", "base_url": "https://gateway.example.com/v1",
-                "api_key": "k", "transport": "responses"}]
+        fbs = [{"provider": "custom", "model": "custom/messages", "base_url": "https://gateway.example.com/v1",
+                "api_key": "k", "transport": "messages"}]
         agent = _make_agent(fallback_model=fbs)
-        _activate(agent, "https://gateway.example.com/v1", "custom/responses")
-        assert agent.api_mode == "codex_responses"
+        _activate(agent, "https://gateway.example.com/v1", "custom/messages")
+        assert agent.api_mode == "anthropic_messages"
 
 
 class TestPlainFallbackUnchanged:
@@ -225,17 +221,16 @@ class TestPlainFallbackUnchanged:
 
 
 class TestOpenCodeFamilyPerModelWire:
-    """OpenCode Zen/Go serve Responses-only, Anthropic-wire and chat-completions models behind
-    one provider; a fallback entry must land on the same wire the primary /model path picks
-    (#102148: muse-spark on opencode-go was sent to /chat/completions → deterministic 500)."""
+    """OpenCode Zen/Go serve Anthropic-wire and chat-completions models behind one provider; a
+    fallback entry must land on the same wire the primary /model path picks (#102148)."""
 
     @pytest.mark.parametrize(
         ("entry", "resolved_base_url", "expected_mode"),
         [
-            ({"provider": "opencode-go", "model": "muse-spark-1.3-contributor"}, "https://opencode.ai/zen/go/v1", "codex_responses"),
+            ({"provider": "opencode-go", "model": "muse-spark-1.3-contributor"}, "https://opencode.ai/zen/go/v1", "chat_completions"),
             ({"provider": "opencode-go", "model": "minimax-m2.7"}, "https://opencode.ai/zen/go/v1", "anthropic_messages"),
             ({"provider": "custom", "model": "muse-spark-1.3-contributor", "base_url": "https://opencode.ai/zen/go/v1", "api_key": "k"},
-             "https://opencode.ai/zen/go/v1", "codex_responses"),
+             "https://opencode.ai/zen/go/v1", "chat_completions"),
             # controls: a chat-completions model stays put; an explicit pin always wins.
             ({"provider": "opencode-go", "model": "deepseek-v4-flash"}, "https://opencode.ai/zen/go/v1", "chat_completions"),
             ({"provider": "opencode-go", "model": "muse-spark-1.3-contributor", "api_mode": "chat_completions"},

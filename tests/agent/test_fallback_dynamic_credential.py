@@ -8,9 +8,8 @@ from openai import OpenAI
 from agent.client_lifecycle import _swap_fallback_clients
 
 
-@pytest.mark.parametrize("mode", ["chat_completions", "codex_responses"])
 @pytest.mark.parametrize("dynamic", [False, True])
-def test_fallback_rebuild_preserves_rotating_and_static_credentials(mode, dynamic):
+def test_fallback_rebuild_preserves_rotating_and_static_credentials(dynamic):
     token = ["first-token"]
     source = (lambda: token[0]) if dynamic else token[0]
     captured = []
@@ -21,7 +20,7 @@ def test_fallback_rebuild_preserves_rotating_and_static_credentials(mode, dynami
 
     client = OpenAI(api_key=source, base_url="http://localhost:1234/v1")
     agent = SimpleNamespace()
-    _swap_fallback_clients(agent, client, "fixture", "fixture", str(client.base_url), mode)
+    _swap_fallback_clients(agent, client, "fixture", "fixture", str(client.base_url), "chat_completions")
     rebuilt = OpenAI(**agent._client_kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     try:
         for value in ("first-token", "rotated-token"):

@@ -114,7 +114,7 @@ def _runner(session_store):
     runner._get_proxy_url = lambda: None
     runner._resolve_session_agent_runtime = lambda **_kwargs: (
         "gpt-5.4",
-        {"provider": "openai-codex", "api_mode": "codex_responses", "base_url": "https://chatgpt.com/backend-api/codex", "api_key": "token"},
+        {"provider": "openrouter", "api_mode": "chat_completions", "base_url": "https://openrouter.ai/api/v1", "api_key": "token"},
     )
     runner._resolve_session_reasoning_config = lambda **_kwargs: None
     runner._resolve_turn_agent_config = lambda message, model, runtime: {"model": model, "runtime": runtime}

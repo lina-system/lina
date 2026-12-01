@@ -83,7 +83,7 @@ user_state_produce() {
     # rest of this harness does. 'openai' is not a pooled-credential provider on
     # either vintage under test (v2026.8.31 answers "Unknown provider: openai",
     # because _is_known_provider accepts a registry provider, 'openrouter' or a
-    # custom pool only; HEAD redirects to openai-api/openai-codex), and HEAD
+    # custom pool only; HEAD redirects to openai-api), and HEAD
     # prompts for an optional label unless --label is given, which EOFs with no
     # tty. Take the first provider the installed CLI accepts.
     local auth_label=() added=false provider

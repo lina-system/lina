@@ -169,7 +169,7 @@ def test_gateway_persists_to_the_profile_config_it_was_given(tmp_path, monkeypat
     process_home, profile_home = tmp_path / "default", tmp_path / "profiles" / "named"
     for home in (process_home, profile_home):
         home.mkdir(parents=True)
-        (home / "config.yaml").write_text("model:\n  default: old\n  provider: openai-codex\n")
+        (home / "config.yaml").write_text("model:\n  default: old\n  provider: openrouter\n")
     monkeypatch.setenv("HERMES_HOME", str(process_home))
     asyncio.run(_persist_model_switch_to_config(_RESULT, profile_home / "config.yaml"))
     assert _model_block(profile_home)["default"] == "claude-haiku"

@@ -298,7 +298,7 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
     poller's exception keeps its closed class instead of the bare session ``error`` -> ``other``."""
     import httpx
 
-    from hermes_cli.auth_constants import _codex_err, _xai_err
+    from hermes_cli.auth_constants import _xai_err
     from hermes_cli.auth_device_flow import _poll_for_token
     from hermes_cli.auth_error_copy import device_flow_error
     from hermes_cli.web_server_oauth import _oauth_poller, _oauth_sessions
@@ -307,7 +307,7 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
     with setup_metrics.provider_setup_surface("cli_model"):  # CLI: Ctrl-C mid sign-in
         with pytest.raises(KeyboardInterrupt), setup_metrics.cli_provider_setup("nous"):
             raise KeyboardInterrupt
-    flow = setup_metrics.begin_oauth_setup("openai-codex", None)  # web start route: cancelled pre-response
+    flow = setup_metrics.begin_oauth_setup("xai-oauth", None)  # web start route: cancelled pre-response
     setup_metrics.finish_provider_setup(flow, "failed", setup_metrics.setup_failure_class(KeyboardInterrupt()))
 
     class Pending:  # the real Nous poll loop running out of time on authorization_pending
@@ -322,7 +322,6 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
     dropped.__cause__ = httpx.ConnectError("down")
     for provider, exc in [
         ("nous", lapsed.value), ("xai-oauth", _xai_err("Timed out", "device_code_timeout")),
-        ("openai-codex", _codex_err("Login timed out after 15 minutes.", "device_code_timeout")),
         ("nous", device_flow_error("access_denied", "declined")), ("xai-oauth", dropped),
         ("nous", device_flow_error("invalid_client", "nope")),
     ]:
@@ -338,9 +337,9 @@ def test_cancel_or_lapsed_code_is_never_a_failure_and_poller_errors_keep_their_c
         setup_metrics.settle_oauth_setup(sess)
     _oauth_sessions.pop("probe", None)
     assert [r for r in _setup_rows(marks.rows) if r[2] != "started"] == [
-        ("cli_model", "nous", "abandoned", "none"), ("desktop", "openai-codex", "abandoned", "none"),
+        ("cli_model", "nous", "abandoned", "none"), ("desktop", "xai-oauth", "abandoned", "none"),
         ("desktop", "nous", "abandoned", "none"), ("desktop", "xai-oauth", "abandoned", "none"),
-        ("desktop", "openai-codex", "abandoned", "none"), ("desktop", "nous", "abandoned", "none"),
+        ("desktop", "nous", "abandoned", "none"),
         ("desktop", "xai-oauth", "failed", "network"), ("desktop", "nous", "failed", "auth"),
     ]
 
@@ -403,36 +402,20 @@ def _guest_sign_in(token_status, token_body):
     return run
 
 
-def _codex_start(status, body):
-    """The dashboard start route: the worker thread's failure crosses into an HTTPException."""
-    def run(monkeypatch):
-        import asyncio
-
-        import hermes_cli.web_routers.oauth as routes
-
-        client = _wire(status, body)
-        monkeypatch.setattr(routes, "_codex_post", lambda _httpx, url, **kw: client.post(url, **kw))
-        asyncio.run(routes._start_codex_device_code(None))
-    return run
-
-
 @pytest.mark.parametrize("producer, ending", [
     (_poll("nous", 400, {"error": "authorization_pending"}), ("abandoned", "none")),  # code left unapproved
     (_poll("nous", 503, "<html>503 unavailable</html>"), ("failed", "network")),  # outage until it ran out
     (_poll("xai", 400, {"error": "access_denied"}), ("abandoned", "none")),  # consent declined
     (_poll("xai", 400, {"error": "expired_token"}), ("abandoned", "none")),  # the server let the code lapse
     (_poll("xai", 400, {"error": "invalid_client"}), ("failed", "auth")),
-    (_codex_start(401, {"error": "invalid_client"}), ("failed", "auth")),
-    (_codex_start(0, ConnectionRefusedError("down")), ("failed", "network")),
-    (_codex_start(503, "<html>503</html>"), ("failed", "network")),
     (_guest_sign_in(400, {"error": "authorization_pending"}), ("abandoned", "none")),
     (_guest_sign_in(503, "<html>503 unavailable</html>"), ("failed", "network")),
-], ids=["nous-pending", "nous-503", "xai-denied", "xai-expired", "xai-refused", "codex-401", "codex-down",
-        "codex-503", "guest-pending", "guest-503"])
+], ids=["nous-pending", "nous-503", "xai-denied", "xai-expired", "xai-refused", "guest-pending",
+        "guest-503"])
 def test_wire_failures_keep_the_producers_class_to_the_recorded_end(marks, monkeypatch, producer, ending):
-    """Real poll loops / start route / free-tier sign-in against wire responses: a lapse or a decline
-    is a walk-away, an outage or a refusal stays a failure, across the worker -> HTTPException and
-    sign-in state -> session boundaries too."""
+    """Real poll loops / free-tier sign-in against wire responses: a lapse or a decline is a
+    walk-away, an outage or a refusal stays a failure, across the sign-in state -> session boundary
+    too."""
     import asyncio
 
     import hermes_cli.web_routers.oauth as routes

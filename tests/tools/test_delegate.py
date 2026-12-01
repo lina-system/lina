@@ -182,10 +182,10 @@ class TestDelegateTask(unittest.TestCase):
 
     def test_child_inherits_runtime_credentials(self):
         parent = _make_mock_parent(depth=0)
-        parent.base_url = "https://chatgpt.com/backend-api/codex"
+        parent.base_url = "https://api.anthropic.com"
         parent.api_key="***"
-        parent.provider = "openai-codex"
-        parent.api_mode = "codex_responses"
+        parent.provider = "anthropic"
+        parent.api_mode = "anthropic_messages"
 
         with patch("run_agent.AIAgent") as MockAgent:
             mock_child = MagicMock()

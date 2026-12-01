@@ -363,7 +363,7 @@ class TestCustomProviderOpenAIWireCapability:
 
         assert agent._anthropic_prompt_cache_policy() == (False, False)
 
-    @pytest.mark.parametrize("api_mode", ["codex_responses", "bedrock_converse"])
+    @pytest.mark.parametrize("api_mode", ["bedrock_converse"])
     def test_explicit_true_does_not_cross_into_other_wire_protocols(self, api_mode):
         agent = self._configured_agent(enabled=True, api_mode=api_mode)
 
@@ -838,9 +838,7 @@ class TestLiteLLMOpenAIWire:
         )
         assert agent._anthropic_prompt_cache_policy() == (True, False)
 
-    @pytest.mark.parametrize(
-        "api_mode", ["codex_responses", "bedrock_converse", "codex_app_server"]
-    )
+    @pytest.mark.parametrize("api_mode", ["bedrock_converse"])
     def test_litellm_claude_on_other_transports_does_not_cache(self, api_mode):
         # The grant is scoped to chat_completions. Other transports carry
         # their own marker handling and must not be swept in by a blanket

@@ -148,7 +148,7 @@ def test_returns_true_when_moa_reference_slot_uses_provider(tmp_path, monkeypatc
     """MoA advisor slots are explicit provider selections for auth gating."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     _write_config(tmp_path, {
-        "model": {"provider": "openai-codex", "default": "gpt-5.5"},
+        "model": {"provider": "nous", "default": "hermes-4-405b"},
         "moa": {
             "presets": {
                 "default": {
@@ -156,12 +156,12 @@ def test_returns_true_when_moa_reference_slot_uses_provider(tmp_path, monkeypatc
                         {"provider": "anthropic", "model": "claude-opus-4-8"},
                         {"provider": "opencode-go", "model": "glm-5.2"},
                     ],
-                    "aggregator": {"provider": "openai-codex", "model": "gpt-5.5"},
+                    "aggregator": {"provider": "nous", "model": "hermes-4-405b"},
                 }
             }
         },
     })
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "active_provider": "openai-codex"})
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "active_provider": "nous"})
 
     from hermes_cli.auth import is_provider_explicitly_configured
     assert is_provider_explicitly_configured("anthropic") is True

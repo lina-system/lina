@@ -673,16 +673,10 @@ class ProviderProfile:
         Desktop readiness), e.g. the provider's own sign-in command; None = the generic message alone."""
         return None
 
-    # ── Lane L3: Responses-route quirks and message-level reasoning carriers ───
+    # ── Lane L3: message-level reasoning carriers ───
     # Every field and hook below applies only on hosts the profile declares in ``hostnames``;
     # the defaults are the generic wire. Hot path: answers must be pure and cheap (no I/O). A hook that
     # raises is logged once and answers the default for the rest of the session (provider_route_hooks).
-    responses_replay_item_ids: bool = True  # replayed Responses ``message`` items keep their ``id``
-    responses_prompt_cache_key: bool = True  # the Responses body carries ``prompt_cache_key``
-    responses_issuer_kind: str = ""  # persisted stamp for encrypted reasoning minted here ("" = URL-derived)
-    responses_trusts_completed_status: bool = True  # False: a reasoning-only ``completed`` response continues
-    responses_native_compaction: bool = True  # False: never send ``context_management``
-    responses_profile_reasoning: bool = False  # True: ``reasoning`` = ``reasoning_payload`` + summary, no ``include``
     message_carrier_opaque: str = ""  # top-level assistant key of an opaque reasoning blob (latest streamed wins)
     message_carrier_text: str = ""  # top-level assistant key of readable reasoning text (streamed parts concatenate)
     replays_tool_call_signatures: bool = False  # tool calls keep Gemini ``extra_content`` signatures (by provider name)

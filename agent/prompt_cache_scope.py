@@ -10,7 +10,9 @@ walk and is hashed to ``gwk_<sha256[:24]>`` (it embeds platform/chat/user identi
 """
 
 import hashlib
+import json
 import logging
+import re
 from typing import Any, Optional
 
 from utils import base_url_hostname
@@ -233,3 +235,67 @@ def resolve_prompt_cache_scope_safe(agent: Any) -> Optional[str]:
     except Exception:
         logger.debug("prompt-cache scope resolution failed", exc_info=True)
         return None
+
+
+# Cron fires use ``cron_<job_id>_<YYYYMMDD_HHMMSS>``; the per-fire timestamp is
+# stripped so repeat fires of one job share a cache scope.
+# See #51395, #52295.
+_CRON_SESSION_ID_RE = re.compile(r"^(cron_.+)_\d{8}_\d{6}$")
+
+
+def _cache_scope_from_session_id(session_id: Optional[str]) -> str:
+    """Normalize a physical session_id into a stable logical cache scope."""
+    sid = str(session_id or "")
+    match = _CRON_SESSION_ID_RE.match(sid)
+    if match:
+        return match.group(1)
+    # The unified scheduler admits cron fires into a ``local-*`` session. Its
+    # physical id is intentionally opaque and changes on every fire, so recover
+    # the stable job scope from the bound scheduler admission instead.
+    from gateway.session_cron import current_execution
+
+    execution = current_execution()
+    if execution is not None and str(execution[1]) == sid:
+        job_id = str(execution[2] or "").strip()
+        if job_id:
+            return f"cron_{job_id}"
+    return sid
+
+
+def _bounded_prompt_cache_key(value: Any) -> Optional[str]:
+    """Return a provider-safe (<=64 char) cache key without changing session identity."""
+    key = "" if value is None else str(value).strip()
+    if not key:
+        return None
+    return key if len(key) <= 64 else "pck_" + hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:24]
+
+
+def _bound_prompt_cache_key_field(container: Any) -> None:
+    """Bound (or drop, when empty) an in-place ``prompt_cache_key`` entry."""
+    if isinstance(container, dict) and "prompt_cache_key" in container:
+        bounded = _bounded_prompt_cache_key(container["prompt_cache_key"])
+        if bounded:
+            container["prompt_cache_key"] = bounded
+        else:
+            container.pop("prompt_cache_key", None)
+
+
+def _content_cache_key(instructions: str, tools: Optional[list[dict[str, Any]]], scope_id: str = "") -> Optional[str]:
+    """``pck_<sha256[:24]>`` of (scope_id, instructions, name-sorted tools), or None if nothing static.
+
+    Routing hint only. ``scope_id`` (pass ``_cache_scope_from_session_id(session_id)``) keeps unrelated
+    sessions — independent conversations, main vs. child/subagent, sibling children — off one bucket
+    merely because their static prefix matches (#78941), while recurring cron fires of one job still
+    share a stable key (#51395/#52295). Sorting tools by name keeps the hash insertion-order independent.
+    """
+    if not instructions and not tools:
+        return None
+    tools_part = ""
+    if tools:
+        sorted_tools = sorted(
+            (t for t in tools if isinstance(t, dict)), key=lambda t: str(t.get("name") or t.get("type") or ""),
+        )
+        tools_part = json.dumps(sorted_tools, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    # \x00 separators so a boundary can't be forged by content containing the same bytes.
+    content = f"{scope_id}\x00{instructions or ''}\x00{tools_part}"
+    return "pck_" + hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()[:24]

@@ -1,9 +1,8 @@
 """Repeat-read dedup across transcript rewrites that are not a compaction boundary.
 
 skill_view and read_file answer a repeat of unchanged content with an "unchanged" stub that points at the
-earlier result. Post-turn micro-compaction summarizes older exchanges away, and a native Responses compaction
-checkpoint takes every earlier item off the wire. After either, the result a stub would point at may be gone,
-so the next repeat must serve content again, as after compaction (#32106).
+earlier result. Post-turn micro-compaction summarizes older exchanges away. After it, the result a stub would
+point at may be gone, so the next repeat must serve content again, as after compaction (#32106).
 """
 
 from __future__ import annotations
@@ -117,30 +116,3 @@ def test_micro_compaction_splice_rearms_read_dedup(served, splice, monkeypatch):
     # A no-op pass removed nothing, so both stubs stay.
     assert _dedup_state() == ((False, False) if splice else (True, True))
 
-
-def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
-    """The response carrying a server checkpoint re-views the skill: the next request starts at the
-    checkpoint, so that re-view must deliver the body, not a stub for a result the wire dropped."""
-    from run_agent import AIAgent
-    monkeypatch.setattr("agent.model_metadata._fetch_codex_oauth_context_lengths_with_source", lambda _t, **_kw: ({}, False))
-    agent = AIAgent(model="gpt-5.6", base_url="https://chatgpt.com/backend-api/codex", api_key="codex-token",
-                    quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=4)
-    agent.codex_responses_native_compaction = True
-    agent.runtime_capabilities = {"native_compaction": True}
-    usage = SimpleNamespace(input_tokens=9, output_tokens=1, total_tokens=10)
-    responses = [
-        SimpleNamespace(output=[
-            SimpleNamespace(type="compaction", encrypted_content="opaque-checkpoint"),
-            SimpleNamespace(type="function_call", id="fc_view", call_id="call_view", name="skill_view",
-                            arguments=json.dumps({"name": "demo-skill"}))],
-            usage=usage, status="completed", model="gpt-5.6"),
-        SimpleNamespace(output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="done")])],
-                        usage=usage, status="completed", model="gpt-5.6"),
-    ]
-    monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
-
-    result = _run(agent, served, monkeypatch)
-
-    re_view = [m for m in result["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_view"]
-    assert re_view and "Do the demo steps." in re_view[-1]["content"]
-    assert _dedup_state()[1] is False  # the file read served before the checkpoint is off the wire too

@@ -140,7 +140,7 @@ def _model_flow_custom(config):
 
     probe, effective_url = _probe_custom_endpoint(effective_key, effective_url)
 
-    # Ask for the API mode explicitly so codex-compatible custom providers don't
+    # Ask for the API mode explicitly so Anthropic-compatible custom providers don't
     # silently fall back to chat_completions.
     current_model_cfg = config.get("model")
     current_api_mode = str(current_model_cfg.get("api_mode") or "").strip() if isinstance(current_model_cfg, dict) else ""

@@ -30,22 +30,10 @@ class _FakeAnthropicClient:
         pass
 
 
-class _FakeOpenAIClient:
-    """Fake OpenAI client returned by mocked resolve_provider_client."""
-    api_key = "fake-codex-key"
-    base_url = "https://api.openai.com/v1"
-    _default_headers = None
-
-
 def _make_agent(monkeypatch, api_mode, provider, response_fn):
     _patch_bootstrap(monkeypatch)
     if api_mode == "anthropic_messages":
         monkeypatch.setattr("agent.anthropic_adapter.build_anthropic_client", lambda k, b=None, **kwargs: _FakeAnthropicClient())
-    if provider == "openai-codex":
-        monkeypatch.setattr(
-            "agent.auxiliary_client.resolve_provider_client",
-            lambda *a, **kw: (_FakeOpenAIClient(), "test-model"),
-        )
 
     class _A(run_agent.AIAgent):
         def __init__(self, *a, **kw):
@@ -109,15 +97,3 @@ def test_openai_prompt_tokens_unchanged(monkeypatch):
     agent.run_conversation("hi")
     assert agent.context_compressor.last_prompt_tokens == 5000
 
-
-# -- Codex: no cache fields, getattr returns 0 --
-
-def test_codex_no_cache_fields(monkeypatch):
-    resp = lambda: SimpleNamespace(
-        output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="ok")])],
-        usage=SimpleNamespace(input_tokens=3000, output_tokens=50, total_tokens=3050),
-        status="completed", model="gpt-5-codex",
-    )
-    agent = _make_agent(monkeypatch, "codex_responses", "openai-codex", resp)
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 3000

@@ -72,15 +72,6 @@ class TestFillEmptyNonFinalWirePayload:
         assert fill_empty_non_final_wire_payload(msg, is_final=False) is False
         assert msg["content"] == ""
 
-    def test_skips_codex_commentary_carrier(self):
-        msg = {
-            "role": "assistant",
-            "content": "",
-            "codex_message_items": [{"type": "text", "text": "hi"}],
-        }
-        assert fill_empty_non_final_wire_payload(msg, is_final=False) is False
-        assert msg["content"] == ""
-
     def test_skips_already_populated_content(self):
         msg = {"role": "assistant", "content": "hello"}
         assert fill_empty_non_final_wire_payload(msg, is_final=False) is False

@@ -563,7 +563,7 @@ class TestRunStatus:
             with patch.object(adapter, "_create_agent") as mock_create:
                 mock_agent = MagicMock()
                 mock_agent.run_conversation.return_value = {"final_response": "done"}
-                mock_agent.provider = "openai-codex"
+                mock_agent.provider = "openrouter"
                 mock_agent.model = "gpt-5.6-luna"
                 mock_agent.session_prompt_tokens = 100
                 mock_agent.session_completion_tokens = 5
@@ -586,7 +586,7 @@ class TestRunStatus:
                 assert status["model"] == "deepseek-v4-pro"
                 # Canonical api_server runtime shape (same as /v1/chat/completions), not a thinner twin.
                 assert status["runtime"] == {
-                    "provider": "openai-codex", "model": "gpt-5.6-luna", "route_source": "raw_request",
+                    "provider": "openrouter", "model": "gpt-5.6-luna", "route_source": "raw_request",
                     "requested": {"provider": "", "model": "deepseek-v4-pro"},
                 }
                 assert status["usage"] == {
@@ -741,7 +741,7 @@ class TestRunEvents:
             with patch.object(adapter, "_create_agent") as mock_create:
                 mock_agent = MagicMock()
                 mock_agent.run_conversation.return_value = {"final_response": "served"}
-                mock_agent.provider = "openai-codex"
+                mock_agent.provider = "openrouter"
                 mock_agent.model = "gpt-5.6-luna"
                 mock_agent.session_prompt_tokens = 774050
                 mock_agent.session_completion_tokens = 6286
@@ -768,7 +768,7 @@ class TestRunEvents:
                             completed = payload
                             break
                 assert completed is not None, "run.completed event missing from stream"
-                assert completed["runtime"]["provider"] == "openai-codex"
+                assert completed["runtime"]["provider"] == "openrouter"
                 assert completed["runtime"]["model"] == "gpt-5.6-luna"
                 assert completed["runtime"]["requested"]["model"] == "deepseek-v4-pro"
                 assert completed["usage"]["cache_read_tokens"] == 650000

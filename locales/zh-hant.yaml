@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ 縮短對話歷史耗時過久，因此我已略過並保留原狀。執行 /compress 以重試，或 /new 重新開始。"
     hygiene_timeout_doctor_hint: " 若持續發生，請在主機上執行 `hermes doctor`。"
     hygiene_failed: "⚠️ 縮短對話歷史失敗，因此我已保留原狀。執行 /compress 以重試，或 /new 重新開始。若持續發生，請在主機上執行 `hermes doctor`。"
-    codex_nothing: "🗜️ 沒有可壓縮的內容：此工作階段執行於 Codex app-server 運行環境，其上下文存放在由 Codex 管理的討論串中，僅在代理活動時存在。請先傳送一則訊息，再執行 /compress — 或用 /reset 重新開始。"
-    codex_compacted: "🗜️ Codex app-server 討論串已壓縮（thread/compact）。轉錄鏡像依設計保持不變 — 現在由 app-server 持有壓縮後的上下文。"
-    codex_incomplete: "⚠️ Codex app-server 壓縮未完成 — 討論串保持不變。請檢查 app-server 日誌、重試 /compress，或用 /reset 建立乾淨的工作階段。"
   debug:
     upload_failed: "✗ 無法上傳除錯報告：{error}"
     header: "**除錯報告已上傳：**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "預估上下文：~{count} 個 token"
     detailed_after_first: "_（首次代理回應後可檢視詳細使用情況）_"
     no_data: "此工作階段沒有可用的使用資料。"
-    unknown_subcommand: "未知的 /usage 子命令:`{args}`。請嘗試 `/usage` 或 `/usage reset [--force]`。"
-    reset_wrong_provider: "儲存的用量重設僅在 openai-codex 提供者上可用。請先使用 `/model` 切換。"
+    unknown_subcommand: "未知的 /usage 子命令:`{args}`。請嘗試 `/usage`。"
   credits:
     not_logged_in: "未登入 Nous Portal。登入後即可查看額度餘額並儲值。"
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "重新啟動中"
     action_shutting_down: "關閉中"
     reject_model: "代理正在執行中 — 請等待或先 /stop，再切換模型。"
-    reject_codex_runtime: "代理正在執行中 — 請等待或先 /stop，再變更執行環境。"
     reject_moa: "代理正在執行中 — 請等待或先 /stop，再執行 /moa。"
     drain_queued: "⏳ 閘道{action} — 已排入佇列，待恢復後的下一輪處理。"
     drain_rejected: "⏳ 閘道正在{action}，目前不接受另一輪。"
@@ -951,8 +946,6 @@ gateway:
     title_matching: "符合「{query}」的工作階段"
     title_all: "工作階段"
     title_named: "已命名的工作階段"
-  codex_runtime:
-    config_load_failed: "❌ 無法載入設定：{error}"
   topup:
     header: "💳 **Nous 餘額**"
     portal_link: "在入口網站管理帳務：{url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "顯示目前設定"
   model:
     description: "切換模型（僅本次工作階段；--global 可永久儲存）"
-  codex-runtime:
-    description: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
   personality:
     description: "設定預先定義的人格"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "等待進行中的執行完成後，優雅地重新啟動閘道"
   usage:
-    description: "顯示 token 用量與速率限制；`reset` 兌換已保留的 Codex 限制重設"
+    description: "顯示 token 用量與速率限制"
   subscription:
     description: "查看你的 Nous 方案，並在瀏覽器中變更"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "已將 {provider} 的模型 '{old}' 正規化為 '{new}'。"
     stripped_provider_prefix: "已移除 '{old}' 的提供方前綴；{provider} 將使用 '{new}'。"
     restored_from_session: "已從工作階段還原模型：{model}"
-    could_not_load_config: "❌ 無法載入設定：{error}"
-    tip_reset_new_session: "提示：`/reset` 會立即開始新的工作階段。"
   single_query:
     query_label: "查詢："
     kanban_run_reclaimed: "kanban：此工作者的執行在開始前已被回收；正在結束"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "提示：使用 'all' 或 '*' 可啟用全部工具集"
     example: "範例：python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "未知的 /usage 子指令：{args}。請試試 /usage 或 /usage reset [--force]。"
-    reset_wrong_provider: "已儲備的用量重設僅適用於 openai-codex 提供方。"
-    reset_switch_hint: "請先用 `/model` 或 `hermes auth` 切換。"
-    checking_reset_credits: "⏳ 正在檢查已儲備的重設額度..."
-    codex_timeout: "❌ 與 Codex 後端通訊逾時 — 請稍後再試。"
+    unknown_subcommand: "未知的 /usage 子指令：{args}。請試試 /usage。"
     no_api_calls: "(._.) 本工作階段尚未發出任何 API 呼叫。"
     header_session: "📊 工作階段 Token 用量"
     label_model: "模型："
@@ -3759,7 +3744,7 @@ tips:
   t209: "自訂提供方：在 config.yaml 的 custom_providers 下儲存具名端點。"
   t210: "HERMES_EPHEMERAL_SYSTEM_PROMPT 會注入一段絕不會寫入歷史的系統提示詞。"
   t211: "credential_pool_strategies 支援 fill_first、round_robin、least_used 與 random 輪替。"
-  t212: "hermes auth add nous 或 hermes auth add openai-codex 可設定以 OAuth 為基礎的提供方。"
+  t212: "hermes auth add nous 可設定以 OAuth 為基礎的提供方。"
   t213: "API 伺服器同時支援 Chat Completions 與 Responses API，並提供伺服器端狀態。"
   t214: "在設定中將 tool_preview_length: 0 可在轉圈動畫的活動列中顯示完整檔案路徑。"
   t215: "hermes status --deep 會對所有元件執行更深入的診斷檢查。"

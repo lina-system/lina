@@ -394,7 +394,6 @@ from hermes_cli.subcommands.fallback import build_fallback_parser
 from hermes_cli.subcommands.worktree import build_worktree_parser
 from hermes_cli.subcommands.browser import build_browser_parser
 from hermes_cli.subcommands.secrets import build_secrets_parser
-from hermes_cli.subcommands.codex_runtime import build_codex_runtime_parser
 from hermes_cli.subcommands.egress import build_egress_parser
 from hermes_cli.subcommands.migrate import build_migrate_parser
 from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
@@ -776,7 +775,6 @@ from datetime import datetime
 from hermes_cli.model_setup_flows import (
     _model_flow_openrouter,
     _model_flow_nous,
-    _model_flow_openai_codex,
     _model_flow_xai_oauth,
     _model_flow_qwen_oauth,
     _model_flow_minimax_oauth,
@@ -1475,7 +1473,7 @@ def _apply_in_dir(args) -> None:
     except OSError as e:
         print(f"Error: cannot enter --in directory {in_dir}: {e}")
         sys.exit(1)
-    # Every cwd consumer (resolve_agent_cwd -> Codex app-server thread cwd, the
+    # Every cwd consumer (resolve_agent_cwd, the
     # terminal tool, context-file discovery) prefers TERMINAL_CWD over the process
     # cwd, so a value inherited from a parent surface, the shell or .env outlives
     # this chdir and re-homes the session in the old directory (#106220). Refresh
@@ -1855,7 +1853,6 @@ _PROVIDER_MODEL_FLOWS = {
     "moa": lambda c, m, a: _model_flow_moa(c, m),
     "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "openai-codex": lambda c, m, a: _model_flow_openai_codex(c, m),
     "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
     "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
     "minimax-oauth": lambda c, m, a: _model_flow_minimax_oauth(c, m, args=a),
@@ -2731,7 +2728,7 @@ def cmd_logs(args):
 # entry would let a plugin command silently fail to parse.
 _BUILTIN_SUBCOMMANDS = frozenset(
     {
-        "approvals", "auth", "backup", "bundles", "checkpoints", "codex-runtime", "completion",
+        "approvals", "auth", "backup", "bundles", "checkpoints", "completion",
         "computer-use", "connectors",
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "desk", "doctor",
         "dump", "egress", "eval", "fallback", "gateway", "hooks", "import", "insights",
@@ -3275,7 +3272,6 @@ def _build_cli_parser():
     # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
     build_egress_parser(subparsers)
     build_migrate_parser(subparsers)
-    build_codex_runtime_parser(subparsers)
     build_gateway_parser(
         subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
     )

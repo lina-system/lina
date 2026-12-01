@@ -362,7 +362,7 @@ def _merge_request_overrides(runtime_overrides, explicit_overrides):
 # Native-SDK providers speak their own wire protocol and can't be reached via chat_completions against a base_url:
 # always take the runtime-provider path (a configured base_url still flows through it, e.g. a Bedrock region).
 _NATIVE_SDK_PROVIDERS = frozenset({"bedrock", "vertex", "google", "google-genai"})
-_EXPLICIT_API_MODES = frozenset({"chat_completions", "codex_responses", "anthropic_messages"})
+_EXPLICIT_API_MODES = frozenset({"chat_completions", "anthropic_messages"})
 
 def _require_pinned_command(command: Optional[str], message: str) -> None:
     """A pinned ACP transport command must exist on PATH — refuse loudly rather
@@ -389,9 +389,7 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     host = base_url_hostname(v["base_url"])
     provider = "custom"
     api_mode = _detect_api_mode_for_url(v["base_url"]) or "chat_completions"
-    if host == "chatgpt.com" and "/backend-api/codex" in base_lower:
-        provider, api_mode = "openai-codex", "codex_responses"
-    elif host == "api.anthropic.com":
+    if host == "api.anthropic.com":
         provider, api_mode = "anthropic", "anthropic_messages"
     elif "api.kimi.com/coding" in base_lower:
         api_mode = "anthropic_messages"
@@ -574,7 +572,7 @@ def _resolve_child_runtime(
     effective_model = model or parent_agent.model
     # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
     # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
-    # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
+    # parent's URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
     # matches provider+model and so skips the entry as a self-loop. _inherit_parent_endpoint recovers the
     # parent's live endpoint (with its key), which is meaningless for a different provider.
     if override_provider:

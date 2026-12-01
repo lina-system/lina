@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ 会話履歴の短縮に時間がかかりすぎたためスキップし、すべてをそのまま保持しました。再試行するには /compress、新しく始めるには /new を実行してください。"
     hygiene_timeout_doctor_hint: " 繰り返し発生する場合は、ホストで `hermes doctor` を実行してください。"
     hygiene_failed: "⚠️ 会話履歴の短縮に失敗したため、すべてをそのまま保持しました。再試行するには /compress、新しく始めるには /new を実行してください。繰り返し発生する場合は、ホストで `hermes doctor` を実行してください。"
-    codex_nothing: "🗜️ 圧縮するものがありません: このセッションは Codex app-server ランタイムで動作しており、そのコンテキストはエージェントの動作中にのみ存在する Codex 管理のスレッドにあります。先にメッセージを送ってから /compress を実行するか、/reset で新しく始めてください。"
-    codex_compacted: "🗜️ Codex app-server のスレッドを圧縮しました (thread/compact)。トランスクリプトのミラーは設計上変更されません。圧縮後のコンテキストは app-server が保持します。"
-    codex_incomplete: "⚠️ Codex app-server の圧縮が完了しなかったため、スレッドは変更されていません。app-server のログを確認し、/compress を再試行するか、/reset でクリーンなセッションを始めてください。"
   debug:
     upload_failed: "✗ デバッグレポートのアップロードに失敗しました: {error}"
     header: "**デバッグレポートをアップロードしました:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "推定コンテキスト: ~{count} トークン"
     detailed_after_first: "_(詳細な使用状況は最初のエージェント応答後に利用可能)_"
     no_data: "このセッションの使用データはありません。"
-    unknown_subcommand: "不明な /usage サブコマンド: `{args}`。`/usage` または `/usage reset [--force]` をお試しください。"
-    reset_wrong_provider: "バンクされた使用制限リセットは openai-codex プロバイダーでのみ利用できます。まず `/model` で切り替えてください。"
+    unknown_subcommand: "不明な /usage サブコマンド: `{args}`。`/usage` をお試しください。"
   credits:
     not_logged_in: "Nous Portal にログインしていません。ログインすると残高の確認とチャージができます。"
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "再起動中"
     action_shutting_down: "シャットダウン中"
     reject_model: "エージェントが実行中です — 完了を待つか、先に /stop してからモデルを切り替えてください。"
-    reject_codex_runtime: "エージェントが実行中です — 完了を待つか、先に /stop してからランタイムを変更してください。"
     reject_moa: "エージェントが実行中です — 完了を待つか、先に /stop してから /moa を実行してください。"
     drain_queued: "⏳ ゲートウェイは{action}です — 復帰後の次のターンにキューしました。"
     drain_rejected: "⏳ ゲートウェイは{action}のため、現在は次のターンを受け付けていません。"
@@ -951,8 +946,6 @@ gateway:
     title_matching: "「{query}」に一致するセッション"
     title_all: "セッション"
     title_named: "名前付きセッション"
-  codex_runtime:
-    config_load_failed: "❌ 設定を読み込めませんでした: {error}"
   topup:
     header: "💳 **Nous 残高**"
     portal_link: "請求はポータルで管理してください: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "現在の設定を表示"
   model:
     description: "モデルを切り替え（セッション限定。--global で永続化）"
-  codex-runtime:
-    description: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
   personality:
     description: "定義済みのパーソナリティを設定"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "実行中の処理を完了させてからゲートウェイを安全に再起動"
   usage:
-    description: "トークン使用量とレート制限を表示。`reset` で蓄えた Codex の制限リセットを適用"
+    description: "トークン使用量とレート制限を表示"
   subscription:
     description: "Nous プランを確認し、ブラウザで変更"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "{provider} 向けにモデル '{old}' を '{new}' に正規化しました。"
     stripped_provider_prefix: "'{old}' からプロバイダーの接頭辞を取り除き、{provider} では '{new}' を使用します。"
     restored_from_session: "セッションからモデルを復元しました: {model}"
-    could_not_load_config: "❌ 設定を読み込めませんでした: {error}"
-    tip_reset_new_session: "ヒント: `/reset` ですぐに新しいセッションを開始できます。"
   single_query:
     query_label: "クエリ:"
     kanban_run_reclaimed: "kanban: このワーカーの実行は開始前に回収されました。終了します"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "ヒント: 'all' または '*' で全ツールセットを有効化できます"
     example: "例: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "不明な /usage サブコマンド: {args}。/usage または /usage reset [--force] を試してください。"
-    reset_wrong_provider: "蓄積使用量のリセットは openai-codex プロバイダーでのみ利用できます。"
-    reset_switch_hint: "先に `/model` または `hermes auth` で切り替えてください。"
-    checking_reset_credits: "⏳ 蓄積されたリセットクレジットを確認中..."
-    codex_timeout: "❌ Codex バックエンドとの通信がタイムアウトしました — しばらくしてから再試行してください。"
+    unknown_subcommand: "不明な /usage サブコマンド: {args}。/usage を試してください。"
     no_api_calls: "(._.) このセッションではまだ API 呼び出しがありません。"
     header_session: "📊 セッションのトークン使用量"
     label_model: "モデル:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "カスタムプロバイダー: config.yaml の custom_providers に名前付きエンドポイントを保存できます。"
   t210: "HERMES_EPHEMERAL_SYSTEM_PROMPT は、履歴に一切保存されないシステムプロンプトを注入します。"
   t211: "credential_pool_strategies は fill_first、round_robin、least_used、random のローテーションに対応しています。"
-  t212: "hermes auth add nous または hermes auth add openai-codex で、OAuth ベースのプロバイダーを設定できます。"
+  t212: "hermes auth add nous で、OAuth ベースのプロバイダーを設定できます。"
   t213: "API サーバーは Chat Completions と、サーバー側で状態を保持する Responses API の両方に対応しています。"
   t214: "設定で tool_preview_length: 0 にすると、スピナーのアクティビティ表示にファイルパスが省略なしで表示されます。"
   t215: "hermes status --deep は、すべてのコンポーネントに対してより詳しい診断チェックを実行します。"

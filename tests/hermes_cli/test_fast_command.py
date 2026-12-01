@@ -31,8 +31,8 @@ class TestHandleFastCommand(unittest.TestCase):
     def _make_cli(self, service_tier=None):
         return SimpleNamespace(
             service_tier=service_tier,
-            provider="openai-codex",
-            requested_provider="openai-codex",
+            provider="openai-api",
+            requested_provider="openai-api",
             model="gpt-5.4",
             _fast_command_available=lambda: True,
             agent=MagicMock(),

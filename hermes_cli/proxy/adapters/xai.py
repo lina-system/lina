@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _POOL_PROVIDER = "xai-oauth"
 
-# OpenAI-compatible endpoints; ``/responses`` because the native xAI runtime uses codex_responses.
+# OpenAI-compatible endpoints the proxy forwards to xAI.
 _ALLOWED_PATHS: frozenset[str] = frozenset(
     {"/responses", "/chat/completions", "/completions", "/embeddings", "/models"}
 )

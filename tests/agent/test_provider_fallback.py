@@ -96,8 +96,8 @@ class TestFallbackChainAdvancement:
                 {"provider": "deepseek", "model": "deepseek-v4-flash"},
             ],
         )
-        agent.model = "gpt-5.6-sol"
-        agent.provider = "openai-codex"
+        agent.model = "openai/gpt-5.6-sol"
+        agent.provider = "openrouter"
         clients = [
             _mock_client(base_url="https://api.z.ai/v1"),
             _mock_client(base_url="https://api.deepseek.com/v1"),
@@ -326,7 +326,7 @@ class TestFallbackChainDedup:
         # Stub out resolve_provider_client so we can assert which entry was
         # actually used — return a MagicMock client tagged with the provider.
         called = []
-        def _resolve(provider, model=None, raw_codex=False, **kwargs):
+        def _resolve(provider, model=None, **kwargs):
             called.append((provider, model))
             return _mock_client(), model
         with patch("agent.auxiliary_client.resolve_provider_client", side_effect=_resolve):
@@ -377,7 +377,7 @@ class TestFallbackChainDedup:
 
         called = []
 
-        def _resolve(provider, model=None, raw_codex=False, **kwargs):
+        def _resolve(provider, model=None, **kwargs):
             called.append((provider, model))
             return _mock_client(base_url="https://api.x.ai/v1"), model
 

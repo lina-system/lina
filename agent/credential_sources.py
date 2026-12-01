@@ -8,9 +8,8 @@ dispatcher suppresses ``(provider, source_id)`` in auth.json so the seeding
 branch skips the upsert. Adding a source: wire a reader branch in
 ``_seed_from_*``, gate it behind ``is_source_suppressed``, register a step here.
 
-Also home to the one policy switch over *borrowed* CLI logins (Codex CLI's
-``~/.codex/auth.json``, Claude Code's ``~/.claude/.credentials.json``):
-``auth.adopt_external_logins`` in config.yaml.
+Also home to the one policy switch over *borrowed* CLI logins (Claude Code's
+``~/.claude/.credentials.json``): ``auth.adopt_external_logins`` in config.yaml.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from typing import Callable, List, Optional
 logger = logging.getLogger(__name__)
 
 EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE = (
-    "External CLI logins (Codex CLI, Claude Code) are not adopted: auth.adopt_external_logins is false. "
+    "External CLI logins (Claude Code) are not adopted: auth.adopt_external_logins is false. "
     "Hermes uses only its own logins; run `hermes auth add <provider>` to add one."
 )
 _notice_logged = False
@@ -32,7 +31,7 @@ _notice_logged = False
 def adopt_external_logins_enabled() -> bool:
     """``auth.adopt_external_logins`` (default True).
 
-    Codex and Claude OAuth refresh tokens are single-use and rotate, so once Hermes borrows a CLI's
+    Claude OAuth refresh tokens are single-use and rotate, so once Hermes borrows a CLI's
     token pair the two programs hold one token family and whichever refreshes first logs the other
     out. When the user opts out, Hermes never reads or refreshes those files and says so once per
     process (INFO) the first time it would have."""
@@ -173,7 +172,7 @@ def _remove_hermes_pkce(provider: str, removed) -> RemovalResult:
 
 
 def _remove_auth_store_oauth(provider: str, removed) -> RemovalResult:
-    """Clear auth.json ``providers.<provider>`` (nous, minimax-oauth, xai-oauth, openai-codex).
+    """Clear auth.json ``providers.<provider>`` (nous, minimax-oauth, xai-oauth).
 
     Suppression by the dispatcher is still required — otherwise
     ``_seed_from_singletons`` re-seeds from any path that rewrites the block.
@@ -196,24 +195,6 @@ def _remove_xai_oauth_device_code(provider: str, removed) -> RemovalResult:
     result.hints.append(
         "Run `hermes model` → xAI Grok OAuth (SuperGrok / Premium+) to re-authenticate if needed."
     )
-    return result
-
-
-def _remove_codex_device_code(provider: str, removed) -> RemovalResult:
-    """Codex tokens also live in ~/.codex/auth.json (Codex CLI's file, kept).
-
-    Suppress the canonical ``device_code`` key — not just ``removed.source`` —
-    so a ``manual:device_code`` removal still blocks the re-seed path.
-    """
-    from hermes_cli.auth import suppress_credential_source
-
-    result = _remove_auth_store_oauth(provider, removed)
-    suppress_credential_source(provider, "device_code")
-    result.hints.extend([
-        "Suppressed openai-codex device_code source — it will not be re-seeded.",
-        "Note: Codex CLI credentials still live in ~/.codex/auth.json",
-        "Run `hermes auth add openai-codex` to re-enable if needed.",
-    ])
     return result
 
 
@@ -253,12 +234,6 @@ _REGISTRY: list[RemovalStep] = [
         provider="nous", source_id="device_code",
         remove_fn=_remove_auth_store_oauth,
         description="auth.json providers.nous",
-    ),
-    RemovalStep(
-        provider="openai-codex", source_id="device_code",
-        match_fn=lambda src: src == "device_code" or src.endswith(":device_code"),
-        remove_fn=_remove_codex_device_code,
-        description="auth.json providers.openai-codex + ~/.codex/auth.json",
     ),
     RemovalStep(
         provider="xai-oauth", source_id="device_code",

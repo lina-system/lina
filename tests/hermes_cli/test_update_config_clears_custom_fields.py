@@ -103,8 +103,8 @@ class TestUpdateConfigForProviderClearsStaleCustomFields:
         )
 
 
-    def test_switching_clears_codex_responses_api_mode(self):
-        """Also covers codex_responses, not just anthropic_messages."""
-        _seed_custom_provider_config(api_mode="codex_responses")
+    def test_switching_clears_chat_completions_api_mode(self):
+        """Also covers chat_completions, not just anthropic_messages."""
+        _seed_custom_provider_config(api_mode="chat_completions")
         _update_config_for_provider("openrouter", "https://openrouter.ai/api/v1")
         assert "api_mode" not in _read_model_cfg()

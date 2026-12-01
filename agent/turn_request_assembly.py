@@ -177,13 +177,10 @@ def assemble_api_request(
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
-    # Off the Codex wire (e.g. after a reasoning-only stall fell over to a Chat Completions
-    # provider, #67321) the synthetic continuation nudge is Codex-only control text: drop it
-    # alongside the opaque replay state.
-    _cross_protocol = agent.api_mode != "codex_responses"
+    # Sessions recorded on the removed Codex Responses route may still hold its synthetic
+    # continuation nudge (#67321): it is control text for that wire, so drop it too.
     api_messages = agent._drop_thinking_only_and_merge_users(
-        api_messages, drop_codex_reasoning_items=_cross_protocol,
-        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if _cross_protocol else None,
+        api_messages, drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE,
     )
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns

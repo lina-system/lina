@@ -139,7 +139,7 @@ def test_strip_helper_drops_device_code_blocks_and_reports(tmp_path):
     pdir.mkdir()
     (pdir / "auth.json").write_text(json.dumps({
         "version": 1,
-        "providers": {"openai-codex": {"access_token": "a", "refresh_token": "r"}, "nous": {"agent_key": "k"}},
+        "providers": {"xai-oauth": {"tokens": {"access_token": "a", "refresh_token": "r"}}, "nous": {"agent_key": "k"}},
         "credential_pool": {
             "xai-oauth": [{"id": "x", "auth_type": "oauth", "access_token": "t", "refresh_token": "r"}],
             "anthropic": [
@@ -151,10 +151,10 @@ def test_strip_helper_drops_device_code_blocks_and_reports(tmp_path):
     summary = strip_cloned_single_use_oauth_grants(pdir)
     store = json.loads((pdir / "auth.json").read_text())
     assert sorted(summary["pool"]) == ["anthropic", "xai-oauth"]
-    assert summary["providers"] == ["openai-codex"]
+    assert summary["providers"] == ["xai-oauth"]
     assert "xai-oauth" not in store["credential_pool"]
     assert [e["id"] for e in store["credential_pool"]["anthropic"]] == ["key"]
-    assert "openai-codex" not in store["providers"] and "nous" in store["providers"]
+    assert "xai-oauth" not in store["providers"] and "nous" in store["providers"]
 
 
 def test_strip_helper_drops_cloned_nous_refresh_grant(tmp_path, fleet):
@@ -228,7 +228,7 @@ def test_strip_helper_leaves_shared_root_auth_store_unchanged(fleet, link):
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
 
     root = fleet["root"]
-    _seed_codex_grant(root)
+    _seed_xai_grant(root)
     before = (root / "auth.json").read_text()
     shared = _shared_profile(fleet, "shared", link=link)
 
@@ -244,7 +244,7 @@ def test_strip_helper_fails_closed_when_root_store_cannot_be_resolved(fleet, mon
     import hermes_constants
 
     root = fleet["root"]
-    _seed_codex_grant(root)
+    _seed_xai_grant(root)
     before = (root / "auth.json").read_text()
     shared = _shared_profile(
         fleet, "shared", link=lambda target, alias: alias.symlink_to(target))
@@ -263,7 +263,7 @@ def test_strip_helper_fails_closed_when_store_identity_check_errors(fleet, monke
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
 
     root = fleet["root"]
-    _seed_codex_grant(root)
+    _seed_xai_grant(root)
     copied = _profile(fleet, "copied")
     (copied / "auth.json").write_text((root / "auth.json").read_text())
     before = (copied / "auth.json").read_text()
@@ -430,9 +430,8 @@ def test_anthropic_auth_add_survives_the_next_load_beside_a_root_singleton(fleet
 
 @pytest.mark.parametrize("provider,root_login", [
     ("nous", {"access_token": "at-root", "refresh_token": "rt-root", "agent_key": "ak-root"}),
-    ("openai-codex", {"tokens": {"access_token": "at-root", "refresh_token": "rt-root"}}),
     ("xai-oauth", {"tokens": {"access_token": "at-root", "refresh_token": "rt-root"}}),
-], ids=["nous", "openai-codex", "xai-oauth"])
+], ids=["nous", "xai-oauth"])
 def test_profile_auth_add_never_copies_roots_provider_login(fleet: dict, provider: str, root_login: dict) -> None:
     """Root's login may live only in ``providers.<id>``, with no pool rows yet. A profile sees it
     through the root fallback; neither the profile's first ``auth add`` nor a later load may write
@@ -593,7 +592,7 @@ def test_heal_preserves_independent_grants_for_same_account(fleet, shape, claims
 
     def pair(tag):
         payload = base64.urlsafe_b64encode(json.dumps({
-            "sub": "same-account", "exp": int(time.time()) + 3600, "jti": tag,
+            "sub": "same-account", "exp": int(time.time()) + 6 * 3600, "jti": tag,  # past xAI's 1h refresh skew
         }).encode()).decode().rstrip("=")
         return {"access_token": "h." + payload + ".s" if claims else tag,
                 "refresh_token": "independent-" + tag}
@@ -601,8 +600,8 @@ def test_heal_preserves_independent_grants_for_same_account(fleet, shape, claims
     def store(tag):
         tokens = pair(tag)
         if shape == "provider":
-            return {"version": 1, "providers": {"openai-codex": {"tokens": tokens}}}
-        return {"version": 1, "providers": {}, "credential_pool": {"openai-codex": [{
+            return {"version": 1, "providers": {"xai-oauth": {"tokens": tokens}}}
+        return {"version": 1, "providers": {}, "credential_pool": {"xai-oauth": [{
             "id": tag, "auth_type": "oauth", "source": "manual:device_code", **tokens,
         }]}}
 
@@ -614,12 +613,12 @@ def test_heal_preserves_independent_grants_for_same_account(fleet, shape, claims
     profile.write_text(json.dumps(store("profile-grant")))
     before = (root.read_bytes(), profile.read_bytes())
     fleet["use"](kid)
-    assert heal_forked_single_use_oauth_grants("openai-codex") is None
+    assert heal_forked_single_use_oauth_grants("xai-oauth") is None
     assert (root.read_bytes(), profile.read_bytes()) == before
     if claims:
         from agent.credential_pool import load_pool
         for _ in range(3):
-            selected = load_pool("openai-codex").select()
+            selected = load_pool("xai-oauth").select()
             assert selected is not None
             assert selected.refresh_token == "independent-profile-grant"
         assert root.read_bytes() == before[0]
@@ -638,8 +637,8 @@ def test_heal_rotated_fork_moves_provider_block_with_the_pool_row(fleet):
         tokens = {"access_token": "at-" + tag, "refresh_token": "rt-" + tag}
         issued = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + exp_off - 3600))
         return {"version": 1,
-                "providers": {"openai-codex": {"tokens": tokens, "last_refresh": issued}},
-                "credential_pool": {"openai-codex": [{
+                "providers": {"xai-oauth": {"tokens": tokens, "last_refresh": issued}},
+                "credential_pool": {"xai-oauth": [{
                     "id": "shared-id", "auth_type": "oauth", "source": "device_code", **tokens,
                     "expires_at_ms": int((time.time() + exp_off) * 1000)}]}}
 
@@ -649,14 +648,14 @@ def test_heal_rotated_fork_moves_provider_block_with_the_pool_row(fleet):
     root.write_text(json.dumps(store("old", 100)))
     (kid / "auth.json").write_text(json.dumps(store("new", 3600)))
     fleet["use"](kid)
-    assert heal_forked_single_use_oauth_grants("openai-codex")["adopted"] is True
+    assert heal_forked_single_use_oauth_grants("xai-oauth")["adopted"] is True
     r, p = json.loads(root.read_text()), json.loads((kid / "auth.json").read_text())
-    assert r["credential_pool"]["openai-codex"][0]["refresh_token"] == "rt-new"
-    assert r["providers"]["openai-codex"]["tokens"]["refresh_token"] == "rt-new"
-    assert "openai-codex" not in p["providers"]
-    assert "openai-codex" not in p.get("credential_pool", {})
+    assert r["credential_pool"]["xai-oauth"][0]["refresh_token"] == "rt-new"
+    assert r["providers"]["xai-oauth"]["tokens"]["refresh_token"] == "rt-new"
+    assert "xai-oauth" not in p["providers"]
+    assert "xai-oauth" not in p.get("credential_pool", {})
     fleet["use"](fleet["root"])
-    assert {e.refresh_token for e in load_pool("openai-codex").entries()} == {"rt-new"}
+    assert {e.refresh_token for e in load_pool("xai-oauth").entries()} == {"rt-new"}
 
 
 def test_heal_leaves_a_different_account_alone(fleet):
@@ -748,17 +747,17 @@ def test_heal_is_a_noop_in_classic_mode(fleet):
 
 # ── C. a SHARED root store is not a fork (#101356) ───────────────────────
 
-def _seed_codex_grant(root):
-    """Give the root store an openai-codex pool row AND a providers block."""
+def _seed_xai_grant(root):
+    """Give the root store an xai-oauth pool row AND a providers block."""
     fresh = int((time.time() + 3600) * 1000)
     store = json.loads((root / "auth.json").read_text())
-    store["credential_pool"]["openai-codex"] = [{
-        "id": "cdx001", "label": "codex", "auth_type": "oauth", "priority": 0,
-        "source": "manual:device_code", "access_token": "cdx-AT0",
-        "refresh_token": "cdx-RT0", "expires_at_ms": fresh,
+    store["credential_pool"]["xai-oauth"] = [{
+        "id": "xai001", "label": "xai", "auth_type": "oauth", "priority": 0,
+        "source": "manual:device_code", "access_token": "xai-AT0",
+        "refresh_token": "xai-RT0", "expires_at_ms": fresh,
     }]
-    store["providers"]["openai-codex"] = {
-        "tokens": {"access_token": "cdx-AT0", "refresh_token": "cdx-RT0", "expires_at_ms": fresh},
+    store["providers"]["xai-oauth"] = {
+        "tokens": {"access_token": "xai-AT0", "refresh_token": "xai-RT0", "expires_at_ms": fresh},
         "last_refresh": fresh / 1000.0,
     }
     (root / "auth.json").write_text(json.dumps(store))
@@ -796,19 +795,19 @@ def test_heal_skips_profile_auth_json_symlinked_to_the_root_store(fleet):
     from hermes_cli.auth import consume_oauth_heal_notices, heal_forked_single_use_oauth_grants
 
     root = fleet["root"]
-    _seed_codex_grant(root)
+    _seed_xai_grant(root)
     before = (root / "auth.json").read_text()
 
     shared = _shared_profile(fleet, "shared", link=lambda target, alias: alias.symlink_to(target))
     fleet["use"](shared)
 
-    assert heal_forked_single_use_oauth_grants("openai-codex") is None
+    assert heal_forked_single_use_oauth_grants("xai-oauth") is None
     assert (root / "auth.json").read_text() == before
     assert (shared / "auth.json").is_symlink()
     assert consume_oauth_heal_notices() == []
     store = json.loads((root / "auth.json").read_text())
-    assert [r["id"] for r in store["credential_pool"]["openai-codex"]] == ["cdx001"]
-    assert store["providers"]["openai-codex"]["tokens"]["refresh_token"] == "cdx-RT0"
+    assert [r["id"] for r in store["credential_pool"]["xai-oauth"]] == ["xai001"]
+    assert store["providers"]["xai-oauth"]["tokens"]["refresh_token"] == "xai-RT0"
 
 
 def test_heal_skips_profile_auth_json_hardlinked_to_the_root_store(fleet):
@@ -817,13 +816,13 @@ def test_heal_skips_profile_auth_json_hardlinked_to_the_root_store(fleet):
     from hermes_cli.auth import heal_forked_single_use_oauth_grants
 
     root = fleet["root"]
-    _seed_codex_grant(root)
+    _seed_xai_grant(root)
     before = (root / "auth.json").read_text()
 
     shared = _shared_profile(fleet, "twin", link=lambda target, alias: os.link(target, alias))
     fleet["use"](shared)
 
-    assert heal_forked_single_use_oauth_grants("openai-codex") is None
+    assert heal_forked_single_use_oauth_grants("xai-oauth") is None
     assert (root / "auth.json").read_text() == before
     assert (shared / "auth.json").samefile(root / "auth.json")
 

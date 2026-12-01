@@ -6,7 +6,7 @@ the client rebuild was attempted, with no try/except to restore them on
 failure.  An exception during ``build_anthropic_client`` / OpenAI client
 construction left the agent with the new model+provider name but the OLD
 client — producing HTTP 400s like "claude-sonnet-4-6 is not supported on
-openai-codex" on the next turn.
+<provider>" on the next turn.
 
 These tests exercise both branches (openai_chat_completions and
 anthropic_messages) and assert that every mutated field returns to its
@@ -45,7 +45,7 @@ def _make_agent_openrouter():
     agent._fallback_chain = []
     agent._fallback_model = None
     agent._config_context_length = None
-    agent.runtime_capabilities = {"native_compaction": False}
+    agent.runtime_capabilities = {}
 
     return agent
 
@@ -72,7 +72,7 @@ def _make_agent_anthropic():
     agent._fallback_chain = []
     agent._fallback_model = None
     agent._config_context_length = None
-    agent.runtime_capabilities = {"native_compaction": False}
+    agent.runtime_capabilities = {}
 
     return agent
 
@@ -93,9 +93,9 @@ def test_openai_client_rebuild_failure_rolls_back_to_original_state():
         with pytest.raises(RuntimeError, match="simulated client build failure"):
             agent.switch_model(
                 new_model="openai/gpt-5",
-                new_provider="openai-codex",
-                api_key="codex-key-new",
-                base_url="https://chatgpt.com/backend-api/codex/responses",
+                new_provider="openai",
+                api_key="openai-key-new",
+                base_url="https://api.openai.com/v1",
                 api_mode="chat_completions",
             )
 
@@ -107,7 +107,7 @@ def test_openai_client_rebuild_failure_rolls_back_to_original_state():
     assert agent.api_key == "or-key-original"
     assert agent.client is original_client
     assert agent._client_kwargs == original_kwargs
-    assert agent.runtime_capabilities == {"native_compaction": False}
+    assert agent.runtime_capabilities == {}
 
 def test_anthropic_client_rebuild_failure_rolls_back_to_original_state():
     """When build_anthropic_client raises, every mutated field must restore."""

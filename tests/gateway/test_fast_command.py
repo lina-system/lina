@@ -180,8 +180,8 @@ async def test_session_fast_override_beats_config_default(monkeypatch, tmp_path)
     assert runner._resolve_session_service_tier(session_key="other-session") == "priority"
 
 
-_ASTRA_ON_CODEX = {"model": "gpt-6-astra", "provider": "openai-codex",
-                   "base_url": "https://chatgpt.com/backend-api/codex", "api_key": "***"}
+_ASTRA_ON_OPENAI = {"model": "gpt-6-astra", "provider": "openai",
+                    "base_url": "https://api.openai.com/v1", "api_key": "***"}
 _GPT_ON_OPENROUTER = {"model": "openai/gpt-5.4", "provider": "openrouter",
                       "base_url": "https://openrouter.ai/api/v1", "api_key": "***"}
 
@@ -189,7 +189,7 @@ _GPT_ON_OPENROUTER = {"model": "openai/gpt-5.4", "provider": "openrouter",
 @pytest.mark.asyncio
 @pytest.mark.parametrize("default_model, override, command, accepted", [
     # #118761: Astra picked with session /model over a default /fast can't serve.
-    ("claude-sonnet-4-6", _ASTRA_ON_CODEX, "/fast ultrafast", True),
+    ("claude-sonnet-4-6", _ASTRA_ON_OPENAI, "/fast ultrafast", True),
     # Converse: a fast-capable default must not admit a session route whose turns never carry the tier.
     ("claude-opus-5-5", _GPT_ON_OPENROUTER, "/fast fast", False),
 ])
@@ -228,7 +228,7 @@ async def test_fast_override_lands_under_the_recovered_telegram_topic_key(monkey
     raw_key = runner._session_key_for_source(source)
     turn_key = runner._session_key_for_source(dataclasses.replace(source, thread_id="77"))
     assert turn_key != raw_key
-    runner._session_model_overrides[turn_key] = dict(_ASTRA_ON_CODEX)
+    runner._session_model_overrides[turn_key] = dict(_ASTRA_ON_OPENAI)
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
     monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config=None: "claude-sonnet-4-6")

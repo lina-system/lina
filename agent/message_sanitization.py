@@ -482,8 +482,6 @@ __all__ = [
 
 
 # -- call_id policy: hash synthesis, ``call_id or id`` coalescing, duplicate-id repair ----
-# NOT merged with codex_event_projector._deterministic_call_id (maps app-server ITEM ids,
-# not chat tool-call content; merging would change ids and invalidate caches).
 # HARD INVARIANT: deterministic (never uuid4) and byte-identical for existing inputs —
 # these ids feed prompt-cache prefixes.
 
@@ -499,14 +497,10 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
 
 # --------------------------------------------------------------------------- call_id policy — single owner
 # (audit F4, incident chain I4) ---------------------------------------------------------------------------
-# Three forked policy sites converged here: * agent/codex_responses_adapter.py `_deterministic_call_id` —
-# hash synthesis when a provider omits call_id (fa3ab2ffd0 → e45f2b39e2). *
-# run_agent.AIAgent._get_tool_call_id_static — `call_id or id` coalescing for dicts and SDK objects. *
-# run_agent.AIAgent._uniquify_tool_call_ids — duplicate-id repair with deterministic `_d<n>` suffixes
-# (#58327 loss class). NOT consolidated (different scheme on purpose):
-# agent/transports/codex_event_projector._deterministic_call_id maps codex app-server ITEM ids
-# (`codex_<type>_<item_id>`), not chat tool-call content; merging the two would change ids and invalidate
-# prompt caches. HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
+# Three forked policy sites converged here: hash synthesis when a provider omits call_id
+# (fa3ab2ffd0 → e45f2b39e2); run_agent.AIAgent._get_tool_call_id_static — `call_id or id` coalescing
+# for dicts and SDK objects; run_agent.AIAgent._uniquify_tool_call_ids — duplicate-id repair with
+# deterministic `_d<n>` suffixes (#58327 loss class). HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
 # for existing inputs — these ids feed prompt-cache prefixes.
 def deterministic_call_id(fn_name: str, arguments: str, index: int = 0) -> str:
     """Deterministic call_id fallback when the API omits one (random ids would break caching)."""
@@ -537,9 +531,9 @@ def tool_result_id_variants(tool_call_id: Any) -> frozenset[str]:
 
 
 def coalesce_tool_call_id(tc: Any) -> str:
-    """Effective call id of a tool_call entry (dict or object); ``""`` when none. Codex Responses
-    carry ``call_id`` (authoritative pairing key), Chat Completions ``id`` only, and bridge ids
-    may be ``call_id|response_item_id``."""
+    """Effective call id of a tool_call entry (dict or object); ``""`` when none. ``call_id`` is the
+    authoritative pairing key when present (rows from the removed Codex Responses route), Chat
+    Completions carry ``id`` only, and bridge ids may be ``call_id|response_item_id``."""
     for raw in (_tc_field(tc, "call_id"), _tc_field(tc, "id")):
         value = raw.strip() if isinstance(raw, str) else ""
         if value:
@@ -763,7 +757,6 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
     The single wire-truth predicate the compaction TRIGGER estimator and the tail-budget
     walks must share: if they disagree, a reasoning-heavy session can look over-threshold
     to preflight yet fully tail-protected to the walk — an infinite compaction loop.
-    ``codex_responses`` never reads the text keys (continuity rides the encrypted sidecar).
     A runtime rejection is not visible here; both sides then over-charge identically.
     """
     if (api_mode or "") == "anthropic_messages":
@@ -775,7 +768,7 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
         return needs_reasoning_echo(provider, model, base_url)
     route = reasoning_replay_route(api_mode, provider, model, base_url)
     if route.carriers is None:
-        return (api_mode or "") != "codex_responses" and route.pad
+        return route.pad
     return bool(route.carriers & {RC, R})
 
 

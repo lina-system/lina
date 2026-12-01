@@ -5,7 +5,7 @@ falls back to ``DEFAULT_CONFIG`` — so ``resolve_provider('auto')``'s tier-2
 config check finds no ``model.provider`` and the tier-3 env sniff
 (OPENROUTER_API_KEY / OPENAI_API_KEY) or tier-4 pool probe silently adopts the
 PAID openrouter provider, even though the user's real (broken) config may name
-a completely different provider (e.g. ``openai-codex``). Real money, zero
+a completely different provider (e.g. ``nous``). Real money, zero
 consent.
 
 The fix: ``hermes_cli.config`` records active parse failures
@@ -34,7 +34,7 @@ def _clean_inference_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-CORRUPT_YAML = "model:\n  provider: openai-codex\n  default: gpt-5.5\n broken: [unterminated\n"
+CORRUPT_YAML = "model:\n  provider: nous\n  default: gpt-5.5\n broken: [unterminated\n"
 VALID_YAML = "gateway:\n  enabled: false\n"
 
 

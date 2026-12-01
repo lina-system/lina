@@ -436,7 +436,7 @@ def _config_api_key_is_env_ref(endpoint_id: str) -> bool:
     return bool(isinstance(raw_key, str) and re.search(r"\$\{[^}]+\}", raw_key))
 
 
-_DESKTOP_API_MODES = {"chat_completions", "codex_responses", "anthropic_messages"}
+_DESKTOP_API_MODES = {"chat_completions", "anthropic_messages"}
 
 
 def _endpoint_api_mode(entry: dict[str, Any]) -> str:
@@ -954,10 +954,8 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     return resolved, resp
 
 
-_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions", "codex_responses": "/responses",
-                     "anthropic_messages": "/messages"}
-_TRANSPORT_LABELS = {"chat_completions": "Chat Completions", "codex_responses": "Responses API",
-                     "anthropic_messages": "Anthropic Messages"}
+_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions", "anthropic_messages": "/messages"}
+_TRANSPORT_LABELS = {"chat_completions": "Chat Completions", "anthropic_messages": "Anthropic Messages"}
 
 
 def _auto_api_mode(base_url: str) -> str:
@@ -979,8 +977,6 @@ async def _probe_transport_route(client, base_url: str, mode: str, model: str, h
         payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
         token = headers.get("Authorization", "").removeprefix("Bearer ")
         headers = {**headers, "anthropic-version": "2023-06-01", **({"x-api-key": token} if token else {})}
-    elif mode == "codex_responses":
-        payload = {"model": model, "input": "hi", "max_output_tokens": 16}
     else:
         payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
     try:

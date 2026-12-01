@@ -428,10 +428,8 @@ _CUSTOM_API_MODES = (
      ("1", "auto", "detect", "auto-detect")),
     ("chat_completions", "Chat Completions", "Use /chat/completions for standard OpenAI-compatible servers.",
      ("2", "chat", "chat_completions", "completions")),
-    ("codex_responses", "Responses / Codex", "Use /responses for Codex-compatible tool-calling backends.",
-     ("3", "responses", "codex", "codex_responses")),
     ("anthropic_messages", "Anthropic Messages", "Use /v1/messages for Anthropic-compatible endpoints.",
-     ("4", "anthropic", "anthropic_messages", "messages")))
+     ("3", "anthropic", "anthropic_messages", "messages")))
 _CUSTOM_API_MODE_ANSWERS = {answer: value for value, _, _, answers in _CUSTOM_API_MODES for answer in answers}
 
 
@@ -448,7 +446,7 @@ def _prompt_custom_api_mode_selection(base_url: str, current_api_mode: str = "")
         _say(f"  {idx}. {label}{suffix}", f"     {description}")
 
     try:
-        raw = input("Choice [1-4, Enter to keep current/detected]: ").strip().lower()
+        raw = input("Choice [1-3, Enter to keep current/detected]: ").strip().lower()
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         raise

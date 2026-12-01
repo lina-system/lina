@@ -14,9 +14,8 @@ Pinned scenarios:
   * ``auth_mode: entra_id`` + ``chat_completions`` → plain OpenAI
     client with a callable ``api_key`` (the bearer-token provider) —
     confirms the callable survives the auxiliary path end-to-end.
-  * ``auth_mode: entra_id`` + GPT-5.x model → CodexAuxiliaryClient
-    wrapping the OpenAI client (api_mode auto-upgrades to
-    codex_responses).
+  * ``auth_mode: entra_id`` + GPT-5.x model → the same plain OpenAI
+    client on ``chat_completions`` (no Responses upgrade).
   * Anthropic-style + entra_id → rejected at the runtime resolver,
     so the aux path returns ``(None, None)``.
   * Failure path when no model is configured returns ``(None, None)``
@@ -29,6 +28,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from openai import OpenAI
 
 
 @pytest.fixture(autouse=True)
@@ -172,12 +172,11 @@ class TestAuxAzureFoundryEntra:
         # runtime resolver only when the user re-saves config).
         assert received["base_url"] == "https://r.openai.azure.com/openai/v1"
 
-    def test_codex_responses_with_entra_wraps_correctly(
+    def test_gpt5_with_entra_stays_on_plain_chat_client(
         self, monkeypatch, fake_azure_identity, patch_load_config,
     ):
-        """GPT-5.x deployment on Entra ID — auto-upgraded to
-        codex_responses, wrapped in CodexAuxiliaryClient, callable
-        api_key handed to the underlying OpenAI SDK."""
+        """GPT-5.x deployment on Entra ID — stays a plain chat-completions
+        OpenAI client, callable api_key handed to the OpenAI SDK."""
         from agent import auxiliary_client as _aux
 
         received = {}
@@ -198,11 +197,9 @@ class TestAuxAzureFoundryEntra:
         })
         client, resolved = _aux._try_azure_foundry(model="gpt-5.4-mini")
         assert resolved == "gpt-5.4-mini"
-        assert isinstance(client, _aux.CodexAuxiliaryClient)
-        # The Codex wrapper received an OpenAI client built with the
-        # callable api_key — verify against the SDK constructor record,
-        # not the wrapper attribute (which mirrors the SDK's empty-
-        # string representation).
+        assert isinstance(client, _FakeOpenAI)
+        # Verify against the SDK constructor record, not the client
+        # attribute (which mirrors the SDK's empty-string representation).
         assert callable(received["api_key"])
         assert received["api_key"]().startswith("jwt-for-")
 
@@ -363,8 +360,8 @@ class TestResolveProviderClientAzureFoundry:
 
 
 # ---------------------------------------------------------------------------
-# api_mode aliases — ``responses`` (user-facing spelling) must select the
-# Responses adapter exactly like ``codex_responses`` (#39750)
+# api_mode aliases — ``responses`` (user-facing spelling) now resolves to
+# chat_completions, so it yields the plain OpenAI client (#39750)
 # ---------------------------------------------------------------------------
 
 
@@ -374,11 +371,9 @@ class TestAzureFoundryResponsesAlias:
         "base_url": "https://r.services.ai.azure.com/openai/v1", "api_mode": "responses",
     }
 
-    def test_task_level_responses_alias_routes_vision_through_responses_adapter(self, monkeypatch):
-        """``auxiliary.vision.api_mode: responses`` on an azure-foundry route used to yield a
-        plain chat-completions client (401 from /chat/completions on a Responses-only
-        deployment, #39750); the alias must reach the Codex/Responses adapter and keep the
-        first-class provider identity."""
+    def test_task_level_responses_alias_routes_vision_through_chat_client(self, monkeypatch):
+        """``auxiliary.vision.api_mode: responses`` on an azure-foundry route resolves to
+        chat_completions and keeps the first-class provider identity."""
         from agent import auxiliary_client as _aux
 
         cfg = {"model": {"provider": "openrouter", "default": "x"}, "auxiliary": {"vision": dict(self._AUX_VISION)}}
@@ -389,9 +384,9 @@ class TestAzureFoundryResponsesAlias:
         provider, client, model = _aux.resolve_vision_provider_client()
         assert provider == "azure-foundry"
         assert model == "gpt-5.4-nano"
-        assert isinstance(client, _aux.CodexAuxiliaryClient)
+        assert isinstance(client, OpenAI)
 
-    def test_explicit_responses_alias_kwarg_wraps_in_codex_adapter(self, monkeypatch, patch_load_config):
+    def test_explicit_responses_alias_kwarg_yields_plain_chat_client(self, monkeypatch, patch_load_config):
         """A caller-supplied ``api_mode="responses"`` is canonicalized at the resolver chokepoint."""
         from agent import auxiliary_client as _aux
 
@@ -400,4 +395,4 @@ class TestAzureFoundryResponsesAlias:
 
         client, model = _aux.resolve_provider_client("azure-foundry", "gpt-5.4-nano", api_mode="responses")
         assert model == "gpt-5.4-nano"
-        assert isinstance(client, _aux.CodexAuxiliaryClient)
+        assert isinstance(client, OpenAI)

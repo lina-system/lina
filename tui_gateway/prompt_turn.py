@@ -224,8 +224,6 @@ def _route_turn_images(agent, prompt: Any, images: list[str]) -> Any:
         mode = decide_image_input_mode(
             _provider, _model, _tui_load_config(),
             requested_provider=getattr(agent, "requested_provider", ""))
-        if getattr(agent, "api_mode", "") == "codex_app_server":
-            mode = "text"
     except Exception as _img_exc:
         print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}",
               file=sys.stderr)
@@ -938,8 +936,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
-    # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
-    # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
+    # A runtime that delivers its final message as an interim never sets response_previewed; the client
+    # would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)
     if result.get("response_previewed") or (callable(was_delivered) and was_delivered(raw) is True):
         payload["response_previewed"] = True

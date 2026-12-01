@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ استغرق اختصار سجل المحادثة وقتًا طويلًا، فتخطّيته وأبقيت كل شيء كما هو. شغّل /compress لإعادة المحاولة أو /new للبدء من جديد."
     hygiene_timeout_doctor_hint: " إذا تكرّر ذلك، شغّل `hermes doctor` على المضيف."
     hygiene_failed: "⚠️ فشل اختصار سجل المحادثة، فأبقيت كل شيء كما هو. شغّل /compress لإعادة المحاولة أو /new للبدء من جديد. إذا تكرّر ذلك، شغّل `hermes doctor` على المضيف."
-    codex_nothing: "🗜️ لا شيء لضغطه: هذه الجلسة تعمل على بيئة Codex app-server، وسياقها يعيش في سلسلة يملكها Codex ولا توجد إلا أثناء نشاط الوكيل. أرسل رسالة أولًا ثم /compress — أو /reset للبدء من جديد."
-    codex_compacted: "🗜️ تم ضغط سلسلة Codex app-server (thread/compact). نسخة النص المرآتية لم تتغيّر عن قصد — يحمل الـ app-server الآن السياق المضغوط."
-    codex_incomplete: "⚠️ لم يكتمل ضغط Codex app-server — السلسلة لم تتغيّر. راجع سجلات الـ app-server، أو أعد المحاولة بـ /compress، أو استخدم /reset لجلسة نظيفة."
   debug:
     upload_failed: "✗ فشل رفع تقرير التصحيح: {error}"
     header: "**تم رفع تقرير التصحيح:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "السياق المُقدّر: ~{count} رمزًا"
     detailed_after_first: "_(الاستخدام المُفصّل متاح بعد أول رد من الوكيل)_"
     no_data: "لا تتوفّر بيانات استخدام لهذه الجلسة."
-    unknown_subcommand: "أمر فرعي غير معروف لـ /usage: `{args}`. جرّب `/usage` أو `/usage reset [--force]`."
-    reset_wrong_provider: "إعادة تعيين الاستخدام المُدّخر متاحة فقط على مزوّد openai-codex. بدّل عبر `/model` أولًا."
+    unknown_subcommand: "أمر فرعي غير معروف لـ /usage: `{args}`. جرّب `/usage`."
   credits:
     not_logged_in: "لم تُسجّل الدخول إلى Nous Portal. سجّل الدخول لرؤية رصيد أرصدتك وإعادة الشحن."
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "قيد إعادة التشغيل"
     action_shutting_down: "قيد إيقاف التشغيل"
     reject_model: "الوكيل قيد التشغيل — انتظر أو استخدم /stop أولًا، ثم بدّل النموذج."
-    reject_codex_runtime: "الوكيل قيد التشغيل — انتظر أو استخدم /stop أولًا، ثم غيّر بيئة التشغيل."
     reject_moa: "الوكيل قيد التشغيل — انتظر أو استخدم /stop أولًا، ثم شغّل /moa."
     drain_queued: "⏳ البوّابة {action} — رسالتك في قائمة الانتظار للدور التالي بعد عودتها."
     drain_rejected: "⏳ البوّابة {action} ولا تقبل دورًا آخر الآن."
@@ -951,8 +946,6 @@ gateway:
     title_matching: "الجلسات المطابقة لـ “{query}”"
     title_all: "الجلسات"
     title_named: "الجلسات المسمّاة"
-  codex_runtime:
-    config_load_failed: "❌ تعذّر تحميل الإعدادات: {error}"
   topup:
     header: "💳 **رصيد Nous**"
     portal_link: "أدِر الفوترة من البوابة: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "عرض الإعدادات الحالية"
   model:
     description: "تبديل النموذج (على مستوى الجلسة؛ --global للتثبيت الدائم)"
-  codex-runtime:
-    description: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
   personality:
     description: "تعيين شخصية محددة مسبقًا"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "إعادة تشغيل البوّابة بسلاسة بعد إنهاء التشغيلات النشطة"
   usage:
-    description: "عرض استخدام الرموز وحدود المعدّل؛ `reset` يستبدل إعادة تعيين حد Codex المدّخرة"
+    description: "عرض استخدام الرموز وحدود المعدّل"
   subscription:
     description: "عرض خطة Nous الخاصة بك وتغييرها في المتصفح"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "تم تطبيع النموذج '{old}' إلى '{new}' للمزوّد {provider}."
     stripped_provider_prefix: "أُزيلت بادئة المزوّد من '{old}'؛ يُستخدم '{new}' للمزوّد {provider}."
     restored_from_session: "استُعيد النموذج من الجلسة: {model}"
-    could_not_load_config: "❌ تعذّر تحميل الإعدادات: {error}"
-    tip_reset_new_session: "نصيحة: `/reset` يبدأ جلسة جديدة فورًا."
   single_query:
     query_label: "الاستعلام:"
     kanban_run_reclaimed: "كانبان: استُرجع تشغيل هذا العامل قبل أن يبدأ؛ جارٍ الخروج"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "نصيحة: استخدم 'all' أو '*' لتفعيل كل مجموعات الأدوات"
     example: "مثال: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "أمر فرعي غير معروف لـ /usage: {args}. جرّب /usage أو /usage reset [--force]."
-    reset_wrong_provider: "إعادة تعيين الاستخدام المُدَّخر متاحة فقط مع المزوّد openai-codex."
-    reset_switch_hint: "بدّل أولًا عبر `/model` أو `hermes auth`."
-    checking_reset_credits: "⏳ جارٍ التحقق من رصيد إعادة التعيين المُدَّخر..."
-    codex_timeout: "❌ انتهت مهلة الاتصال بخادم Codex — أعد المحاولة بعد قليل."
+    unknown_subcommand: "أمر فرعي غير معروف لـ /usage: {args}. جرّب /usage."
     no_api_calls: "(._.) لم تُجرَ أي استدعاءات API في هذه الجلسة بعد."
     header_session: "📊 استخدام الرموز في الجلسة"
     label_model: "النموذج:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "المزوّدون المخصصون: احفظ نقاط نهاية مسمّاة في config.yaml تحت custom_providers."
   t210: "يحقن HERMES_EPHEMERAL_SYSTEM_PROMPT موجّه نظام لا يُحفظ في السجل أبدًا."
   t211: "يدعم credential_pool_strategies استراتيجيات التدوير fill_first وround_robin وleast_used وrandom."
-  t212: "يضبط hermes auth add nous أو hermes auth add openai-codex المزوّدين المعتمدين على OAuth."
+  t212: "يضبط hermes auth add nous المزوّدين المعتمدين على OAuth."
   t213: "يدعم خادم API كلًّا من Chat Completions وResponses API مع حالة محفوظة على جانب الخادم."
   t214: "يعرض tool_preview_length: 0 في الإعدادات مسارات الملفات كاملةً في شريط نشاط مؤشر الانتظار."
   t215: "يشغّل hermes status --deep فحوصات تشخيصية أعمق عبر جميع المكوّنات."

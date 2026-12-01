@@ -7,7 +7,6 @@ the right prefix but at the wrong path is visible, never silently answered):
 
 * ``chat``      — OpenAI Chat Completions (JSON or SSE)
 * ``anthropic`` — Anthropic Messages (JSON or SSE)
-* ``responses`` — OpenAI Responses (SSE event stream)
 * ``listing``   — ``GET`` model listing (OpenAI ``data`` shape), or a scripted
   status / hang so picker fallbacks can be exercised
 
@@ -217,39 +216,6 @@ def _anthropic_json(fake: CatalogFake, text: str, call_id: str | None) -> dict[s
             "usage": {"input_tokens": USAGE_IN, "output_tokens": USAGE_OUT}}
 
 
-def _responses_events(fake: CatalogFake, text: str, call_id: str | None) -> list[dict[str, Any]]:
-    rid = f"resp_{uuid.uuid4().hex[:10]}"
-    usage = {"input_tokens": USAGE_IN, "output_tokens": USAGE_OUT, "total_tokens": USAGE_IN + USAGE_OUT,
-             "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}
-    shell = {"id": rid, "object": "response", "created_at": int(time.time()), "model": "catalog-model-a",
-             "status": "in_progress", "output": []}
-    if call_id:
-        item = {"type": "function_call", "id": f"fc_{call_id}", "call_id": call_id, "name": fake.tool_name,
-                "arguments": json.dumps(fake.tool_args), "status": "completed"}
-        middle = [
-            {"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": "", "status": "in_progress"}},
-            {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": item["id"],
-             "delta": item["arguments"]},
-            {"type": "response.output_item.done", "output_index": 0, "item": item},
-        ]
-    else:
-        item = {"type": "message", "id": f"msg_{rid}", "role": "assistant", "status": "completed",
-                "content": [{"type": "output_text", "text": text, "annotations": []}]}
-        middle = [
-            {"type": "response.output_item.added", "output_index": 0,
-             "item": {**item, "content": [], "status": "in_progress"}},
-            {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": item["id"],
-             "delta": text},
-            {"type": "response.output_item.done", "output_index": 0, "item": item},
-        ]
-    done = {**shell, "status": "completed", "output": [item], "usage": usage}
-    events = [{"type": "response.created", "response": shell}, *middle,
-              {"type": "response.completed", "response": done}]
-    for seq, e in enumerate(events):
-        e["sequence_number"] = seq
-    return events
-
-
 def _handler_for(fake: CatalogFake) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -326,7 +292,7 @@ def _handler_for(fake: CatalogFake) -> type[BaseHTTPRequestHandler]:
             except json.JSONDecodeError:
                 body = {"_raw": raw.decode("utf-8", "replace")}
             dialect = fake.routes.get(bare_path(self.path), "unknown")
-            dialect = dialect if dialect in ("chat", "anthropic", "responses") else "unknown"
+            dialect = dialect if dialect in ("chat", "anthropic") else "unknown"
             fake._record(Recorded("POST", self.path, self._headers(), body, dialect))
             if dialect == "unknown":
                 self._json(404, {"error": {"message": f"unsupported path {self.path}"}})
@@ -348,20 +314,11 @@ def _handler_for(fake: CatalogFake) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
                 return
-            if dialect == "anthropic":
-                if not stream:
-                    self._json(200, _anthropic_json(fake, text, call_id))
-                    return
-                self._sse_open()
-                for name, data in _anthropic_events(fake, text, call_id):
-                    self._sse(data, event=name)
-                return
-            events = _responses_events(fake, text, call_id)
             if not stream:
-                self._json(200, events[-1]["response"])
+                self._json(200, _anthropic_json(fake, text, call_id))
                 return
             self._sse_open()
-            for e in events:
-                self._sse(e, event=e["type"])
+            for name, data in _anthropic_events(fake, text, call_id):
+                self._sse(data, event=name)
 
     return Handler

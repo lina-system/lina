@@ -20,12 +20,6 @@ class _Agent:
     def _needs_thinking_reasoning_pad(self):
         return False
 
-    def _split_responses_tool_id(self, raw):
-        return (None, None)
-
-    def _derive_responses_function_call_id(self, call_id, item_id):
-        return item_id
-
     def _deterministic_call_id(self, *a):
         return "call_x"
 

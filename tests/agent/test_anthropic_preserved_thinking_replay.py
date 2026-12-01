@@ -102,7 +102,7 @@ def _agent(db, session_id="s1", model="claude-opus-4-6", route=ANTHROPIC):
     agent._copy_reasoning_content_for_api = (
         lambda source, target: copy_reasoning_content_for_api(agent, source, target)
     )
-    agent._should_sanitize_tool_calls = lambda: False
+    agent._sanitize_tool_calls_for_strict_api = lambda api_msg, *args, **kwargs: api_msg
     agent._sanitize_api_messages = lambda value: value
     agent._emit_warning = agent._vprint = lambda *args, **kwargs: None
     agent._drop_thinking_only_and_merge_users = lambda value, **kwargs: value

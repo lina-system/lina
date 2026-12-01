@@ -139,25 +139,6 @@ def _custom_provider_runtime_ids(value: Any) -> set[str]:
     return {normalized, f"custom:{normalized}"}
 
 
-def _resolve_compression_threshold(
-    global_threshold: float, model_cthresh: Optional[float], *, model: Optional[str] = None,
-    is_codex_autoraise: bool,
-) -> tuple[float, Optional[dict[str, Any]]]:
-    """Global compaction threshold merged with a per-model override.
-
-    Returns ``(threshold, autoraise_notice)``; the notice is set only when a Codex autoraise
-    actually RAISES the threshold — it never lowers a higher user value (the user deliberately
-    keeps more raw context). Other overrides (Arcee Trinity) stay unconditional.
-    """
-    if model_cthresh is None:
-        return global_threshold, None
-    if is_codex_autoraise:
-        if model_cthresh <= global_threshold + 1e-9:
-            return global_threshold, None
-        return model_cthresh, {"model": model, "from": global_threshold, "to": model_cthresh}
-    return model_cthresh, None
-
-
 def _normalized_custom_base_url(value: Any) -> str:
     if not isinstance(value, str):
         return ""
@@ -239,23 +220,6 @@ def _normalize_run_budget_seconds(value) -> Optional[float]:
 
 
 
-def _refuse_checkpoint_required_on_codex_app_server(
-    checkpoint_required: bool, api_mode: Optional[str]
-) -> None:
-    """Fail closed at init: the codex app-server compacts its own thread without a truthful
-    pre-compaction boundary (default "native" mode), so a required checkpoint can't be
-    guaranteed — the compress_context() guard alone cannot cover native turns."""
-    if checkpoint_required and api_mode == "codex_app_server":
-        raise RuntimeError(
-            "BLOCKED_MISSING_PREREQUISITE: compression.checkpoint_required "
-            "is incompatible with the codex_app_server API mode: the codex "
-            "agent compacts its own thread without a truthful pre-compaction "
-            "transcript boundary, so a required pre-compress checkpoint "
-            "cannot be guaranteed. Disable compression.checkpoint_required "
-            "or use a non-app-server API mode."
-        )
-
-
 def _parse_config_int(raw: Any, default: int) -> int:
     """Strict int coercion: rejects bool (YAML ``true`` → 1) and fractional floats."""
     if isinstance(raw, bool):
@@ -285,10 +249,7 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-_EXPLICIT_API_MODES = {
-    "chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse",
-    "codex_app_server",
-}
+_EXPLICIT_API_MODES = {"chat_completions", "anthropic_messages", "bedrock_converse"}
 
 
 def _resolve_api_mode(agent, api_mode, provider_name, base_url):
@@ -302,14 +263,6 @@ def _resolve_api_mode(agent, api_mode, provider_name, base_url):
         # A provider plugin's own dialect (``register_transport(api_mode, cls)``) is as explicit
         # as the in-tree modes; rewriting it to chat_completions silently dropped its transport.
         agent.api_mode = api_mode
-    elif agent.provider in {"openai-codex", "xai", "xai-oauth"}:
-        agent.api_mode = "codex_responses"
-    elif provider_name is None and host == "chatgpt.com" and "/backend-api/codex" in url:
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-    elif provider_name is None and host == "api.x.ai":
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai"
     elif agent.provider == "anthropic" or (provider_name is None and host == "api.anthropic.com"):
         agent.api_mode = "anthropic_messages"
         agent.provider = "anthropic"
@@ -327,14 +280,7 @@ def _resolve_api_mode(agent, api_mode, provider_name, base_url):
         agent.api_mode = nous_api_mode(agent.model)
     else:
         # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
-        # Covers api.meta.ai → codex_responses (prompt caching: 0% on chat vs 93-99%).
-        # URL-driven, not provider-name-driven: `providers.meta` may point anywhere.
         try:
-            # Note: provider="meta" without an api.meta.ai base_url (or with a non-api.meta.ai base_url)
-            # intentionally falls through to chat_completions here. The wire protocol for Meta is URL-driven
-            # BY DESIGN, not provider-name-driven, because user config `providers.meta` may point at any
-            # OpenAI-compatible endpoint, and forcing `codex_responses` on the provider name alone would
-            # break custom endpoints named "meta" that do not host the Responses API. See #63425.
             from hermes_cli.providers import host_mandated_api_mode as _host_mandated_api_mode
             _mandated = _host_mandated_api_mode(base_url or "")
         except Exception:
@@ -385,37 +331,6 @@ def _finalize_routing(agent, api_mode, credential_pool):
     # swap can change the route later, so ``_swap_credential`` applies the same helper again.
     from hermes_cli.anon_auth import pin_model_for_route
     agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
-
-    # Auto-upgrade to Responses for GPT-5.x-style models and direct OpenAI URLs, unless
-    # api_mode was explicit, the runtime is ACP (`acp://` clients route themselves, no
-    # Responses surface) or Azure OpenAI (gpt-5.x on /chat/completions only). Provider
-    # exceptions live in _provider_model_requires_responses_api.
-    from hermes_cli.runtime_provider_backends import _is_external_process_provider
-
-    _base_lower = str(agent.base_url or "").lower()
-    if (
-        # GPT-5.x models usually require the Responses API path; a profile's api_mode_for_model may keep one on
-        # chat completions. ACP runtimes are excluded: an ACP client routes itself (no Responses surface). Keyed on the
-        # `acp://` scheme AND the profile's external_process auth_type (an `<X>_ACP_BASE_URL` override
-        # can carry an https marker), not one vendor, so every ACP client is covered. When api_mode was explicitly
-        # provided, respect it — the user knows what their endpoint supports (#10473). Exception: Azure
-        # OpenAI serves gpt-5.x on /chat/completions and does NOT support the Responses API — skip the
-        # upgrade for Azure (openai.azure.com), even though it looks OpenAI-compatible.
-        api_mode is None
-        and agent.api_mode == "chat_completions"
-        and not is_actual_route(agent.provider, agent.base_url)
-        and not _base_lower.startswith(("acp://", "acp+tcp://"))
-        and not _is_external_process_provider(agent.provider)
-        and not agent._is_azure_openai_url()
-        and (
-            agent._is_direct_openai_url()
-            or agent._provider_model_requires_responses_api(agent.model, provider=agent.provider)
-        )
-    ):
-        agent.api_mode = "codex_responses"
-        # Invalidate the eager-warmed transport cache — api_mode changed after the warm.
-        if hasattr(agent, "_transport_cache"):
-            agent._transport_cache.clear()
 
     # Pre-warm the OpenRouter metadata cache (1h TTL) off-thread so the first pricing estimate
     # doesn't block. Process-level Event guard: an unguarded spawn leaks a thread per message.
@@ -505,11 +420,6 @@ _TURN_STATE: dict[str, Any] = {
 # Session persistence state.
 _SESSION_STATE: dict[str, Any] = {
     "_session_messages": list,
-    # Responses encrypted-reasoning replay. The first ``invalid_encrypted_content`` rejection only
-    # strips the stale blobs (a rotated sealing key); a second one means the route cannot round-trip
-    # its own fresh blobs, so replay is disabled for the session (stateless continuity).
-    "_codex_reasoning_replay_enabled": True,
-    "_codex_reasoning_replay_rejected": False,
     "_memory_write_origin": "assistant_tool",
     "_memory_write_context": "foreground",
     # Cached system prompt (built once, rebuilt on compression) + its cross-session-stable
@@ -552,7 +462,7 @@ _STREAM_STATE: dict[str, Any] = {
     "_stream_context_scrubber": StreamingContextScrubber,
     "_stream_think_scrubber": StreamingThinkScrubber,
     "_current_streamed_assistant_text": "",  # so a later completed interim isn't re-sent
-    "_delivered_interim_texts": set,  # interims this user turn (spans Codex continuations)
+    "_delivered_interim_texts": set,  # interims delivered this user turn
     # Single-writer guard for the delta sink: each attempt claims a monotonic writer token and
     # the sink drops chunks from threads holding a stale one, so a superseded stream can't
     # interleave with the retry's. Threads that never claimed are never fenced.
@@ -772,7 +682,7 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     """
     from agent.auxiliary_client import resolve_provider_client
     _routed_client, _ = resolve_provider_client(
-        agent.provider or "auto", model=agent.model, raw_codex=True)
+        agent.provider or "auto", model=agent.model)
     if _routed_client is not None:
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")
@@ -793,7 +703,7 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
             from hermes_cli.fallback_config import resolve_entry_api_key
             _fb_explicit_key = resolve_entry_api_key(_fb)
             _fb_client, _fb_model = resolve_provider_client(
-                _fb["provider"], model=_fb["model"], raw_codex=True,
+                _fb["provider"], model=_fb["model"],
                 explicit_base_url=_fb.get("base_url"), explicit_api_key=_fb_explicit_key,
             )
         except Exception as _fb_exc:
@@ -944,8 +854,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
 
 
 def _build_client(agent, api_key, base_url, fallback_model):
-    # LLM client per wire mode (raw_codex=True: the main agent needs direct
-    # responses.stream()). One provider/model timeout up front so every path applies it.
+    # LLM client per wire mode. One provider/model timeout up front so every path applies it.
     agent._anthropic_client = None
     agent._is_anthropic_oauth = False
     _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)
@@ -959,14 +868,12 @@ def _build_client(agent, api_key, base_url, fallback_model):
         _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
 
 
-def _lazy_headers(module: str, name: str, pass_key: bool = False, pass_base: bool = False):
+def _lazy_headers(module: str, name: str, pass_base: bool = False):
     """Header factory ``(api_key, base_url) -> dict`` importing ``module.name`` at call time.
-    ``pass_key`` forwards ``(key, base_url=base)``; ``pass_base`` forwards ``(base)``."""
-    def factory(key, base):
+    ``pass_base`` forwards ``(base)``."""
+    def factory(_key, base):
         import importlib
         fn = getattr(importlib.import_module(module), name)
-        if pass_key:
-            return fn(key, base_url=base)
         return fn(base) if pass_base else fn()
     return factory
 
@@ -980,7 +887,6 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
     ("api.routermint.com", _lazy_headers("agent.client_lifecycle", "_routermint_headers")),
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
     ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
-    ("chatgpt.com", _lazy_headers("agent.codex_headers", "codex_cloudflare_headers", pass_key=True)),
     ("x.ai", _lazy_headers("tools.xai_http", "hermes_xai_default_headers")),
 ]
 
@@ -1132,7 +1038,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
 
 
 def _apply_display_config(agent, _agent_cfg, platform):
-    # show_commentary: Codex phase=commentary → interim path (true) or reasoning channel.
+    # show_commentary: persisted phase=commentary message items → interim path (true) or reasoning channel.
     agent.show_commentary = bool(_cfg_dict(_agent_cfg, "display").get("show_commentary", True))
 
     # Window (seconds) for the bounded /fast auto|cold modes (agent.fast_mode).
@@ -1309,7 +1215,7 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
     ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
 
-    # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
+    # "auto" / false (off), true (all api_modes), or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
 
     # Responses `text.verbosity`: "" / unknown value = not sent (never flips the provider default).
@@ -1352,10 +1258,8 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._auto_recovery_cycles = 5
 
 
-def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:
-    """``int(raw)`` when positive, else None. ``reject`` lists types refused outright (bool, float)."""
-    if reject and isinstance(raw, reject):
-        return None
+def _positive_int(raw: Any) -> Optional[int]:
+    """``int(raw)`` when positive, else None."""
     try:
         parsed = int(raw)
     except (TypeError, ValueError):
@@ -1363,67 +1267,21 @@ def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:
     return parsed if parsed > 0 else None
 
 
-def _compression_threshold(agent, cfg: dict[str, Any]) -> tuple[float, bool]:
-    """Global threshold merged with the per-model override; stashes the autoraise notice.
-    Codex gpt-5.4/5.5 raise to 85% (272K cap → 50% would compact at ~136K); the opt-out flag
-    restores the global value, and the notice has its own display gate."""
+def _compression_threshold(agent, cfg: dict[str, Any]) -> float:
+    """Global threshold, replaced by the per-model override (Arcee Trinity) when one applies."""
     threshold = float(cfg.get("threshold", 0.50))
-    autoraise = _cfg_flag(cfg, "codex_gpt55_autoraise", True)
-    notice_enabled = _cfg_flag(cfg, "codex_gpt55_autoraise_notice", True)
-    agent._compression_threshold_autoraised = None
     with suppress(Exception):
-        from agent.auxiliary_client import (
-            _compression_threshold_for_model as _cthresh_fn,
-            _is_codex_gpt54_or_gpt55 as _is_codex_gpt54_or_gpt55_fn,
-            _is_codex_spark as _is_codex_spark_fn,
-        )
-        _model_cthresh = _cthresh_fn(
-            agent.model, agent.provider, allow_codex_gpt55_autoraise=autoraise,
-        )
-        # Codex autoraises apply only when they RAISE; Arcee Trinity keeps its
-        # unconditional override.
-        threshold, agent._compression_threshold_autoraised = _resolve_compression_threshold(
-            threshold,
-            _model_cthresh,
-            model=agent.model,
-            is_codex_autoraise=(
-                _is_codex_gpt54_or_gpt55_fn(agent.model, agent.provider)
-                or _is_codex_spark_fn(agent.model, agent.provider)
-            ),
-        )
-    return threshold, notice_enabled
-
-
-def _compression_codex_settings(cfg: dict[str, Any]) -> tuple[str, bool, Optional[int]]:
-    """``codex_app_server_auto`` / ``codex_responses_native`` / ``codex_responses_compact_threshold``."""
-    app_server_auto = str(cfg.get("codex_app_server_auto", "native") or "native").lower()
-    if app_server_auto not in {"native", "hermes", "off"}:
-        _ra().logger.warning(
-            "Invalid compression.codex_app_server_auto=%r; using 'native'. "
-            "Valid values are: native, hermes, off.",
-            app_server_auto,
-        )
-        app_server_auto = "native"
-    # Native Responses server-side compaction (opt-in; gate in agent/native_compaction.py).
-    # Truthy coercion so "false"/"off" strings stay disabled.
-    responses_native = is_truthy_value(cfg.get("codex_responses_native", False))
-    _raw = cfg.get("codex_responses_compact_threshold")
-    compact_threshold = None
-    if _raw is not None:
-        compact_threshold = _positive_int(_raw, reject=(bool, float))
-        if compact_threshold is None:
-            _ra().logger.warning(
-                "Invalid compression.codex_responses_compact_threshold=%r; "
-                "using the automatic threshold derived from local compression.",
-                _raw,
-            )
-    return app_server_auto, responses_native, compact_threshold
+        from agent.auxiliary_client import _compression_threshold_for_model
+        _model_cthresh = _compression_threshold_for_model(agent.model, agent.provider)
+        if _model_cthresh is not None:
+            threshold = _model_cthresh
+    return threshold
 
 
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     """Parse the ``compression`` section. Defaults here MUST match DEFAULT_CONFIG."""
     cfg = _cfg_dict(_agent_cfg, "compression")
-    threshold, autoraise_notice_enabled = _compression_threshold(agent, cfg)
+    threshold = _compression_threshold(agent, cfg)
     # Plain int()/float() coercions raise on garbage; evaluated up front, in config order.
     target_ratio = float(cfg.get("target_ratio", 0.20))
     protect_last = int(cfg.get("protect_last_n", 20))
@@ -1441,16 +1299,11 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
-    _refuse_checkpoint_required_on_codex_app_server(
-        checkpoint_required, getattr(agent, "api_mode", None)
-    )
-    app_server_auto, responses_native, compact_threshold = _compression_codex_settings(cfg)
     # Opt-in idle compaction: compact up front when a session resumes after this many
     # seconds idle (0 = disabled). Consumed by build_turn_context().
     idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
     return CompressionSettings(
         threshold=threshold,
-        autoraise_notice_enabled=autoraise_notice_enabled,
         enabled=_cfg_flag(cfg, "enabled", True),
         target_ratio=target_ratio,
         protect_last=protect_last,
@@ -1491,9 +1344,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         micro_compact_defrag_tokens=max(
             1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
         ),
-        codex_app_server_auto=app_server_auto,
-        codex_responses_native=responses_native,
-        codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=idle_compact_after_seconds,
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
     )
@@ -1874,12 +1724,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
-        # External engines own compaction policy — the host threshold (and its Codex
-        # autoraise) never reaches the plugin, so drop the notice.
-        agent._compression_threshold_autoraised = None
-        # External engines own compaction policy: the host compression threshold (including the Codex
-        # gpt-5.5 autoraise above) only configures the built-in ContextCompressor and never reaches the
-        # plugin, so the autoraise notice would announce a change that does not apply. (#44439)
         from agent.model_metadata import get_model_context_length
         _plugin_ctx_len = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
@@ -1919,8 +1763,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
-    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
-    # armed (mirrors native_compaction.py).
+    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is armed.
     if cs.checkpoint_required and cs.micro_compact:
         logger.warning(
             "compression.checkpoint_required is enabled: post-turn "
@@ -1941,14 +1784,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
-    agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
-    agent.codex_responses_native_compaction = cs.codex_responses_native
-    agent.codex_responses_compact_threshold = cs.codex_responses_compact_threshold
-    from agent.native_compaction import resolve_native_compaction_capabilities
-    agent.runtime_capabilities = resolve_native_compaction_capabilities(
-        model=agent.model, base_url=agent.base_url, provider=agent.provider,
-        is_codex_backend=(agent.provider or "").strip().lower() == "openai-codex",
-    )
+    agent.runtime_capabilities = {}
     agent.max_compression_attempts = cs.max_attempts
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
 
@@ -2098,7 +1934,7 @@ _USAGE_STATE: dict[str, Any] = {
     "session_estimated_cost_usd": 0.0,
     "session_cost_status": "unknown",
     "session_cost_source": "none",
-    # Status-bar latency/velocity history (last 10 calls), shared by loop + codex_runtime.
+    # Status-bar latency/velocity history (last 10 calls).
     "_api_latency_history": lambda: deque(maxlen=10),
     "_api_output_history": lambda: deque(maxlen=10),
 }

@@ -285,8 +285,7 @@ def test_routed_review_fork_does_not_inherit_reasoning_config():
     to a different model, cache parity is moot (the cache is cold on that
     model regardless) and the parent's effort vocabulary may be invalid for
     the routed model/provider (OpenRouter ``extra_body.reasoning.effort`` is
-    forwarded unclamped; codex_responses passes ``max``/``ultra`` through
-    unmapped except on gpt-5.6/xAI). The routed fork must fall back to
+    forwarded unclamped). The routed fork must fall back to
     provider defaults, mirroring the ``not _routed`` gate on
     ``_cached_system_prompt`` inheritance.
     """

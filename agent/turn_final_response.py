@@ -246,7 +246,7 @@ def finish_text_response(
         and _tool_rows > 0
         and looks_like_degenerate_final(_stall_text, user_message=user_message)
     )
-    # Precedence: an announced next action outranks the fragment shape; the codex ack is last.
+    # Precedence: an announced next action outranks the fragment shape; the ack is last.
     if _stall_continue_intent:
         _continuation_kind = "stall"
     elif _degenerate_final:
@@ -255,10 +255,7 @@ def finish_text_response(
         _ack_mode != "off"
         and agent.valid_tool_names
         and codex_ack_continuations < 2
-        and agent._looks_like_codex_intermediate_ack(
-            user_message=user_message, assistant_content=final_response, messages=messages,
-            require_workspace=(_ack_mode == "codex_only"),
-        )
+        and agent._looks_like_intermediate_ack(assistant_content=final_response, messages=messages)
     ):
         _continuation_kind = "ack"
     else:

@@ -8,7 +8,7 @@ context.
 
 Real-world symptom from the issue:
     ``API call failed after 3 retries — This content was flagged for
-    possible cybersecurity risk... | provider=openai-codex model=gpt-5.5``
+    possible cybersecurity risk...``
 repeating across cron jobs and gateway sessions, with the user unable to
 tell whether the gateway was broken, the model was down, or their prompt
 was the problem.
@@ -21,7 +21,7 @@ class TestContentPolicyBlockedClassification:
     recovery (fallback activation, final_response wording) fires correctly.
     """
 
-    def test_openai_codex_cybersecurity_no_status(self):
+    def test_cybersecurity_flag_no_status(self):
         """The reported #18028 case — SDK raises without a status code."""
         from agent.error_classifier import classify_api_error, FailoverReason
 
@@ -31,7 +31,7 @@ class TestContentPolicyBlockedClassification:
             "authorized for security work, join the Trusted Access for "
             "Cyber program."
         )
-        result = classify_api_error(e, provider="openai-codex", model="gpt-5.5")
+        result = classify_api_error(e, provider="openrouter", model="gpt-5.5")
         # Must NOT fall into the retryable ``unknown`` bucket — that's what
         # caused the 3x retry burn.
         assert result.reason == FailoverReason.content_policy_blocked

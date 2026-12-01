@@ -18,7 +18,7 @@ def test_evict_cached_clients_matches_provider_after_profile_home_key(monkeypatc
     other_provider = _cache_entry()
     sync_key = aux._client_cache_key("anthropic", async_mode=False)
     async_key = aux._client_cache_key("anthropic", async_mode=True)
-    other_key = aux._client_cache_key("openai-codex", async_mode=False)
+    other_key = aux._client_cache_key("openrouter", async_mode=False)
     monkeypatch.setattr(aux, "_client_cache", {
         sync_key: anthropic_sync,
         async_key: anthropic_async,

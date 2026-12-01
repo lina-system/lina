@@ -238,8 +238,8 @@ def _is_local_validation_error(api_error: Any) -> bool:
     """ValueError/TypeError are local bugs, except: UnicodeEncodeError (surrogate recovery
     path), json.JSONDecodeError / provider stream-parse ValueErrors (transient provider/network failure, must retry),
     ssl.SSLError (inherits OSError *and* ValueError — a TLS failure is not a local bug)
-    and "NoneType is not iterable" TypeErrors (upstream shape mismatches, e.g. Codex
-    response.completed.output=null — retryable so the fallback path runs)."""
+    and "NoneType is not iterable" TypeErrors (upstream shape mismatches — retryable so
+    the fallback path runs)."""
     if not isinstance(api_error, (ValueError, TypeError)):
         return False
     if isinstance(api_error, (UnicodeEncodeError, json.JSONDecodeError, ssl.SSLError)):

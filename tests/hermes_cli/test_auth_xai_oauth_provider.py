@@ -677,7 +677,7 @@ def test_runtime_provider_uses_pool_entry_for_xai_oauth(tmp_path, monkeypatch):
 
     runtime = resolve_runtime_provider(requested="xai-oauth")
     assert runtime["provider"] == "xai-oauth"
-    assert runtime["api_mode"] == "codex_responses"
+    assert runtime["api_mode"] == "chat_completions"
     assert runtime["api_key"] == fresh
     assert runtime["base_url"] == DEFAULT_XAI_OAUTH_BASE_URL
 
@@ -797,7 +797,7 @@ def test_pool_manual_entry_does_not_sync_back_to_singleton(tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 
 
-def test_auxiliary_client_routes_xai_oauth_through_responses_api(tmp_path, monkeypatch):
+def test_auxiliary_client_routes_xai_oauth_to_its_own_runtime(tmp_path, monkeypatch):
     """Without explicit xai-oauth handling in ``resolve_provider_client``, an
     xai-oauth main provider falls through to the generic ``oauth_external``
     arm and returns ``(None, None)`` — silently re-routing every auxiliary
@@ -808,11 +808,8 @@ def test_auxiliary_client_routes_xai_oauth_through_responses_api(tmp_path, monke
     their xAI subscription.
 
     Pin the routing contract: ``resolve_provider_client("xai-oauth", model)``
-    must return a non-None client wrapping the xAI Responses API."""
-    from agent.auxiliary_client import (
-        CodexAuxiliaryClient,
-        resolve_provider_client,
-    )
+    must return a non-None client bound to the xAI OAuth runtime."""
+    from agent.auxiliary_client import resolve_provider_client
 
     hermes_home = tmp_path / "hermes"
     fresh = _jwt_with_exp(int(time.time()) + 2 * 60 * 60)
@@ -823,11 +820,10 @@ def test_auxiliary_client_routes_xai_oauth_through_responses_api(tmp_path, monke
 
     client, model = resolve_provider_client("xai-oauth", model="grok-4")
     assert client is not None, (
-        "xai-oauth must route to a Responses-API client; falling through to "
+        "xai-oauth must route to its own client; falling through to "
         "the generic oauth_external branch silently swaps providers for "
         "every auxiliary task."
     )
-    assert isinstance(client, CodexAuxiliaryClient)
     assert model == "grok-4"
     # The wrapper preserves base_url + api_key so async wrappers and cache
     # eviction can introspect them.  Pin both to the live xAI runtime.

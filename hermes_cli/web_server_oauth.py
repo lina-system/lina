@@ -122,9 +122,6 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     # status_fn None → dispatched via auth.get_<provider>_auth_status.
     {"id": "nous", "name": "Nous Portal", "flow": "device_code", "cli_command": "hermes auth add nous",
      "docs_url": "https://portal.nousresearch.com", "status_fn": None},
-    {"id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
-     "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
-     "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (via Qwen CLI)", "flow": "external",
      "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None},
@@ -288,7 +285,7 @@ def _minimax_poller(session_id: str, sess: dict[str, Any]) -> None:
     }
     with _profile_scope(sess.get("profile")):
         # The cancellation check and the save share the session lock, so a cancel cannot land
-        # between them (the same contract as the Nous and Codex savers).
+        # between them (the same contract as the Nous saver).
         with _oauth_sessions_lock:
             if sess.get("cancelled"):
                 sess["status"] = "cancelled"
@@ -320,7 +317,7 @@ def _xai_device_poller(session_id: str, sess: dict[str, Any]) -> None:
         "token_type": str(token_data.get("token_type") or "Bearer").strip() or "Bearer",
     }
     with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
-        # One critical section with the cancel check, as in the Nous and Codex savers.
+        # One critical section with the cancel check, as in the Nous saver.
         if sess.get("cancelled"):
             sess["status"] = "cancelled"
             return

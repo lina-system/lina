@@ -83,8 +83,7 @@ def compress_now(
     ``system_message=None`` makes ``_compress_context`` rebuild the prompt; passing the cached prompt
     duplicated the identity block (#15281). ``skip_without_window`` (gateway) answers ``nothing_to_do``
     when the local compressor sees no summarizable middle; the in-process surfaces leave it off because
-    ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
-    phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
+    ``_compress_context`` still does useful work there — the phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
     summary window exists."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import finalize_context_engine_compression_notification

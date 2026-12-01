@@ -3,9 +3,8 @@
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
 native Anthropic → direct API-key providers → None. Vision auto chain: main
 provider (if a supported vision backend) → OpenRouter → Nous → Anthropic → custom.
-``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. Codex OAuth is
-in neither chain (undocumented, shifting allow-list): main provider or explicit
-``auxiliary.<task>.provider`` only. HTTP 402 in call_llm() falls through the chain.
+``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. HTTP 402 in
+call_llm() falls through the chain.
 """
 
 import contextlib
@@ -39,13 +38,6 @@ from agent.auxiliary_error_shapes import (
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
-from agent.codex_headers import (
-    CODEX_AUX_BASE_URL as _CODEX_AUX_BASE_URL,
-    apply_required_codex_headers as _apply_required_codex_headers,
-    codex_cloudflare_headers as _codex_cloudflare_headers,
-    is_official_codex_base_url as _is_official_codex_base_url,
-)
-from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
@@ -191,7 +183,6 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
         # Availability probe: resolved credentials/base_url are the answer.
         return _AuxProbeClientStub(api_key=api_key, base_url=base_url)
     kwargs = {**_openai_http_client_kwargs(base_url), **kwargs}
-    _apply_required_codex_headers(kwargs, access_token=api_key, base_url=base_url)
     # Hermes owns aux retry/fallback policy; the SDK default (max_retries=2) would triple
     # wall time on a hung endpoint before Hermes sees one failure.
     # Hermes owns auxiliary retry + provider/model fallback policy (the same-provider transient retry in
@@ -211,7 +202,7 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
 # aborted mid-flight by a gateway interrupt (e.g. an incoming user message while the agent is busy). Context
 # compression is the prime case: if the summary LLM call is interrupted part-way, compression falls back to
 # a static "summary unavailable" marker and the real handoff is lost (#23975). A thread-local flag lets such
-# a task mark its in-flight LLM call as interrupt-protected; the Codex Responses stream's cancellation check
+# a task mark its in-flight LLM call as interrupt-protected; the protected-call runner's cancellation check
 # honors it. TIMEOUTS still fire (a hung call must die), and all OTHER aux tasks (vision, web_extract,
 # title_generation, …) remain freely interruptible.
 _aux_interrupt_protection = threading.local()
@@ -457,8 +448,8 @@ def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any],
     source_cancel_check = _capture_aux_cancel_check()
     if not _aux_interrupt_protected() or not callable(source_cancel_check):
         return callback(kwargs)
-    # One linearized outcome per attempt: the host Event is reused/cleared on later turns and
-    # the Codex timeout Timer may race owner polling — same lock for both.
+    # One linearized outcome per attempt: the host Event is reused/cleared on later turns, so
+    # every poll goes through the same decision lock.
     cancel_check = _AuxiliaryCancellationDecision(source_cancel_check)
     if cancel_check():
         raise AuxiliaryExplicitCancellation()
@@ -571,8 +562,6 @@ def _normalize_aux_provider(provider: Optional[str]) -> str:
         if not suffix:
             return "custom"
         normalized = suffix
-    if normalized == "codex":
-        return "openai-codex"
     if normalized == "main":
         # Resolve to the actual main provider so named custom providers work.
         main_prov = (_read_main_provider() or "").strip().lower()
@@ -601,44 +590,6 @@ def _is_kimi_model(model: Optional[str]) -> bool:
 def _is_arcee_trinity_thinking(model: Optional[str]) -> bool:
     """True for Arcee Trinity Large Thinking (direct or via OpenRouter)."""
     return _bare_model(model) == "trinity-large-thinking"
-
-
-# Codex OAuth hard-caps gpt-5.4/5.5/5.6 and gpt-6 Astra at 272K (raw API/OpenRouter expose 1.05M);
-# the default 50% trigger would compact at ~136K, so raise to 85% (~231K).
-_CODEX_GPT54_GPT55_COMPACTION_THRESHOLD = 0.85
-# gpt-5.3-codex-spark: Codex-OAuth-only, native 128K; 70% (~90K) leaves summary headroom.
-_CODEX_SPARK_COMPACTION_THRESHOLD = 0.70
-
-
-def _is_codex_gpt54_or_gpt55(model: Optional[str], provider: Optional[str] = None) -> bool:
-    """True for gpt-5.4/5.5/5.6, gpt-6 Sol/Terra/Luna, gpt-6 Astra (and the Daybreak Sol alias) on the Codex OAuth route only.
-
-    Other routes expose a larger window for the same slug and keep the user's threshold.
-    Prefix-matched so ``-pro`` and dated snapshots track every 272K-capped family; ``-900k``
-    picker variants are excluded. Astra is substring-matched (any slug containing ``astra``
-    without ``900k``). Name kept for the ``compression.codex_gpt55_autoraise`` key.
-    """
-    bare = _codex_route_bare_model(model, provider)
-    if bare is None:
-        return False
-    from agent.model_metadata import is_codex_context_variant
-    if is_codex_context_variant(bare):
-        return False
-    if "astra" in bare:
-        return "900k" not in bare
-    return bare == "gpt-daybreak-blue-latest" or any(
-        bare == fam or bare.startswith(fam + "-") or bare.startswith(fam + ".")
-        for fam in ("gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"))
-
-
-def _codex_route_bare_model(model: Optional[str], provider: Optional[str]) -> Optional[str]:
-    """Lowercased bare model slug when ``provider`` is the Codex OAuth route, else None."""
-    return _bare_model(model) if (provider or "").strip().lower() == "openai-codex" else None
-
-
-def _is_codex_spark(model: Optional[str], provider: Optional[str] = None) -> bool:
-    """True for ``gpt-5.3-codex-spark`` on the Codex OAuth route (the slug exists nowhere else)."""
-    return _codex_route_bare_model(model, provider) == "gpt-5.3-codex-spark"
 
 
 def _is_openai_default_temperature_only(model: Optional[str]) -> bool:
@@ -678,21 +629,13 @@ def _fixed_temperature_for_model(
     return 0.5 if _is_arcee_trinity_thinking(model) else None
 
 
-def _compression_threshold_for_model(
-    model: Optional[str], provider: Optional[str] = None, *,
-    allow_codex_gpt55_autoraise: bool = True,
-) -> Optional[float]:
+def _compression_threshold_for_model(model: Optional[str], provider: Optional[str] = None) -> Optional[float]:
     """Per-model/route compression threshold override (fraction of context used), or None.
 
-    Arcee Trinity Large Thinking → 0.75 (preserve reasoning context); Codex-route gpt-5.4/5.5/5.6/Astra
-    → 0.85, gated by ``allow_codex_gpt55_autoraise``; Codex-route gpt-5.3-codex-spark → 0.70, ungated.
+    Arcee Trinity Large Thinking → 0.75 (preserve reasoning context).
     """
     if _is_arcee_trinity_thinking(model):
         return 0.75
-    if allow_codex_gpt55_autoraise and _is_codex_gpt54_or_gpt55(model, provider):
-        return _CODEX_GPT54_GPT55_COMPACTION_THRESHOLD
-    if _is_codex_spark(model, provider):
-        return _CODEX_SPARK_COMPACTION_THRESHOLD
     return None
 
 
@@ -1133,492 +1076,6 @@ def _scoped_key_env(name: str) -> str:
         return (os.getenv(name) or "").strip()
 
 
-def _attempt_stream_socket(stream: Any) -> Any:
-    """The raw socket under an SDK event stream (``stream.response`` is the ``httpx.Response``;
-    httpcore publishes its connection as the ``network_stream`` extension), or None."""
-    from agent.agent_runtime_helpers import _socket_from_stream
-    extensions = getattr(getattr(stream, "response", None), "extensions", None)
-    network_stream = extensions.get("network_stream") if isinstance(extensions, dict) else None
-    return _socket_from_stream(network_stream) if network_stream is not None else None
-
-
-def _close_quietly(target: Any, failure_note: Optional[str]) -> None:
-    """Call ``target.close()`` if present; a failure is debug-logged under ``failure_note`` (silent when None)."""
-    close = getattr(target, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception:
-            if failure_note:
-                logger.debug("Codex auxiliary: %s", failure_note, exc_info=True)
-
-
-# The context compressor keys its retry-ladder classification on this text (#124077).
-CODEX_STREAM_STALL_MARKER = "stream stalled"
-
-
-class _CodexStreamGuard:
-    """Progress-aware deadline + FD-safe timeout watchdog for one Codex aux stream attempt.
-
-    (1) The first substantive payload must arrive within ``no_progress_timeout`` or we fail fast into
-    the caller's retry/fallback chain (a dead or keepalive-only zombie must not hold the budget);
-    (2) each substantive event re-arms that window (keepalive/lifecycle frames do NOT, mirroring
-    commit-fence gating) so a live stream is never killed by an absolute total; (3) a hard ceiling
-    from ``_aux_stream_total_ceiling`` still terminates a pathological drip.
-    """
-
-    def __init__(
-        self, client: Any, total_timeout: Optional[float],
-        no_progress_timeout: Optional[float] = None,
-    ):
-        self._client = client
-        self.total_timeout = total_timeout
-        self._start = time.monotonic()
-        # Task-scoped override (auxiliary.<task>.no_progress_timeout, #108104); falls back to the
-        # built-in default when unset or not a positive number.
-        if isinstance(no_progress_timeout, (int, float)) and no_progress_timeout > 0:
-            self.no_progress_timeout = float(no_progress_timeout)
-        else:
-            self.no_progress_timeout = _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS
-        # Progress-aware stream deadlines (supersedes the old single absolute kill at ``total_timeout``).
-        # Three regimes: 1. First token: the stream must produce its first substantive payload within
-        # ``no_progress_timeout`` (60s default) or we fail fast and let the caller's normal retry/fallback
-        # chain run — a dead (or keepalive-only zombie) Codex stream no longer holds the full 300s
-        # compression budget before falling back (masoria report, Aug 2026: 3 stacked 300s waits -> 20+ min
-        # stuck on "Summarizing"). 2. Streaming: every substantive event re-arms the deadline by
-        # ``no_progress_timeout`` — a live stream is never killed by an absolute total, so a long reasoning
-        # summary that is actually producing tokens completes instead of timing out at 300s and falling back
-        # (#54915's original complaint, fixed properly). Keepalive/lifecycle frames do NOT re-arm, mirroring
-        # the commit-fence progress gating (#96707). 3. Hard ceiling: an absolute backstop from
-        # ``_aux_stream_total_ceiling`` (max(600s, 4x configured timeout) — the same bound the streamed
-        # chat.completions path uses) so a pathological one-token-per-59s drip still terminates.
-        if total_timeout is not None:
-            self.no_progress_timeout = min(self.no_progress_timeout, float(total_timeout))
-        self.hard_deadline = self._start + _aux_stream_total_ceiling(total_timeout)
-        # The waiting host's absolute deadline clamps the ceiling so the watchdog Timer severs
-        # the socket the instant the host stops waiting — a stream blocked between events
-        # can't be stopped by a per-event check.
-        host_deadline = _current_aux_stream_deadline()
-        if isinstance(host_deadline, (int, float)) and host_deadline < self.hard_deadline:
-            self.hard_deadline = float(host_deadline)
-        self._deadline_lock = threading.Lock()
-        self._progress_deadline = self._start + self.no_progress_timeout
-        self.saw_content = threading.Event()
-        self.timed_out = threading.Event()
-        # Set only when the timeout WON (not when the owner hard-cancelled first): tells the
-        # owner's ``finally`` the shared client's FDs still need a real close.
-        self.timeout_release_pending = threading.Event()
-        self.stream_finished = threading.Event()
-        self._timer = None
-        # The owner may return on hard cancel while this attempt is still blocked in the SDK
-        # stream. Timer threads don't inherit the worker's thread-local protection state, so
-        # freeze the hard-cancel source before creating the timer.
-        self._protected_cancel_check = _capture_aux_cancel_check() if _aux_interrupt_protected() else None
-        self._attempt_stream_lock = threading.Lock()
-        self._attempt_stream: Any = None
-        # The request-driving thread owns the transport FDs — see _close_client_on_timeout.
-        self._owner_tid = threading.get_ident()
-
-    def effective_deadline(self) -> float:
-        with self._deadline_lock:
-            return min(self.hard_deadline, self._progress_deadline)
-
-    def cancel_requested(self) -> bool:
-        """True when the frozen hard-cancel source says the owner already cancelled."""
-        check = self._protected_cancel_check
-        return callable(check) and _captured_aux_cancel_requested(check)
-
-    def adopt_stream(self, stream: Any) -> None:
-        with self._attempt_stream_lock:
-            self._attempt_stream = stream
-
-    def release_stream(self, stream: Any) -> None:
-        """Owner-side: close the attempt stream silently and forget it."""
-        _close_quietly(stream, None)
-        with self._attempt_stream_lock:
-            self._attempt_stream = None
-
-    def close_attempt_stream(self, failure_note: str) -> None:
-        """Wake only this attempt's stream, never the shared client. The owner thread closes it;
-        any other thread only ``shutdown()``s its socket, since ``Stream.close()`` would release the FD
-        under the owner's ``SSL_read`` (#70773, #130115). Socketless streams are closed as before."""
-        with self._attempt_stream_lock:
-            stream = self._attempt_stream
-        if stream is None:
-            return
-        if threading.get_ident() != self._owner_tid:
-            sock = _attempt_stream_socket(stream)
-            if sock is not None:
-                from agent.agent_runtime_helpers import _shutdown_socket
-                _shutdown_socket(sock)
-                return
-        _close_quietly(stream, failure_note)
-
-    def record_progress(self) -> None:
-        """Substantive payload re-arms the no-progress window; the hard ceiling never moves."""
-        with self._deadline_lock:
-            self._progress_deadline = time.monotonic() + self.no_progress_timeout
-
-    def timeout_message(self) -> str:
-        elapsed = time.monotonic() - self._start
-        if time.monotonic() >= self.hard_deadline:
-            return f"Codex auxiliary Responses stream exceeded {self.hard_deadline - self._start:.1f}s hard ceiling"
-        if not self.saw_content.is_set():
-            return (
-                "Codex auxiliary Responses stream produced no output "
-                f"within {float(self.no_progress_timeout):.1f}s (no-progress timeout, {elapsed:.1f}s elapsed)")
-        return (
-            f"Codex auxiliary Responses {CODEX_STREAM_STALL_MARKER}: no new output "
-            f"for {float(self.no_progress_timeout):.1f}s ({elapsed:.1f}s elapsed)")
-
-    def _close_client_on_timeout(self) -> None:
-        begin_timeout_cleanup = getattr(self._protected_cancel_check, "begin_timeout_cleanup", None)
-        if callable(begin_timeout_cleanup):
-            timeout_won = bool(begin_timeout_cleanup())
-        else:
-            timeout_won = not self.cancel_requested()
-        # Publish transport timeout only after the attempt-local decision is fixed, so owner
-        # polling cannot observe completion in between.
-        self.timed_out.set()
-        if not timeout_won:
-            # Owner already hard-cancelled. The OpenAI client is process-shared, so never
-            # close/evict it here; wake only this attempt's stream if responses.create()
-            # returned one, else rely on the bounded SDK timeout.
-            self.close_attempt_stream("cancelled attempt stream close during timeout failed")
-            return
-        # FD-ownership contract: only the thread driving the request may ``close()`` this
-        # client's FDs. From a stranger thread (the watchdog Timer) only ``shutdown()`` is
-        # FD-safe — ``close()`` releases the raw TLS fd while the owner's OpenSSL BIO still
-        # caches it, the kernel recycles it (e.g. into a SQLite handle), and the owner's TLS
-        # flush corrupts that file. The owner does the real close in its ``finally``.
-        # This callback has two callers — ``_check_cancelled`` on the owning thread, and the daemon watchdog
-        # ``threading.Timer``, which is a stranger thread. The owning thread performs the real close in the
-        # ``finally`` below, which is where the FD release belongs. See #70773.
-        self.timeout_release_pending.set()
-        if threading.get_ident() == self._owner_tid:
-            _close_quietly(self._client, "client close during timeout failed")
-        else:
-            try:
-                from agent.agent_runtime_helpers import force_close_tcp_sockets
-                shutdown_count = force_close_tcp_sockets(self._client)
-                logger.info(
-                    "Codex auxiliary client aborted (timeout, tcp_force_closed=%d, "
-                    "deferred_close=stranger_thread)", shutdown_count)
-            except Exception:
-                logger.debug("Codex auxiliary: client abort during timeout failed", exc_info=True)
-            # Socket shutdown only wakes a reader on a REAL transport; the owner may be blocked
-            # inside the SDK's event stream (or a socketless test double). Wake the
-            # attempt-owned stream too — from this thread that is a shutdown of its socket,
-            # never a close (see close_attempt_stream).
-            self.close_attempt_stream("attempt stream close during stranger-thread timeout failed")
-        # The aux client cache wraps this same client; drop the entry so the next aux call
-        # doesn't reuse the dead transport and fail fast.
-        try:
-            # After we close the httpx transport above, the cache must drop that entry — otherwise the next
-            # auxiliary call (compression retry, memory flush, etc.) reuses the dead client and fails fast
-            # with a connection error. See issue #23432.
-            _evict_cached_client_instance(self._client)
-        except Exception:
-            logger.debug("Codex auxiliary: cache eviction on timeout failed", exc_info=True)
-
-    def check_cancelled(self) -> None:
-        if self.total_timeout is not None and time.monotonic() >= self.effective_deadline():
-            if not self.timed_out.is_set():
-                self._close_client_on_timeout()
-            raise TimeoutError(self.timeout_message())
-        try:
-            from tools.interrupt import is_interrupted
-            # Protected atomic aux tasks (compression) must not abort on a mid-flight gateway
-            # interrupt (degraded fallback marker); explicit host cancel has its own exception.
-            if _aux_interrupt_cancel_requested():
-                raise AuxiliaryExplicitCancellation()
-            # Explicit host cancellation has its own frozen exception; timeouts above still fire and other
-            # aux tasks remain interruptible. See #23975.
-            if is_interrupted() and not _aux_interrupt_protected():
-                raise InterruptedError("Codex auxiliary Responses stream interrupted")
-        except InterruptedError:
-            raise
-        except Exception:
-            # Interrupt state is best-effort UX; never a new failure mode.
-            pass
-
-    def _watchdog_fire(self) -> None:
-        # Re-armable: if progress moved the deadline forward, reschedule instead of killing a
-        # live stream.
-        remaining = self.effective_deadline() - time.monotonic()
-        if remaining > 0:
-            if not (self.timed_out.is_set() or self.stream_finished.is_set()):
-                self._arm_timer(remaining)
-            return
-        self._close_client_on_timeout()
-
-    def _arm_timer(self, delay: float) -> None:
-        self._timer = t = threading.Timer(delay, self._watchdog_fire)
-        t.daemon = True
-        t.start()
-
-    def start(self) -> None:
-        """Arm the watchdog (when a total timeout exists) and run the first cancel check."""
-        if self.total_timeout:
-            self._arm_timer(max(self.effective_deadline() - time.monotonic(), 0.0))
-        self.check_cancelled()
-
-    def on_event(self, _event: Any) -> None:
-        # TTFP telemetry records every frame, but forward progress (compression commit fence,
-        # no-progress window) counts only substantive payloads — keepalives must not re-arm,
-        # so a zombie stream dies at the same window as a dead connection.
-        # #93650: keep bulk wire-format payload out of the SDK's GIL-holding request transform on auxiliary
-        # calls too.
-        if _codex_event_has_content(_event):
-            self.record_progress()
-            self.saw_content.set()
-            _notify_aux_provider_response()
-        else:
-            _notify_aux_timing_response()
-        self.check_cancelled()
-
-    def finish(self) -> None:
-        """Owner ``finally``: stop the watchdog and release FDs a stranger-thread timeout only shut down."""
-        self.stream_finished.set()
-        if self._timer is not None:
-            self._timer.cancel()
-        # Gated on timeout_release_pending, NOT timed_out: after a hard-cancel the shared
-        # client must stay usable for other sessions.
-        if self.timeout_release_pending.is_set():
-            _close_quietly(self._client, "owner-thread close after timeout failed")
-
-
-class _CodexCompletionsAdapter:
-    """Drop-in shim routing chat.completions.create() kwargs through Codex Responses streaming."""
-
-    def __init__(self, real_client: OpenAI, model: str):
-        self._client = real_client
-        self._model = model
-
-    def _build_responses_kwargs(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], str, Any]:
-        """chat.completions kwargs → Responses API kwargs, ``(resp_kwargs, model, timeout)``; mirrors codex.py::build_kwargs."""
-        # Separate system/instructions from replayable conversation messages, then route the rest through
-        # the SINGLE shared chat->Responses converter used by the main agent transport
-        # (agent/transports/codex.py). Maintaining a private conversion loop here let chat-style messages
-        # with role="tool" leak straight into Responses input[] — which the Responses API rejects with
-        # "Invalid value: 'tool'. Supported values are: 'assistant', 'system', 'developer', and 'user'."
-        # (issue #5709, hit hard by flush_memories() / compression replaying real session history that
-        # includes assistant tool_calls + role="tool" results). The shared converter encodes assistant tool
-        # calls as `function_call` items and tool results as `function_call_output` items with a valid
-        # call_id, so every Responses path normalizes tool history identically and cannot drift.
-        from agent.codex_responses_adapter import (
-            _chat_messages_to_responses_input,
-            _classify_responses_issuer,
-            _responses_tools,
-            _role_message_item,
-            _wire_model_identity,
-            classify_responses_route,
-        )
-        from agent.transports.codex import _alias_wire_tools
-        model = kwargs.get("model", self._model)
-        wire_model = _wire_model_identity(model)
-        host = str(getattr(self._client, "base_url", "") or "")
-        # Same route classifier as the main transport, so the issuer stamp matches what it minted.
-        route = classify_responses_route(SimpleNamespace(provider=None, base_url=host))
-        is_xai = route.is_xai_responses
-        tools = kwargs.get("tools")
-        if tools:
-            # xAI Responses rejects ``pattern``/``format`` JSON Schema keywords (400); strip for
-            # chat_completion_helpers.py parity. Deep-copy first — sanitizers mutate inner dicts
-            # in place and would strip the caller's tool registry.
-            try:
-                import copy as _copy
-                from tools.schema_sanitizer import strip_pattern_and_format, strip_slash_enum
-                tools = _copy.deepcopy(list(tools))
-                tools, _ = strip_pattern_and_format(tools)
-                tools, _ = strip_slash_enum(tools)
-            except Exception as exc:
-                logger.warning(
-                    "Auxiliary client: failed to sanitize tool schemas for "
-                    "Codex/xAI Responses path: %s", exc,
-                )
-        # Tool schemas go through the SAME converter (``strict: False``) and the SAME reserved-name
-        # aliasing (OpenCode / Perplexity / xAI) as agent/transports/codex.py::build_kwargs. A private
-        # list here sent raw names without ``strict``, so title/compression/MoA calls 400ed on routes
-        # where the main loop worked (#114260). The alias map is request-local: it rides on the payload
-        # (``_wire_aliases``, popped in ``create()``), never on the instance — aux adapters are shared.
-        wire_tools, wire_aliases = _alias_wire_tools(
-            _responses_tools(tools),
-            {"provider": getattr(self._client, "_hermes_aux_effective_provider", "") or None, "base_url": host},
-            is_xai,
-        )
-        renamed = {original: alias for alias, original in wire_aliases.items()}
-        # System → ``instructions``; the rest goes through the SINGLE shared chat→Responses
-        # converter (a private loop here once let role="tool" leak into input[]; the shared one
-        # encodes tool history as function_call/function_call_output).
-        instructions = "You are a helpful assistant."
-        replay_messages: list[dict[str, Any]] = []
-        for msg in kwargs.get("messages", []):
-            content = msg.get("content") or ""
-            if msg.get("role", "user") == "system":
-                instructions = content if isinstance(content, str) else str(content)
-                continue
-            # Replayed history names each tool the way THIS request declares it.
-            if renamed and msg.get("tool_calls"):
-                msg = {**msg, "tool_calls": [
-                    {**tc, "function": {**tc["function"], "name": renamed[tc["function"]["name"]]}}
-                    if isinstance(tc, dict) and (tc.get("function") or {}).get("name") in renamed else tc
-                    for tc in msg["tool_calls"]
-                ]}
-            replay_messages.append(msg)
-        # Endpoints that bind replayed codex_message_items ids to a backend connection 401 on a stale id
-        # (``replay_item_ids=False``) — same guard as build_kwargs. Aux calls
-        # never send ``context_management`` (main-turn feature): no compaction checkpoint.
-        # Auxiliary calls (context compression, flush_memories, MoA aggregation) go through this adapter
-        # instead of agent/transports/codex.py's build_kwargs, so they need the same guard applied
-        # independently. See #32716.
-        # Aux requests run their own model; stamp/filter reasoning provenance against it, not the main agent's.
-        issuer_kind = _classify_responses_issuer(base_url=host, **route._asdict())
-        input_items = _chat_messages_to_responses_input(
-            replay_messages, drop_replay_item_ids=not route.endpoint.replay_item_ids,
-            current_issuer_kind=issuer_kind,
-            current_issuer_model=wire_model, native_compaction_eligible=False,
-        )
-        resp_kwargs: dict[str, Any] = {
-            # Codex only knows the base slug; strip the Hermes ``-900k`` picker suffix.
-            "model": wire_model, "instructions": instructions,
-            "input": input_items or [_role_message_item("user", "")], "store": False,
-        }
-        # Forward the chat.completions timeout; otherwise a Codex stream can sit behind a
-        # dead-looking CLI until the user force-interrupts.
-        timeout = kwargs.get("timeout")
-        if timeout is not None:
-            resp_kwargs["timeout"] = timeout
-        # Per-request HTTP headers (OpenCode session affinity, provider request headers) map to real
-        # headers via the SDK kwarg — forward them.
-        if isinstance(kwargs.get("extra_headers"), dict) and kwargs["extra_headers"]:
-            resp_kwargs["extra_headers"] = dict(kwargs["extra_headers"])
-        # The Codex endpoint rejects max_output_tokens/temperature (400) — omit.
-        extra_body = kwargs.get("extra_body") or {}
-        if isinstance(extra_body, dict):
-            # service_tier (fast mode) is a top-level Responses field; xAI's endpoint rejects it.
-            service_tier = extra_body.get("service_tier")
-            if isinstance(service_tier, str) and service_tier.strip() and not is_xai:
-                resp_kwargs["service_tier"] = service_tier.strip()
-            reasoning_cfg = extra_body.get("reasoning")
-            if isinstance(reasoning_cfg, dict):
-                # Shared per-model vocabulary with the main transport ("max" only where the model publishes it; "minimal"/"ultra"
-                # clamp to a listed level; ``()`` = the model takes no ``reasoning`` field at all — gpt-4o/4.1 on api.openai.com,
-                # #76255). ``enabled: False`` goes on the wire as ``effort: none`` where the vocabulary has it,
-                # since an omitted field leaves the model's default effort on (#75227).
-                from agent.reasoning_effort import clamp_effort
-                from agent.transports.codex import _codex_efforts_for_route
-                supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
-                if supported and reasoning_cfg.get("enabled") is not False:
-                    # Truthy-only: Codex 400s on e.g. {"effort": null}, so falsy → default.
-                    effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
-                    resp_kwargs["reasoning"] = {"effort": effort, "summary": "auto"}
-                    resp_kwargs["include"] = ["reasoning.encrypted_content"]
-                elif "none" in supported and not is_xai:
-                    resp_kwargs["reasoning"] = {"effort": "none"}
-        if wire_tools:
-            resp_kwargs["tools"] = wire_tools
-        if wire_aliases:
-            resp_kwargs["_wire_aliases"] = wire_aliases
-        # Response normalization is route-sensitive too (popped in ``create()``, never sent).
-        resp_kwargs["_issuer_kind"] = issuer_kind
-        # Stable prompt-cache routing: key is content-addressed from the static prefix
-        # (instructions + tool schemas) so it survives across turns, scoped by the owning
-        # conversation (rotation-stable logical scope, else the physical session id). Skip the
-        # key where the main transport does: xAI takes it in extra_body, ``prompt_cache_key=False`` endpoints opt out.
-        try:
-            # Reuse the Responses transport's single authoritative hash algorithm and session-scope
-            # normalization so equivalent static prefixes route to the same cache bucket across modes,
-            # without concentrating unrelated sessions into one shared bucket (see #78941).
-            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
-            from agent.transports.codex import _default_prompt_cache_retention_for_request
-            if not is_xai and route.endpoint.prompt_cache_key and "prompt_cache_key" not in resp_kwargs:
-                scope = _cache_scope_from_session_id(
-                    _runtime_main_value("cache_scope") or _runtime_main_value("session_id")
-                )
-                cache_key = _content_cache_key(resp_kwargs["instructions"], resp_kwargs.get("tools"), scope)
-                if cache_key:
-                    resp_kwargs["prompt_cache_key"] = cache_key
-            if "prompt_cache_retention" not in resp_kwargs:
-                cache_retention = _default_prompt_cache_retention_for_request(model, host)
-                if cache_retention:
-                    resp_kwargs["prompt_cache_retention"] = cache_retention
-        except Exception:
-            logger.debug("Codex auxiliary: prompt_cache_key derivation skipped", exc_info=True)
-        # Last, like the main transport: caller extra_body must not put a rejected Astra field back.
-        from agent.transports.codex import _sanitize_astra_request_kwargs
-        _sanitize_astra_request_kwargs(resp_kwargs, model, host)
-        return resp_kwargs, model, timeout
-
-    def create(self, **kwargs) -> Any:
-        from hermes_cli.providers import is_actual_route
-
-        if is_actual_route(
-            getattr(self._client, "_hermes_aux_effective_provider", ""),
-            str(getattr(self._client, "base_url", "") or ""),
-        ):
-            raise ValueError(
-                "Actual requests require Chat Completions; refusing to call /responses."
-            )
-        # Low-level ``responses.create(stream=True)`` and assemble the final response ourselves
-        # from ``response.output_item.done``: the high-level ``responses.stream()`` rebuilds from
-        # ``response.completed.response.output``, which Codex returns as ``null`` (SDK crash).
-        resp_kwargs, model, timeout = self._build_responses_kwargs(kwargs)
-        wire_aliases = resp_kwargs.pop("_wire_aliases", None) or {}
-        issuer_kind = resp_kwargs.pop("_issuer_kind", None)
-        issuer_model = str(resp_kwargs.get("model") or model)
-        total_timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
-        guard = _CodexStreamGuard(self._client, total_timeout, no_progress_timeout=kwargs.get("no_progress_timeout"))
-        try:
-            guard.start()
-            from agent.codex_runtime import _consume_codex_event_stream
-            from agent.sdk_transform_bypass import bypass_sdk_request_transform
-            # Keep bulk wire payload out of the SDK's GIL-holding request transform.
-            stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
-            event_stream = self._client.responses.create(**stream_kwargs)
-            guard.adopt_stream(event_stream)
-            # The timer may fire while responses.create() is blocked; if the cancelled attempt
-            # had no stream to close then, close it now that it is attempt-owned — never the shared client.
-            if guard.timed_out.is_set() and guard.cancel_requested():
-                guard.close_attempt_stream("late cancelled attempt stream close failed")
-            try:
-                # Some Codex-compatible hosts accept ``stream=True`` but return a completed
-                # Responses object (not iterable) — don't hand it to the consumer.
-                if hasattr(event_stream, "output"):
-                    final = event_stream
-                else:
-                    final = _consume_codex_event_stream(
-                        event_stream, model=issuer_model, on_event=guard.on_event
-                    )
-            finally:
-                guard.release_stream(event_stream)
-            if final is None:
-                raise RuntimeError("Codex auxiliary Responses stream did not return a final response")
-            from agent.auxiliary_codex_response import _parse_codex_final_response
-
-            text_parts, tool_calls_raw, usage, finish_reason = _parse_codex_final_response(
-                final, issuer_kind=issuer_kind, issuer_model=issuer_model,
-            )
-            # Undo only the aliases THIS request emitted, before the call reaches Hermes dispatch.
-            for tc in tool_calls_raw or ():
-                if tc.function.name in wire_aliases:
-                    tc.function.name = wire_aliases[tc.function.name]
-        except Exception as exc:
-            if guard.timed_out.is_set():
-                raise TimeoutError(guard.timeout_message()) from exc
-            logger.debug("Codex auxiliary Responses API call failed: %s", exc)
-            raise
-        finally:
-            guard.finish()
-        # Shape the result like chat.completions.
-        message = SimpleNamespace(
-            role="assistant", content="".join(text_parts).strip() or None,
-            tool_calls=tool_calls_raw or None,
-        )
-        choice = SimpleNamespace(index=0, message=message, finish_reason=finish_reason)
-        return SimpleNamespace(choices=[choice], model=model, usage=usage)
-
-
 class _ChatShim:
     """Exposes ``client.chat.completions.create()`` over a sync or async adapter."""
 
@@ -1658,23 +1115,6 @@ class _AsyncAuxiliaryClientBase:
 
 
 _AsyncAnthropicCompletionsAdapter = _AsyncCompletionsAdapter  # imported by tests
-
-
-class CodexAuxiliaryClient:
-    """OpenAI-client-compatible wrapper routing through the Codex Responses API (.api_key/.base_url for introspection)."""
-
-    def __init__(self, real_client: OpenAI, model: str):
-        self._real_client = real_client
-        self.chat = _ChatShim(_CodexCompletionsAdapter(real_client, model))
-        self.api_key = real_client.api_key
-        self.base_url = real_client.base_url
-
-    def close(self):
-        self._real_client.close()
-
-
-class AsyncCodexAuxiliaryClient(_AsyncAuxiliaryClientBase):
-    pass
 
 
 def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], response_format: Any) -> None:
@@ -1916,12 +1356,12 @@ def _maybe_wrap_anthropic(
     ``client_obj`` unchanged for probe stubs/specialized adapters, OpenAI-wire, explicit non-Anthropic
     ``api_mode``, or missing ``anthropic`` SDK.
     """
-    # Anthropic/Bedrock/Codex wrappers, plus any client declaring HERMES_SKIP_TRANSPORT_WRAP
+    # Anthropic/Bedrock wrappers, plus any client declaring HERMES_SKIP_TRANSPORT_WRAP
     # (native/ACP shims, in-tree or plugin), must never be re-dispatched through a wire adapter —
     # a class-attribute declaration rather than isinstance so this hot path never imports them.
     if (
         isinstance(client_obj, _AuxProbeClientStub)
-        or _safe_isinstance(client_obj, (AnthropicAuxiliaryClient, BedrockAuxiliaryClient, CodexAuxiliaryClient))
+        or _safe_isinstance(client_obj, (AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
         or _client_declares(client_obj, "HERMES_SKIP_TRANSPORT_WRAP")
     ):
         return client_obj
@@ -2104,49 +1544,6 @@ def _resolve_xai_oauth_for_aux() -> Optional[tuple[str, str]]:
         logger.debug("Auxiliary xAI OAuth runtime credential resolution failed: %s", exc)
         return None
     return _creds_pair(creds)
-
-
-def _resolve_codex_credential_and_base() -> tuple[Optional[str], str]:
-    """``(token, base_url)`` taken from ONE authority, so a Codex key is only ever sent to the host
-    it belongs to (#121486): the profile-scoped ``HERMES_CODEX_BASE_URL`` wins; otherwise a pooled
-    key goes where that pool entry routes (row URL / ``model.base_url``) and the auth.json OAuth
-    token goes to the ChatGPT default. ``(None, <base>)`` without a usable token."""
-    override = _codex_base_url_override()
-    pool_present, entry = _select_pool_entry("openai-codex")
-    if pool_present:
-        token = _pool_runtime_api_key(entry)
-        if token:
-            if override:
-                return token, override
-            # Same route rule as the chat path (row URL, else ``model.base_url``); never empty.
-            from hermes_cli.auth_codex import _codex_pool_route_base_url
-            return token, _codex_pool_route_base_url(_pool_runtime_base_url(entry))
-    # No usable pool token: auth.json only (re-selecting could pair another row's key with the default).
-    return _read_codex_singleton_token(), override or _CODEX_AUX_BASE_URL
-
-
-def _read_codex_singleton_token() -> Optional[str]:
-    """The profile's auth.json Codex access token (expired JWTs skipped), else None."""
-    try:
-        from hermes_cli.auth import _read_codex_tokens
-        access_token = _read_codex_tokens().get("tokens", {}).get("access_token")
-        if not isinstance(access_token, str) or not access_token.strip():
-            return None
-        # Expired JWTs would block the auto chain and prevent fallback to working providers.
-        try:
-            import base64
-            payload = access_token.split(".")[1]
-            payload += "=" * (-len(payload) % 4)
-            exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp", 0)
-            if exp and time.time() > exp:
-                logger.debug("Codex access token expired (exp=%s), skipping", exp)
-                return None
-        except Exception:
-            pass  # Non-JWT token or decode error — use as-is
-        return access_token.strip()
-    except Exception as exc:
-        logger.debug("Could not read Codex auth for auxiliary client: %s", exc)
-        return None
 
 
 def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
@@ -2903,8 +2300,6 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
     custom_base, custom_key, custom_mode = (*runtime, None) if len(runtime) == 2 else runtime
     if not custom_base or not custom_key:
         return None, None
-    if custom_base.lower().startswith(_CODEX_AUX_BASE_URL.lower()):
-        return None, None
     model = _read_main_model_for_aux() or "gpt-4o-mini"
     logger.debug("Auxiliary client: custom endpoint (%s, api_mode=%s)", model, custom_mode or "chat_completions")
     _clean_base, _dq = _extract_url_query_params(custom_base)
@@ -2913,9 +2308,6 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
     _custom_headers = _apply_user_default_headers(None)
     if _custom_headers:
         _extra["default_headers"] = _custom_headers
-    if custom_mode == "codex_responses":
-        real_client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
-        return CodexAuxiliaryClient(real_client, model), model
     if custom_mode == "anthropic_messages":
         # OAuth identity only when the host is exactly api.anthropic.com (key_cmd callable included,
         # #114967); third-party Anthropic-compatible gateways never get it.
@@ -2937,7 +2329,7 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
 
 
 def _build_xai_oauth_aux_client(model: str) -> tuple[Optional[Any], Optional[str]]:
-    """CodexAuxiliaryClient for xAI Grok OAuth (Responses API); (None, None) if not authed.
+    """Plain chat-completions client for xAI Grok OAuth; (None, None) if not authed.
 
     Caller must pass an explicit model — a pinned Grok default would rot as xAI's allowlist drifts.
     """
@@ -2951,40 +2343,12 @@ def _build_xai_oauth_aux_client(model: str) -> tuple[Optional[Any], Optional[str
     if resolved is None:
         return None, None
     api_key, base_url = resolved
-    logger.debug("Auxiliary client: xAI OAuth (%s via Responses API)", model)
+    logger.debug("Auxiliary client: xAI OAuth (%s)", model)
     from tools.xai_http import hermes_xai_default_headers
-    real_client = _create_openai_client(
+    client = _create_openai_client(
         api_key=api_key, base_url=base_url, default_headers=hermes_xai_default_headers()
     )
-    return CodexAuxiliaryClient(real_client, model), model
-
-
-def _codex_base_url_override() -> str:
-    """Profile-scoped ``HERMES_CODEX_BASE_URL`` (same read as the API-key env vars: under a
-    multiplexer the routed profile's .env decides the endpoint, never a sibling's process env)."""
-    return _scoped_key_env("HERMES_CODEX_BASE_URL").rstrip("/")
-
-
-def _build_codex_client(model: str) -> tuple[Optional[Any], Optional[str]]:
-    """CodexAuxiliaryClient for an explicit model; (None, None) without a Codex OAuth token.
-
-    No auto-selected default: the Codex model allow-list is undocumented and drifts.
-    """
-    if not model:
-        logger.warning(
-            "Auxiliary client: openai-codex requested without a model; "
-            "pass model explicitly (auxiliary.<task>.model in config.yaml)."
-        )
-        return None, None
-    codex_token, base_url = _resolve_codex_credential_and_base()
-    if not codex_token:
-        return None, None
-    logger.debug("Auxiliary client: Codex OAuth (%s via Responses API)", model)
-    real_client = _create_openai_client(
-        api_key=codex_token, base_url=base_url,
-        default_headers=_codex_cloudflare_headers(codex_token, base_url=base_url),
-    )
-    return CodexAuxiliaryClient(real_client, model), model
+    return client, model
 
 
 def _try_azure_foundry(
@@ -3036,8 +2400,6 @@ def _try_azure_foundry(
     _clean_base, _dq = _extract_url_query_params(base_url)
     extra: dict[str, Any] = {"default_query": _dq} if _dq else {}
     client = _create_openai_client(api_key=api_key, base_url=_clean_base, **extra)
-    if runtime_api_mode == "codex_responses":
-        return CodexAuxiliaryClient(client, final_model), final_model
     if runtime_api_mode == "anthropic_messages":
         # api_key forwarded verbatim (string or Entra callable; build_anthropic_client installs the bearer hook).
         return _maybe_wrap_anthropic(client, final_model, api_key, base_url, runtime_api_mode), final_model
@@ -3061,7 +2423,7 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     if not token:
         return None, None
     # Honor config.yaml model.base_url only when provider is anthropic AND the URL is
-    # Anthropic-compatible; a foreign host (Codex, OpenRouter) would 401 every aux call.
+    # Anthropic-compatible; a foreign host (e.g. OpenRouter) would 401 every aux call.
     base_url = _pool_runtime_base_url(entry, _ANTHROPIC_DEFAULT_BASE_URL) if pool_present else _ANTHROPIC_DEFAULT_BASE_URL
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config_readonly
@@ -3136,10 +2498,7 @@ def _normalize_main_runtime(main_runtime: Optional[dict[str, Any]]) -> dict[str,
 
 
 def _get_provider_chain() -> list[tuple]:
-    """Ordered provider detection chain, built at call time so ``_try_*`` patches are picked up.
-
-    ``openai-codex`` is deliberately absent (shifting allow-list breaks guessed-model fallback).
-    """
+    """Ordered provider detection chain, built at call time so ``_try_*`` patches are picked up."""
     return [
         ("openrouter", _try_openrouter), ("nous", _try_nous),
         ("local/custom", _try_custom_endpoint), ("api-key", _resolve_api_key_provider),
@@ -3155,7 +2514,7 @@ _aux_unhealthy_reason: dict[Any, str] = {}
 # resolved_provider / explicit-config names → chain labels.
 _AUX_UNHEALTHY_LABEL_ALIASES = {
     "openrouter": "openrouter", "nous": "nous", "custom": "local/custom",
-    "local/custom": "local/custom", "openai-codex": "openai-codex", "codex": "openai-codex",
+    "local/custom": "local/custom",
 }
 
 
@@ -3475,8 +2834,8 @@ def _is_model_not_found_error(exc: Exception) -> bool:
 
 
 def _is_model_incompatible_error(exc: Exception) -> bool:
-    """"This route cannot serve this model" 400 (capability mismatch, e.g. a Codex/ChatGPT-account
-    fallback asked to run a non-OpenAI model). Auth/payment predicates don't fire, so this keeps the
+    """"This route cannot serve this model" 400 (capability mismatch, e.g. an account-gated
+    fallback asked to run a model its plan does not include). Auth/payment predicates don't fire, so this keeps the
     chain going instead of aborting. Excludes billing 400s and not-found 400s."""
     status = getattr(exc, "status_code", None)
     if status not in {400, None}:
@@ -3492,7 +2851,7 @@ def _is_model_incompatible_error(exc: Exception) -> bool:
     )):
         return False
     return _contains_any(err_lower, (
-        "is not supported when using",   # codex/ChatGPT-account model gating
+        "is not supported when using",   # account-tier model gating
         "model is not supported", "not supported with this", "not supported for this account",
         "model_not_supported", "does not support this model", "unsupported model",
     ))
@@ -3609,12 +2968,11 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
 
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
 _POOL_PROVIDER_BY_HOST = (
-    ("chatgpt.com", "openai-codex"), ("openrouter.ai", "openrouter"),
+    ("openrouter.ai", "openrouter"),
     ("inference-api.nousresearch.com", "nous"), ("api.anthropic.com", "anthropic"),
     ("api.kimi.com", "kimi-coding"), ("api.x.ai", "xai-oauth"),
 )
 _AUTH_REFRESH_PROVIDER_BY_HOST = (
-    ("chatgpt.com", "openai-codex"),
     ("api.anthropic.com", "anthropic"), ("inference-api.nousresearch.com", "nous"),
     # An aux call that inherits the main xai-oauth route arrives as "auto"; without this row the
     # 403 bad-credentials rung skipped the refresh and benched the only grant (#84845).
@@ -3785,11 +3143,6 @@ def _creds_have_api_key(creds: dict[str, Any]) -> bool:
     return bool(str(creds.get("api_key", "") or "").strip())
 
 
-def _refresh_codex_credentials() -> bool:
-    from hermes_cli.auth import resolve_codex_runtime_credentials
-    return _creds_have_api_key(resolve_codex_runtime_credentials(force_refresh=True))
-
-
 def _refresh_nous_credentials() -> bool:
     from hermes_cli.auth import resolve_nous_runtime_credentials
     return _creds_have_api_key(resolve_nous_runtime_credentials(
@@ -3834,7 +3187,6 @@ def _refresh_vertex_credentials() -> bool:
 
 # Each refresher returns True when a usable credential exists; the caller then evicts cached clients.
 _CREDENTIAL_REFRESHERS: dict[str, Callable[..., bool]] = {
-    "openai-codex": _refresh_codex_credentials,
     "nous": _refresh_nous_credentials, "anthropic": _refresh_anthropic_credentials,
     "xai-oauth": _refresh_xai_oauth_credentials, "vertex": _refresh_vertex_credentials,
 }
@@ -4629,7 +3981,7 @@ def _resolve_auto_route(
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
     main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
     per-task overrides still win); (2) configured fallback policy — task chain, then the main agent's
-    top-level chain; (3) OpenRouter → Nous → custom → Codex → API-key providers, only with no policy
+    top-level chain; (3) OpenRouter → Nous → custom → API-key providers, only with no policy
     and no working main client."""
     global auxiliary_is_nous
     auxiliary_is_nous = False  # Reset — _try_nous() will set True if it wins
@@ -4666,12 +4018,10 @@ def _effective_provider_for_client(client: Any, fallback: str) -> str:
 
 
 def _to_async_client(sync_client, model: str, is_vision: bool = False):
-    """Sync client → async counterpart, preserving Codex routing (``is_vision`` keeps the endpoint's vision headers)."""
+    """Sync client → async counterpart, preserving adapter routing (``is_vision`` keeps the endpoint's vision headers)."""
     from openai import AsyncOpenAI
     if isinstance(sync_client, _AuxProbeClientStub):
         return sync_client, model
-    if isinstance(sync_client, CodexAuxiliaryClient):
-        return AsyncCodexAuxiliaryClient(sync_client), model
     if isinstance(sync_client, AnthropicAuxiliaryClient):
         return AsyncAnthropicAuxiliaryClient(sync_client), model
     if isinstance(sync_client, BedrockAuxiliaryClient):
@@ -4692,8 +4042,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     async_kwargs = {"api_key": async_api_key(sync_client), "base_url": sync_base_url}
     if base_url_host_matches(sync_base_url, "openrouter.ai"):
         headers = _apply_user_default_headers(build_or_headers())
-    elif _is_official_codex_base_url(sync_base_url):
-        headers = _apply_user_default_headers(_codex_cloudflare_headers(sync_client.api_key, base_url=sync_base_url))
     else:
         # Provider for the profile-header fallback is inferred from the hostname.
         try:
@@ -4705,7 +4053,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     headers = {**(headers or {}), **configured_default_headers(sync_client)}
     if headers:
         async_kwargs["default_headers"] = headers
-    _apply_required_codex_headers(async_kwargs, access_token=sync_client.api_key, base_url=sync_base_url)
     async_kwargs = {**_openai_http_client_kwargs(sync_base_url, async_mode=True), **async_kwargs}
     # Hermes owns the auxiliary retry/timeout budget; disable SDK-internal retries.
     # See #54465.
@@ -4756,7 +4103,7 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
     return custom_key or "no-key-required"
 
 
-def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: bool) -> tuple[Optional[Any], Optional[str]]:
+def _build_bedrock_client(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
     """AWS Bedrock: Claude → Anthropic Bedrock SDK (prompt caching, thinking); bare in-Region OpenAI IDs
     → Mantle Responses; everything else, incl. OpenAI ``us.``/``global.`` profiles, → Converse API."""
     try:
@@ -4787,7 +4134,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
         configure_bedrock_openai_client_kwargs(client_kwargs)
         client = OpenAI(**client_kwargs)
         logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
-        return (client if raw_codex else CodexAuxiliaryClient(client, final_model)), final_model
+        return client, final_model
     base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
     if is_anthropic_bedrock_model(final_model):
         try:
@@ -4835,7 +4182,6 @@ class _ResolveRequest(NamedTuple):
     original_provider: str
     model: Optional[str]
     async_mode: bool
-    raw_codex: bool
     explicit_base_url: Optional[str]
     explicit_api_key: Optional[str | Callable[[], str]]
     api_mode: Optional[str]
@@ -4882,38 +4228,17 @@ def _is_actual_auxiliary_route(req: _ResolveRequest, base_url: str) -> bool:
 def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
                     base_url_str: str = "", api_key_str: str = ""):
     """Wrap a plain OpenAI client in the right transport adapter; specialized wrappers pass through.
-    Codex (Responses API): explicit ``api_mode=codex_responses``, else — with no
-    explicit api_mode — api.openai.com + codex model. Anthropic (Messages): ``api_mode=anthropic_messages``,
-    any ``/anthropic`` suffix, ``api.kimi.com/coding``, or ``api.anthropic.com``."""
+    Anthropic (Messages): ``api_mode=anthropic_messages``, any ``/anthropic`` suffix,
+    ``api.kimi.com/coding``, or ``api.anthropic.com``."""
     if _is_actual_auxiliary_route(req, base_url_str):
-        client = (
-            client_obj._real_client
-            if isinstance(client_obj, CodexAuxiliaryClient)
-            else client_obj
-        )
-        client._hermes_aux_effective_provider = "actual"
-        return client
+        client_obj._hermes_aux_effective_provider = "actual"
+        return client_obj
     # OpenCode relay targets pick the wire per model; a task/provider-level api_mode is stale for
     # every other model (#98799), so it is re-derived here like the main runtime does.
     from agent.opencode_affinity import opencode_transport
     _oc_mode, _oc_base = opencode_transport(req.provider, final_model_str, base_url_str)
     if _oc_mode:
         req, base_url_str = req._replace(api_mode=_oc_mode), _oc_base
-    needs_codex = not (
-        isinstance(client_obj, CodexAuxiliaryClient) or req.raw_codex
-    ) and (
-        req.api_mode == "codex_responses"
-        or (
-            not req.api_mode
-            and base_url_hostname(base_url_str) == "api.openai.com"
-            and "codex" in (final_model_str or "").lower()
-        )
-    )
-    if needs_codex:
-        logger.debug("resolve_provider_client: wrapping client in CodexAuxiliaryClient "
-                     "(api_mode=%s, model=%s, base_url=%s)",
-                     req.api_mode or "auto-detected", final_model_str, base_url_str[:60] if base_url_str else "")
-        return CodexAuxiliaryClient(client_obj, final_model_str)
     # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
     # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
     api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
@@ -4995,30 +4320,8 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     return _route_client(req, client, final_model)
 
 
-def _resolve_openai_codex_branch(req: _ResolveRequest) -> _ResolveResult:
-    """OpenAI Codex (OAuth → Responses API)."""
-    model = req.model
-    if not model:
-        logger.warning("resolve_provider_client: openai-codex requested without a "
-                       "model; pass model explicitly (e.g. model.model in config.yaml "
-                       "or auxiliary.<task>.model for per-task aux routing).")
-        return None, None
-    no_token_msg = "resolve_provider_client: openai-codex requested but no Codex OAuth token found (run: hermes model)"
-    if req.raw_codex:
-        # Raw OpenAI client for callers needing responses.stream() (main agent loop).
-        codex_token, base_url = _resolve_codex_credential_and_base()
-        if not codex_token:
-            logger.warning(no_token_msg)
-            return None, None
-        raw_client = _create_openai_client(api_key=codex_token, base_url=base_url,
-                                           default_headers=_codex_cloudflare_headers(codex_token, base_url=base_url))
-        return raw_client, _normalize_resolved_model(model, req.provider)
-    client, default = _build_codex_client(model)
-    return _route_or_warn(req, client, default, no_token_msg)
-
-
 def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:
-    """xAI Grok OAuth (device code → Responses API). Without this branch xai-oauth falls to the generic
+    """xAI Grok OAuth (device code). Without this branch xai-oauth falls to the generic
     oauth_external arm, returns (None, None), and silently re-routes every aux task to the Step-2 fallback."""
     client, default = _build_xai_oauth_aux_client(req.model)
     return _route_or_warn(req, client, default,
@@ -5082,8 +4385,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
         client = _wrap_transport(req, client, final_model, wrap_base or custom_base, custom_key)
         return _route_client(req, client, final_model)
-    # Try custom first, then API-key providers (Codex excluded here:
-    # falling through to Codex with no model is a stale-constant trap).
+    # Try custom first, then API-key providers.
     for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
         client, default = try_fn()
         if client is not None:
@@ -5183,11 +4485,7 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
             req, AnthropicAuxiliaryClient(real_client, final_model, custom_key, custom_base,
                                           is_oauth=anthropic_route_is_oauth(custom_base, custom_key)), final_model)
     client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
-    # codex_responses, or auto-detect via _wrap_transport (which reads the task-level api_mode).
-    if entry_api_mode == "codex_responses":
-        client = CodexAuxiliaryClient(client, final_model)
-    else:
-        client = _wrap_transport(req, client, final_model, custom_base, custom_key)
+    client = _wrap_transport(req, client, final_model, custom_base, custom_key)
     return _route_client(req, client, final_model)
 
 
@@ -5271,14 +4569,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
             return _route_client(req, client, final_model)
     headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
-    from agent.provider_route_hooks import model_api_mode  # a Responses-only model: call_llm() streams responses
-    from providers import get_provider_profile
-    profile = get_provider_profile(provider) if final_model and not req.raw_codex else None
-    if profile is not None and model_api_mode(profile, final_model) == "codex_responses":
-        logger.debug("resolve_provider_client: %s model %s needs Responses API — wrapping", provider, final_model)
-        client = CodexAuxiliaryClient(client, final_model)
-    # api_mode handling for any API-key provider (direct OpenAI + codex model) and Anthropic-wire
-    # endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
+    # api_mode handling for Anthropic-wire endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
     client = _wrap_transport(req, client, final_model, raw_base_url, api_key)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return _route_client(req, client, final_model)
@@ -5362,24 +4653,22 @@ _EXPLICIT_PROVIDER_BRANCHES: dict[str, Callable[[_ResolveRequest], _ResolveResul
     "auto": _resolve_auto_branch,
     "openrouter": _resolve_openrouter_branch,
     "nous": _resolve_nous_branch,
-    "openai-codex": _resolve_openai_codex_branch,
     "xai-oauth": _resolve_xai_oauth_branch,
     "custom": _resolve_custom_branch,
 }
 
 
 def resolve_provider_client(
-    provider: str, model: str | None = None, async_mode: bool = False, raw_codex: bool = False,
+    provider: str, model: str | None = None, async_mode: bool = False,
     explicit_base_url: str | None = None, explicit_api_key: Optional[str | Callable[[], str]] = None,
     api_mode: str | None = None, main_runtime: Optional[dict[str, Any]] = None, is_vision: bool = False,
     task: Optional[str] = None,
 ) -> tuple[Optional[Any], Optional[str]]:
     """Central router: return a configured client (auth, base URL, API format) for a provider + optional model.
-    The client always exposes ``.chat.completions.create()``; Codex/Responses providers get an adapter.
+    The client always exposes ``.chat.completions.create()``; non-OpenAI-wire providers get an adapter.
     ``provider``: built-in name, ``custom:<name>``, "custom" (OPENAI_BASE_URL + OPENAI_API_KEY) or "auto"
-    (full auto-detection chain). ``model=None`` → provider's default aux model. ``raw_codex`` → bare OpenAI
-    client for ``responses.stream()`` callers. ``api_mode`` forces "codex_responses"/"chat_completions"/
-    "anthropic_messages" instead of auto-detect. Returns (client, resolved_model) or (None, None)."""
+    (full auto-detection chain). ``model=None`` → provider's default aux model. ``api_mode`` forces
+    "chat_completions"/"anthropic_messages" instead of auto-detect. Returns (client, resolved_model) or (None, None)."""
     _validate_proxy_env_urls()
     # Keep the pre-alias name so a custom_providers entry named like a built-in alias
     # (e.g. "kimi" → "kimi-coding") is still reachable via the named-custom branch.
@@ -5412,8 +4701,8 @@ def resolve_provider_client(
     if not model and provider != "auto" and not (provider == "nous" and is_vision):
         # ``auto`` is intentionally excluded: `_resolve_auto_route(main_runtime=...)` returns the model paired
         # with the provider it actually selected. Pre-filling an auto call from `_read_main_model()` can
-        # leak a stale process-global runtime into a different provider (for example Claude model slug on
-        # Codex OAuth) and override that correctly resolved model. 1. ``model`` argument (caller knew what
+        # leak a stale process-global runtime into a different provider (for example a Claude model slug on
+        # an OpenAI-only route) and override that correctly resolved model. 1. ``model`` argument (caller knew what
         # they wanted) 2. Provider's catalog default — cheap/fast model the provider registered via
         # ``ProviderProfile.default_aux_model`` or the legacy ``_API_KEY_PROVIDER_AUX_MODELS_FALLBACK``
         # dict. 3. User's main model from ``model.model`` in config.yaml. This is the load-bearing step for
@@ -5425,8 +4714,7 @@ def resolve_provider_client(
         # — no provider-specific empty-model guards needed. When the user has NOTHING configured (fresh
         # install, main_model also empty), the branches still hit their own missing-credentials returns and
         # ``_resolve_auto_route`` falls through to the Step-2 chain as before. Do NOT pre-fill a blank ``auto``
-        # request from the config/main default here. Claude model sent to Codex after the main lane fell
-        # back to gpt-5.5). Let _resolve_auto_route() return the actual current runtime model when the caller did
+        # request from the config/main default here. Let _resolve_auto_route() return the actual current runtime model when the caller did
         # not explicitly request one. (# compression-current-model) Nous + vision is the one carve-out: the
         # branch below resolves its model from the Portal's tier-aware vision recommendation
         # (``_try_nous(vision= True)``), and ``final_model = model or default`` means anything pre-filled
@@ -5435,7 +4723,7 @@ def resolve_provider_client(
         # ``model`` unset and let the Portal slot through; only an explicit caller model may override it.
         model = _get_aux_model_for_provider(provider) or _read_main_model_for_aux() or model
     req = _ResolveRequest(
-        provider, original_provider, model, async_mode, raw_codex,
+        provider, original_provider, model, async_mode,
         explicit_base_url, explicit_api_key, api_mode, main_runtime, is_vision, task,
     )
     branch = _EXPLICIT_PROVIDER_BRANCHES.get(provider)
@@ -5500,11 +4788,10 @@ def _deepinfra_strict_vision_backend(model: Optional[str]) -> tuple[Optional[Any
 
 # Strict (explicitly requested) vision backends by normalized provider name. nous MUST go
 # through resolve_provider_client so anthropic/* picks wrap onto /v1/messages (a bare _try_nous
-# client 404s). openai-codex has no safe default model; callers set auxiliary.<task>.model.
+# client 404s).
 _STRICT_VISION_BACKENDS: dict[str, Callable[[Optional[str]], tuple[Optional[Any], Optional[str]]]] = {
     "openrouter": lambda model: _try_openrouter(model=model),
     "nous": lambda model: resolve_provider_client("nous", model, is_vision=True),
-    "openai-codex": lambda model: resolve_provider_client("openai-codex", model, is_vision=True),
     "anthropic": lambda model: _try_anthropic(),
     "deepinfra": _deepinfra_strict_vision_backend,
     "custom": lambda model: _try_custom_endpoint(),
@@ -6013,7 +5300,7 @@ def _get_cached_client(
     )
     if client is not None and _aux_probe_active():
         # Availability probes answer "resolvable?" and must leave the cache untouched: the
-        # probe stub (bare, or wrapped in a Codex/Anthropic adapter whose leaf is the stub)
+        # probe stub (bare, or wrapped in an Anthropic adapter whose leaf is the stub)
         # shares the runtime key, and a cached one is served to every later caller — the
         # next probe dies in _compat_model() on stub attribute access, so check_fns flip to
         # False and vision tools vanish for the process lifetime (#87654).
@@ -6081,7 +5368,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"anthropic", "minimax-oauth", "nous", "openai-codex", "qwen-oauth", "xai-oauth"}
+        return (name in {"anthropic", "minimax-oauth", "nous", "qwen-oauth", "xai-oauth"}
                 or _profile_credentials_bypass_custom(name))
 
 
@@ -6125,7 +5412,7 @@ def _resolve_task_provider_model(
 
     Priority: explicit args > config auxiliary.{task}.* > "auto". A bare base_url means custom,
     but a first-class provider + base_url keeps the provider identity so its auth/transport
-    shaping still applies. api_mode is "chat_completions", "codex_responses", or None (auto).
+    shaping still applies. api_mode is "chat_completions", "anthropic_messages", or None (auto).
     """
     cfg_provider = cfg_model = cfg_base_url = cfg_api_key = resolved_api_mode = None
     if task:
@@ -6199,7 +5486,7 @@ _DEFAULT_AUX_TIMEOUT = 30.0
 # Reasoning compression models can exceed the default 120 s config timeout, falling back to the
 # deterministic marker. Bounded *floor* for config-derived compression timeouts only; never
 # overrides an explicit per-call timeout.
-# Compression summarises large conversation histories; a reasoning auxiliary model (e.g. Codex / GPT-5.5)
+# Compression summarises large conversation histories; a reasoning auxiliary model (e.g. GPT-5.5)
 # can legitimately take longer than the default ``auxiliary.compression.timeout`` (120 s), causing the
 # stream to time out and the compressor to fall back to the deterministic context marker (#54915). A floor
 # is harmless for fast compression models (they finish before the deadline) and is a minimum, so a higher
@@ -6275,7 +5562,7 @@ def _compression_fast_lane_controls(
 
 def _get_task_no_progress_timeout(task: str) -> Optional[float]:
     """``auxiliary.<task>.no_progress_timeout`` from config, or None when unset/invalid
-    (the Codex and chat-stream watchdogs then keep the built-in ``_AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS``
+    (the chat-stream watchdog then keeps the built-in ``_AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS``
     default). Lets an operator widen the substantive-progress window independently of the
     overall request timeout — see #108104."""
     if not task:
@@ -6684,15 +5971,9 @@ def _build_call_kwargs(
     max_tokens: Optional[int] = None, tools: Optional[list] = None, timeout: float = 30.0,
     extra_body: Optional[dict] = None, reasoning_config: Optional[dict] = None,
     base_url: Optional[str] = None, task: Optional[str] = None,
-    no_progress_timeout: Optional[float] = None,
 ) -> dict:
-    """Build kwargs for .chat.completions.create() with model/provider adjustments.
-    ``no_progress_timeout`` is a Codex-Responses-only extra (consumed by
-    ``_CodexCompletionsAdapter.create``'s ``**kwargs`` catch-all); callers must only pass it
-    when the resolved client is a ``CodexAuxiliaryClient`` — real SDK clients don't accept it."""
+    """Build kwargs for .chat.completions.create() with model/provider adjustments."""
     kwargs: dict[str, Any] = {"model": model, "messages": messages, "timeout": timeout}
-    if no_progress_timeout is not None:
-        kwargs["no_progress_timeout"] = no_progress_timeout
     effective_base = base_url or (_current_custom_base_url() if provider == "custom" else "")
     extra_body = _with_custom_endpoint_extra_body(extra_body, provider, model, effective_base)
     # Per-model fixed/omitted temperature, then Opus 4.7+ sampling bans: it rejects any
@@ -6957,9 +6238,9 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
 
 
 def _client_streams_internally(client: Any) -> bool:
-    """Adapters that stream inside .create() tick the hook themselves (Codex, Anthropic) or
+    """Adapters that stream inside .create() tick the hook themselves (Anthropic) or
     cannot stream (Bedrock); none accept ``stream=True`` from us."""
-    return isinstance(client, (CodexAuxiliaryClient, AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
+    return isinstance(client, (AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
 
 
 def _provider_requires_stream(provider: str, base_url: Optional[str]) -> bool:
@@ -7290,7 +6571,7 @@ async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Option
 
 def _async_client_streams_internally(client: Any) -> bool:
     """Async twin of :func:`_client_streams_internally` (the async adapters are separate classes)."""
-    return isinstance(client, (AsyncCodexAuxiliaryClient, AsyncAnthropicAuxiliaryClient, AsyncBedrockAuxiliaryClient))
+    return isinstance(client, (AsyncAnthropicAuxiliaryClient, AsyncBedrockAuxiliaryClient))
 
 
 async def _acreate_with_progress(
@@ -7438,12 +6719,6 @@ def _prepare_aux_request(
         resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
     )
     effective_timeout = _effective_aux_timeout(task, timeout)
-    # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
-    # kwarg, so only resolve/forward it when the route is actually a Codex stream (#108104).
-    no_progress_timeout = (
-        _get_task_no_progress_timeout(task)
-        if isinstance(client, (CodexAuxiliaryClient, AsyncCodexAuxiliaryClient)) else None
-    )
     request_provider = effective_provider or resolved_provider
     if not async_mode:
         compression_config = _get_auxiliary_task_config(task) if task == "compression" else {}  # authoritative: no aux route
@@ -7468,8 +6743,7 @@ def _prepare_aux_request(
     kwargs = _build_call_kwargs(
         request_provider, final_model, messages, temperature=temperature, max_tokens=max_tokens,
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
-        reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
-        no_progress_timeout=no_progress_timeout)
+        reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task)
     if extra_headers:
         kwargs["extra_headers"] = dict(extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
@@ -7561,8 +6835,8 @@ def _without_temperature(kwargs: dict) -> Optional[dict]:
 
 def _without_max_tokens(kwargs: dict) -> dict:
     """Copy *kwargs* without either output cap. Unlike the other strips this never returns None: a
-    route can translate the caller's cap into a field the wire kwargs no longer show (Codex
-    Responses), and the provider's own gateway may inject one — the 400 still names ``max_tokens``
+    route can translate the caller's cap into a field the wire kwargs no longer show, and the
+    provider's own gateway may inject one — the 400 still names ``max_tokens``
     and the identical request completes on retry (registry class #89897/#90257)."""
     return {k: v for k, v in kwargs.items() if k not in ("max_tokens", "max_completion_tokens")}
 
@@ -8129,10 +7403,6 @@ def _call_llm_impl(
         kwargs["stream"] = True
         if stream_options:
             kwargs["stream_options"] = stream_options
-        if task == "moa_aggregator" and isinstance(client, CodexAuxiliaryClient):
-            # Responses-shim clients consume the stream internally and return a completed
-            # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-            return client.chat.completions.create(**kwargs)
         return _relay_sync_stream(client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode)
 
     def _primary(**validate_kw: Any) -> Any:
@@ -8324,7 +7594,7 @@ async def _async_call_llm_impl(
         try:
             return await _primary(provider=request_provider, base_url=req.base_info)
         except Exception as transient_err:
-            # The async Codex adapter wraps the sync stream via to_thread: same TimeoutError here.
+            # Async adapters wrap the sync stream via to_thread: same TimeoutError here.
             if not _should_retry_same_provider(task, transient_err, " (async)"):
                 raise
             logger.info("Auxiliary %s (async): transient transport error; retrying "

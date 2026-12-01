@@ -682,7 +682,7 @@ class TestMappingGuard:
 
     @pytest.mark.parametrize("start, literal", [
         ({"model": {"default": "glm-5.3-flash", "provider": "zai"}},
-         '{"provider": "openai-codex", "default": "gpt-6.1-sol"}'),
+         '{"provider": "openrouter", "default": "gpt-6.1-sol"}'),
         ({}, "[a, b]"),
         ({"model": "gpt-4o"}, "[a, b]"),
     ])
@@ -1094,7 +1094,7 @@ class TestProviderSwitchClearsBaseUrl:
     #40862): a ``base_url``/``api_mode`` that is not X's own endpoint goes, with a notice, so X's
     key is never posted to the old endpoint. A route that IS X's stays."""
 
-    ROUTE = {"base_url": "https://chatgpt.com/backend-api/codex", "api_mode": "codex_responses"}
+    ROUTE = {"base_url": "https://openrouter.ai/api/v1", "api_mode": "chat_completions"}
 
     def _seed(self, tmp_path, model):
         (tmp_path / "config.yaml").write_text(yaml.safe_dump({
@@ -1104,7 +1104,7 @@ class TestProviderSwitchClearsBaseUrl:
     @pytest.mark.parametrize("target, seed_route", [
         ("anthropic", ROUTE),                    # the reporter's switch: both route keys are stale
         ("mylab", ROUTE),                        # named custom entry has its own endpoint
-        ("anthropic", {"api_mode": "codex_responses"}),  # wire mode alone is old-route state
+        ("anthropic", {"api_mode": "chat_completions"}),  # wire mode alone is old-route state
     ])
     def test_switching_provider_clears_foreign_route(self, _isolated_hermes_home, capsys, target, seed_route):
         self._seed(_isolated_hermes_home, {"provider": "opencode-go", "default": "gpt-5.3-codex", **seed_route})
@@ -1119,7 +1119,7 @@ class TestProviderSwitchClearsBaseUrl:
     @pytest.mark.parametrize("key, target, seed", [
         ("model.default", "gpt-5", {"provider": "opencode-go", **ROUTE}),          # not a provider switch
         ("model.provider", "opencode-go", {"provider": "opencode-go", **ROUTE}),   # same provider: no-op
-        ("model.provider", "openai-codex", {"provider": "opencode-go", **ROUTE}),  # route IS the target's
+        ("model.provider", "openrouter", {"provider": "opencode-go", **ROUTE}),  # route IS the target's
         ("model.provider", "mylab", {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1"}),
         ("model.provider", "custom", {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
         ("model.provider", "anthropic", {"provider": "opencode-go", "base_url": "http://proxy.internal:8080/v1"}),

@@ -899,8 +899,7 @@ def resolve_display_context_length(
     configured_base_url: str | None = None) -> Optional[int]:
     """Context length to show in /model output.
 
-    models.dev reports per-vendor context but provider-enforced limits can be lower (Codex OAuth
-    caps gpt-5.5 at 272k), so ``agent.model_metadata.get_model_context_length`` is authoritative
+    models.dev reports per-vendor context but provider-enforced limits can be lower, so ``agent.model_metadata.get_model_context_length`` is authoritative
     (it also honors ``custom_providers[].models.<id>.context_length``); ``model_info.context_window``
     is the fallback. A ``config_context_length`` pin is dropped when the route changed.
 
@@ -946,7 +945,7 @@ def _configured_provider_matches(
     """``{provider_slug: canonical_model_id}`` for every configured provider whose declared models
     (``models``, ``model``, ``default_model`` — exact, case-insensitive, never fuzzy) contain
     ``model_name``, so a typed name routes to the provider that declares it instead of being
-    soft-accepted by the current provider (openai-codex) as an unknown hidden model.
+    soft-accepted by the current provider as an unknown hidden model.
 
     Used by :func:`switch_model` to route a *typed* model name to the provider that actually declares it in
     user/custom provider config, instead of leaving it on the current provider. See #45006.
@@ -1349,7 +1348,7 @@ def _names_known_provider(name: str, st: _Switch) -> bool:
 def _route_configured_provider(st: _Switch) -> Optional[ModelSwitchResult] | bool:
     """Step d.5: a model declared in user/custom provider config routes there BEFORE
     detect_provider_for_model() guesses from static catalogs and before a soft-accepting current
-    provider (openai-codex) can swallow it as an unknown hidden model. Returns a failure result,
+    provider can swallow it as an unknown hidden model. Returns a failure result,
     ``True`` when routed, else ``False``."""
     cfg_matches = _configured_provider_matches(st.new_model, st.user_providers, st.custom_providers)
     if not cfg_matches:
@@ -1621,12 +1620,10 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
             st.alias_endpoint_applied = True
 
     # Fills an empty mode (alias cleared it) and overrides a STALE mode carried from previous
-    # session state when the host mandates one wire protocol (e.g. gpt-5.x on api.openai.com
-    # would otherwise 400 on tools+reasoning). ``codex_app_server`` is the resolver's
-    # ``model.openai_runtime`` opt-in, not a wire protocol the host can mandate: keep it.
+    # session state when the host mandates one wire protocol (e.g. api.anthropic.com).
     from hermes_cli.providers import is_actual_route
     mandated_mode = "chat_completions" if is_actual_route(st.target_provider, st.base_url) else host_mandated_api_mode(st.base_url)
-    if mandated_mode is not None and st.api_mode != "codex_app_server":
+    if mandated_mode is not None:
         st.api_mode = mandated_mode
     st.api_mode = st.api_mode or determine_api_mode(st.target_provider, st.base_url)
     return None
@@ -1742,16 +1739,12 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 
     # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends
     # its own /v1/messages: strip for anthropic_messages, re-append for
-    # chat_completions/codex_responses (mirrors resolve_runtime_provider).
+    # chat_completions (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
     if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.native_compaction import resolve_native_compaction_capabilities
-    runtime_capabilities = resolve_native_compaction_capabilities(
-        model=st.new_model, base_url=st.base_url, provider=st.target_provider,
-        is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
     model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
 
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
@@ -1772,8 +1765,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
         usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
-        runtime_capabilities={
-            k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
+        runtime_capabilities={},
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
 
 

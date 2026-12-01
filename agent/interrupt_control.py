@@ -120,14 +120,6 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
-def _ic_codex_method(agent, name: str):
-    """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
-    if getattr(agent, "api_mode", None) != "codex_app_server":
-        return None
-    method = getattr(getattr(agent, "_codex_session", None), name, None)
-    return method if callable(method) else None
-
-
 def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
     """Shut the registered in-flight request's sockets (cron turns register their client here)."""
     abort = getattr(agent, "_active_request_abort", None)
@@ -234,14 +226,6 @@ class InterruptControlMixin:
             )
             self._pending_redirect = None
 
-        # Codex watches a private interrupt event rather than Hermes' per-thread flag.
-        _request_interrupt = _ic_codex_method(self, "request_interrupt")
-        if _request_interrupt is not None:
-            try:
-                _request_interrupt()
-            except Exception:
-                logger.debug("Failed to interrupt Codex app-server turn", exc_info=True)
-
         # Cron turns request on the conversation thread (no nested interrupt-worker deadlock); their client
         # is registered here so this cross-thread interrupt can still shut the sockets.
         _ic_abort_active_request(self, "interrupt_abort", "Failed to abort active inline request")
@@ -324,24 +308,10 @@ class InterruptControlMixin:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
-        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text."""
+        to ``steer()``. False when no live turn / empty text."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
-
-        _native_steer = _ic_codex_method(self, "request_steer")
-        if _native_steer is not None:
-            with _ic_lock(self, "_pending_redirect_lock"):
-                if self._interrupt_requested:
-                    return False
-            try:
-                accepted = bool(_native_steer(cleaned))
-                if accepted:
-                    self._turn_user_intervened = True
-                return accepted
-            except Exception:
-                logger.debug("Codex app-server turn/steer failed", exc_info=True)
-                return False
 
         # Never kill a tool to deliver guidance; the steer drain puts it on the final tool result.
         # A foreground terminal command would park that delivery until it exits (a 5-minute

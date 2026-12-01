@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from agent.codex_responses_adapter import _normalize_codex_response
 
 import run_agent
 from run_agent import AIAgent
@@ -1341,93 +1340,12 @@ class TestBuildApiKwargs:
 
 
 class TestBuildAssistantMessage:
-    @staticmethod
-    def _enable_native_compaction(agent):
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.model = "gpt-5.6-sol"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_hostname = "chatgpt.com"
-        agent._base_url_lower = agent.base_url
-        agent.codex_responses_native_compaction = True
-        agent.compression_enabled = True
-        agent.runtime_capabilities = {"native_compaction": True}
-
     def test_basic_message(self, agent):
         msg = _mock_assistant_msg(content="Hello!")
         result = agent._build_assistant_message(msg, "stop")
         assert result["role"] == "assistant"
         assert result["content"] == "Hello!"
         assert result["finish_reason"] == "stop"
-
-    def test_native_checkpoint_arms_real_usage_preflight_deferral(self, agent):
-        checkpoint = {
-            "type": "compaction",
-            "encrypted_content": "opaque-checkpoint",
-            "_issuer_kind": "codex_backend",
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-        agent.context_compressor.note_native_compaction_checkpoint = MagicMock()
-        self._enable_native_compaction(agent)
-
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-
-        history = [{"role": "user", "content": "before compaction"}]
-        set_usage_anchor(agent, capture_usage_anchor(255_000, 100, history), turn_base=True)
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-        agent.context_compressor.note_native_compaction_checkpoint.assert_called_once_with()
-        assert agent._usage_anchor is None
-        assert agent._turn_base_usage_anchor is None
-
-    def test_native_checkpoint_remains_compatible_with_plugin_context_engine(self, agent):
-        checkpoint = {
-            "type": "compaction",
-            "encrypted_content": "opaque-checkpoint",
-            "_issuer_kind": "codex_backend",
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-        agent.context_compressor = SimpleNamespace(threshold_tokens=204_000)
-        self._enable_native_compaction(agent)
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-
-    @pytest.mark.parametrize("encrypted_content", ["", " "])
-    def test_malformed_checkpoint_does_not_arm_deferral(
-        self, agent, encrypted_content
-    ):
-        note_checkpoint = MagicMock()
-        agent.context_compressor.note_native_compaction_checkpoint = note_checkpoint
-        malformed = {
-            "type": "compaction",
-            "encrypted_content": encrypted_content,
-        }
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [malformed]
-        self._enable_native_compaction(agent)
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [malformed]
-        note_checkpoint.assert_not_called()
-
-    def test_ineligible_route_checkpoint_does_not_arm_deferral(self, agent):
-        note_checkpoint = MagicMock()
-        agent.context_compressor.note_native_compaction_checkpoint = note_checkpoint
-        checkpoint = {"type": "compaction", "encrypted_content": "opaque-checkpoint"}
-        msg = _mock_assistant_msg(content="Compacted")
-        msg.codex_reasoning_items = [checkpoint]
-
-        result = agent._build_assistant_message(msg, "stop")
-
-        assert result["codex_reasoning_items"] == [checkpoint]
-        note_checkpoint.assert_not_called()
-
 
     def test_tool_call_extra_content_preserved(self, agent):
         """Gemini thinking models attach extra_content with thought_signature
@@ -2726,169 +2644,6 @@ class TestHandleMaxIterations:
         assert messages[1]["codex_reasoning_items"] == [{"id": "rs_1"}]
 
 
-    def test_codex_summary_uses_interruptible_request_path(self, agent):
-        """Max-iteration Codex summaries must retain request watchdogs.
-
-        A direct ``_run_codex_stream`` call bypasses the absolute stale timeout,
-        interrupt handling, and request-local client cleanup. In unattended cron
-        sessions that turns a wedged summary stream into a job that never returns
-        to cron's completion/error delivery lifecycle (#70943).
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-        response = SimpleNamespace(
-            status="completed",
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Summary")],
-                )
-            ],
-        )
-
-        with patch.object(
-            agent, "_interruptible_api_call", return_value=response
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary"
-        guarded_call.assert_called_once()
-
-    def test_codex_summary_retry_uses_interruptible_request_path(self, agent):
-        """The empty-summary retry must use the same bounded request seam."""
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-
-        def codex_response(text):
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text=text)],
-                    )
-                ],
-            )
-
-        with patch.object(
-            agent,
-            "_interruptible_api_call",
-            side_effect=[codex_response(""), codex_response("Summary after retry")],
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary retry bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary after retry"
-        assert guarded_call.call_count == 2
-
-    def test_codex_summary_sanitizes_orphan_tool_results(self, agent):
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._cached_system_prompt = "You are helpful."
-        captured = {}
-
-        def fake_run_codex_stream(kwargs, client=None, on_first_delta=None):
-            captured.update(kwargs)
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text="Summary")],
-                    )
-                ],
-            )
-
-        messages = [
-            {"role": "user", "content": "do stuff"},
-            {
-                "role": "tool",
-                "tool_call_id": "call_orphan",
-                "content": "orphaned result from compressed history",
-            },
-        ]
-
-        with patch.object(agent, "_run_codex_stream", side_effect=fake_run_codex_stream):
-            result = agent._handle_max_iterations(messages, 90)
-
-        assert result == "Summary"
-        input_items = captured["input"]
-        assert not any(
-            item.get("type") == "function_call_output"
-            and item.get("call_id") == "call_orphan"
-            for item in input_items
-        )
-
-    def test_codex_summary_strips_tool_controls_on_every_attempt(self, agent):
-        """Iteration-limit summaries retry once on an empty answer; both attempts share one
-        ``_attempt`` closure, and both must go out without ``tools``, ``tool_choice`` and
-        ``parallel_tool_calls`` — the transport emits the three as one block, and strict
-        Responses backends 400 on ``tool_choice`` without ``tools``.
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._cached_system_prompt = "You are helpful."
-        leaked_controls = {"tools", "tool_choice", "parallel_tool_calls"}
-        # Precondition against the real transport: the main-loop request carries all three.
-        assert leaked_controls <= agent._build_api_kwargs([{"role": "user", "content": "do stuff"}]).keys()
-        bodies = []
-
-        def fake_run_codex_stream(kwargs):
-            bodies.append(dict(kwargs))
-            text = "" if len(bodies) == 1 else "Summary"
-            return SimpleNamespace(
-                status="completed",
-                output=[
-                    SimpleNamespace(
-                        type="message",
-                        status="completed",
-                        content=[SimpleNamespace(type="output_text", text=text)],
-                    )
-                ],
-            )
-
-        with patch.object(agent, "_interruptible_api_call", side_effect=fake_run_codex_stream):
-            result = agent._handle_max_iterations([{"role": "user", "content": "do stuff"}], 90)
-
-        assert result == "Summary"
-        assert len(bodies) == 2, f"expected one retry after the empty summary, got {len(bodies)} attempts"
-        for attempt_index, sent in enumerate(bodies):
-            assert not leaked_controls & sent.keys(), f"attempt {attempt_index}: {sorted(leaked_controls & sent.keys())} leaked"
-
     def test_api_sanitizer_matches_responses_call_id_when_id_differs(self, agent):
         messages = [
             {
@@ -3105,76 +2860,6 @@ class TestRunConversation:
                 "text": "\n\nsession context",
                 "cache_control": {"type": "ephemeral"},
             },
-        ]
-
-    def test_codex_content_filter_incomplete_routes_to_policy_fallback(self, agent):
-        self._setup_agent(agent)
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-        agent.base_url = "https://chatgpt.com/backend-api/codex"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "chatgpt.com"
-        agent.model = "gpt-5.5"
-        agent._fallback_chain = [
-            {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.7"},
-        ]
-        agent._fallback_index = 0
-
-        content_filter_response = SimpleNamespace(
-            status="incomplete",
-            incomplete_details=SimpleNamespace(reason="content_filter"),
-            output=[],
-            output_text="",
-            model="gpt-5.5",
-            usage=None,
-        )
-        fallback_response = SimpleNamespace(
-            status="completed",
-            incomplete_details=None,
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Recovered on fallback")],
-                )
-            ],
-            model="fallback/model",
-            usage=None,
-        )
-        hook_events = []
-        logical_completions = []
-
-        def _fake_activate(reason=None):
-            agent._fallback_index = len(agent._fallback_chain)
-            return True
-
-        with (
-            patch.object(agent, "_create_request_openai_client", return_value=MagicMock()),
-            patch.object(agent, "_close_request_openai_client"),
-            patch.object(agent, "_run_codex_stream", side_effect=[content_filter_response, fallback_response]) as mock_run_codex_stream,
-            patch.object(agent, "_try_activate_fallback", side_effect=_fake_activate) as mock_try_activate_fallback,
-            patch.object(agent, "_invoke_api_request_error_hook", side_effect=lambda **kw: hook_events.append(kw)),
-            patch(
-                "agent.relay_llm.complete_logical_call",
-                side_effect=lambda request_id, *, outcome: logical_completions.append(
-                    (request_id, outcome)
-                ),
-            ),
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("summarize this large Slack thread")
-
-        assert result["final_response"] == "Recovered on fallback"
-        assert result["completed"] is True
-        mock_try_activate_fallback.assert_called_once_with()
-        assert mock_run_codex_stream.call_count == 2
-        assert hook_events[0]["error_type"] == "ContentPolicyBlocked"
-        assert hook_events[0]["retryable"] is False
-        assert hook_events[0]["reason"] == FailoverReason.content_policy_blocked.value
-        assert logical_completions == [
-            (hook_events[0]["api_request_id"], "success")
         ]
 
     def test_ollama_small_runtime_context_fails_before_api_call(self, agent, caplog):
@@ -5005,11 +4690,10 @@ class TestHookPayloadSanitizesSimpleNamespace:
     importing it, so sanitizing any hook payload that contained one raised
     ``NameError: name 'SimpleNamespace' is not defined``.
 
-    The non-OpenAI providers (Bedrock, Codex responses, the auxiliary client,
-    and the chat-completion stream stub) build their response / message /
-    tool_call objects as ``types.SimpleNamespace`` — see
-    ``agent/bedrock_adapter.py``, ``agent/codex_responses_adapter.py``, and
-    ``agent/auxiliary_client.py``. Those raw objects are handed straight to
+    The non-OpenAI providers (Bedrock, the auxiliary client, and the
+    chat-completion stream stub) build their response / message / tool_call
+    objects as ``types.SimpleNamespace`` — see ``agent/bedrock_adapter.py``
+    and ``agent/auxiliary_client.py``. Those raw objects are handed straight to
     ``_api_response_payload_for_hook`` for the ``post_api_request`` hook, so the
     crash silently killed observability hooks for every one of those providers
     (the call sites swallow the exception with ``except Exception: pass``).
@@ -5021,8 +4705,8 @@ class TestHookPayloadSanitizesSimpleNamespace:
         assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
 
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
-        # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response and
-        # agent/codex_responses_adapter.py — raw SDK objects are SimpleNamespace.
+        # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response —
+        # raw SDK objects are SimpleNamespace.
         tool_call = SimpleNamespace(
             id="call_1",
             type="function",
@@ -5514,15 +5198,6 @@ class TestMaxTokensParam:
 class TestGpt5ApiModeRouting:
     """Verify provider-specific GPT-5 API-mode routing."""
 
-
-    def test_nous_gpt5_stays_on_chat_completions(self, agent):
-        """Nous serves gpt-5.x on /chat/completions — must not upgrade to codex_responses."""
-        agent.provider = "nous"
-        agent.base_url = "https://inference-api.nousresearch.com/v1"
-        agent.api_mode = "chat_completions"
-        agent.model = "openai/gpt-5.5"
-        assert not agent._is_direct_openai_url()
-        assert not AIAgent._provider_model_requires_responses_api(agent.model, provider=agent.provider)
 
     def test_is_azure_openai_url_detection(self, agent):
         assert agent._is_azure_openai_url("https://foo.openai.azure.com/openai/v1") is True
@@ -6707,51 +6382,6 @@ class TestVprintForceOnErrors:
         with patch("builtins.print", side_effect=lambda *a, **kw: printed.append(a)):
             agent._vprint("error msg", force=True)
         assert len(printed) == 1
-
-
-class TestNormalizeCodexDictArguments:
-    """_normalize_codex_response must produce valid JSON strings for tool
-    call arguments, even when the Responses API returns them as dicts."""
-
-    def _make_codex_response(self, item_type, arguments, item_status="completed"):
-        """Build a minimal Responses API response with a single tool call."""
-        item = SimpleNamespace(
-            type=item_type,
-            status=item_status,
-        )
-        if item_type == "function_call":
-            item.name = "web_search"
-            item.arguments = arguments
-            item.call_id = "call_abc123"
-            item.id = "fc_abc123"
-        elif item_type == "custom_tool_call":
-            item.name = "web_search"
-            item.input = arguments
-            item.call_id = "call_abc123"
-            item.id = "fc_abc123"
-        return SimpleNamespace(
-            output=[item],
-            status="completed",
-        )
-
-    def test_function_call_dict_arguments_produce_valid_json(self, agent):
-        """dict arguments from function_call must be serialised with
-        json.dumps, not str(), so downstream json.loads() succeeds."""
-        args_dict = {"query": "weather in NYC", "units": "celsius"}
-        response = self._make_codex_response("function_call", args_dict)
-        msg, _ = _normalize_codex_response(response)
-        tc = msg.tool_calls[0]
-        parsed = json.loads(tc.function.arguments)
-        assert parsed == args_dict
-
-
-    def test_string_arguments_unchanged(self, agent):
-        """String arguments must pass through without modification."""
-        args_str = '{"query": "test"}'
-        response = self._make_codex_response("function_call", args_str)
-        msg, _ = _normalize_codex_response(response)
-        tc = msg.tool_calls[0]
-        assert tc.function.arguments == args_str
 
 
 # ---------------------------------------------------------------------------

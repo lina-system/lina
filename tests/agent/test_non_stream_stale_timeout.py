@@ -24,9 +24,9 @@ def _make_agent(tmp_path: Path, **overrides):
     from run_agent import AIAgent
     kwargs = dict(
         model="gpt-5.5",
-        provider="openai-codex",
+        provider="openrouter",
         api_key="sk-dummy",
-        base_url="https://chatgpt.com/backend-api/codex",
+        base_url="https://openrouter.ai/api/v1",
         quiet_mode=True,
         skip_context_files=True,
         skip_memory=True,
@@ -86,7 +86,7 @@ def test_explicit_user_config_overrides_default(monkeypatch, tmp_path):
     (tmp_path / ".env").write_text("", encoding="utf-8")
     _write_config(tmp_path, """\
 providers:
-  openai-codex:
+  openrouter:
     stale_timeout_seconds: 1800
 """)
     monkeypatch.delenv("HERMES_API_CALL_STALE_TIMEOUT", raising=False)
@@ -97,16 +97,3 @@ providers:
 
     agent = _make_agent(tmp_path)
     assert agent._compute_non_stream_stale_timeout({"input": "hi"}) == 1800.0
-
-
-# ── openai-codex gateway-scale stale floor ────────────────────────────────
-
-
-
-
-def test_openai_codex_stale_floor_tiers():
-    from agent.chat_completion_helpers import openai_codex_stale_timeout_floor
-
-    # Contract, not literals: a bigger request never gets a shorter floor.
-    small, large = openai_codex_stale_timeout_floor(55_000), openai_codex_stale_timeout_floor(120_000)
-    assert 0 < small <= large

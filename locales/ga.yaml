@@ -157,9 +157,6 @@ gateway:
     hygiene_timeout: "⚠️ Thóg giorrú stair an chomhrá rófhada, mar sin d'fhág mé ar lár é agus choinnigh mé gach rud mar a bhí. Rith /compress chun iarracht eile a dhéanamh nó /new chun tosú as an nua."
     hygiene_timeout_doctor_hint: " Má leanann sé seo ar aghaidh, rith `hermes doctor` ar an óstach."
     hygiene_failed: "⚠️ Theip ar ghiorrú stair an chomhrá, mar sin choinnigh mé gach rud mar a bhí. Rith /compress chun iarracht eile a dhéanamh nó /new chun tosú as an nua. Má leanann sé seo ar aghaidh, rith `hermes doctor` ar an óstach."
-    codex_nothing: "🗜️ Níl aon rud le dlúthú: ritheann an seisiún seo ar am rite app-server Codex, a bhfuil a chomhthéacs i snáithe faoi úinéireacht Codex nach ann dó ach fad a bhíonn an gníomhaire gníomhach. Seol teachtaireacht ar dtús, ansin /compress — nó /reset chun tosú as an nua."
-    codex_compacted: "🗜️ Dlúthaíodh snáithe app-server Codex (thread/compact). Tá scáthán na traschríbhinne gan athrú d'aon ghnó — is ag an app-server atá an comhthéacs dlúthaithe anois."
-    codex_incomplete: "⚠️ Níor críochnaíodh dlúthú app-server Codex — tá an snáithe gan athrú. Seiceáil logaí an app-server, bain triail eile as /compress, nó /reset le haghaidh seisiún glan."
   debug:
     upload_failed: "✗ Theip ar uaslódáil tuairisce dífhabhtaithe: {error}"
     header: "**Tuairisc dhífhabhtaithe uaslódáilte:**"
@@ -557,8 +554,7 @@ gateway:
     label_estimated_context: "Comhthéacs measta: ~{count} comhartha"
     detailed_after_first: "_(Úsáid mhionsonraithe ar fáil tar éis chéad fhreagra an ghníomhaire)_"
     no_data: "Níl aon sonraí úsáide ar fáil don seisiún seo."
-    unknown_subcommand: "Fo-ordú /usage anaithnid: `{args}`. Bain triail as `/usage` nó `/usage reset [--force]`."
-    reset_wrong_provider: "Níl athshocruithe teorann bainc ar fáil ach ar an soláthraí openai-codex. Athraigh le `/model` ar dtús."
+    unknown_subcommand: "Fo-ordú /usage anaithnid: `{args}`. Bain triail as `/usage`."
   credits:
     not_logged_in: "Níl tú logáilte isteach i Nous Portal. Logáil isteach chun d'iarmhéid creidmheasa a fheiceáil agus breis a chur leis."
   verbose:
@@ -714,7 +710,6 @@ gateway:
     action_restarting: "ag atosú"
     action_shutting_down: "ag múchadh"
     reject_model: "Tá an gníomhaire ag rith — fan nó /stop ar dtús, ansin athraigh an tsamhail."
-    reject_codex_runtime: "Tá an gníomhaire ag rith — fan nó /stop ar dtús, ansin athraigh an t-am rite."
     reject_moa: "Tá an gníomhaire ag rith — fan nó /stop ar dtús, ansin rith /moa."
     drain_queued: "⏳ Gateway {action} — curtha i scuaine don chéad seal eile tar éis dó filleadh."
     drain_rejected: "⏳ Tá an gateway {action} agus ní ghlacann sé le seal eile faoi láthair."
@@ -951,8 +946,6 @@ gateway:
     title_matching: "Seisiúin ag teacht le “{query}”"
     title_all: "Seisiúin"
     title_named: "Seisiúin Ainmnithe"
-  codex_runtime:
-    config_load_failed: "❌ Níorbh fhéidir an chumraíocht a lódáil: {error}"
   topup:
     header: "💳 **Iarmhéid Nous**"
     portal_link: "Bainistigh billeáil ar an bportal: {url}"
@@ -1594,8 +1587,6 @@ slash:
     description: "Taispeáin an chumraíocht reatha"
   model:
     description: "Athraigh an tsamhail (scóip an tseisiúin; --global chun coinneáil)"
-  codex-runtime:
-    description: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
   personality:
     description: "Socraigh pearsantacht réamhshainithe"
   statusbar:
@@ -1677,7 +1668,7 @@ slash:
   restart:
     description: "Atosaigh an gateway go réidh tar éis rití gníomhacha a dhraenáil"
   usage:
-    description: "Taispeáin úsáid comharthaí agus teorainneacha ráta; fuasclaíonn `reset` athshocrú teorann Codex bainc"
+    description: "Taispeáin úsáid comharthaí agus teorainneacha ráta"
   subscription:
     description: "Féach ar do phlean Nous agus athraigh é sa bhrabhsálaí"
   login:
@@ -2027,8 +2018,6 @@ cli:
     normalized_model: "Normalaíodh an tsamhail '{old}' go '{new}' do {provider}."
     stripped_provider_prefix: "Baineadh réimír an tsoláthraí de '{old}'; ag úsáid '{new}' do {provider}."
     restored_from_session: "Samhail aischurtha ón seisiún: {model}"
-    could_not_load_config: "❌ níorbh fhéidir an chumraíocht a lódáil: {error}"
-    tip_reset_new_session: "Leid: tosaíonn `/reset` seisiún nua láithreach."
   single_query:
     query_label: "Iarratas:"
     kanban_run_reclaimed: "kanban: athghabhadh rith an oibrí seo roimh dó tosú; ag scor"
@@ -3305,11 +3294,7 @@ cli:
     tip_enable_all: "Leid: Úsáid 'all' nó '*' chun gach tacar uirlisí a chumasú"
     example: "Sampla: python cli.py --toolsets web,terminal"
   usage:
-    unknown_subcommand: "Fo-ordú /usage anaithnid: {args}. Bain triail as /usage nó /usage reset [--force]."
-    reset_wrong_provider: "Níl athshocruithe úsáide bainc ar fáil ach ar an soláthraí openai-codex."
-    reset_switch_hint: "Athraigh le `/model` nó `hermes auth` ar dtús."
-    checking_reset_credits: "⏳ Ag seiceáil creidmheasanna athshocraithe bainc..."
-    codex_timeout: "❌ Chuaigh an chumarsáid le hinneall Codex thar am — bain triail eile as ar ball."
+    unknown_subcommand: "Fo-ordú /usage anaithnid: {args}. Bain triail as /usage."
     no_api_calls: "(._.) Níor rinneadh aon ghlao API sa seisiún seo fós."
     header_session: "📊 Úsáid Comharthaí Seisiúin"
     label_model: "Samhail:"
@@ -3759,7 +3744,7 @@ tips:
   t209: "Soláthraithe saincheaptha: sábháil críochphointí ainmnithe in config.yaml faoi custom_providers."
   t210: "Instealann HERMES_EPHEMERAL_SYSTEM_PROMPT leid chórais nach sábháiltear sa stair choíche."
   t211: "Tacaíonn credential_pool_strategies le rothlú fill_first, round_robin, least_used, agus random."
-  t212: "Socraíonn hermes auth add nous nó hermes auth add openai-codex soláthraithe OAuth-bhunaithe."
+  t212: "Socraíonn hermes auth add nous soláthraithe OAuth-bhunaithe."
   t213: "Tacaíonn an freastalaí API le Chat Completions agus le Responses API araon, le staid ar thaobh an fhreastalaí."
   t214: "Taispeánann tool_preview_length: 0 sa chumraíocht conairí comhaid iomlána i bhfotha gníomhaíochta an snitheora."
   t215: "Ritheann hermes status --deep seiceálacha diagnóiseacha níos doimhne ar gach comhpháirt."

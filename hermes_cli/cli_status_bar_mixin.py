@@ -376,8 +376,7 @@ class CLIStatusBarMixin:
         snapshot["cache_hit_pct"] = pct
         snapshot["cache_hit_label"] = f"{pct:.0f}%" if pct is not None else ""
 
-        # Rolling avg latency / velocity over the deques kept by agent/conversation_loop.py
-        # (hidden on Codex app-server, which reports no latency).
+        # Rolling avg latency / velocity over the deques kept by agent/conversation_loop.py.
         avg_lat = avg_vel = None
         try:
             lhist = list(getattr(agent, "_api_latency_history", []) or [])

@@ -191,7 +191,7 @@ def test_interrupt_without_tool_tail_adds_nothing():
 def test_interrupted_turn_with_diagnostic_text_is_not_completed():
     """An interrupt mid-call leaves a diagnostic ``final_response`` ("Operation interrupted:
     waiting for model response"); the result must still say ``completed=False`` like the
-    sibling producers (turn_recovery, codex_runtime) — the gateway stream gate and the API run
+    sibling producer (turn_recovery) — the gateway stream gate and the API run
     status trust that flag (#111770)."""
     agent = _StubAgent()
     result = _finalize(
