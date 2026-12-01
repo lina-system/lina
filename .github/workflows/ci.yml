@@ -312,6 +312,10 @@ jobs:
       - name: Run the lina entry's Rust tests
         run: cargo +1.100.0 test --locked --package lina-cli
 
+      - name: Run the core's Rust tests
+        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212).
+        run: cargo +1.100.0 test --locked --package lina-core
+
       - name: Run macOS tests
         shell: bash
         run: |
