@@ -208,10 +208,6 @@ class ApiErrorSummaryMixin:
                 parts.append(f"Ray {ray.group(1).strip()}")
             return " — ".join(parts)
 
-        # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
-        if type(error).__name__ == "GeminiAPIError":
-            return redact_sensitive_text(raw[:1000])
-
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
         if isinstance(body, dict):
@@ -248,7 +244,7 @@ class ApiErrorSummaryMixin:
         return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
-        # Azure Foundry Entra ID bearer providers are callables — never invoke them in log
+        # Callable bearer providers (key_cmd) — never invoke them in log
         # paths; identify the auth surface instead.
         if callable(key) and not isinstance(key, str):
             return "<entra-id-bearer>"

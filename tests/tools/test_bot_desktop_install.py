@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 
 import pytest
@@ -18,6 +19,10 @@ def _isolated_host(tmp_path, monkeypatch):
     monkeypatch.setattr(install, "_sudo_nopasswd", lambda: False)
     monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
     monkeypatch.setattr(runtime, "install_command", lambda: "sudo apt-get install -y tigervnc-standalone-server")
+    # The pinned line runs through sudo, so the host has sudo; tests of a host without it say so themselves.
+    real_which = shutil.which
+    monkeypatch.setattr(install.shutil, "which",
+                        lambda name, *a, **k: "/usr/bin/sudo" if name == "sudo" else real_which(name, *a, **k))
     yield
     install._running.clear()
 

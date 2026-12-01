@@ -277,8 +277,6 @@ def test_routing_delegation_provider_bundle(routing_lifecycle):
     assert kwargs["override_api_key"] == "fixture-key"
     assert kwargs["override_api_mode"] == "chat_completions"
     assert kwargs["override_request_overrides"] == {"temperature": 0.2}
-    assert kwargs["override_acp_command"] is None
-    assert kwargs["override_acp_args"] == []
     resolve.assert_called_once_with(requested="openrouter", target_model="delegated-model")
     handle = service.launch(SubagentLaunchRequest(goal="route", model="request-model"))
     assert service.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
@@ -293,7 +291,7 @@ def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle,
     config.return_value = {
         "provider": "nous", "model": "delegated-model",
         "base_url": "https://delegation.example/v1", "api_key": "delegation-fixture-key",
-        "api_mode": "anthropic_messages", "command": "delegation-command",
+        "api_mode": "plugin_dialect", "command": "delegation-command",
         "request_overrides": {"temperature": 0.9},
     }
     request = SubagentLaunchRequest(goal="route", provider="openrouter", model="m")
@@ -309,8 +307,6 @@ def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle,
     assert kwargs["override_api_key"] == "fixture-key"
     assert kwargs["override_api_mode"] == "chat_completions"
     assert kwargs["override_request_overrides"] == {"temperature": 0.2}
-    assert kwargs["override_acp_command"] is None
-    assert kwargs["override_acp_args"] == []
     assert kwargs["routing_cfg"] == {"provider": "openrouter", "model": "m"}
     resolve.assert_called_once_with(requested="openrouter", target_model="m")
 

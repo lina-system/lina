@@ -11,7 +11,7 @@ def build_auth_parser(subparsers, *, cmd_auth: Callable) -> None:
     auth_subparsers = auth_parser.add_subparsers(dest="auth_action")
     auth_add = auth_subparsers.add_parser("add", help="Add a pooled credential")
     auth_add.add_argument(
-        "provider", help="Provider id (for example: anthropic, openai-codex, openrouter)")
+        "provider", help="Provider id (for example: anthropic, qwen-oauth, openrouter)")
     auth_add.add_argument(
         "--type", dest="auth_type", choices=["oauth", "api-key", "api_key"],
         help="Credential type to add")
@@ -27,11 +27,6 @@ def build_auth_parser(subparsers, *, cmd_auth: Callable) -> None:
     auth_add.add_argument("--scope", help="OAuth scope override")
     auth_add.add_argument(
         "--no-browser", action="store_true", help="Do not auto-open a browser for OAuth login")
-    auth_add.add_argument(
-        "--browser", action="store_true",
-        help="openai-codex only: sign in with the browser authorization-code (PKCE) flow on "
-             "http://localhost:1455/auth/callback instead of the default device-code flow; falls back "
-             "to device code when that port is busy (config: auth.codex_login_flow)")
     auth_add.add_argument("--timeout", type=float, help="OAuth/network timeout in seconds")
     auth_add.add_argument(
         "--insecure", action="store_true", help="Disable TLS verification for OAuth login")

@@ -896,8 +896,8 @@ class TestGatewayServiceDetection:
         assert gateway_cli.supports_systemd_services() is False
 
     def test_supports_systemd_services_returns_true_when_systemctl_present(self, monkeypatch):
-        monkeypatch.setattr(gateway_cli, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
+        for answer, value in (("is_linux", True), ("is_wsl", False), ("is_container", False)):  # a plain host: a container answers by its own systemd
+            monkeypatch.setattr(gateway_cli, answer, lambda value=value: value)
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: "/usr/bin/systemctl")
 
         assert gateway_cli.supports_systemd_services() is True

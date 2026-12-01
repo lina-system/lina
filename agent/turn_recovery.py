@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
-from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import FailoverReason, classify_api_error
@@ -34,7 +33,6 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.turn_retry_state import TurnRetryState
-from agent.turn_recovery_codex import _is_codex_token_expired, _recover_stale_codex_reasoning
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
 
@@ -78,7 +76,7 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
-    # OpenAI Codex Responses reports a tile-patch budget (ceil(w/32)×ceil(h/32))
+    # OpenAI reports a tile-patch budget (ceil(w/32)×ceil(h/32))
     # instead of a pixel ceiling. A square image is the worst case for the budget,
     # so a per-side cap of isqrt(limit)*32 px keeps isqrt(limit)² ≤ limit — for the
     # 30000-patch ceiling that is 5536 px. Without this the caller falls back to
@@ -118,8 +116,8 @@ def _repair_transport_credentials(agent: Any) -> bool:
 
     Non-ASCII in the key makes httpx fail encoding the Authorization header — the usual
     persistent cause of UnicodeEncodeError that survives message/tool sanitization (#6843,
-    e.g. ʋ instead of v from a bad copy-paste). Entra ID bearer providers are callables
-    minting ASCII JWTs; skip them (``_strip_non_ascii`` would crash). Returns True when
+    e.g. ʋ instead of v from a bad copy-paste). Callable token providers (key_cmd) mint
+    per request; skip them (``_strip_non_ascii`` would crash). Returns True when
     either the headers or the key were repaired.
     """
     _client_kwargs = getattr(agent, "_client_kwargs", None)
@@ -237,12 +235,10 @@ def recover_before_classification(
     api_kwargs: Any, active_system_prompt: Any,
 ) -> tuple[bool, Any]:
     """Recovery branches that run BEFORE ``classify_api_error``: UnicodeEncodeError
-    sanitization, Anthropic fast mode with no capacity (drop ``speed`` for that model),
-    provider image-content rejection (record the (provider, model);
+    sanitization, provider image-content rejection (record the (provider, model);
     build_api_request strips images from that model's requests only), an unknown-field
     rejection naming a replayed reasoning key (recorded per (provider, host, model),
-    stripped on the retry), and the Bedrock
-    AnthropicBedrock SDK streaming fallback. Returns ``(retry_now, active_system_prompt)``;
+    stripped on the retry). Returns ``(retry_now, active_system_prompt)``;
     the prompt may be ASCII-sanitized in place."""
     if isinstance(api_error, UnicodeEncodeError) and getattr(agent, '_unicode_sanitization_passes', 0) < 2:
         _recovered, active_system_prompt = _recover_unicode_encode_error(
@@ -250,14 +246,6 @@ def recover_before_classification(
         )
         if _recovered:
             return True, active_system_prompt
-
-    # Anthropic fast mode with no capacity: a 429 whose fast-mode limit header is 0 can never
-    # succeed at fast speed, and it says nothing about the key's standard-speed limits. Stop
-    # sending ``speed`` to this model and retry now, before credential rotation benches the key.
-    if fast_mode_unprovisioned(api_error, api_kwargs) and mark_fast_mode_unavailable(agent):
-        _vlines(agent, f"⚠️  Fast mode isn't available for {agent.model} on this Anthropic organization — using standard speed for this session, retrying...")
-        logger.warning("%sFast mode: %s has a fast-mode limit of 0; standard speed for this session", agent.log_prefix, agent.model)
-        return True, active_system_prompt
 
     # Some providers 4xx on image_url content: record the (provider, model) and retry;
     # build_api_request strips images from that model's requests only. English phrase
@@ -305,23 +293,6 @@ def recover_before_classification(
     if _status_ok and (_new := record_reasoning_field_rejection(agent, _err_body, _sent or api_messages)):
         _vlines(agent, f"⚠️  {agent.model} rejected replayed {', '.join(sorted(_new))} — retrying without it for this model.")
         return True, active_system_prompt
-
-    # AnthropicBedrock SDK raises "Unexpected event order" when Bedrock errors before
-    # message_start; fall back to native Converse for this session.
-    if (
-        isinstance(api_error, RuntimeError)
-        and "unexpected event order" in str(api_error).lower()
-        and getattr(agent, "provider", "") == "bedrock"
-        and agent.api_mode == "anthropic_messages"
-        and not getattr(agent, "_bedrock_converse_fallback_attempted", False)
-    ):
-        agent._bedrock_converse_fallback_attempted = True
-        agent.api_mode = "bedrock_converse"
-        agent._bedrock_region = getattr(agent, "_bedrock_region", None) or "us-east-1"
-        agent.client = None  # Drop the AnthropicBedrock client
-        agent._client_kwargs = {}
-        _vlines(agent, "⚠️  AnthropicBedrock SDK streaming failed — falling back to native Converse API for this session.")
-        return True, active_system_prompt
     return False, active_system_prompt
 
 
@@ -362,69 +333,18 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     )
 
 
-def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
-    """Anthropic 401 that survived a credential refresh: show auth method + fixes."""
-    from agent.anthropic_credentials import _is_oauth_token
-    from agent.azure_identity_adapter import is_token_provider
-    from hermes_constants import display_hermes_home
-    _plines(agent, "🔐 Anthropic 401 — authentication failed.")
-    if is_token_provider(key):
-        # Azure Foundry Entra ID: JWT minted per-request by an httpx hook; 401 = Azure
-        # rejected it (RBAC, az login, IMDS).
-        _plines(
-            agent,
-            "   Auth method: Microsoft Entra ID (httpx event hook)",
-            "   Run `hermes doctor` for credential-chain diagnostics, or",
-            "   `az login` if your developer session expired.",
-        )
-    else:
-        auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
-        _plines(
-            agent,
-            f"   Auth method: {auth_method}",
-            f"   Token prefix: {key[:12]}..." if isinstance(key, str) and len(key) > 12 else "   Token: (empty or short)",
-        )
-    _dhh = display_hermes_home()
-    _plines(
-        agent,
-        "   Troubleshooting:",
-        f"     • Check ANTHROPIC_TOKEN in {_dhh}/.env for Hermes-managed OAuth/setup tokens",
-        f"     • Check ANTHROPIC_API_KEY in {_dhh}/.env for API keys or legacy token values",
-        "     • For API keys: verify at https://platform.claude.com/settings/keys",
-        "     • Hermes login (OAuth): run 'hermes auth add anthropic' to sign in again, then retry",
-        "     • Inspect what Hermes holds: hermes auth list anthropic",
-        "     • Legacy cleanup: hermes config set ANTHROPIC_TOKEN \"\"",
-        "     • Clear stale keys: hermes config set ANTHROPIC_API_KEY \"\"",
-    )
-
-
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """Per-provider one-shot credential refresh on 401 (codex/xai, vertex, nous, a profile's
-    ``refresh_runtime_credentials``, anthropic), printing user-facing diagnostics when the
-    nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
+    """Per-provider one-shot credential refresh on 401 (nous, a profile's
+    ``refresh_runtime_credentials``), printing user-facing diagnostics when the
+    nous refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
 
     if status_code != 401:
         return False
     if (
-        agent.api_mode == "codex_responses"
-        and agent.provider in {"openai-codex", "xai-oauth"}
-        and not _retry.codex_auth_retry_attempted
-    ):
-        _retry.codex_auth_retry_attempted = True
-        if agent._try_refresh_codex_client_credentials(force=True):
-            _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
-            agent._buffer_vprint(f"🔐 {_label} auth refreshed after 401. Retrying request...")
-            return True
-    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not _retry.vertex_auth_retry_attempted:
-        _retry.vertex_auth_retry_attempted = True
-        if agent._try_refresh_vertex_client_credentials():
-            agent._buffer_vprint("🔐 Vertex AI token refreshed after 401. Retrying request...")
-            return True
-    if (
-        agent.api_mode in ("chat_completions", "anthropic_messages")
+        agent.api_mode == "chat_completions"
         and agent.provider == "nous"
         and not _retry.nous_auth_retry_attempted
     ):
@@ -440,16 +360,6 @@ def _refresh_credentials_after_401(
             agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
                 f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")))
             return True
-    if (
-        agent.api_mode == "anthropic_messages"
-        and hasattr(agent, '_anthropic_api_key')
-        and not _retry.anthropic_auth_retry_attempted
-    ):
-        _retry.anthropic_auth_retry_attempted = True
-        if agent._try_refresh_anthropic_client_credentials():
-            _plines(agent, "🔐 Anthropic credentials refreshed after 401. Retrying request...")
-            return True
-        _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key)
     return False
 
 
@@ -460,61 +370,22 @@ def _recover_format_errors(
     """One-shot format-recovery strips: thinking-signature → invalid-encrypted-content
     replay disable → native-compaction reject → llama.cpp grammar strip. Returns True when
     the request was repaired and should be retried."""
-    # Upstream mutation can invalidate a thinking signature. Native Anthropic has multiple replay
-    # carriers and preserved historical blocks, so suppress the rejected opaque blocks across all
-    # carriers and persist that suppression. Other transports keep their established one-request
-    # repair: drop reasoning_details only.
+    # Upstream mutation can invalidate a thinking signature: one-request repair, drop
+    # reasoning_details only.
     if classified.reason == FailoverReason.thinking_signature and not _retry.thinking_sig_retry_attempted:
         _retry.thinking_sig_retry_attempted = True
-        from agent.anthropic_thinking_replay import remember_rejected_thinking, tracks_rejected_thinking
-
-        if tracks_rejected_thinking(agent):
-            removed = remember_rejected_thinking(agent, api_messages)
-            detail = "suppressed rejected Anthropic replay blocks"
-        else:
-            removed = 0
-            for message in api_messages:
-                if isinstance(message, dict) and "reasoning_details" in message:
-                    message.pop("reasoning_details", None)
-                    removed += 1
-            detail = "stripped reasoning_details"
-        _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
+        removed = 0
+        for message in api_messages:
+            if isinstance(message, dict) and "reasoning_details" in message:
+                message.pop("reasoning_details", None)
+                removed += 1
+        _vlines(agent, "⚠️  Thinking block signature invalid, stripped reasoning_details and retrying...")
         logger.warning(
-            "%sThinking block signature recovery: %s from %d carrier/message(s) "
+            "%sThinking block signature recovery: stripped reasoning_details from %d message(s) "
             "(canonical messages unchanged)",
-            agent.log_prefix, detail, removed,
+            agent.log_prefix, removed,
         )
         return True
-
-    # 400 ``invalid_encrypted_content`` on a stale ``codex_reasoning_items`` blob (the 401
-    # ``token_expired`` twin is taken ahead of the credential pool in the caller).
-    if classified.reason == FailoverReason.invalid_encrypted_content and _recover_stale_codex_reasoning(
-        agent, _retry, messages, api_messages
-    ):
-        return True
-
-    # Structured 400 naming ``context_management``: disable native compaction for the
-    # session, retry once; local compression takes over.
-    if (
-        agent.api_mode == "codex_responses"
-        and not _retry.native_compaction_reject_retry_attempted
-        and bool(getattr(agent, "codex_responses_native_compaction", False))
-    ):
-        from agent.native_compaction import is_native_compaction_rejection
-        if is_native_compaction_rejection(api_error, getattr(api_error, "status_code", None)):
-            _retry.native_compaction_reject_retry_attempted = True
-            agent.codex_responses_native_compaction = False
-            _vlines(
-                agent,
-                "⚠️  Provider rejected native compaction (context_management) — disabled for this session, "
-                "local compression stays active. Retrying...",
-            )
-            logger.warning(
-                "%sNative compaction rejection recovery: disabled "
-                "codex_responses_native for this session and retrying",
-                agent.log_prefix,
-            )
-            return True
 
     # llama.cpp ``json-schema-to-grammar`` rejects regex escapes and most ``format``
     # values: strip ``pattern``/``format`` from ``agent.tools``, retry once.
@@ -614,11 +485,6 @@ def _clamp_to_affordable_budget(agent: Any, api_error: Exception, classified: An
     return True
 
 
-def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
-    reject = getattr(agent._get_transport(), "reject_all_turns", None)
-    return bool(reject(api_error)) if callable(reject) else False
-
-
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
     credential, until its reset; every other failure passes the error context through unchanged."""
@@ -652,8 +518,8 @@ def recover_after_classification(
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
+    credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
+    strip → per-provider 401 credential refresh →
     format-recovery strips.
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
     from agent.conversation_loop import _is_nous_inference_route
@@ -663,15 +529,6 @@ def recover_after_classification(
     # would drop the whole reasoning config; omit only the all_turns opt-in, ahead of it.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
-    ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
-        return True, False
-
-    # 401 ``token_expired`` while the transcript still carries ``codex_reasoning_items`` is a
-    # stale replayed blob far more often than a dead bearer (#88510): strip BEFORE the pool
-    # refreshes/benches every healthy entry over a session-state problem. A real expiry pays
-    # one extra round-trip and then takes the credential path below as before.
-    if _is_codex_token_expired(agent, api_error) and _recover_stale_codex_reasoning(
-        agent, _retry, messages, api_messages
     ):
         return True, False
 
@@ -776,27 +633,6 @@ def recover_after_classification(
             return True, recovered_with_pool
         logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
 
-    # Anthropic OAuth subscription rejected the 1M-context beta: disable it for this
-    # session, rebuild the client, retry once. Reactive so capable subscriptions keep 1M.
-    if (
-        # See PR #17680 for the original report (we chose reactive recovery over the proposed unconditional
-        # omit so capable subscriptions don't silently lose the capability).
-        classified.reason == FailoverReason.oauth_long_context_beta_forbidden
-        and agent.api_mode == "anthropic_messages"
-        and agent._is_anthropic_oauth
-        and not _retry.oauth_1m_beta_retry_attempted
-    ):
-        _retry.oauth_1m_beta_retry_attempted = True
-        if not getattr(agent, "_oauth_1m_beta_disabled", False):
-            agent._oauth_1m_beta_disabled = True
-            try:
-                agent._anthropic_client.close()
-            except Exception:
-                pass
-            agent._rebuild_anthropic_client()
-            _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
-            return True, recovered_with_pool
-
     if _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
 
@@ -889,39 +725,23 @@ def _print_nonretryable_auth_guidance(
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
-    if provider in {"openai-codex", "xai-oauth", "nous"} and status_code == 401:
-        if provider == "openai-codex":
-            from agent.turn_failure_copy import oauth_relogin_command
-
+    if provider == "nous" and status_code == 401:
+        _vlines(
+            agent,
+            "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
+            "      expired, revoked, or your account may be out of credits. To fix:",
+            "      1. Re-authenticate: hermes portal",
+            "      2. Check your portal account: https://portal.nousresearch.com",
+        )
+        # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
+        # name even after a successful re-auth.
+        if isinstance(model, str) and model.endswith(":free"):
             _vlines(
                 agent,
-                "   💡 Codex OAuth token was rejected (HTTP 401). Your token may have been",
-                "      refreshed by another client (Codex CLI, VS Code) or another Hermes profile.",
-                f"      Sign this profile in again: `{oauth_relogin_command(provider)}`",
+                f"      ⚠️  Note: `{model}` looks like an OpenRouter slug (`:free` suffix).",
+                "         Nous Portal won't recognize that model name. Either switch to a",
+                f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
             )
-        elif provider == "xai-oauth":
-            _vlines(
-                agent,
-                "   💡 xAI OAuth token was rejected (HTTP 401). To fix:",
-                "      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `hermes model`.",
-            )
-        else:  # nous
-            _vlines(
-                agent,
-                "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
-                "      expired, revoked, or your account may be out of credits. To fix:",
-                "      1. Re-authenticate: hermes portal",
-                "      2. Check your portal account: https://portal.nousresearch.com",
-            )
-            # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
-            # name even after a successful re-auth.
-            if isinstance(model, str) and model.endswith(":free"):
-                _vlines(
-                    agent,
-                    f"      ⚠️  Note: `{model}` looks like an OpenRouter slug (`:free` suffix).",
-                    "         Nous Portal won't recognize that model name. Either switch to a",
-                    f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
-                )
         return
     from hermes_cli.auth_plugin_providers import plugin_refresh_hook
     if status_code == 401 and plugin_refresh_hook(str(provider or "")) is not None:
@@ -1517,9 +1337,9 @@ def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any
     return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S
 
 
-def _codex_soft_failure_error(response: Any) -> dict[str, Any]:
-    """``response.error`` of a Codex ``failed``/``cancelled`` Response as ``{"code", "message"}``
-    (the SDK types it as ``ResponseError``; the raw-SSE assembler keeps the dict); ``{}`` when absent."""
+def _response_error_fields(response: Any) -> dict[str, Any]:
+    """``response.error`` as ``{"code", "message"}`` (a typed SDK error object or a raw dict);
+    ``{}`` when absent."""
     error_obj = getattr(response, "error", None)
     if not error_obj:
         return {}
@@ -1532,75 +1352,14 @@ def _codex_soft_failure_error(response: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if isinstance(v, str) and v.strip()}
 
 
-class _CodexSoftFailure(Exception):
-    """A Codex HTTP-200 ``status=failed`` Response reshaped so ``classify_api_error`` and
-    ``extract_api_error_context`` read ``response.error`` exactly like an SDK error body."""
-
-    def __init__(self, error: dict[str, Any]) -> None:
-        super().__init__(error.get("message") or "")
-        self.body = {"error": error}
-
-
-def classify_codex_soft_failure(agent: Any, response: Any) -> tuple[Any, dict[str, Any]]:
-    """``(classified, error_context)`` for a Codex ``failed``/``cancelled`` Response, or
-    ``(None, {})`` when it is not one. The SDK never raises on these HTTP-200 soft failures,
-    so this is the only place their quota/billing/auth semantics reach the credential pool."""
-    if agent.api_mode != "codex_responses":
-        return None, {}
-    if str(getattr(response, "status", "") or "").strip().lower() not in {"failed", "cancelled"}:
-        return None, {}
-    exc = _CodexSoftFailure(_codex_soft_failure_error(response))
-    classified = classify_api_error(
-        exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
-        base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None),
-    )
-    return classified, agent._extract_api_error_context(exc)
-
-
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
     """Validate the raw provider response via the transport; ``(response_invalid,
-    error_details)``. A Codex ``failed``/``cancelled`` status (e.g. quota exhaustion) is
-    invalid so the fallback chain triggers; an empty Codex ``output`` with non-empty
-    ``output_text`` is deferred to normalization."""
+    error_details)``."""
     if agent._get_transport().validate_response(response):
         return False, []
     if response is None:
         return True, ["response is None"]
-    if agent.api_mode == "codex_responses":
-        _codex_resp_status = str(getattr(response, "status", "") or "").strip().lower()
-        if _codex_resp_status in {"failed", "cancelled"}:
-            _codex_error_msg = (
-                _codex_soft_failure_error(response).get("message")
-                or f"Responses API returned status '{_codex_resp_status}'"
-            )
-            logger.warning(
-                "Codex response status='%s' (error=%s). Routing to fallback. %s",
-                _codex_resp_status, _codex_error_msg, agent._client_log_context(),
-            )
-            return True, [f"response.status={_codex_resp_status}: {_codex_error_msg}"]
-        # Stream backfill may have failed but normalize can still recover from output_text.
-        _out_text = getattr(response, "output_text", None)
-        _out_text_stripped = _out_text.strip() if isinstance(_out_text, str) else ""
-        if _out_text_stripped:
-            logger.debug(
-                "Codex response.output is empty but output_text is present "
-                "(%d chars); deferring to normalization.",
-                len(_out_text_stripped),
-            )
-            return False, []
-        logger.warning(
-            "Codex response.output is empty after stream backfill "
-            "(status=%s, incomplete_details=%s, model=%s). %s",
-            getattr(response, "status", None), getattr(response, "incomplete_details", None),
-            getattr(response, "model", None),
-            f"api_mode={agent.api_mode} provider={agent.provider}",
-        )
-        return True, ["response.output is empty"]
-    if agent.api_mode == "anthropic_messages":
-        detail = "response.content invalid (not a non-empty list)"
-    elif agent.api_mode == "bedrock_converse":
-        detail = "Bedrock response invalid (no output or choices)"
-    elif not hasattr(response, 'choices'):
+    if not hasattr(response, 'choices'):
         detail = "response has no 'choices' attribute"
     elif response.choices is None:
         detail = "response.choices is None"
@@ -1618,7 +1377,7 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
     _has_error = bool(response and hasattr(response, 'error') and response.error)
     if _has_error:
         # A typed ``ResponseError`` stringifies as its repr; show the provider's message.
-        error_msg = _codex_soft_failure_error(response).get("message") or str(response.error)
+        error_msg = _response_error_fields(response).get("message") or str(response.error)
         if hasattr(response.error, 'metadata') and response.error.metadata:
             provider_name = response.error.metadata.get('provider_name', 'Unknown')
     elif response and hasattr(response, 'message') and response.message:
@@ -1743,24 +1502,6 @@ def _eager_fallback_status(classified: Any, is_upstream: bool, is_transport_fail
     if is_transport_failure:
         return "⚠️ Provider unreachable — switching to fallback provider..."
     return "⚠️ Rate limited — switching to fallback provider..."
-
-
-def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bool:
-    """The codex app-server runtime reports a failed turn as ``result["error"]`` text instead of
-    raising, so the generic classify -> ``fallback_providers`` chain never saw it (#71633).
-    Classify that text; on a billing / rate-limit verdict activate the configured fallback and
-    return True so the caller re-runs the same user turn on the generic loop."""
-    error = result.get("error")
-    if not error or result.get("interrupted") or not agent._has_pending_fallback():
-        return False
-    classified = classify_api_error(
-        RuntimeError(str(error)), provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
-    )
-    if classified.reason not in _RATE_LIMIT_REASONS:
-        return False
-    agent._buffer_diagnostic_status(
-        _eager_fallback_status(classified, classified.reason == FailoverReason.upstream_rate_limit, False))
-    return bool(agent._try_activate_fallback(reason=classified.reason))
 
 
 def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context: Any, classified: Any = None) -> bool:

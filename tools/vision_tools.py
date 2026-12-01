@@ -512,12 +512,10 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
 # Native fast path: a vision-capable main model gets the image bytes as a multimodal
 # tool-result envelope (the agent loop unwraps it into an OpenAI-style content list on the
 # `tool` role); no aux LLM, no information loss. Providers whose tool results accept image
-# content: Anthropic Messages (and aggregators proxying Claude — assume support), OpenAI
-# Chat/Responses. Gemini is gated on model: only 3.x supports multimodal functionResponse.
+# content: aggregators proxying Claude (assume support), OpenAI Chat/Responses. Gemini is gated on model: only 3.x supports multimodal functionResponse.
 _TOOL_RESULT_MEDIA_PROVIDERS = frozenset({
-    "openrouter", "nous", "vertex", "bedrock", "anthropic-vertex", "google-vertex",
-    "anthropic", "claude", "anthropic-direct",
-    "openai", "openai-chat", "openai-codex", "azure-openai",
+    "openrouter", "nous",
+    "openai", "openai-chat", "azure-openai",
 })
 _GEMINI_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-vertex-gemini"})
 

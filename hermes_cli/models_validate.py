@@ -358,10 +358,7 @@ def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
-    # Probe with the auth shape the api_mode expects.
-    anthropic_style = req.api_mode == "anthropic_messages"
-    probe_kwargs = {"api_mode": req.api_mode} if anthropic_style else {}
-    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers, **probe_kwargs)
+    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers)
     api_models = probe.get("models")
     if api_models is not None:
         match = _match_in_catalog(req.lookup, api_models, suggest_query=req.requested)
@@ -378,10 +375,10 @@ def _validate_custom(req: _Request) -> dict[str, Any]:
                         "Consider saving that as your base URL.")
         return _soft_accept(message)
 
-    # Many OpenAI-compatible and Anthropic-compatible proxies (DashScope coding plan, Cline,
-    # MiniMax) never implement GET /models; /chat/completions works fine. Rejecting the switch
-    # here bricked `/model` for them (#12220), so both chat modes persist the name unverified.
-    accepted = req.api_mode in ("chat_completions", "anthropic_messages")
+    # Many OpenAI-compatible proxies (DashScope coding plan, Cline, MiniMax) never implement
+    # GET /models; /chat/completions works fine. Rejecting the switch here bricked `/model` for
+    # them (#12220), so chat mode persists the name unverified.
+    accepted = req.api_mode == "chat_completions"
     message = f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
     if accepted:
         message += (f"`{req.requested}` was accepted without verification — if this endpoint does not "
@@ -402,19 +399,6 @@ def _static_catalog(normalized: str) -> list[str]:
         return []
 
 
-_STATIC_FAMILY_PREFIXES = {
-    # Plausibility gate (#45006): the soft-accept (#16172 / #19729) exists for entitlement-gated *hidden*
-    # slugs the curated listing hasn't caught up with — but those are always the provider's own family
-    # (openai-codex -> gpt-*; xai-oauth -> grok-*). Accepting an unrelated typed name (e.g. `qwen3.5-4b`,
-    # `llama-3.1-8b`) here turns what should be an actionable "did you mean --provider <x>?" error into a
-    # confusing success that 400s on the next turn. Only soft- accept names that share the provider's family
-    # prefix; reject the rest with guidance to pin the right provider.
-    "openai-codex": ("gpt-", "codex-", "o1", "o3", "o4"),
-    "xai-oauth": ("grok-",),
-}
-_STATIC_LABELS = {"openai-codex": "OpenAI Codex", "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)"}
-
-
 def _family_head(model_id: str) -> str:
     """Vendor family token of a model id: ``gpt-5.5`` → ``gpt``, ``claude-opus-5`` → ``claude``."""
     return re.split(r"[-./:]", model_id.strip().lower(), maxsplit=1)[0]
@@ -425,8 +409,7 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
     ``session.create``). ``None`` = coherent or undecidable — custom / aggregator / catalog-less
     providers, names in the provider's own family (a newer ``gpt-*`` the curated list lacks) and
     names no vendor lists (hidden or preview slugs) stay permissive. A conflict is a name outside
-    the provider's family that another native vendor's catalog lists — or any foreign-family name
-    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817)."""
+    the provider's family that another native vendor's catalog lists (#96817)."""
     from hermes_cli import models as _m
 
     requested = (model_name or "").strip()
@@ -438,8 +421,7 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
         return None
     if _family_head(requested) in {_family_head(m) for m in catalog}:
         return None
-    strict = normalized in _STATIC_FAMILY_PREFIXES
-    if not strict and next(_m._static_catalog_matches(requested, normalized), None) is None:
+    if next(_m._static_catalog_matches(requested, normalized), None) is None:
         return None
     suggestions = get_close_matches(requested, catalog, n=limit, cutoff=0.4) or catalog[:limit]
     label = _m._PROVIDER_LABELS.get(normalized, normalized)
@@ -448,52 +430,6 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
         "message": (f"Model `{requested}` is not served by provider `{normalized}` ({label}). "
                     f"Closest {label} models: " + ", ".join(f"`{s}`" for s in suggestions) + "."),
     }
-
-
-def _validate_static_catalog(req: _Request) -> Optional[dict[str, Any]]:
-    """openai-codex / xai-oauth: no /v1/models probing — validate against the curated catalog.
-    Returns None (fall through) when the catalog is empty."""
-    catalog = _static_catalog(req.normalized)
-    if req.normalized == "openai-codex":
-        from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX, is_codex_context_variant
-
-        # Ineligible ``-900k`` aliases must be rejected BEFORE the hidden-slug soft-accept:
-        # the suffix is a Hermes picker convention, so an unknown `*-900k` can never be a real
-        # hidden provider slug — soft-accepting one silently runs at 272K on a different model.
-        if req.lookup.strip().lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX) and req.lookup not in set(catalog):
-            if is_codex_context_variant(req.lookup):
-                # Valid variant a stale catalog hasn't synthesized yet.
-                return _accept()
-            base_guess = req.lookup[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)]
-            return _reject(
-                f"`{req.requested}` is not a valid large-context variant — `{base_guess}` enforces the "
-                "standard 272K window on Codex, so no `-900k` option exists for it. Pick the base model, "
-                "or a verified variant from the `/model` picker (e.g. `gpt-5.6-sol-900k`)."
-            )
-    if not catalog:
-        return None
-    match = _match_in_catalog(req.lookup, catalog)
-    verdict = match.verdict(req)
-    if verdict is not None:
-        return verdict
-    label = _STATIC_LABELS[req.normalized]
-    # Plausibility gate: the soft-accept exists for entitlement-gated *hidden* slugs the curated
-    # listing hasn't caught up with — always the provider's own family (gpt-* / grok-*). An
-    # unrelated name (`qwen3.5-4b`) would turn an actionable "did you mean --provider <x>?" into
-    # a confusing success that 400s on the next turn, so reject it with guidance instead.
-    prefixes = _STATIC_FAMILY_PREFIXES.get(req.normalized, ())
-    lower = req.lookup.strip().lower()
-    if prefixes and not any(lower.startswith(p) for p in prefixes):
-        return _reject(
-            f"`{req.requested}` doesn't look like a {label} model and isn't in its listing, so it was not "
-            "accepted. If it belongs to another configured provider, switch with `--provider <slug>` "
-            f"(or select it from the `/model` picker).{match.suggestion_text}"
-        )
-    return _soft_accept(
-        f"Note: `{req.requested}` was not found in the {label} model listing. "
-        "It may still work if your account has access to a newer or hidden model ID."
-        f"{match.suggestion_text}"
-    )
 
 
 def _validate_minimax(req: _Request) -> Optional[dict[str, Any]]:
@@ -508,48 +444,6 @@ def _validate_minimax(req: _Request) -> Optional[dict[str, Any]]:
         f"{match.suggestion_text}"
         "\n  MiniMax does not expose a /models endpoint, so Hermes cannot verify the model name."
         "\n  The model may still work if it exists on the server."
-    )
-
-
-def _validate_anthropic(req: _Request) -> Optional[dict[str, Any]]:
-    """Native Anthropic: /v1/models needs x-api-key (or OAuth Bearer) + anthropic-version, so the
-    generic Bearer probe 401s — use the native fetcher. None (fall through) when no token is
-    resolvable or the network failed."""
-    from hermes_cli import models as _m
-
-    models = _m._fetch_anthropic_models(base_url=req.base_url or None, api_key=req.api_key or None)
-    if models is None:
-        return None
-    match = _match_in_catalog(req.lookup, models, suggest_query=req.requested)
-    # Accept anyway — Anthropic gates newer/preview models (snapshot IDs, early access) behind
-    # accounts even though they aren't listed on /v1/models.
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` was not found in Anthropic's /v1/models listing. "
-        f"It may still work if you have early-access or snapshot IDs."
-        f"{match.suggestion_text}"
-    )
-
-
-def _validate_anthropic_messages(req: _Request) -> dict[str, Any]:
-    """Anthropic Messages transport: probe /v1/models and soft-accept either way, but say which
-    happened — a proxy that never implemented the listing is a different situation from a reachable
-    listing that simply doesn't name the slug (vendors alias ids: ``kimi-k3`` is served as ``k3``)."""
-    from hermes_cli import models as _m
-
-    models = _m.fetch_api_models(req.api_key, req.base_url, api_mode=req.api_mode)
-    if models is None:
-        return _soft_accept(
-            f"Note: could not verify `{req.requested}` against this endpoint's model listing.  Many "
-            "Anthropic-compatible proxies do not implement GET /v1/models.  The model name has been accepted "
-            "without verification."
-        )
-    # Vendor alias pairs sit below the default 0.5 similarity cutoff (kimi-k3 vs k3 ≈ 0.44).
-    match = _match_in_catalog(req.lookup, models, case_insensitive=True, suggest_query=req.requested,
-                              suggest_cutoff=0.4)
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` is not named in this endpoint's model listing (it may still serve it "
-        f"under an alias).{match.suggestion_text}"
-        "\n  The model name has been accepted without verification."
     )
 
 
@@ -618,7 +512,7 @@ def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[l
 
 def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     """Generic live /v1/models probe. Returns None when the API was unreachable (the caller then
-    tries Bedrock discovery / the curated catalog). A profile that owns its catalog is validated
+    tries the curated catalog). A profile that owns its catalog is validated
     against that catalog (``provider_model_ids`` — the picker's list) before the generic listing."""
     from hermes_cli import models as _m
 
@@ -656,7 +550,7 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     # is one this key CANNOT serve; a soft-accept would 400 at first use. Custom OpenAI-compatible
     # proxies keep the fallback.
     listing_authoritative = False
-    if req.normalized in ("openai", "openai-api"):
+    if req.normalized == "openai":
         from hermes_cli.providers import is_official_openai_host
 
         listing_authoritative = is_official_openai_host(req.base_url)
@@ -672,48 +566,6 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
         return _accept_with_note(f"Note: `{req.requested}` was not found in the live /v1/models listing "
                                  "but is a current Nous Portal recommendation — accepted.")
     return _reject(f"Model `{req.requested}` was not found in this provider's model listing.{match.suggestion_text}")
-
-
-def _validate_bedrock(req: _Request) -> Optional[dict[str, Any]]:
-    """Bedrock's runtime URL has no /models; discovery goes through the AWS control plane
-    (ListFoundationModels + ListInferenceProfiles). Any failure falls through (None)."""
-    try:
-        from agent.bedrock_adapter import discover_bedrock_models, resolve_bedrock_runtime_region
-
-        region = resolve_bedrock_runtime_region()
-        discovered_ids = {m["id"] for m in discover_bedrock_models(region)}
-        match = _match_in_catalog(req.requested, list(discovered_ids), suggest_cutoff=0.4)
-        if match.exact:
-            return _accept()
-        # Still accept (custom inference profiles / cross-account access), but warn.
-        return _soft_accept(
-            f"Note: `{req.requested}` was not found in Bedrock model discovery for {region}. "
-            f"It may still work with custom inference profiles or cross-account access."
-            f"{match.suggestion_text}"
-        )
-    except Exception:
-        return None
-
-
-def _validate_external_process(req: _Request) -> Optional[dict[str, Any]]:
-    """Process providers have no HTTP listing: the picker's list (``provider_model_ids`` — the
-    CLI's live catalog merged with the declared one) plus the profile's short aliases is the whole
-    truth, so a listed id is accepted outright and an unlisted one gets the catalog verdict without
-    the misleading "endpoint was unreachable" note."""
-    from providers import get_provider_profile
-
-    profile = get_provider_profile(req.normalized)
-    if profile is None or profile.auth_type != "external_process":
-        return None
-    if req.lookup.lower() in {k.lower() for k in profile.model_aliases}:
-        return _accept()
-    catalog = _static_catalog(req.normalized) or list(profile.fallback_models)
-    match = _match_in_catalog(req.lookup, catalog, case_insensitive=True)
-    if match.exact:
-        return _accept()
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` is not declared by {profile.display_name or profile.name}."
-        f"{match.suggestion_text}\n  The model may still work if the local client accepts it.")
 
 
 def _validate_catalog_fallback(req: _Request) -> dict[str, Any]:
@@ -755,8 +607,8 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
 # base_url) → OpenRouter preset parse → LM Studio → Ollama native → custom →
-# codex/xai static → MiniMax → managed local (staged library) → Anthropic native →
-# Anthropic Messages → external process → live listing → Bedrock → curated-catalog fallback (always decides).
+# xai static → MiniMax → managed local (staged library) → external process → live listing →
+# curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
@@ -764,15 +616,10 @@ _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[d
     (_for("lmstudio"), _validate_lmstudio),
     (lambda req: True, _validate_ollama_native),
     (_is_custom, _validate_custom),
-    (_for("openai-codex", "xai-oauth"), _validate_static_catalog),
     (_for("minimax", "minimax-cn"), _validate_minimax),
     (_for("llamacpp", "llama.cpp", "llama-cpp"), _validate_managed_local),
-    (_for("anthropic"), _validate_anthropic),
-    (lambda req: req.api_mode == "anthropic_messages", _validate_anthropic_messages),
-    (lambda req: True, _validate_external_process),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.
-    (_for("bedrock"), _validate_bedrock),
     (lambda req: True, _validate_catalog_fallback),
 )
 

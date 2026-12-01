@@ -1,5 +1,5 @@
 """A managed worker without a launch key (every Kanban run) resolves its route's credential the
-way the in-process runner does (``_resolve_policy_agent_runtime``), so an ``anthropic_messages``
+way the in-process runner does (``_resolve_policy_agent_runtime``), so an ``plugin_dialect``
 provider other than Anthropic gets its own key instead of ``Bearer `` (#139155). The key comes from
 the worker's own profile home, never the default one, and a bound launch key still wins."""
 import json
@@ -19,9 +19,9 @@ def _minimax_frame(tmp_path, monkeypatch, api_key=None):
     frame, _ = assignment(tmp_path, monkeypatch)
     config = json.loads(frame['policy']['config_json'])
     config['model'] = {'default': 'MiniMax-M2.7', 'provider': 'custom:minimax', 'base_url': BASE_URL,
-                       'api_mode': 'anthropic_messages'}
+                       'api_mode': 'chat_completions'}
     config['custom_providers'] = [{'name': 'minimax', 'base_url': BASE_URL, 'key_env': KEY_ENV,
-                                   'api_mode': 'anthropic_messages'}]
+                                   'api_mode': 'chat_completions'}]
     request = {k: v for k, v in json.loads(frame['policy']['request_json']).items() if k not in ('provider', 'base_url')}
     policy = {**frame['policy'], 'model': 'MiniMax-M2.7', 'config_json': json.dumps(config),
               'request_json': json.dumps(request)}
@@ -109,31 +109,6 @@ def test_bound_launch_key_wins_over_the_route_key(tmp_path, monkeypatch):
     assert built['api_key'] == launch
 
 
-@pytest.mark.parametrize('model, block, env, expected', [
-    # opencode-go serves this model only on its Responses API (#141861).
-    ('muse-spark-1.3-contributor', {'provider': 'opencode-go', 'base_url': 'https://opencode.ai/zen/go/v1'},
-     {'OPENCODE_GO_API_KEY': 'fake-opencode-go-key'},
-     {'api_mode': 'codex_responses', 'base_url': 'https://opencode.ai/zen/go/v1'}),
-    # Bedrock stores no base_url: the runtime builds the regional endpoint (#143073).
-    ('eu.amazon.nova-pro-v1:0', {'provider': 'bedrock'}, {'AWS_REGION': 'eu-west-1'},
-     {'api_mode': 'bedrock_converse', 'base_url': 'https://bedrock-runtime.eu-west-1.amazonaws.com'}),
-])
-@pytest.mark.parametrize('api_key', [None, 'fake-launch-key'])
-def test_worker_builds_on_the_routes_resolved_api_mode_and_endpoint(tmp_path, monkeypatch, model, block, env, expected,
-                                                                    api_key):
-    """KB-11: the worker's agent gets the api_mode and endpoint the in-process turn's resolution
-    gives it, not the frozen ``model.base_url`` with no api_mode (chat_completions, us-east-1), with
-    or without a bound launch key."""
-    frame, _ = assignment(tmp_path, monkeypatch)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    config = {**json.loads(frame['policy']['config_json']), 'model': {'default': model, **block}}
-    request = {k: v for k, v in json.loads(frame['policy']['request_json']).items() if k not in ('provider', 'base_url')}
-    policy = {**frame['policy'], 'model': model, 'config_json': json.dumps(config), 'request_json': json.dumps(request)}
-    built = _execute({**frame, 'policy': policy, 'api_key': api_key}, monkeypatch)
-    assert {key: built.get(key) for key in expected} == expected
-
-
 def _routed_frame(tmp_path, monkeypatch, model, block, launch_url=None, api_key=None):
     frame, _ = assignment(tmp_path, monkeypatch)
     config = {**json.loads(frame['policy']['config_json']), 'model': {'default': model, **block}}
@@ -168,14 +143,6 @@ def _constructed_agent(frame, monkeypatch):
     _execute(frame, monkeypatch, base=Recorded)
     assert made
     return made[0]
-
-
-def test_worker_without_a_configured_mode_keeps_the_agents_gpt5_responses_upgrade(tmp_path, monkeypatch):
-    """The resolver's chat_completions is a default, not a choice: the agent still moves GPT-5 on
-    OpenRouter to Responses."""
-    monkeypatch.setenv('OPENROUTER_API_KEY', 'fake-or-' + secrets.token_hex(8))
-    frame = _routed_frame(tmp_path, monkeypatch, 'openai/gpt-5.5', {'provider': 'openrouter'})
-    assert _constructed_agent(frame, monkeypatch).api_mode == 'codex_responses'
 
 
 RELAY_URL = 'https://relay.example.test/v1'
@@ -213,7 +180,7 @@ def _kanban_failures():
     from hermes_cli import kanban_db as kb
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE
-    return [(AuthError('quota', provider='openai-codex', code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
+    return [(AuthError('quota', provider='qwen-oauth', code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
             (AuthError('relogin', provider='nous', relogin_required=True), kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)]
 
 
@@ -291,26 +258,3 @@ def test_primary_auth_failure_with_an_unusable_turn_chain_keeps_the_kanban_start
     assert built == {}
     assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
 
-
-def test_keyless_worker_on_a_fallback_never_sends_its_key_to_the_primary_endpoint(tmp_path, monkeypatch):
-    """Resolution landing on a configured fallback: the real agent's primary (MiniMax, Anthropic
-    protocol) client is built without the fallback provider's key. Asserted where the HTTP client
-    is constructed; this does not drive a turn through the fallback."""
-    fallback_key = 'fake-fallback-' + secrets.token_hex(8)
-    monkeypatch.delenv(KEY_ENV, raising=False)
-    monkeypatch.setattr('hermes_cli.runtime_provider_custom._resolve_named_custom_runtime', lambda **kw: None)
-    monkeypatch.setattr('hermes_cli.runtime_provider.resolve_runtime_with_fallback', lambda config, **kw: (
-        {'provider': 'openrouter', 'api_key': fallback_key, 'base_url': 'https://openrouter.ai/api/v1'},
-        {'provider': 'openrouter', 'model': 'fallback-model'}))
-    clients = []
-
-    def build_anthropic_client(api_key, base_url=None, timeout=None, **kwargs):
-        clients.append((api_key, base_url))
-        return SimpleNamespace()
-    monkeypatch.setattr('agent.anthropic_adapter.build_anthropic_client', build_anthropic_client)
-    from run_agent import AIAgent
-    built = _execute(_minimax_frame(tmp_path, monkeypatch), monkeypatch, base=AIAgent)
-    primary = [key for key, base_url in clients if base_url == BASE_URL]
-    assert primary and fallback_key not in primary
-    assert all(fallback_key != key for key, _ in clients)
-    assert built['api_key'] is None

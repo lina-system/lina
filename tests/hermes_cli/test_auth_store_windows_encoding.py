@@ -1,6 +1,6 @@
 """Regression tests for auth store encoding on Windows.
 
-``_load_auth_store`` and the Codex/Nous shared-store readers previously called
+``_load_auth_store`` and the Nous shared-store reader previously called
 ``Path.read_text()`` with no ``encoding=``, so the bytes were decoded with
 ``locale.getpreferredencoding()`` — cp1252 on Windows. The store is *written* as
 UTF-8 (``_save_auth_store`` uses ``encoding="utf-8"``), so any non-ASCII byte
@@ -85,10 +85,9 @@ class TestAuthStoreEncodingRoundTrip:
         store = {
             "version": auth.AUTH_STORE_VERSION,
             "providers": {
-                "openai-codex": {
-                    "auth_mode": "chatgpt",
+                "nous": {
                     "label": "工作账号 🔥",  # non-ASCII: CJK + emoji
-                    "tokens": {"access_token": "a", "refresh_token": "r"},
+                    "access_token": "a", "refresh_token": "r",
                 }
             },
         }
@@ -98,8 +97,8 @@ class TestAuthStoreEncodingRoundTrip:
         loaded = auth._load_auth_store(auth_path)
 
         # The label round-trips exactly — the provider is NOT lost.
-        assert "openai-codex" in loaded["providers"]
-        assert loaded["providers"]["openai-codex"]["label"] == "工作账号 🔥"
+        assert "nous" in loaded["providers"]
+        assert loaded["providers"]["nous"]["label"] == "工作账号 🔥"
 
     def test_load_does_not_corrupt_store_on_non_ascii(self, hermes_home, windows_default_encoding):
         """The pre-fix bug wiped the store to empty on a UnicodeDecodeError.
@@ -145,32 +144,6 @@ class TestAuthStoreEncodingRoundTrip:
 # asymmetry on Windows — these tests pin the sibling reads too.
 
 class TestAuthJsonSiblingReaders:
-    def test_has_xai_credentials_reads_non_ascii_store(self, hermes_home, windows_default_encoding, monkeypatch):
-        """tools/xai_http.has_xai_credentials must read a non-ASCII auth.json.
-
-        Pre-fix, a UTF-8 store with a non-ASCII label raised UnicodeDecodeError
-        here (cp1252 default on Windows), the broad except swallowed it, and
-        xAI OAuth silently looked absent.
-        """
-        # No XAI_API_KEY env → force the auth.json code path.
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        store = {
-            "version": auth.AUTH_STORE_VERSION,
-            "providers": {
-                "xai-oauth": {
-                    # CJK label → UTF-8 bytes (e.g. 0xE5..) that cp1252 cannot
-                    # decode, so a no-encoding read raises UnicodeDecodeError.
-                    "label": "工作账号",
-                    "tokens": {"access_token": "tok"},
-                }
-            },
-        }
-        _write_utf8(hermes_home / "auth.json", store)
-
-        from tools.xai_http import has_xai_credentials
-
-        assert has_xai_credentials() is True
-
     def test_auxiliary_nous_provider_reads_non_ascii_store(self, hermes_home, windows_default_encoding, monkeypatch):
         """agent/auxiliary_client's Nous-provider lookup reads the same store.
 
@@ -244,12 +217,11 @@ class TestAuthJsonSiblingReaders:
         """
         store = {
             "version": auth.AUTH_STORE_VERSION,
-            "active_provider": "openai-codex",
+            "active_provider": "nous",
             "providers": {
-                "openai-codex": {
-                    "auth_mode": "chatgpt",
+                "nous": {
                     "label": "工作账号",  # non-ASCII CJK
-                    "tokens": {"access_token": "a", "refresh_token": "r"},
+                    "access_token": "a", "refresh_token": "r",
                 }
             },
         }
@@ -264,7 +236,7 @@ class TestAuthJsonSiblingReaders:
         # provider's status. The active provider IS logged in, so the UTF-8
         # read must succeed and surface True.
         def fake_status(provider_id=None):
-            if provider_id == "openai-codex":
+            if provider_id == "nous":
                 return {"logged_in": True}
             return {"logged_in": False}
 

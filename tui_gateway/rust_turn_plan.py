@@ -347,7 +347,6 @@ def _assemble_local_request(session, frame, prepared, key):
 
 def _assemble_prepared_plan(session, frame, prepared, surface):
     from agent.chat_completion_helpers import _StreamingCall
-    from agent.gemini_native_adapter import is_native_gemini_base_url
     from agent.turn_api_call import _should_stream
     from tui_gateway import server
 
@@ -389,8 +388,7 @@ def _assemble_prepared_plan(session, frame, prepared, surface):
                    or any(not isinstance(row.get("content"), (str, type(None))) for row in wire)):
         return AdmissionReason.UNSUPPORTED_INPUT
     kwargs.pop("stream", None)
-    if (stream and not is_native_gemini_base_url(agent.base_url)
-            and not getattr(agent, "_stream_options_unsupported", False)):
+    if stream and not getattr(agent, "_stream_options_unsupported", False):
         kwargs["stream_options"] = {"include_usage": True}
     headers = kwargs.pop("extra_headers", {})
     session_affinity: dict[ConversationHeader, str] = {

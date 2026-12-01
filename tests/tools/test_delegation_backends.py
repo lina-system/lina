@@ -469,12 +469,12 @@ def test_a_replacement_default_strategy_gets_the_full_route_contract(monkeypatch
             return "default"
 
         def route_task(self, task, config):
-            return {"base_url": "https://chatgpt.com/backend-api/codex", "api_key": "k", "model": "gpt-6-astra",
-                    "service_tier": "fast", "label": "codex-fast"}
+            return {"provider": "xai", "model": "grok-4.6", "service_tier": "fast", "label": "xai-fast"}
 
+    monkeypatch.setenv("XAI_API_KEY", "sk-test-delegation-key")
     monkeypatch.setattr("tools.delegate_tool_routes._active_provider", lambda config: Replacement())
     (route,), error = resolve_task_routes([{"goal": "one plain delegated task"}], {}, _parent())
-    assert error is None and route.label == "codex-fast"
+    assert error is None and route.label == "xai-fast"
     assert route.creds["service_tier"] == "priority" and route.creds["request_overrides"]["service_tier"] == "priority"
 
 

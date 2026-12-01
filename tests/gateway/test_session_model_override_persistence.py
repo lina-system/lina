@@ -112,7 +112,7 @@ def test_runner_rehydrates_override_after_restart(store_factory):
             "base_url": "https://api.openai.example/v1",
             "provider": "openai",
             "requested_provider": "custom:chatgpt-tier",
-            "capabilities": {"openai_native_compaction": True},
+            "capabilities": {"proxy_feature": True},
             "max_tokens": 32_768,
         },
     ):
@@ -126,7 +126,7 @@ def test_runner_rehydrates_override_after_restart(store_factory):
     assert override["api_key"] == "sk-fresh-from-keychain"
     assert override["api_mode"] == "responses"
     assert override["requested_provider"] == "custom:chatgpt-tier"
-    assert override["capabilities"] == {"openai_native_compaction": True}
+    assert override["capabilities"] == {"proxy_feature": True}
     assert override["max_tokens"] == 32_768
 
     model, runtime = runner._resolve_session_agent_runtime(
@@ -135,10 +135,10 @@ def test_runner_rehydrates_override_after_restart(store_factory):
     )
     assert model == "gpt-5o"
     assert runtime["requested_provider"] == "custom:chatgpt-tier"
-    assert runtime["capabilities"] == {"openai_native_compaction": True}
+    assert runtime["capabilities"] == {"proxy_feature": True}
     assert runtime["max_tokens"] == 32_768
     route = runner._resolve_turn_agent_config("", model, runtime)
-    assert route["runtime"]["capabilities"] == {"openai_native_compaction": True}
+    assert route["runtime"]["capabilities"] == {"proxy_feature": True}
 
 
 def test_rehydrate_llamacpp_override_follows_live_managed_port(store_factory):
@@ -164,7 +164,7 @@ def test_rehydrate_llamacpp_override_follows_live_managed_port(store_factory):
 
 def test_rehydrate_opencode_override_heals_relay_url_for_rederived_wire(store_factory):
     """api_mode is re-resolved from the target model, so a relay URL persisted by an older build for the
-    previous wire (/v1-stripped for anthropic_messages) must be healed to match, not kept verbatim (#96066)."""
+    previous wire (/v1-stripped for plugin_dialect) must be healed to match, not kept verbatim (#96066)."""
     store = store_factory()
     session_key = store.get_or_create_session(_make_source()).session_key
     store.set_model_override(session_key, {
@@ -182,24 +182,24 @@ def test_rehydrate_opencode_override_heals_relay_url_for_rederived_wire(store_fa
     assert (override["api_mode"], override["base_url"]) == ("chat_completions", "https://opencode.ai/zen/go/v1")
 
 
-@pytest.mark.parametrize("codex_on_turn", ["recovers", "still_unavailable"])
-def test_codex_override_never_runs_on_the_default_providers_endpoint(store_factory, codex_on_turn):
-    """A persisted openai-codex override whose credentials fail to re-resolve used to be layered over the
+@pytest.mark.parametrize("override_on_turn", ["recovers", "still_unavailable"])
+def test_override_never_runs_on_the_default_providers_endpoint(store_factory, override_on_turn):
+    """A persisted override whose credentials fail to re-resolve used to be layered over the
     DEFAULT provider's runtime (Nous URL + Nous key + chat_completions). The turn runs on ONE coherent
     route: the override's own provider when it resolves, else the whole default route with a notice."""
     store = store_factory()
     session_key = store.get_or_create_session(_make_source()).session_key
-    store.set_model_override(session_key, {"model": "gpt-6-luna-900k", "provider": "openai-codex",
+    store.set_model_override(session_key, {"model": "deepseek-v4-900k", "provider": "deepseek",
                                            "base_url": "https://inference-api.nousresearch.com/v1"})
     runner = _make_runner(store_factory())
-    codex = {"provider": "openai-codex", "api_key": "codex-tok", "api_mode": "codex_responses",
-             "base_url": "https://chatgpt.com/backend-api/codex"}
+    own = {"provider": "deepseek", "api_key": "ds-key", "api_mode": "chat_completions",
+           "base_url": "https://api.deepseek.com/v1"}
     nous = {"provider": "nous", "api_key": "nous-key", "api_mode": "chat_completions",
             "base_url": "https://inference-api.nousresearch.com/v1"}
-    calls = iter([RuntimeError("refresh blip"), codex if codex_on_turn == "recovers" else RuntimeError("gone")])
+    calls = iter([RuntimeError("refresh blip"), own if override_on_turn == "recovers" else RuntimeError("gone")])
 
     def _for_provider(provider, target_model=None):
-        assert provider == "openai-codex"
+        assert provider == "deepseek"
         nxt = next(calls)
         if isinstance(nxt, Exception):
             raise nxt
@@ -210,9 +210,10 @@ def test_codex_override_never_runs_on_the_default_providers_endpoint(store_facto
         model, runtime = runner._resolve_session_agent_runtime(
             session_key=session_key, user_config={"model": {"default": "openai/gpt-6-luna", "provider": "nous"}})
 
-    expected_model, expected = ("gpt-6-luna-900k", codex) if codex_on_turn == "recovers" else ("openai/gpt-6-luna", nous)
+    expected_model, expected = (
+        ("deepseek-v4-900k", own) if override_on_turn == "recovers" else ("openai/gpt-6-luna", nous))
     assert (model, {k: runtime[k] for k in expected}) == (expected_model, expected)
-    assert bool(runner._pre_agent_fallback_notice) is (codex_on_turn == "still_unavailable")
+    assert bool(runner._pre_agent_fallback_notice) is (override_on_turn == "still_unavailable")
 
 
 def test_sanitize_model_override():

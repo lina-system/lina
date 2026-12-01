@@ -11,7 +11,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "check_lcm_x_subtree.py"
 PREFIX = Path("plugins") / "context_engine" / "lcm-x"
-LEDGER = Path("plugins") / "context_engine" / "lcm-x-intake.md"
 
 LICENSE = b"MIT License\n\nCopyright (c) 2026 Voltropy\n"
 SOURCE = b"# Copyright (c) 2026 Voltropy\nVALUE = 1\n"
@@ -33,7 +32,7 @@ def _commit(repo: Path, files: dict[str, bytes], message: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> tuple[Path, str]:
+def repo(tmp_path: Path) -> Path:
     up = tmp_path / "upstream"
     up.mkdir()
     _git(up, "init", "-q")
@@ -43,22 +42,17 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
     root.mkdir()
     _git(root, "init", "-q")
     _git(root, "fetch", "-q", str(up), "HEAD")
-    _git(root, "branch", "mirror", upstream_sha)
     tree = _git(root, "rev-parse", f"{upstream_sha}^{{tree}}")
     squash = _git(root, "commit-tree", tree, "-m", f"Squashed '{PREFIX.as_posix()}/' content\n\n"
                   f"git-subtree-dir: {PREFIX.as_posix()}\ngit-subtree-split: {upstream_sha}")
     _git(root, "reset", "-q", "--hard", squash)
     _git(root, "read-tree", f"--prefix={PREFIX.as_posix()}/", "-u", squash)
-    (root / LEDGER).write_text(
-        "# Ledger\n\n## Intakes\n\n| Date | Ref | Commit | Method |\n| --- | --- | --- | --- |\n"
-        f"| 2026-11-02 | v0.29.1-rc2 | {upstream_sha} | add |\n\n## LINA changes\n\n| Path | Change | Fork commit |\n",
-        encoding="utf-8")
     _git(root, "add", ".")
     _git(root, "commit", "-qm", "import")
     # A LINA change on top of the squash, as the fork patches are.
     (root / PREFIX / "engine.py").write_bytes(SOURCE + b"VALUE = 2\n")
     _git(root, "commit", "-qam", "feat(lcm-x): a LINA change")
-    return root, upstream_sha
+    return root
 
 
 def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -67,54 +61,20 @@ def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_consistent_subtree_with_lina_changes_and_no_notice_passes(repo):
-    root, _ = repo
-    result = _run(root, "--mirror", "mirror")
+    result = _run(repo)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "plugins/context_engine/lcm-x: subtree, ledger, license files and headers are consistent" in result.stdout
+    assert "plugins/context_engine/lcm-x: license files and headers are consistent" in result.stdout
 
 
 def test_changed_license_fails(repo):
-    root, _ = repo
-    (root / PREFIX / "LICENSE").write_bytes(LICENSE + b"Modified by LINA\n")
-    result = _run(root)
+    (repo / PREFIX / "LICENSE").write_bytes(LICENSE + b"Modified by LINA\n")
+    result = _run(repo)
     assert result.returncode == 1
     assert "plugins/context_engine/lcm-x/LICENSE: license file differs from upstream" in result.stdout
 
 
 def test_removed_header_line_fails(repo):
-    root, _ = repo
-    (root / PREFIX / "engine.py").write_bytes(b"VALUE = 1\n")
-    result = _run(root)
+    (repo / PREFIX / "engine.py").write_bytes(b"VALUE = 1\n")
+    result = _run(repo)
     assert result.returncode == 1
     assert "plugins/context_engine/lcm-x/engine.py: upstream header line changed or removed" in result.stdout
-
-
-def test_ledger_not_matching_the_newest_squash_fails(repo):
-    root, upstream_sha = repo
-    ledger = root / LEDGER
-    ledger.write_text(ledger.read_text(encoding="utf-8").replace(upstream_sha, "f" * 40), encoding="utf-8")
-    result = _run(root)
-    assert result.returncode == 1
-    assert f"is of {upstream_sha}" in result.stdout
-
-
-def test_upstream_commit_missing_from_the_mirror_fails(repo):
-    root, upstream_sha = repo
-    (root / "empty").write_bytes(b"")
-    empty_tree = _git(root, "hash-object", "-t", "tree", "-w", "empty")
-    _git(root, "branch", "other-mirror", _git(root, "commit-tree", empty_tree, "-m", "unrelated upstream history"))
-    result = _run(root, "--mirror", "other-mirror")
-    assert result.returncode == 1
-    assert f"upstream commit {upstream_sha} is not on the mirror other-mirror" in result.stdout
-
-
-def test_squash_that_is_not_upstreams_tree_fails(repo):
-    root, upstream_sha = repo
-    # A squash that already holds a LINA patch: the next `git subtree pull` would revert the patch.
-    patched = _git(root, "rev-parse", f"HEAD:{PREFIX.as_posix()}")
-    squash = _git(root, "commit-tree", patched, "-p", "HEAD", "-m", f"Squashed '{PREFIX.as_posix()}/' content\n\n"
-                  f"git-subtree-dir: {PREFIX.as_posix()}\ngit-subtree-split: {upstream_sha}")
-    _git(root, "reset", "-q", "--soft", squash)
-    result = _run(root, "--mirror", "mirror")
-    assert result.returncode == 1
-    assert "does not hold the tree of upstream commit" in result.stdout

@@ -21,7 +21,6 @@ MANUAL_KEY = "manual-pool-key-0123456789"
 # one that is not.
 SHADOWED_BUILTINS = [
     ("deepseek", "DEEPSEEK_API_KEY"),
-    ("anthropic", "ANTHROPIC_API_KEY"),
 ]
 
 
@@ -224,12 +223,12 @@ def _restorable_agent(primary: dict):
     agent._client_kwargs = {"api_key": agent.api_key, "base_url": agent.base_url}
     agent._credential_pool = CredentialPool("openrouter", [])
     agent._fallback_activated, agent._fallback_index, agent._rate_limited_until = True, 1, 0
-    agent._use_prompt_caching = agent._use_native_cache_layout = False
+    agent._use_prompt_caching = False
     agent.context_compressor = MagicMock()
     agent._primary_runtime = {
         "model": "m", "api_mode": "chat_completions", **primary,
         "client_kwargs": {"api_key": primary["api_key"], "base_url": primary["base_url"]},
-        "use_prompt_caching": False, "use_native_cache_layout": False, "compressor_model": "m",
+        "use_prompt_caching": False, "compressor_model": "m",
         "compressor_base_url": primary["base_url"], "compressor_api_key": primary["api_key"],
         "compressor_provider": primary["provider"], "compressor_context_length": 128000,
         "compressor_threshold_tokens": 0.8,
@@ -434,7 +433,7 @@ def _init_snapshot(agent):
 
 def _switch_snapshot(agent):
     from agent.agent_runtime_helpers import _build_primary_runtime_snapshot
-    return _build_primary_runtime_snapshot(agent, agent.api_mode)
+    return _build_primary_runtime_snapshot(agent)
 
 
 SNAPSHOT_BUILDERS = [pytest.param(_init_snapshot, id="agent_init"), pytest.param(_switch_snapshot, id="model_switch")]
@@ -450,7 +449,7 @@ def _snapshotted_agent(builder, initial, requested, api_key=ENTRY_KEY):
     built.model, built.provider, built.requested_provider = "m", initial["provider"], requested
     built.base_url, built.api_mode, built.api_key = initial["base_url"], "chat_completions", api_key
     built._client_kwargs = {"api_key": api_key, "base_url": initial["base_url"]}
-    built._use_prompt_caching = built._use_native_cache_layout = False
+    built._use_prompt_caching = False
     built.context_compressor = MagicMock(context_length=128000, threshold_tokens=100000)
     snapshot = builder(built)
     agent = _restorable_agent({"provider": initial["provider"], "requested_provider": requested,

@@ -29,8 +29,8 @@ moa:
     review:
       fanout: "{fanout}"{timeout_line}
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8

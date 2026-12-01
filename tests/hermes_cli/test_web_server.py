@@ -685,12 +685,12 @@ class TestSubmittedCustomEndpointSurvivesAssignment:
 
         cfg = {"model": {"provider": "openrouter", "default": "m"}}
         result = _validated_main_model_selection(
-            cfg, "custom", "qwen3:8b", "https://api.anthropic.com", "submitted-key")
+            cfg, "custom", "qwen3:8b", "https://relay.example.test/v1", "submitted-key")
 
-        assert result.base_url == "https://api.anthropic.com"
+        assert result.base_url == "https://relay.example.test/v1"
         # The wire protocol follows the endpoint that gets persisted, not the displaced env host.
-        assert result.api_mode == "anthropic_messages"
+        assert result.api_mode == "chat_completions"
         applied = _apply_main_model_assignment(cfg.get("model", {}), result, "submitted-key")
-        assert applied["base_url"] == "https://api.anthropic.com"
-        assert applied["api_mode"] == "anthropic_messages"
+        assert applied["base_url"] == "https://relay.example.test/v1"
+        assert applied["api_mode"] == "chat_completions"
         assert applied["api_key"] == "submitted-key"

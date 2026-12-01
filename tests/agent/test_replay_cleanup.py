@@ -104,6 +104,7 @@ from hermes_state import SessionDB
 
 class _SendAgent:
     api_mode = "chat_completions"
+    provider, model, base_url = "custom", "fake-model", ""
     ephemeral_system_prompt = None
     _compression_warning = None
     _current_turn_timestamp = 10_000.0
@@ -113,8 +114,8 @@ class _SendAgent:
         return None
 
     @staticmethod
-    def _should_sanitize_tool_calls():
-        return False
+    def _sanitize_tool_calls_for_strict_api(api_msg, *_args, **_kwargs):
+        return api_msg
 
 
 def _wire(messages):

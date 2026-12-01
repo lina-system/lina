@@ -1,12 +1,12 @@
 use std::error::Error;
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
-use super::{Completion, Model, ModelError, Request, stream};
+use super::{Completion, Message, Model, ModelError, Request, stream};
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -21,12 +21,16 @@ pub struct Magpie {
 
 impl Magpie {
     pub fn new(base_url: &str, api_key: &str) -> Result<Self, ModelError> {
+        Self::build(base_url, api_key).map_err(|message| ModelError::Final { message })
+    }
+
+    fn build(base_url: &str, api_key: &str) -> Result<Self, String> {
         // An empty key would make every redaction match everywhere.
         if api_key.is_empty() {
-            return Err(plain("the magpie API key is empty"));
+            return Err("the magpie API key is empty".into());
         }
         let mut authorization = HeaderValue::from_str(&format!("Bearer {api_key}"))
-            .map_err(|_| plain("the magpie API key is not a valid header value"))?;
+            .map_err(|_| "the magpie API key is not a valid header value")?;
         authorization.set_sensitive(true);
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -49,19 +53,28 @@ impl Magpie {
     }
 
     async fn send(&self, request: &Request<'_>) -> Result<Response, ModelError> {
-        let session = HeaderValue::from_str(request.conversation)
-            .map_err(|_| plain("the conversation id is not a valid header value"))?;
+        let session =
+            HeaderValue::from_str(request.conversation).map_err(|_| ModelError::Final {
+                message: "the conversation id is not a valid header value".into(),
+            })?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(|message| json!(message)))
+                .chain(request.messages.iter().map(message))
                 .collect();
-        let body = json!({
+        let mut body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": messages,
         });
+        if !request.tools.is_empty() {
+            body["tools"] = request
+                .tools
+                .iter()
+                .map(|function| json!({"type": "function", "function": function}))
+                .collect();
+        }
         let mut response = self
             .http
             .post(self.endpoint.clone())
@@ -70,11 +83,19 @@ impl Magpie {
             .json(&body)
             .send()
             .await
-            .map_err(|error| transport(&error, &self.key))?;
+            .map_err(|error| ModelError::Retry {
+                after: None,
+                message: transport(&error, &self.key),
+            })?;
         if response.status().is_success() {
             return Ok(response);
         }
         let status = response.status().as_u16();
+        let after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
         let body = if (400..600).contains(&status) {
             tokio::time::timeout(Duration::from_secs(1), error_body(&mut response))
                 .await
@@ -83,11 +104,16 @@ impl Magpie {
         } else {
             None
         };
-        Err(failure(
+        let message = failure(
             &format!("magpie returned HTTP {status}"),
             error_message(body.as_ref().unwrap_or(&Value::Null)),
             &self.key,
-        ))
+        );
+        Err(if matches!(status, 408 | 429 | 500..=599) {
+            ModelError::Retry { after, message }
+        } else {
+            ModelError::Final { message }
+        })
     }
 }
 
@@ -102,9 +128,24 @@ impl Model for Magpie {
     }
 }
 
-fn endpoint(base_url: &str) -> Result<Url, ModelError> {
+fn message(message: &Message) -> Value {
+    match message {
+        Message::User(content) => json!({"role": "user", "content": content}),
+        Message::Assistant { content, calls } if calls.is_empty() => {
+            json!({"role": "assistant", "content": content})
+        }
+        Message::Assistant { content, calls } => {
+            json!({"role": "assistant", "content": content, "tool_calls": calls})
+        }
+        Message::Tool { call, content } => {
+            json!({"role": "tool", "tool_call_id": call, "content": content})
+        }
+    }
+}
+
+fn endpoint(base_url: &str) -> Result<Url, String> {
     // The URL itself stays out of the message: it may carry credentials.
-    let invalid = || plain("invalid model endpoint");
+    let invalid = || String::from("invalid model endpoint");
     let mut url = Url::parse(base_url).map_err(|_| invalid())?;
     if !url.username().is_empty()
         || url.password().is_some()
@@ -149,7 +190,7 @@ pub(super) fn error_message(body: &Value) -> &str {
     error["message"].as_str().unwrap_or_default()
 }
 
-pub(super) fn transport(error: &reqwest::Error, key: &str) -> ModelError {
+pub(super) fn transport(error: &reqwest::Error, key: &str) -> String {
     // reqwest's own text only names the URL; the cause at the bottom says what happened.
     let mut cause: &dyn Error = error;
     while let Some(source) = cause.source() {
@@ -159,22 +200,14 @@ pub(super) fn transport(error: &reqwest::Error, key: &str) -> ModelError {
 }
 
 /// Provider text is untrusted: strip control characters, redact the key and cap it (lina#917).
-pub(super) fn failure(context: &str, detail: &str, key: &str) -> ModelError {
+pub(super) fn failure(context: &str, detail: &str, key: &str) -> String {
     let clean: String = detail.chars().filter(|ch| !ch.is_control()).collect();
     let clean = clean.replace(key, "[REDACTED]");
     let clean = clean.trim();
-    ModelError {
-        message: if clean.is_empty() {
-            context.to_owned()
-        } else {
-            let capped: String = clean.chars().take(MAX_DETAIL_CHARS).collect();
-            format!("{context}: {capped}")
-        },
-    }
-}
-
-pub(super) fn plain(message: &str) -> ModelError {
-    ModelError {
-        message: message.to_owned(),
+    if clean.is_empty() {
+        context.to_owned()
+    } else {
+        let capped: String = clean.chars().take(MAX_DETAIL_CHARS).collect();
+        format!("{context}: {capped}")
     }
 }

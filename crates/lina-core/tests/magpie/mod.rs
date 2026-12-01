@@ -16,6 +16,15 @@ pub enum Reply {
     /// Each chunk streamed as its own chat-completions delta, then a finish, then the usage event
     /// when there is one, then `[DONE]`.
     Stream(Vec<String>, Option<Value>),
+    /// HTTP 503 with `Retry-After` in seconds and a JSON error body.
+    Busy(u64),
+    /// A stream that carries only reasoning, then ends without a finish or `[DONE]`.
+    Cut,
+    /// Each chunk streamed as its own delta, then the reply stays open with no end.
+    Hold(Vec<String>),
+    /// Each call `(id, name, arguments)` streamed as chat-completions `tool_calls` deltas: its id
+    /// and name, then its arguments in two fragments; then a `tool_calls` finish and `[DONE]`.
+    Calls(Vec<(String, String, Value)>),
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +49,7 @@ impl Magpie {
         let recorded = Arc::clone(&requests);
         std::thread::spawn(move || {
             let mut replies = VecDeque::from(replies);
+            let mut held = Vec::new();
             for socket in listener.incoming() {
                 // A client that went away before its request was read uses no reply.
                 let Ok((socket, request)) = socket.and_then(read_request) else {
@@ -53,7 +63,9 @@ impl Magpie {
                     )
                 });
                 // A client that went away mid-reply must not stop the next one.
-                let _ = write_reply(socket, reply);
+                if let Ok(Some(open)) = write_reply(socket, reply) {
+                    held.push(open);
+                }
             }
         });
         Self { address, requests }
@@ -108,9 +120,34 @@ fn read_line(reader: &mut BufReader<TcpStream>) -> io::Result<String> {
     Ok(line)
 }
 
-fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<()> {
+/// The socket of a reply that stays open.
+fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStream>> {
+    let mut extra = String::new();
     let (status, content_type, parts) = match reply {
+        Reply::Hold(chunks) => {
+            // No length, so the body runs until the connection ends.
+            write!(
+                socket,
+                "HTTP/1.1 200 Mock\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )?;
+            for chunk in chunks {
+                let event = json!({"choices": [{"index": 0, "delta": {"content": chunk}}]});
+                write!(socket, "data: {event}\n\n")?;
+                socket.flush()?;
+            }
+            return Ok(Some(socket));
+        }
         Reply::Status(status, body) => (status, "application/json", vec![body]),
+        Reply::Busy(seconds) => {
+            extra = format!("Retry-After: {seconds}\r\n");
+            let body = json!({"error": {"message": "magpie is busy"}});
+            (503, "application/json", vec![body.to_string()])
+        }
+        Reply::Cut => {
+            let event =
+                json!({"choices": [{"index": 0, "delta": {"reasoning_content": "thinking"}}]});
+            (200, "text/event-stream", vec![format!("data: {event}\n\n")])
+        }
         Reply::Stream(chunks, usage) => {
             let mut events: Vec<Value> = chunks
                 .iter()
@@ -118,22 +155,53 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<()> {
                 .collect();
             events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}));
             events.extend(usage.map(|usage| json!({"choices": [], "usage": usage})));
-            let mut parts: Vec<String> = events
-                .iter()
-                .map(|event| format!("data: {event}\n\n"))
-                .collect();
-            parts.push("data: [DONE]\n\n".into());
-            (200, "text/event-stream", parts)
+            (200, "text/event-stream", stream(events))
+        }
+        Reply::Calls(calls) => {
+            let mut events = Vec::new();
+            for (index, (id, name, arguments)) in calls.into_iter().enumerate() {
+                let opening = json!({"index": index, "id": id, "type": "function",
+                    "function": {"name": name, "arguments": ""}});
+                events.push(json!({"choices": [{"index": 0, "delta": {"tool_calls": [opening]}}]}));
+                // Split mid-text, so the client has to join the fragments.
+                let arguments = arguments.to_string();
+                let half = arguments.chars().count() / 2;
+                let at = arguments
+                    .char_indices()
+                    .nth(half)
+                    .map_or(arguments.len(), |(at, _)| at);
+                let (first, second) = arguments.split_at(at);
+                for fragment in [first, second] {
+                    let fragment = json!({"index": index, "function": {"arguments": fragment}});
+                    events.push(
+                        json!({"choices": [{"index": 0, "delta": {"tool_calls": [fragment]}}]}),
+                    );
+                }
+            }
+            events.push(
+                json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+            );
+            (200, "text/event-stream", stream(events))
         }
     };
     let length: usize = parts.iter().map(String::len).sum();
     write!(
         socket,
-        "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\n{extra}Connection: close\r\n\r\n"
     )?;
     for part in parts {
         socket.write_all(part.as_bytes())?;
         socket.flush()?;
     }
-    Ok(())
+    Ok(None)
+}
+
+/// The events as server-sent events, then `[DONE]`.
+fn stream(events: Vec<Value>) -> Vec<String> {
+    let mut parts: Vec<String> = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    parts.push("data: [DONE]\n\n".into());
+    parts
 }

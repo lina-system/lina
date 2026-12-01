@@ -23,7 +23,7 @@ These are different and the old code conflated them; the fix keeps them
 separate.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import patch
 
 # ---------------------------------------------------------------------------
 # parse_available_output_tokens_from_error — unit tests
@@ -107,33 +107,6 @@ class TestContextOverflowLimitSelection:
 # build_anthropic_kwargs — output cap clamping
 # ---------------------------------------------------------------------------
 
-class TestBuildAnthropicKwargsClamping:
-    """The context_length clamp only fires when output ceiling > window.
-    For standard Anthropic models (output ceiling < window) it must not fire.
-    """
-
-    def _build(self, model, max_tokens=None, context_length=None):
-        from agent.anthropic_adapter import build_anthropic_kwargs
-        return build_anthropic_kwargs(
-            model=model,
-            messages=[{"role": "user", "content": "hi"}],
-            tools=None,
-            max_tokens=max_tokens,
-            reasoning_config=None,
-            context_length=context_length,
-        )
-
-    def test_no_clamping_when_output_ceiling_fits_in_window(self):
-        """Opus 4.6 native output (128K) < context window (200K) — no clamping."""
-        from agent.anthropic_adapter import _get_anthropic_max_output
-        kwargs = self._build("claude-opus-4-6", context_length=200_000)
-        assert kwargs["max_tokens"] == _get_anthropic_max_output("claude-opus-4-6") < 200_000
-
-    def test_explicit_max_tokens_clamped_when_exceeds_window(self):
-        """Explicit max_tokens larger than a small window is clamped."""
-        kwargs = self._build("claude-opus-4-6", max_tokens=32_768, context_length=16_000)
-        assert kwargs["max_tokens"] == 15_999
-
 # ---------------------------------------------------------------------------
 # Ephemeral max_tokens mechanism — _build_api_kwargs
 # ---------------------------------------------------------------------------
@@ -144,29 +117,16 @@ class TestEphemeralMaxOutputTokens:
     """
 
     def _make_agent(self):
-        """Return a minimal AIAgent with api_mode='anthropic_messages' and
-        a stubbed context_compressor, bypassing full __init__ cost."""
+        """Return a chat-completions AIAgent on a generic relay."""
         from run_agent import AIAgent
-        agent = object.__new__(AIAgent)
-        # Minimal attributes used by _build_api_kwargs
-        agent.api_mode = "anthropic_messages"
-        agent.model = "claude-opus-4-6"
-        agent.tools = []
-        agent.max_tokens = None
-        agent.reasoning_config = None
-        agent._is_anthropic_oauth = False
+        with (
+            patch("model_tools.get_tool_definitions", return_value=[]),
+            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("agent.process_bootstrap.OpenAI"),
+        ):
+            agent = AIAgent(api_key="test-key", base_url="https://relay.example/v1", provider="custom",
+                            model="test-model", quiet_mode=True, skip_context_files=True, skip_memory=True)
         agent._ephemeral_max_output_tokens = None
-
-        compressor = MagicMock()
-        compressor.context_length = 200_000
-        agent.context_compressor = compressor
-
-        # Stub out the internal message-preparation helper
-        agent._prepare_anthropic_messages_for_api = MagicMock(
-            return_value=[{"role": "user", "content": "hi"}]
-        )
-        agent._anthropic_preserve_dots = MagicMock(return_value=False)
-        agent.request_overrides = {}
         return agent
 
     def test_ephemeral_override_is_used_on_first_call(self):
@@ -175,7 +135,7 @@ class TestEphemeralMaxOutputTokens:
         agent._ephemeral_max_output_tokens = 5_000
 
         kwargs = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
-        assert kwargs["max_tokens"] == 5_000
+        assert kwargs.get("max_tokens", kwargs.get("max_completion_tokens")) == 5_000
 
     def test_ephemeral_override_is_consumed_after_one_call(self):
         """After one call the ephemeral override is cleared to None."""
@@ -184,7 +144,7 @@ class TestEphemeralMaxOutputTokens:
 
         agent._build_api_kwargs([{"role": "user", "content": "hi"}])
         kwargs = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
-        assert kwargs["max_tokens"] != 5_000
+        assert kwargs.get("max_tokens", kwargs.get("max_completion_tokens")) != 5_000
 
 # ---------------------------------------------------------------------------
 # Integration: error handler does NOT halve context_length for output-cap errors

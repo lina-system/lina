@@ -129,7 +129,6 @@ SHAPES = [
 VARIANTS = [
     pytest.param({}, id="default"),
     pytest.param({"static_system_prefix": "STATIC_PREFIX"}, id="split-system"),
-    pytest.param({"native_anthropic": True}, id="native-anthropic"),
     pytest.param({"cache_ttl": "1h",
                   "static_system_prefix": "STATIC_PREFIX"}, id="1h-ttl"),
 ]

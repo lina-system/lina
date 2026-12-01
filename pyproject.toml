@@ -74,8 +74,7 @@ dependencies = [
   "firecrawl-anydoc==0.2.4; python_version >= '3.14'",
   # Bumped from 2.12.5 to 2.13.4 to pull in pydantic-core 2.46.4.
   # pydantic-core 2.41.5 (pulled by 2.12.5) segfaults when the OpenAI SDK's
-  # Responses API resource is exercised from a non-main thread, which is the
-  # codex_responses dispatch in agent/chat_completion_helpers.py:_call.
+  # Responses API resource is exercised from a non-main thread.
   "pydantic==2.14.1; python_version >= '3.14'",
   # Interactive CLI (prompt_toolkit is used directly by cli.py)
   "prompt_toolkit==3.0.53; python_version >= '3.14'",
@@ -312,8 +311,7 @@ wake = [
 # Platform sub-extras / alias extras — declared so pm.extras.ANCHORS names
 # only real extras (contract: tests/pm/test_extras.py). Each is
 # lazy-installed at first use via pm.ensure_import(name) and therefore
-# deliberately NOT in [all] (see tests/test_project_metadata.py's
-# lazy_covered_extras list — keep that list in sync when adding here).
+# deliberately NOT in [all].
 telegram = ["python-telegram-bot[webhooks]==22.8"]
 # stt-whisper + audio-io compose [voice] (faster-whisper / sounddevice / numpy).
 stt-whisper = [
@@ -692,6 +690,7 @@ markers = [
   "no_isolate: opt out of per-file subprocess isolation (tests share mutable module-level state)",
   "ssh: marks tests requiring a reachable SSH server (skipped in normal CI)",
   "platforms(*specs, arch=None, arch_negate=False): run only on hosts matching at least one spec — linux/macos/windows/posix/any, 'not X' negation, optional arch filter",
+  "needs(*needs): skip where the machine lacks a named need — docker/gh/node/systemd/tmux (tests/_fixtures/machine_needs.py)",
 ]
 # integration tests take way too long to run in the normal CI environments
 addopts = "-m 'not integration and not live'"

@@ -93,9 +93,7 @@ class TestTranscribeCallSitesReadDotenv:
 
 
     def test_transcribe_xai_forwards_dotenv_key(self):
-        """An explicit XAI_API_KEY must win over Grok subscription OAuth for STT."""
         from tools import transcription_tools as tt
-        from tools import xai_http
 
         captured: dict = {}
 
@@ -114,11 +112,6 @@ class TestTranscribeCallSitesReadDotenv:
             return None
 
         with patch("hermes_cli.config.get_env_value", side_effect=fake_get_env_value), \
-             patch.object(xai_http, "resolve_xai_http_credentials", return_value={
-                 "provider": "xai-oauth",
-                 "api_key": "subscription-oauth-token",
-                 "base_url": "https://api.x.ai/v1",
-             }), \
              patch("requests.post", side_effect=fake_post), \
              patch("builtins.open", MagicMock()):
             result = tt._transcribe_xai("/tmp/fake.mp3", "grok-stt")

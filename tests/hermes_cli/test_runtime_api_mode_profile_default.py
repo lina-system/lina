@@ -1,5 +1,5 @@
 """``api_mode_for_model`` answering None keeps the profile's declared ``api_mode`` at runtime resolution
-(``providers/base.py`` contract), so a Responses-default provider with a few chat-only exceptions
+(``providers/base.py`` contract), so a Messages-default provider with a few chat-only exceptions
 never sends its other models through Chat Completions."""
 
 import pytest
@@ -11,15 +11,15 @@ def responses_default(monkeypatch):
     import providers
     from providers.base import ProviderProfile
 
-    class ResponsesDefault(ProviderProfile):
+    class MessagesDefault(ProviderProfile):
         def api_mode_for_model(self, model, *, api_key=None):
             if model.startswith("broken"):
                 raise RuntimeError("live catalog unavailable")
             return "chat_completions" if model.startswith("claude") else None
 
     providers.list_providers()  # discovery first, so the fake survives it
-    providers.register_provider(ResponsesDefault(
-        name="respdefault", base_url="https://api.respdefault.test/v1", api_mode="codex_responses",
+    providers.register_provider(MessagesDefault(
+        name="respdefault", base_url="https://api.respdefault.test/v1", api_mode="plugin_dialect",
         env_vars=("RESPDEFAULT_API_KEY",)))
     monkeypatch.setenv("RESPDEFAULT_API_KEY", "sk-fake")
     yield
@@ -30,9 +30,9 @@ def responses_default(monkeypatch):
 
 
 @pytest.mark.parametrize(("model", "api_mode"), [
-    ("gpt-x", "codex_responses"),        # hook None -> the declared default
+    ("gpt-x", "plugin_dialect"),     # hook None -> the declared default
     ("claude-y", "chat_completions"),    # the hook's per-model exception
-    ("broken-z", "codex_responses"),     # a raising hook degrades to the declared default
+    ("broken-z", "plugin_dialect"),  # a raising hook degrades to the declared default
 ])
 def test_hook_none_keeps_the_profiles_declared_api_mode(responses_default, model, api_mode):
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -47,4 +47,4 @@ def test_a_model_pick_with_a_raising_hook_gets_the_wire_resolution_gave(response
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     resolved = resolve_runtime_provider(requested="respdefault", target_model="broken-z")["api_mode"]
-    assert model_derived_api_mode("respdefault", "broken-z", "sk-fake") == resolved == "codex_responses"
+    assert model_derived_api_mode("respdefault", "broken-z", "sk-fake") == resolved == "plugin_dialect"

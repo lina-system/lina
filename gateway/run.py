@@ -207,84 +207,6 @@ def _hygiene_compression_timeout_message(
     return lead + t("gateway.compress.hygiene_timeout_doctor_hint")
 
 
-def _cached_agent_for_hygiene(gateway, session_key: str):
-    """The cached live AIAgent for ``session_key`` (or the pending sentinel / None), read under the cache lock."""
-    cache = getattr(gateway, "_agent_cache", None)
-    if cache is None:
-        return None
-    lock = getattr(gateway, "_agent_cache_lock", None)
-    try:
-        with (lock or suppress()):
-            entry = cache.get(session_key)
-    except Exception:
-        entry = None
-    return entry[0] if isinstance(entry, tuple) and entry else entry
-
-
-async def run_codex_hygiene_compaction(
-    gateway, session_key: str, session_id: str, *, auto_mode: str, history: list,
-    approx_tokens: int, timeout_seconds: float, failure_cooldown_seconds: float = 300.0) -> str:
-    """Session hygiene for ``codex_app_server`` sessions.
-
-    The real context is the server-side thread; the local transcript is a never-replayed mirror, so rewriting
-    it shrinks nothing and evicting the live agent starts the next turn on an EMPTY thread. So: compact the LIVE
-    agent via ``thread/compact/start``, keep it cached, never build a detached compressor. ``native``/``off``
-    skip without local fallback. Returns ``compacted``, ``skipped:<reason>`` or ``failed:<reason>``.
-
-    See #73503.
-    * Evicting the cached live agent afterwards destroys the only real context: the next turn spawns an
-    EMPTY thread and the model starts blank while Hermes still mirrors a full history (abrupt amnesia — the
-    user-facing damage documented on #73503).
-    """
-    mode = str(auto_mode or "native").lower()
-    if mode not in {"native", "hermes", "off"}:
-        mode = "native"
-    if mode != "hermes":
-        # native = app-server compacts itself; off = operator disabled. Local fallback can't shrink the thread.
-        return f"skipped:mode={mode}"
-
-    agent = _cached_agent_for_hygiene(gateway, session_key)
-    if agent is None or agent is _AGENT_PENDING_SENTINEL:
-        # No live agent → no live thread; a detached mirror-only rewrite is the no-op this exists to remove.
-        return "skipped:no-cached-agent"
-    if getattr(agent, "_codex_session", None) is None:
-        return "skipped:no-live-thread"
-
-    compressor = getattr(agent, "context_compressor", None)
-    count_before = getattr(compressor, "compression_count", 0)
-    # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
-    worker_future = asyncio.get_running_loop().run_in_executor(
-        None, copy_context().run,
-        lambda: agent._compress_context(history, "", approx_tokens=approx_tokens, task_id=session_id or "default", trigger="gateway_hygiene"))
-    track_worker = getattr(gateway, "_track_deferred_agent_worker", None)
-    if callable(track_worker):
-        # ``wait_for`` only cancels the asyncio wrapper; keep the running executor thread visible to shutdown.
-        track_worker(worker_future, agent)
-    try:
-        await asyncio.wait_for(asyncio.shield(worker_future), timeout=max(float(timeout_seconds), 1.0))
-    except TimeoutError:
-        # Executor thread keeps running (own RPC timeouts); brake retries so a wedged app-server isn't re-hit.
-        if failure_cooldown_seconds >= 0:
-            _record_hygiene_cooldown(
-                gateway, session_id, failure_cooldown_seconds, "codex app-server thread compaction timed out")
-        logger.warning(
-            "Session hygiene: codex app-server thread compaction for "
-            "session %s timed out after %.1fs; continuing without compaction",
-            session_id, timeout_seconds)
-        return "failed:timeout"
-    except Exception as exc:
-        logger.warning(
-            "Session hygiene: codex app-server thread compaction for session %s failed: %s", session_id, exc)
-        return f"failed:{exc}"
-
-    count_after = getattr(compressor, "compression_count", 0)
-    if count_after > count_before:
-        # Native boundary recorded: compacted server-side; mirror NOT rewritten, agent stays cached.
-        _reset_hygiene_failure_streak(gateway, session_key)
-        return "compacted"
-    # No boundary: internal skip or compaction error; the codex route already persisted its own cooldown.
-    return "failed:no-boundary"
-
 def hygiene_wait_should_extend(
     *, idle: float, timeout: float, waited: float, ceiling: float, fence_cancelled: bool = False
 ) -> bool:
@@ -987,7 +909,7 @@ def _warm_turn_machinery_sync() -> int:
         get_environment_probe_line()
     try:
         # Same route/credential/profile rules as the turn itself; primes the process-local catalog
-        # caches (codex OAuth, OpenRouter) so AIAgent construction on the first turn is a cache hit.
+        # caches (OpenRouter, Nous) so AIAgent construction on the first turn is a cache hit.
         ctx = _resolve_gateway_model_context()
         logger.info("Model context warmed: %s -> %d tokens (%s)", ctx.model, ctx.context_length, ctx.context_source)
     except Exception:
@@ -2317,8 +2239,6 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "provider": runtime.get("provider"),
         "requested_provider": runtime.get("requested_provider"),
         "api_mode": runtime.get("api_mode"),
-        "command": runtime.get("command"),
-        "args": list(runtime.get("args") or []),
         "credential_pool": runtime.get("credential_pool"),
         "request_overrides": runtime.get("request_overrides")}
 
@@ -2865,7 +2785,7 @@ from gateway.session_worker_construct import checkpoint_agent_kwargs as _checkpo
 def _resolve_gateway_model(config: dict | None = None) -> str:
     """The profile's model when nothing else names one: config.yaml (single source of truth), else the
     claimed welcome trial's. Temporary AIAgents (e.g. /compress) otherwise use the hardcoded default,
-    which fails under openai-codex."""
+    which the configured provider may not serve."""
     from hermes_cli.anon_auth import trial_model
     model_cfg = (config if config is not None else _load_gateway_config()).get("model", {})
     if isinstance(model_cfg, dict):
@@ -3098,12 +3018,6 @@ def _normalize_empty_agent_response(
             return t("gateway.errors.interrupted_before_start")
         return response
     if api_calls > 0:
-        # Hidden-reasoning-only retry exhaustion: the loop's sentinel text ("Codex response remained
-        # incomplete after 3 continuation attempts") doubles as final_response, so it would be delivered
-        # verbatim into the channel — where peer agents can ingest it as a completed assistant turn
-        # (#51628). Blank it here so the normal empty-response handling (and the suppression below) applies.
-        if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
-            return ""
         if agent_result.get("partial"):
             # ``error`` mirrors the loop's own final text (curated, e.g. "Response truncated due to
             # output length limit") and is kept; a raw provider envelope goes to the log instead.
@@ -3128,20 +3042,6 @@ def _normalize_empty_agent_response(
         return t("gateway.errors.previous_turn_cleanup")
 
     return response
-
-
-def _is_gateway_hidden_reasoning_incomplete_turn(agent_result: dict) -> bool:
-    """Detect retry-exhausted turns with hidden reasoning but no visible answer.
-    The loop returns the retry-exhaustion sentinel as BOTH ``final_response`` and ``error``, so a
-    non-empty ``final_response`` proves nothing; any text other than the sentinel is a real answer."""
-    if (not isinstance(agent_result, dict) or agent_result.get("failed")
-            or agent_result.get("interrupted") or not agent_result.get("partial")):
-        return False
-    error_text = str(agent_result.get("error", "") or "").strip()
-    if "remained incomplete after" not in error_text.lower():
-        return False
-    final_response = str(agent_result.get("final_response") or "").strip()
-    return not final_response or final_response == error_text
 
 
 def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
@@ -3718,7 +3618,6 @@ class GatewayRunner(
     # Values are catalog keys; ``run_busy._dispatch_busy_slash_command`` resolves them with ``t()``.
     _BUSY_REJECT_TEXT: dict[str, str] = {
         "model": "gateway.busy.reject_model",
-        "codex-runtime": "gateway.busy.reject_codex_runtime",
         "moa": "gateway.busy.reject_moa"}
 
     def _active_profile_name(self) -> str:
@@ -4060,9 +3959,7 @@ class GatewayRunner(
         ("model", "context_length"), ("compression", "enabled"),
         ("compression", "progress_notices"), ("compression", "threshold"),
         ("compression", "model_thresholds"), ("compression", "threshold_tokens"),
-        ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
-        ("compression", "codex_responses_native"), ("context", "engine"),
-        ("compression", "codex_responses_compact_threshold"), ("compression", "in_place"),
+        ("context", "engine"), ("compression", "in_place"),
         ("compression", "checkpoint_required"), ("compression", "micro_compact"),
         ("compression", "micro_compact_every_n_turns"),
         ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),

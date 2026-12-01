@@ -1,12 +1,11 @@
 """Tests for the xAI Web Search provider (plugins/web/xai/).
 
 Covers:
-- XAIWebSearchProvider.is_available() — cheap probe (env var + auth.json)
+- XAIWebSearchProvider.is_available() — cheap probe (env var)
 - search() — JSON happy path, annotation fallback, citations fallback, empty results
 - search() error paths — HTTP error, request error, missing creds, mutually-exclusive domain filters,
   200-OK error envelope
 - Request payload shape — model, tools list, allowed_domains/excluded_domains filters
-- OAuth credential resolution end-to-end through tools.xai_http
 - _is_backend_available("xai") integration with tools.web_tools
 - _get_backend() accepts "xai" as a configured backend
 """
@@ -62,18 +61,8 @@ class TestXAIProviderIsAvailable:
 
 
 
-    def test_unavailable_when_auth_store_corrupted(self, monkeypatch, tmp_path):
-        """A malformed auth.json must not crash availability scans."""
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        (tmp_path / "auth.json").write_text("not json at all }{")
-
-        from plugins.web.xai.provider import XAIWebSearchProvider
-        assert XAIWebSearchProvider().is_available() is False
-
     def test_is_available_does_not_call_resolver(self, monkeypatch):
-        """Regression guard: ``is_available()`` must NEVER touch the resolver,
-        because the OAuth resolver can trigger a network refresh."""
+        """Regression guard: ``is_available()`` must NEVER touch the resolver."""
         monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
         from plugins.web.xai import provider as xai_provider
 
@@ -283,53 +272,6 @@ class TestXAIProviderSearchErrors:
         posted.assert_not_called()
 
 
-    def test_401_on_oauth_path_triggers_force_refresh_and_retry(self):
-        """OAuth credentials → 401 must force-refresh and retry once.
-
-        Closes the two-gap scenario the resolver's JWT-exp shortcut doesn't
-        cover: opaque (non-JWT) tokens and mid-window revocation. We expect
-        ``httpx.post`` to be called twice with two different Bearer tokens.
-        """
-        import httpx
-        from plugins.web.xai import provider as xai_provider
-
-        bad = MagicMock()
-        bad.status_code = 401
-        bad.text = "Unauthorized"
-        unauthorized = httpx.HTTPStatusError("401", request=MagicMock(), response=bad)
-
-        calls = {"posts": [], "refresh_count": 0}
-
-        def fake_post(url, **kwargs):
-            calls["posts"].append(kwargs.get("headers", {}).get("Authorization"))
-            if len(calls["posts"]) == 1:
-                raise unauthorized
-            return _mock_resp(_responses_payload(json.dumps({"results": []})))
-
-        def fake_resolve(*, force_refresh=False, api_key_hint=None):
-            if force_refresh:
-                calls["refresh_count"] += 1
-                assert api_key_hint == "stale-token"
-                return {
-                    "provider": "xai-oauth",
-                    "api_key": "fresh-after-refresh",
-                    "base_url": "https://api.x.ai/v1",
-                }
-            return {
-                "provider": "xai-oauth",
-                "api_key": "stale-token",
-                "base_url": "https://api.x.ai/v1",
-            }
-
-        with patch.object(xai_provider, "resolve_xai_http_credentials", side_effect=fake_resolve), \
-             patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
-             patch("httpx.post", side_effect=fake_post):
-            result = xai_provider.XAIWebSearchProvider().search("q", limit=5)
-
-        assert result["success"] is True
-        assert calls["refresh_count"] == 1
-        assert calls["posts"] == ["Bearer stale-token", "Bearer fresh-after-refresh"]
-
     def test_401_on_env_var_path_does_not_retry(self):
         """Env-var (XAI_API_KEY) creds can't be refreshed — must not retry."""
         import httpx
@@ -340,19 +282,13 @@ class TestXAIProviderSearchErrors:
         bad.text = "Unauthorized"
         unauthorized = httpx.HTTPStatusError("401", request=MagicMock(), response=bad)
 
-        calls = {"posts": 0, "refreshed": False}
+        calls = {"posts": 0}
 
         def fake_post(url, **kwargs):
             calls["posts"] += 1
             raise unauthorized
 
-        def fake_resolve(*, force_refresh=False, api_key_hint=None):
-            if force_refresh:
-                calls["refreshed"] = True
-            # provider=="xai" signals env-var path; retry must be skipped.
-            return {"provider": "xai", "api_key": "«redacted:sk-…»", "base_url": "https://api.x.ai/v1"}
-
-        with patch.object(xai_provider, "resolve_xai_http_credentials", side_effect=fake_resolve), \
+        with patch.object(xai_provider, "resolve_xai_http_credentials", return_value=_creds()), \
              patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
              patch("httpx.post", side_effect=fake_post):
             result = xai_provider.XAIWebSearchProvider().search("q", limit=5)
@@ -360,7 +296,6 @@ class TestXAIProviderSearchErrors:
         assert result["success"] is False
         assert "401" in result["error"]
         assert calls["posts"] == 1
-        assert calls["refreshed"] is False
 
 
     def test_http_200_with_error_envelope_surfaces_failure(self):
@@ -391,7 +326,7 @@ class TestXAIBackendWiring:
     def test_is_backend_available_does_not_call_resolver(self, monkeypatch):
         """Regression guard — `_is_backend_available` runs on every web_search
         dispatch and every `hermes tools` repaint. It must not invoke the
-        OAuth resolver (which can trigger a network refresh)."""
+        resolver."""
         from tools import web_tools
 
         monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
@@ -427,136 +362,3 @@ class TestXAIBackendWiring:
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
         monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: False)
         assert web_tools._get_backend() != "xai"
-
-
-# ---------------------------------------------------------------------------
-# OAuth credential resolution (end-to-end through tools.xai_http)
-# ---------------------------------------------------------------------------
-
-
-class TestXAIProviderOAuthPath:
-    """Verifies the provider works when credentials come from the OAuth
-    credential pool (``hermes auth`` sign-in) rather than an env-var key.
-    The full ``tools.xai_http.resolve_xai_http_credentials`` chain is exercised
-    against a temporary auth store.
-    """
-
-    def test_search_uses_oauth_bearer_token_and_base_url(self, monkeypatch, tmp_path):
-        from plugins.web.xai import provider as xai_provider
-
-        # Force the env-var fallback to fail so resolution must go via OAuth.
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://proxy.x.ai/v1/")
-        (tmp_path / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "active_provider": "xai-oauth",
-            "providers": {
-                "xai-oauth": {
-                    "tokens": {
-                        "access_token": "ya29.fake-oauth-access-token",
-                        "refresh_token": "fake-oauth-refresh-token",
-                    },
-                },
-            },
-        }))
-
-        captured: dict = {}
-
-        def fake_post(url, **kwargs):
-            captured["url"] = url
-            captured["headers"] = kwargs.get("headers", {})
-            return _mock_resp(_responses_payload(json.dumps({"results": []})))
-
-        with patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
-             patch("httpx.post", side_effect=fake_post):
-            result = xai_provider.XAIWebSearchProvider().search("q", limit=3)
-
-        assert result["success"] is True
-        assert captured["url"] == "https://proxy.x.ai/v1/responses"
-        assert captured["headers"].get("Authorization") == "Bearer ya29.fake-oauth-access-token"
-
-    def test_pool_only_direct_refresh_updates_main_runtime(self, monkeypatch, tmp_path):
-        """A direct 401 refresh must rotate the exact manual pool row.
-
-        xAI refresh tokens are one-time credentials. Persisting the refreshed
-        pair only to ``providers.xai-oauth`` leaves the manual row stale and
-        breaks the next main-runtime load.
-        """
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        from tools.xai_http import resolve_xai_http_credentials
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        monkeypatch.delenv("XAI_OAUTH_ACCESS_TOKEN", raising=False)
-        (tmp_path / "config.yaml").write_text(
-            "credential_pool_strategies:\n  xai-oauth: round_robin\n"
-        )
-        auth_path = tmp_path / "auth.json"
-        auth_path.write_text(json.dumps({
-            "version": 1,
-            "active_provider": "xai-oauth",
-            "providers": {},
-            "credential_pool": {
-                "xai-oauth": [{
-                    "id": "manual-xai",
-                    "label": "pool-only",
-                    "auth_type": "oauth",
-                    "priority": 0,
-                    "source": "manual:device_code",
-                    "access_token": "rejected-access",
-                    "refresh_token": "one-time-refresh",
-                    "base_url": "https://api.x.ai/v1",
-                }, {
-                    "id": "backup-xai",
-                    "label": "backup",
-                    "auth_type": "oauth",
-                    "priority": 1,
-                    "source": "manual:device_code",
-                    "access_token": "backup-access",
-                    "refresh_token": "backup-refresh",
-                    "base_url": "https://api.x.ai/v1",
-                }],
-            },
-        }))
-
-        refresh_calls = []
-
-        def fake_refresh(access_token, refresh_token, **_kwargs):
-            refresh_calls.append((access_token, refresh_token))
-            return {
-                "access_token": "fresh-access",
-                "refresh_token": "rotated-refresh",
-                "last_refresh": "2026-07-12T12:00:00Z",
-            }
-
-        monkeypatch.setattr(
-            "hermes_cli.auth.refresh_xai_oauth_pure",
-            fake_refresh,
-        )
-
-        initial = resolve_xai_http_credentials()
-        assert initial["api_key"] == "rejected-access"
-
-        refreshed = resolve_xai_http_credentials(
-            force_refresh=True,
-            api_key_hint=initial["api_key"],
-        )
-        assert refreshed["api_key"] == "fresh-access"
-        assert refresh_calls == [("rejected-access", "one-time-refresh")]
-
-        stored = json.loads(auth_path.read_text())
-        entries = {
-            item["id"]: item
-            for item in stored["credential_pool"]["xai-oauth"]
-        }
-        entry = entries["manual-xai"]
-        assert entry["access_token"] == "fresh-access"
-        assert entry["refresh_token"] == "rotated-refresh"
-        assert entries["backup-xai"]["access_token"] == "backup-access"
-        assert entries["backup-xai"]["refresh_token"] == "backup-refresh"
-        assert "xai-oauth" not in stored.get("providers", {})
-
-        runtime = resolve_runtime_provider(requested="xai-oauth")
-        assert runtime["api_key"] == "backup-access"
-        assert refresh_calls == [("rejected-access", "one-time-refresh")]

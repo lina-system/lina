@@ -33,17 +33,17 @@ def _three_presets() -> dict:
         "default_preset": "keep_a",
         "presets": {
             "keep_a": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.5"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },
             "doomed": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.6-luna"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.6-luna"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },
             "keep_b": {
-                "reference_models": [{"provider": "openai-codex", "model": "gpt-5.7"}],
+                "reference_models": [{"provider": "deepseek", "model": "gpt-5.7"}],
                 "aggregator": {"provider": "anthropic", "model": "claude-opus-5"},
                 "enabled": True,
             },

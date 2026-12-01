@@ -14,7 +14,7 @@ import pytest
 import cli
 from hermes_cli.config import get_config_path
 
-FALLBACK = [{"provider": "xai-oauth", "model": "grok-4.6"}]
+FALLBACK = [{"provider": "deepseek", "model": "deepseek-chat"}]
 
 
 class _StopAfterSync(Exception):
@@ -46,7 +46,7 @@ def test_chat_turn_adopts_chain_added_after_the_cli_opened_and_keeps_it_on_torn_
         _fallback_activated=False, _rate_limited_until=0, _unavailable_fallback_keys=set(),
     )
 
-    _chat_turn(monkeypatch, shell, "fallback_providers:\n  - provider: xai-oauth\n    model: grok-4.6\n")
+    _chat_turn(monkeypatch, shell, "fallback_providers:\n  - provider: deepseek\n    model: deepseek-chat\n")
     assert shell.agent._fallback_chain == FALLBACK
     assert shell.agent._fallback_model == FALLBACK[0]
     assert shell._fallback_model == FALLBACK  # a rebuilt agent starts from the fresh chain too

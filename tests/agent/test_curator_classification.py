@@ -157,7 +157,7 @@ def test_parse_structured_summary_happy_path(curator_env):
         "  - from: anthropic-api\n"
         "    into: llm-providers\n"
         "    reason: duplicate of the generic llm-providers skill\n"
-        "  - from: openai-api\n"
+        "  - from: deepseek\n"
         "    into: llm-providers\n"
         "    reason: same — merged with sibling\n"
         "prunings:\n"

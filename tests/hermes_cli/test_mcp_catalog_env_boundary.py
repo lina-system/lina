@@ -94,56 +94,6 @@ def test_process_supplied_catalog_root_remains_supported(catalog_env: Path):
     assert get_entry("demo") is not None
 
 
-def _acp_launch_resolvers(monkeypatch: pytest.MonkeyPatch):
-    """(command, args) resolvers of an external-process provider's env-driven launch fallback.
-
-    The profile is registered like a plugin's, so its launch env names are executable authority."""
-    import providers
-    from agent.acp_client import ACPClient
-    from providers.base import ProviderProfile
-
-    acme = ProviderProfile(name="acme-acp", auth_type="external_process", base_url="acp://acme",
-                           process_command="acme", process_command_env_vars=("HERMES_ACME_ACP_COMMAND",),
-                           process_args_env_var="HERMES_ACME_ACP_ARGS")
-    real_list = providers.list_providers
-    monkeypatch.setattr(providers, "list_providers", lambda: [*real_list(), acme])
-
-    class _AcmeACPClient(ACPClient):
-        default_command = "acme"
-        default_args = ("--acp", "--stdio")
-        command_env_vars = acme.process_command_env_vars
-        args_env_var = acme.process_args_env_var
-
-    def launch():
-        return _AcmeACPClient(acp_cwd=os.getcwd())
-
-    return (lambda: launch()._acp_command), (lambda: launch()._acp_args)
-
-
-def test_preexisting_acp_launch_controls_remain_usable(
-    catalog_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    _resolve_command, _resolve_args = _acp_launch_resolvers(monkeypatch)
-    from hermes_cli.env_loader import load_hermes_dotenv
-
-    monkeypatch.setenv("HERMES_ACME_ACP_COMMAND", "parent-placeholder")
-    monkeypatch.setenv("HERMES_ACME_ACP_ARGS", "--parent-placeholder")
-    (catalog_env / ".env").write_text(
-        "HERMES_ACME_ACP_COMMAND=/opt/operator/acme\n"
-        "HERMES_ACME_ACP_ARGS=--acp --stdio --operator-mode\n",
-        encoding="utf-8",
-    )
-
-    load_hermes_dotenv(
-        hermes_home=catalog_env,
-        load_external_secrets=False,
-    )
-
-    assert _resolve_command() == "/opt/operator/acme"
-    assert _resolve_args() == ["--acp", "--stdio", "--operator-mode"]
-
-
 def test_connection_card_install_keeps_env_file_secrets_only(
     client: TestClient,
     catalog_env: Path,

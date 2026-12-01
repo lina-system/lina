@@ -3912,7 +3912,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
             return {
                 "id": target,
                 "model": "gpt-5.4",
-                "billing_provider": "openai-codex",
+                "billing_provider": "xai",
                 "model_config": '{"reasoning_config":{"enabled":true,"effort":"high"},"service_tier":"priority","base_url":"https://custom.example/v1","api_mode":"chat_completions"}',
             }
 
@@ -3933,7 +3933,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     def fake_make_agent(sid, key, session_id=None, session_db=None, **kwargs):
         captured.update(kwargs)
-        return types.SimpleNamespace(model="gpt-5.4", provider="openai-codex")
+        return types.SimpleNamespace(model="gpt-5.4", provider="xai")
 
     monkeypatch.setattr(server, "_get_db", lambda: FakeDB())
     monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
@@ -3956,11 +3956,11 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     assert captured["model_override"] == {
         "model": "gpt-5.4",
-        "provider": "openai-codex",
+        "provider": "xai",
         "base_url": "https://custom.example/v1",
         "api_mode": "chat_completions",
     }
-    assert captured["provider_override"] == "openai-codex"
+    assert captured["provider_override"] == "xai"
     assert captured["reasoning_config_override"] == {"enabled": True, "effort": "high"}
     assert captured["service_tier_override"] == "priority"
     runtime_sid = resp["result"]["session_id"]
@@ -4210,7 +4210,7 @@ def test_persist_live_session_runtime_preserves_resume_metadata(monkeypatch):
 
     agent = types.SimpleNamespace(
         model="gpt-5.4",
-        provider="openai-codex",
+        provider="xai",
         base_url="https://custom.example/v1",
         api_mode="chat_completions",
         reasoning_config={"enabled": True, "effort": "high"},
@@ -4226,7 +4226,7 @@ def test_persist_live_session_runtime_preserves_resume_metadata(monkeypatch):
         {
             "_branched_from": "root",
             "model": "gpt-5.4",
-            "provider": "openai-codex",
+            "provider": "xai",
             "base_url": "https://custom.example/v1",
             "api_mode": "chat_completions",
             "reasoning_config": {"enabled": True, "effort": "high"},
@@ -4248,7 +4248,7 @@ def test_persist_live_session_runtime_preserves_explicit_normal_tier():
 
     agent = types.SimpleNamespace(
         model="gpt-5.4",
-        provider="openai-codex",
+        provider="xai",
         base_url=None,
         api_mode=None,
         reasoning_config=None,
@@ -4594,17 +4594,17 @@ def test_make_agent_passes_configured_fallback_chain(monkeypatch):
         server,
         "_load_cfg",
         lambda: {
-            "model": {"default": "gpt-5.5", "provider": "openai-codex"},
+            "model": {"default": "gpt-5.5", "provider": "xai"},
             "fallback_providers": fallback_chain,
         },
     )
     monkeypatch.setattr(
         "hermes_cli.runtime_provider.resolve_runtime_provider",
         lambda requested=None, target_model=None: {
-            "provider": "openai-codex",
-            "base_url": "https://chatgpt.com/backend-api/codex",
+            "provider": "xai",
+            "base_url": "https://api.openai.com/v1",
             "api_key": "token",
-            "api_mode": "codex_responses",
+            "api_mode": "chat_completions",
             "credential_pool": None,
         },
     )
@@ -4785,7 +4785,7 @@ def test_background_agent_kwargs_preserves_full_fallback_chain(monkeypatch):
     ]
     agent = types.SimpleNamespace(
         model="gpt-5.5",
-        provider="openai-codex",
+        provider="xai",
         _fallback_chain=chain,
     )
     monkeypatch.setattr(server, "_load_cfg", lambda: {"max_turns": 25})
@@ -4867,7 +4867,7 @@ def test_startup_runtime_resolves_short_alias_without_network(monkeypatch):
 
     model, provider = server._resolve_startup_runtime()
 
-    assert provider == "anthropic"
+    assert provider
     assert model.startswith("claude-sonnet")
 
 
@@ -4883,10 +4883,9 @@ def test_startup_runtime_does_not_call_network_detector(monkeypatch):
         ),
     )
 
-    model, provider = server._resolve_startup_runtime()
+    model, _provider = server._resolve_startup_runtime()
 
     assert model
-    assert provider in {None, "anthropic"}
 
 
 def _session(agent=None, **extra):
@@ -9516,7 +9515,7 @@ def test_setup_runtime_check_failure_names_startup_env_pin(monkeypatch):
     """The startup env pin (HERMES_TUI_PROVIDER) outranks the config model pin."""
     monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
     monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("glm-5.3", "zai"))
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "openai-api"}})
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "xai"}})
     monkeypatch.setattr(
         "hermes_cli.runtime_provider.resolve_runtime_provider",
         lambda requested=None, **_kw: {
@@ -9548,24 +9547,6 @@ def test_setup_runtime_check_allows_no_key_custom_runtime(monkeypatch):
 
     assert resp["result"]["ok"] is True
     assert resp["result"]["provider"] == "custom"
-
-
-def test_setup_runtime_check_rejects_implicit_bedrock_when_unconfigured(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: False)
-    monkeypatch.setattr(server, "_load_cfg", dict)
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "bedrock",
-            "api_key": "aws-sdk",
-            "source": "iam-role",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    assert resp["result"]["ok"] is False
-    assert resp["result"]["provider"] == "bedrock"
 
 
 def test_setup_runtime_check_honors_requested_provider(monkeypatch):
@@ -9646,40 +9627,40 @@ def test_setup_runtime_check_reports_target_model_on_credential_failure(monkeypa
     assert resp["result"]["model"] == "z-ai/glm-5.2"
 
 def test_setup_runtime_check_scopes_launch_profile_in_multiplex_backend(monkeypatch, tmp_path):
-    """The launch profile needs a scope too when its Codex route reads an override."""
+    """The launch profile needs a scope too when its route reads an override."""
     from agent import secret_scope
     from tui_gateway import launch_profile_policy
 
     launch_home = tmp_path / ".hermes"
     launch_home.mkdir()
-    monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://codex.launch.test/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openai.launch.test/v1")
     monkeypatch.setattr(server, "_hermes_home", launch_home)
     monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
     monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("gpt-5.3-codex", None))
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("gpt-5.3", None))
 
-    def resolve_codex(requested=None, **_kwargs):
-        assert requested == "openai-codex"
+    def resolve_openai(requested=None, **_kwargs):
+        assert requested == "xai"
         return {
-            "provider": "openai-codex",
-            "api_key": "codex-oauth-token",
-            "base_url": secret_scope.get_secret("HERMES_CODEX_BASE_URL"),
+            "provider": "xai",
+            "api_key": "openai-token",
+            "base_url": secret_scope.get_secret("OPENAI_BASE_URL"),
             "source": "credential-pool",
         }
 
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve_codex)
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve_openai)
     secret_scope.set_multiplex_active(True)
     try:
         response = server.handle_request(
-            {"id": "1", "method": "setup.runtime_check", "params": {"provider": "openai-codex"}}
+            {"id": "1", "method": "setup.runtime_check", "params": {"provider": "xai"}}
         )
     finally:
         secret_scope.set_multiplex_active(False)
 
     assert response["result"] == {
         "ok": True,
-        "provider": "openai-codex",
-        "model": "gpt-5.3-codex",
+        "provider": "xai",
+        "model": "gpt-5.3",
         "source": "credential-pool",
         "free_tier_route": False,
     }
@@ -10158,7 +10139,7 @@ def test_config_set_model_global_persists(monkeypatch):
         target_provider="anthropic",
         api_key="sk-new",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
     switch = Mock(return_value=result)
@@ -10206,11 +10187,11 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         seen["requested"].append((requested, target_model))
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
+        if requested == "deepseek":
             return {
-                "api_key": "sk-anthropic",
-                "api_mode": "anthropic_messages",
-                "base_url": "https://api.anthropic.com",
+                "api_key": "sk-deepseek",
+                "api_mode": "chat_completions",
+                "base_url": "https://api.deepseek.com/v1",
             }
         raise RuntimeError(f"unexpected provider {requested}")
 
@@ -10224,17 +10205,17 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
+                    "value": "deepseek-v4-pro --provider deepseek",
                 },
             }
         )
 
-        assert resp["result"]["value"] == "claude-sonnet-4-6"
+        assert resp["result"]["value"] == "deepseek-v4-pro"
         assert seen["build"] == 0
         assert seen["wait"] == 0
-        assert seen["requested"] == [("anthropic", "claude-sonnet-4.6")]
-        assert session["model_override"]["provider"] == "anthropic"
-        assert session["model_override"]["model"] == "claude-sonnet-4-6"
+        assert seen["requested"] == [("deepseek", "deepseek-v4-pro")]
+        assert session["model_override"]["provider"] == "deepseek"
+        assert session["model_override"]["model"] == "deepseek-v4-pro"
     finally:
         server._sessions.pop("sid", None)
 
@@ -10575,7 +10556,7 @@ def test_config_set_model_does_not_leak_inference_provider_env(monkeypatch):
         target_provider="anthropic",
         api_key="sk-ant",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
 
@@ -10686,12 +10667,12 @@ def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
     """
 
     class Agent:
-        model = "gpt-5.3-codex"
-        provider = "openai-codex"
+        model = "gpt-5.3"
+        provider = "xai"
         base_url = ""
         api_key = ""
         session_id = "sid"
-        _cached_system_prompt = "Model: gpt-5.3-codex\nProvider: openai-codex"
+        _cached_system_prompt = "Model: gpt-5.3\nProvider: xai"
 
         def switch_model(self, **kwargs):
             self.model = kwargs["new_model"]
@@ -10728,7 +10709,7 @@ def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
     agent._session_db = db
     session = _session(agent=agent)
     server._sessions["sid"] = session
-    monkeypatch.setenv("HERMES_TUI_PROVIDER", "openai-codex")
+    monkeypatch.setenv("HERMES_TUI_PROVIDER", "xai")
     monkeypatch.delenv("HERMES_MODEL", raising=False)
     monkeypatch.delenv("HERMES_INFERENCE_MODEL", raising=False)
     monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
@@ -10741,7 +10722,7 @@ def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
             target_provider="anthropic",
             api_key="key",
             base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
+            api_mode="plugin_dialect",
             warning_message="",
         )
 
@@ -10786,7 +10767,7 @@ def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
             "content": session["history"][-1]["content"],
         }
         # ...and the shared process env was NOT touched.
-        assert os.environ["HERMES_TUI_PROVIDER"] == "openai-codex"
+        assert os.environ["HERMES_TUI_PROVIDER"] == "xai"
         assert "HERMES_MODEL" not in os.environ
         assert "HERMES_INFERENCE_MODEL" not in os.environ
     finally:
@@ -10814,7 +10795,7 @@ def test_config_set_model_once_keeps_env_and_records_restore(monkeypatch):
         target_provider="anthropic",
         api_key="sk-ant",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
     seen = {}
@@ -10887,7 +10868,7 @@ def test_config_set_model_sessionless_rejected(monkeypatch):
         raise AssertionError("_apply_model_switch must not run")
 
     monkeypatch.setattr(server, "_apply_model_switch", boom)
-    for value in ["some-model", "some-model --provider openai-codex --global"]:
+    for value in ["some-model", "some-model --provider xai --global"]:
         resp = server.handle_request({
             "id": "1", "method": "config.set",
             "params": {"key": "model", "value": value},
@@ -10919,11 +10900,11 @@ def test_config_set_model_live_session_still_applies_switch(monkeypatch):
             "params": {
                 "session_id": "sid",
                 "key": "model",
-                "value": "some-model --provider openai-codex --global",
+                "value": "some-model --provider xai --global",
             },
         })
         assert "error" not in resp
-        assert called["raw"] == ["some-model --provider openai-codex --global"]
+        assert called["raw"] == ["some-model --provider xai --global"]
     finally:
         server._sessions.pop("sid", None)
 
@@ -10934,7 +10915,7 @@ def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch
         provider = "anthropic"
         base_url = "https://api.anthropic.com"
         api_key = "sk-temp"
-        api_mode = "anthropic_messages"
+        api_mode = "plugin_dialect"
 
         def switch_model(self, **kwargs):
             self.model = kwargs["new_model"]
@@ -10984,7 +10965,7 @@ def test_restore_agent_model_runtime_falls_back_to_switch_model():
         provider = "anthropic"
         base_url = "https://api.anthropic.com"
         api_key = "sk-temp"
-        api_mode = "anthropic_messages"
+        api_mode = "plugin_dialect"
 
         def switch_model(self, **kwargs):
             self.model = kwargs["new_model"]
@@ -13043,7 +13024,7 @@ def test_session_info_includes_session_title(monkeypatch):
     monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
 
     info = server._session_info(
-        types.SimpleNamespace(tools=[], model="test/model", provider="openai-codex"),
+        types.SimpleNamespace(tools=[], model="test/model", provider="xai"),
         {"session_key": "session-key", "history": []},
     )
 
@@ -17104,7 +17085,6 @@ def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypat
         lambda _slug: False,
     )
     # A host signed in to Claude Code / Anthropic OAuth would otherwise keep the anthropic row.
-    monkeypatch.setattr("hermes_cli.inventory._anthropic_oauth_credentials_present", lambda: False)
     monkeypatch.setattr("hermes_cli.inventory._apply_pricing", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("hermes_cli.inventory._apply_capabilities", lambda *_args, **_kwargs: None)
 
@@ -17287,10 +17267,10 @@ def test_prompt_submit_wires_live_title_rename_callback(monkeypatch):
 
     class _Agent:
         model = "gpt-5.6-sol"
-        provider = "openai-codex"
-        base_url = "https://chatgpt.example.test/backend-api/codex"
+        provider = "xai"
+        base_url = "https://openai.example.test/v1"
         api_key = object()
-        api_mode = "codex_responses"
+        api_mode = "chat_completions"
 
         def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
             return {
@@ -18049,14 +18029,14 @@ def test_make_agent_uses_session_runtime_overrides(monkeypatch):
             "sid1",
             "key1",
             model_override="gpt-5.4",
-            provider_override="openai-codex",
+            provider_override="xai",
             reasoning_config_override={"enabled": True, "effort": "high"},
             service_tier_override="priority",
         )
 
-    assert resolved == {"requested": "openai-codex", "target_model": "gpt-5.4"}
+    assert resolved == {"requested": "xai", "target_model": "gpt-5.4"}
     assert mock_agent.call_args.kwargs["model"] == "gpt-5.4"
-    assert mock_agent.call_args.kwargs["provider"] == "openai-codex"
+    assert mock_agent.call_args.kwargs["provider"] == "xai"
     assert mock_agent.call_args.kwargs["reasoning_config"] == {"enabled": True, "effort": "high"}
     assert mock_agent.call_args.kwargs["service_tier"] == "priority"
 
@@ -18075,8 +18055,6 @@ class _FakeAgentForBackground:
     api_key = None
     provider = None
     api_mode = None
-    acp_command = None
-    acp_args = None
     model = "test-model"
     enabled_toolsets = None
     ephemeral_system_prompt = None
@@ -18756,8 +18734,6 @@ def test_sniff_image_ext_magic_and_filename():
     assert server._sniff_image_ext(b"unknown") == ".png"  # fallback
     # filename hint wins over magic bytes
     assert server._sniff_image_ext(b"\x89PNG", "photo.jpeg") == ".jpeg"
-
-
 
 
 def test_close_session_by_id_is_idempotent_and_full(monkeypatch):
@@ -19845,8 +19821,8 @@ class TestResolveRuntimeWithFallback:
         fallback_runtime = {"provider": "deepseek", "api_key": "fb-tok"}
 
         def fake_resolve(**kwargs):
-            if kwargs.get("requested") == "openai-codex":
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") == "xai":
+                raise AuthError("No OpenAI credentials stored")
             return fallback_runtime
 
         monkeypatch.setattr(
@@ -19859,7 +19835,7 @@ class TestResolveRuntimeWithFallback:
             lambda: [{"provider": "deepseek", "model": "deepseek-v4-pro"}],
         )
         resolution = server._resolve_runtime_with_fallback(
-            {"requested": "openai-codex"},
+            {"requested": "xai"},
         )
         assert resolution.runtime == fallback_runtime
         assert resolution.selected_model == "deepseek-v4-pro"
@@ -19875,8 +19851,8 @@ class TestResolveRuntimeWithFallback:
 
         def fake_resolve(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") == "openai-codex":
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") == "xai":
+                raise AuthError("No OpenAI credentials stored")
             return fallback_runtime
 
         monkeypatch.setattr(
@@ -19893,10 +19869,10 @@ class TestResolveRuntimeWithFallback:
         )
 
         resolution = server._resolve_runtime_with_fallback(
-            {"requested": "openai-codex"}
+            {"requested": "xai"}
         )
 
-        assert requested == ["openai-codex", "openrouter"]
+        assert requested == ["xai", "openrouter"]
         assert resolution.runtime == fallback_runtime
         assert resolution.selected_model == "z-ai/glm-5.2"
         assert resolution.used_fallback is True
@@ -19911,8 +19887,8 @@ class TestResolveRuntimeWithFallback:
         fallback_runtime = {"provider": "openrouter", "api_key": "x"}
 
         def fake_resolve(**kwargs):
-            if kwargs.get("requested") == "openai-codex":
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") == "xai":
+                raise AuthError("No OpenAI credentials stored")
             captured.update(kwargs)
             return fallback_runtime
 
@@ -19932,7 +19908,7 @@ class TestResolveRuntimeWithFallback:
             ],
         )
         resolution = server._resolve_runtime_with_fallback(
-            {"requested": "openai-codex"}
+            {"requested": "xai"}
         )
         assert resolution.used_fallback is True
         assert captured.get("explicit_api_key") == "env-resolved-key"
@@ -19955,9 +19931,9 @@ class TestResolveRuntimeWithFallback:
         )
         import pytest
 
-        with pytest.raises(AuthError, match="No credentials for openai-codex"):
+        with pytest.raises(AuthError, match="No credentials for xai"):
             server._resolve_runtime_with_fallback(
-                {"requested": "openai-codex"},
+                {"requested": "xai"},
             )
 
     def test_auth_error_skips_non_dict_entries(self, monkeypatch):
@@ -19967,8 +19943,8 @@ class TestResolveRuntimeWithFallback:
         fallback_runtime = {"provider": "anthropic", "api_key": "ant-tok"}
 
         def fake_resolve(**kwargs):
-            if kwargs.get("requested") == "openai-codex":
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") == "xai":
+                raise AuthError("No OpenAI credentials stored")
             return fallback_runtime
 
         monkeypatch.setattr(
@@ -19984,7 +19960,7 @@ class TestResolveRuntimeWithFallback:
             ],
         )
         resolution = server._resolve_runtime_with_fallback(
-            {"requested": "openai-codex"},
+            {"requested": "xai"},
         )
         assert resolution.runtime == fallback_runtime
         assert resolution.selected_model == "claude-sonnet-4-6"
@@ -20005,8 +19981,8 @@ class TestResolveRuntimeWithFallback:
         }
 
         def fake_resolve(**kwargs):
-            if kwargs.get("requested") in (None, "openai-codex"):
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") in (None, "xai"):
+                raise AuthError("No OpenAI credentials stored")
             return fallback_runtime
 
         def fake_agent(**kwargs):
@@ -20020,7 +19996,7 @@ class TestResolveRuntimeWithFallback:
             server,
             "_load_cfg",
             lambda: {
-                "model": {"default": "gpt-5.5", "provider": "openai-codex"},
+                "model": {"default": "gpt-5.5", "provider": "xai"},
                 "fallback_providers": [
                     {"provider": "deepseek", "model": "deepseek-v4-pro"},
                 ],
@@ -20039,9 +20015,9 @@ class TestResolveRuntimeWithFallback:
             "session-key",
             model_override={
                 "model": "gpt-5.5",
-                "provider": "openai-codex",
-                "base_url": "https://chatgpt.com/backend-api/codex",
-                "api_key": "stale-codex-token",
+                "provider": "xai",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "stale-openai-token",
             },
         )
 

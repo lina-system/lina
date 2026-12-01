@@ -47,10 +47,6 @@ class TestUnresolvedNamedCustomProviderIsNotTreatedAsStrayVendorPrefix:
             )
 
 
-
-
-
-
 class TestStrayVendorPrefixFallbackStillWorks:
     """The original bug this function fixes: an analytics row with no
     ``billing_provider`` falls back to the model's vendor prefix as the
@@ -59,8 +55,3 @@ class TestStrayVendorPrefixFallbackStillWorks:
     to the native provider with its model normalized -- unaffected by the
     ``custom:`` exclusion above.
     """
-
-    def test_known_native_provider_still_normalizes_model(self):
-        assert _normalize_main_model_assignment(
-            "anthropic", "anthropic/claude-opus-4.6"
-        ) == ("anthropic", "claude-opus-4-6")

@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import contextlib
 
-from utils import is_truthy_value
-
 from .method_ctx import bind_module
 
 
@@ -51,25 +49,19 @@ def _default_threshold_tokens_cap():
     return (DEFAULT_CONFIG.get("compression") or {}).get("threshold_tokens")
 
 
-def _derived_default_threshold_percent(agent: Any, compression: dict) -> float:
+def _derived_default_threshold_percent(agent: Any) -> float:
     """Default compaction threshold when ``compression.threshold`` is unset. Mirrors agent_init: ctor
-    global default, then per-model resolution (Codex autoraise etc.) via the SAME
-    ``_resolve_compression_threshold`` — removing the key restores the model-derived value."""
+    global default, replaced by the per-model override (``_compression_threshold_for_model``) when one
+    applies — removing the key restores the model-derived value."""
     try:
         pct = float(_compressor_ctor_default("threshold_percent", 0.50))
     except (TypeError, ValueError):
         pct = 0.50
-    try:
-        from agent.agent_init import _resolve_compression_threshold
-        from agent.auxiliary_client import _compression_threshold_for_model, _is_codex_gpt54_or_gpt55, _is_codex_spark
-        model, provider = getattr(agent, "model", "") or "", getattr(agent, "provider", "") or ""
-        autoraise_enabled = str(compression.get("codex_gpt55_autoraise", True)).lower() in {"true", "1", "yes"}
-        pct, _notice = _resolve_compression_threshold(
-            pct, _compression_threshold_for_model(model, provider, allow_codex_gpt55_autoraise=autoraise_enabled),
-            model=model, is_codex_autoraise=_is_codex_gpt54_or_gpt55(model, provider) or _is_codex_spark(model, provider),
-        )
-    except Exception:
-        pass
+    with contextlib.suppress(Exception):
+        from agent.auxiliary_client import _compression_threshold_for_model
+        override = _compression_threshold_for_model(getattr(agent, "model", "") or "", getattr(agent, "provider", "") or "")
+        if override is not None:
+            pct = override
     return pct
 
 
@@ -91,7 +83,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     Every adopted key has UNSET semantics (#94724 review finding on the merged #95980): removing a key from
     config.yaml restores the normalized default — or the model-derived value — on the next turn, through the
     same derivation the construction path uses (ContextCompressor ctor defaults read off its real signature,
-    the Codex threshold autoraise via ``_resolve_compression_threshold``, context-length re-inference via
+    the per-model threshold override via ``_compression_threshold_for_model``, context-length re-inference via
     the deferred ``get_model_context_length`` resolution).
     """
     cfg = cfg if isinstance(cfg, dict) else {}
@@ -99,15 +91,6 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     from agent.agent_init import config_context_length_for_runtime, set_config_context_length
     enabled_raw = compression.get("enabled", True)
     agent.compression_enabled = enabled_raw if isinstance(enabled_raw, bool) else str(enabled_raw).lower() in {"true", "1", "yes"}
-    agent.codex_responses_native_compaction = is_truthy_value(compression.get("codex_responses_native", False))
-    native_threshold_raw = compression.get("codex_responses_compact_threshold", 200_000)
-    try:
-        if isinstance(native_threshold_raw, bool) or (native_threshold := int(native_threshold_raw)) <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        logger.warning("Invalid compression.codex_responses_compact_threshold=%r; using 200000.", native_threshold_raw)
-        native_threshold = 200_000
-    agent.codex_responses_compact_threshold = native_threshold
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
@@ -139,7 +122,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         with contextlib.suppress(TypeError, ValueError):
             pct = float(compression["threshold"])
     if pct is None:
-        pct = _derived_default_threshold_percent(agent, compression)
+        pct = _derived_default_threshold_percent(agent)
     cc._config_threshold_percent = cc._configured_threshold_percent = pct
     base = cc._base_threshold_percent = resolve_model_threshold(
         getattr(agent, "model", "") or "", cc.model_thresholds, pct, getattr(agent, "provider", "") or "",

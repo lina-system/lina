@@ -26,7 +26,7 @@ import pytest
 from hermes_cli import models as models_mod
 
 
-def _cfg(base_url: str | None, provider: str = "openai-api"):
+def _cfg(base_url: str | None, provider: str = "openai"):
     cfg = {"provider": provider}
     if base_url is not None:
         cfg["base_url"] = base_url
@@ -42,7 +42,7 @@ class TestDiscoveryBaseUrl:
             return_value=_cfg("https://us.api.openai.com/v1"),
         ):
             assert (
-                models_mod._openai_discovery_base_url("openai-api")
+                models_mod._openai_discovery_base_url("openai")
                 == "https://us.api.openai.com/v1"
             )
 
@@ -54,7 +54,7 @@ class TestDiscoveryBaseUrl:
             return_value=_cfg("https://us.api.openai.com/v1"),
         ):
             assert (
-                models_mod._openai_discovery_base_url("openai-api")
+                models_mod._openai_discovery_base_url("openai")
                 == "https://eu.api.openai.com/v1"
             )
 
@@ -66,7 +66,7 @@ class TestDiscoveryBaseUrl:
             return_value=_cfg("https://proxy.test/v1", provider="openrouter"),
         ):
             assert (
-                models_mod._openai_discovery_base_url("openai-api")
+                models_mod._openai_discovery_base_url("openai")
                 == "https://api.openai.com/v1"
             )
 
@@ -76,7 +76,7 @@ class TestDiscoveryBaseUrl:
             models_mod, "_get_model_config_dict", return_value=_cfg(None)
         ):
             assert (
-                models_mod._openai_discovery_base_url("openai-api")
+                models_mod._openai_discovery_base_url("openai")
                 == "https://api.openai.com/v1"
             )
 
@@ -89,13 +89,13 @@ class TestFingerprintTracksEndpoint:
             "_get_model_config_dict",
             return_value=_cfg("https://us.api.openai.com/v1"),
         ):
-            fp_us = models_mod._credential_fingerprint("openai-api")
+            fp_us = models_mod._credential_fingerprint("openai")
         with mock_patch.object(
             models_mod,
             "_get_model_config_dict",
             return_value=_cfg("https://eu.api.openai.com/v1"),
         ):
-            fp_eu = models_mod._credential_fingerprint("openai-api")
+            fp_eu = models_mod._credential_fingerprint("openai")
         assert fp_us != fp_eu
 
     def test_unrelated_provider_fingerprint_stable_across_openai_config(self, monkeypatch):
@@ -134,11 +134,11 @@ class TestRegionalCatalogFiltering:
     def test_official_hosts_intersect_with_curated(self, monkeypatch, base):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         monkeypatch.setenv("OPENAI_BASE_URL", base)
-        curated = models_mod._PROVIDER_MODELS["openai-api"][0]
+        curated = models_mod._PROVIDER_MODELS["openai"][0]
         with mock_patch.object(
             models_mod, "fetch_api_models", return_value=[curated, *self._RAW_DUMP]
         ):
-            ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
+            ids = models_mod.provider_model_ids("openai", force_refresh=True)
         assert "whisper-1" not in ids
         assert "tts-1" not in ids
         assert "text-embedding-ada-002" not in ids
@@ -150,5 +150,5 @@ class TestRegionalCatalogFiltering:
         with mock_patch.object(
             models_mod, "fetch_api_models", return_value=list(self._RAW_DUMP)
         ):
-            ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
+            ids = models_mod.provider_model_ids("openai", force_refresh=True)
         assert ids == self._RAW_DUMP

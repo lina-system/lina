@@ -24,34 +24,14 @@ def _jwt_with_claims(claims: dict) -> str:
     return f"{_part({'alg': 'none', 'typ': 'JWT'})}.{_part(claims)}.sig"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    # Prevent auto-seeding from Codex CLI tokens on the host
-    monkeypatch.setattr(
-        "hermes_cli.auth._import_codex_cli_tokens",
-        lambda: None,
-    )
     _write_auth_store(
         tmp_path,
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "weekly-reset",
@@ -72,11 +52,9 @@ def test_explicit_reset_timestamp_overrides_default_429_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     assert pool.has_available() is False
     assert pool.select() is None
-
-
 
 
 def test_billing_rotation_marks_all_entries_sharing_failed_key(tmp_path, monkeypatch):
@@ -152,13 +130,12 @@ def test_stale_credential_id_prefers_api_key_hint(tmp_path, monkeypatch):
     healthy key must not inherit the primary's 429.
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
     _write_auth_store(
         tmp_path,
         {
             "version": 1,
             "credential_pool": {
-                "anthropic": [
+                "deepseek": [
                     {
                         "id": "cred-primary",
                         "label": "primary",
@@ -182,7 +159,7 @@ def test_stale_credential_id_prefers_api_key_hint(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("anthropic")
+    pool = load_pool("deepseek")
     next_entry = pool.mark_exhausted_and_rotate(
         status_code=429,
         api_key_hint="sk-ant-api-primary",
@@ -211,13 +188,12 @@ def test_unmatched_api_key_hint_rotates_without_benching_innocent_key(tmp_path, 
     # Keep the dev machine's live ~/.claude credentials from seeding a
     # claude_code singleton entry into this pool (same isolation as the
     # other anthropic pool tests in this file).
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
     _write_auth_store(
         tmp_path,
         {
             "version": 1,
             "credential_pool": {
-                "anthropic": [
+                "deepseek": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -242,7 +218,7 @@ def test_unmatched_api_key_hint_rotates_without_benching_innocent_key(tmp_path, 
     from agent.credential_pool import load_pool, STATUS_DEAD, STATUS_EXHAUSTED
 
     # Freshly loaded pool: current() is None, exactly the shape of the bug.
-    pool = load_pool("anthropic")
+    pool = load_pool("deepseek")
 
     next_entry = pool.mark_exhausted_and_rotate(
         status_code=429,
@@ -258,13 +234,13 @@ def test_unmatched_api_key_hint_rotates_without_benching_innocent_key(tmp_path, 
         for entry in pool.entries()
     )
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    for persisted in auth_payload["credential_pool"]["anthropic"]:
+    for persisted in auth_payload["credential_pool"]["deepseek"]:
         assert persisted.get("last_status") not in (STATUS_EXHAUSTED, STATUS_DEAD)
         assert persisted.get("last_error_code") is None
 
 
 def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
-    """OpenAI Codex token_invalidated must mark the credential DEAD, not exhausted.
+    """An OAuth token_invalidated must mark the credential DEAD, not exhausted.
 
     Regression for #32849: when an OAuth credential is revoked upstream, the
     1-hour exhausted TTL means it re-enters rotation every hour and fails
@@ -278,7 +254,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -304,10 +280,10 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     assert pool.select().id == "cred-dead"
 
-    # Simulate the exact OpenAI Codex 401 token_invalidated response shape.
+    # Simulate the OpenAI-style 401 token_invalidated response shape.
     next_entry = pool.mark_exhausted_and_rotate(
         status_code=401,
         error_context={
@@ -322,7 +298,7 @@ def test_token_invalidated_marks_credential_dead(tmp_path, monkeypatch):
 
     # The revoked credential is now permanently marked DEAD.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     assert persisted["last_status"] == STATUS_DEAD
     assert persisted["last_error_code"] == 401
     assert persisted["last_error_reason"] == "token_invalidated"
@@ -346,7 +322,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-dead",
                         "label": "revoked",
@@ -376,7 +352,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     from agent.credential_pool import load_pool, STATUS_DEAD
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     selected = pool.select()
     # Should skip the dead entry and pick the healthy one — even though
     # the dead entry has priority 0 (would normally be picked first) and
@@ -386,7 +362,7 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
 
     # The DEAD entry is still marked dead on disk — not cleared by TTL.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    dead_entry = next(e for e in auth_payload["credential_pool"]["openai-codex"]
+    dead_entry = next(e for e in auth_payload["credential_pool"]["nous"]
                        if e["id"] == "cred-dead")
     assert dead_entry["last_status"] == STATUS_DEAD
 
@@ -403,7 +379,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -429,7 +405,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     assert pool.select().id == "cred-1"
 
     next_entry = pool.mark_exhausted_and_rotate(
@@ -440,7 +416,7 @@ def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
     assert next_entry.id == "cred-2"
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     # 429 stays exhausted (transient) — NOT dead.
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 429
@@ -459,7 +435,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-1",
                         "label": "primary",
@@ -485,7 +461,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
 
     from agent.credential_pool import load_pool, STATUS_EXHAUSTED
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     pool.select()
 
     # 401 with no specific reason — stays exhausted, NOT dead.
@@ -495,7 +471,7 @@ def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monk
     )
 
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
+    persisted = auth_payload["credential_pool"]["nous"][0]
     assert persisted["last_status"] == STATUS_EXHAUSTED
     assert persisted["last_error_code"] == 401
 
@@ -516,7 +492,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
         {
             "version": 1,
             "credential_pool": {
-                "openai-codex": [
+                "nous": [
                     {
                         "id": "cred-old-dead",
                         "label": "ancient-dead",
@@ -546,7 +522,7 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     from agent.credential_pool import load_pool
 
-    pool = load_pool("openai-codex")
+    pool = load_pool("nous")
     # Trigger _available_entries via select; that runs the prune.
     selected = pool.select()
     assert selected is not None
@@ -554,13 +530,9 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
     # On-disk pool should have the dead entry removed.
     auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"]
+    persisted = auth_payload["credential_pool"]["nous"]
     assert len(persisted) == 1
     assert persisted[0]["id"] == "cred-ok"
-
-
-
-
 
 
 def test_load_pool_seeds_env_api_key(tmp_path, monkeypatch):
@@ -576,7 +548,6 @@ def test_load_pool_seeds_env_api_key(tmp_path, monkeypatch):
     assert entry is not None
     assert entry.source == "env:OPENROUTER_API_KEY"
     assert entry.access_token == "sk-or-seeded"
-
 
 
 def test_load_pool_does_not_persist_env_seeded_secret_value(tmp_path, monkeypatch):
@@ -699,7 +670,6 @@ def test_load_pool_persists_bitwarden_origin_metadata_without_secret(tmp_path, m
     assert "access_token" not in persisted
 
 
-
 def test_load_pool_sanitizes_legacy_raw_borrowed_entry_when_value_unchanged(tmp_path, monkeypatch):
     """Existing raw env-seeded pool entries are rewritten even if the env value matches."""
     sentinel = "S3NTINEL_DO_NOT_PERSIST_LEGACY_RAW"
@@ -738,7 +708,6 @@ def test_load_pool_sanitizes_legacy_raw_borrowed_entry_when_value_unchanged(tmp_
     assert persisted["id"] == "legacy-env"
     assert "access_token" not in persisted
     assert persisted["secret_fingerprint"].startswith("sha256:")
-
 
 
 def test_pooled_credential_to_dict_strips_borrowed_secret_fields():
@@ -792,7 +761,6 @@ def test_pooled_credential_to_dict_strips_borrowed_secret_fields():
     assert payload["secret_fingerprint"].startswith("sha256:")
 
 
-
 @pytest.mark.parametrize("source", [
     "age://openrouter/api-key",
     "systemd",
@@ -825,10 +793,6 @@ def test_borrowed_source_variants_strip_secret_fields(source):
     assert "refresh_token" not in payload
     assert payload["source"] == source
     assert payload["secret_fingerprint"].startswith("sha256:")
-
-
-
-
 
 
 def test_write_credential_pool_sanitizes_borrowed_payload_at_disk_boundary(tmp_path, monkeypatch):
@@ -875,7 +839,6 @@ def test_write_credential_pool_sanitizes_borrowed_payload_at_disk_boundary(tmp_p
     assert manual["access_token"] == manual_secret
 
 
-
 def test_write_credential_pool_treats_unowned_oauth_source_as_borrowed(tmp_path, monkeypatch):
     sentinel = "S3NTINEL_DO_NOT_PERSIST_UNOWNED_OAUTH"
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -903,7 +866,6 @@ def test_write_credential_pool_treats_unowned_oauth_source_as_borrowed(tmp_path,
     assert persisted["secret_fingerprint"].startswith("sha256:")
 
 
-
 def test_write_credential_pool_preserves_known_provider_owned_oauth_state(tmp_path, monkeypatch):
     sentinel = "PROVIDER_OWNED_DEVICE_CODE_STAYS_PERSISTABLE"
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -927,7 +889,6 @@ def test_write_credential_pool_preserves_known_provider_owned_oauth_state(tmp_pa
     assert persisted["access_token"] == sentinel
     assert persisted["refresh_token"] == f"refresh-{sentinel}"
     assert persisted["agent_key"] == f"agent-{sentinel}"
-
 
 
 def test_load_pool_prefers_dotenv_over_stale_os_environ(tmp_path, monkeypatch):
@@ -985,12 +946,6 @@ def test_load_pool_falls_back_to_os_environ_when_dotenv_empty(tmp_path, monkeypa
 
     assert entry is not None
     assert entry.access_token == "sk-or-from-runtime-env"
-
-
-
-
-
-
 
 
 def test_load_pool_mirrors_nous_invoke_jwt_agent_key_runtime_api_key(tmp_path, monkeypatch):
@@ -1062,162 +1017,6 @@ def test_nous_runtime_api_key_rejects_opaque_agent_key():
     assert entry.runtime_api_key == ""
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-def test_load_pool_api_key_path_skips_oauth_autodiscovery(tmp_path, monkeypatch):
-    """API-key auth path: autodiscovered OAuth creds must NOT be seeded.
-
-    When the user picks "Anthropic API key" at `hermes setup`,
-    `save_anthropic_api_key()` writes ANTHROPIC_API_KEY and zeros
-    ANTHROPIC_TOKEN.  That env-var pattern is the explicit signal that the
-    user opted into the API-key path and explicitly OUT of the OAuth
-    masquerade (Claude Code identity injection + `mcp_` tool-name rewrite
-    + claude-cli user-agent).  Autodiscovered Claude Code / Hermes PKCE
-    tokens from other tools' credential files must NOT be silently mixed
-    into the anthropic pool — otherwise rotation on a 401/429 could flip
-    the session onto OAuth credentials mid-conversation.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-explicit-user-key")
-    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    monkeypatch.setattr("hermes_cli.auth.is_provider_explicitly_configured", lambda pid: True)
-
-    pkce_called = {"n": 0}
-    cc_called = {"n": 0}
-
-    def _fake_pkce():
-        pkce_called["n"] += 1
-        return {
-            "accessToken": "sk-ant-oat01-pkce-token",
-            "refreshToken": "pkce-refresh",
-            "expiresAt": int(time.time() * 1000) + 3_600_000,
-        }
-
-    def _fake_cc():
-        cc_called["n"] += 1
-        return {
-            "accessToken": "sk-ant-oat01-claude-code-token",
-            "refreshToken": "cc-refresh",
-            "expiresAt": int(time.time() * 1000) + 3_600_000,
-        }
-
-    monkeypatch.setattr("agent.anthropic_credentials.read_hermes_oauth_credentials", _fake_pkce)
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", _fake_cc)
-
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("anthropic")
-    sources = {entry.source for entry in pool.entries()}
-
-    # Only the explicit API-key entry should be in the pool.
-    assert sources == {"env:ANTHROPIC_API_KEY"}, f"got {sources}"
-    # And we should not have even called the autodiscovery readers.
-    assert pkce_called["n"] == 0
-    assert cc_called["n"] == 0
-
-
-def test_load_pool_api_key_path_prunes_stale_oauth_entries(tmp_path, monkeypatch):
-    """Switching OAuth -> API key must prune stale OAuth entries from auth.json.
-
-    Without this, a user who logs into OAuth (seeding `claude_code` or
-    `hermes_pkce` into auth.json) and later switches to the API key at
-    `hermes setup` would still have those OAuth entries dormant on disk.
-    Pool rotation on a transient 401 could revive them and flip the
-    session onto the OAuth masquerade.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-explicit-user-key")
-    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-
-    # Plant a stale claude_code entry in the on-disk pool (as if a previous
-    # OAuth session seeded it).
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "providers": {},
-            "credential_pool": {
-                "anthropic": [
-                    {
-                        "id": "stale1",
-                        "source": "claude_code",
-                        "auth_type": "oauth",
-                        "access_token": "sk-ant-oat01-stale-claude-code",
-                        "refresh_token": "stale-refresh",
-                        "expires_at_ms": int(time.time() * 1000) + 3_600_000,
-                        "priority": 0,
-                        "label": "stale-claude-code",
-                        "request_count": 0,
-                    },
-                ],
-            },
-        },
-    )
-    monkeypatch.setattr("hermes_cli.auth.is_provider_explicitly_configured", lambda pid: True)
-    monkeypatch.setattr("agent.anthropic_credentials.read_hermes_oauth_credentials", lambda: None)
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
-
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("anthropic")
-    sources = {entry.source for entry in pool.entries()}
-
-    # Stale claude_code entry must be gone, API key must be present.
-    assert "claude_code" not in sources
-    assert "env:ANTHROPIC_API_KEY" in sources
-
-
-def test_load_pool_oauth_path_still_autodiscovers(tmp_path, monkeypatch):
-    """OAuth path: ANTHROPIC_TOKEN set, autodiscovery still fires.
-
-    Regression guard: the API-key gate must not affect users who chose the
-    OAuth path at `hermes setup`.  When ANTHROPIC_TOKEN is set (and
-    ANTHROPIC_API_KEY is empty), autodiscovered Claude Code creds should
-    still be seeded into the pool as before.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-oat01-explicit-oauth-token")
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    monkeypatch.setattr("hermes_cli.auth.is_provider_explicitly_configured", lambda pid: True)
-
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_hermes_oauth_credentials",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_claude_code_credentials",
-        lambda: {
-            "accessToken": "sk-ant-oat01-autodiscovered-cc",
-            "refreshToken": "cc-refresh",
-            "expiresAt": int(time.time() * 1000) + 3_600_000,
-        },
-    )
-
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("anthropic")
-    sources = {entry.source for entry in pool.entries()}
-
-    # Both env OAuth token and autodiscovered Claude Code creds should be there.
-    assert "env:ANTHROPIC_TOKEN" in sources
-    assert "claude_code" in sources
-
-
 def test_least_used_strategy_selects_lowest_count(tmp_path, monkeypatch):
     """least_used strategy should select the credential with the lowest request_count."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -1280,10 +1079,6 @@ def test_least_used_strategy_selects_lowest_count(tmp_path, monkeypatch):
     assert entry.access_token == "sk-or-light"
 
 
-
-
-
-
 def test_custom_endpoint_pool_seeds_from_config(tmp_path, monkeypatch):
     """Verify seeding from custom_providers api_key in config.yaml."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -1344,46 +1139,7 @@ def test_custom_endpoint_pool_seeds_from_model_config(tmp_path, monkeypatch):
     assert model_entries[0].access_token == "sk-model-key"
 
 
-
-
-
-
-
-
     # "custom:empty" not included because it's empty
-
-
-
-
-
-
-
-
-def test_load_pool_does_not_seed_claude_code_when_anthropic_not_configured(tmp_path, monkeypatch):
-    """Claude Code credentials must not be auto-seeded when the user never selected anthropic."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {}})
-
-    # Claude Code credentials exist on disk
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_claude_code_credentials",
-        lambda: {"accessToken": "sk-ant...oken", "refreshToken": "rt", "expiresAt": 9999999999999},
-    )
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_hermes_oauth_credentials",
-        lambda: None,
-    )
-    # User configured kimi-coding, NOT anthropic
-    monkeypatch.setattr(
-        "hermes_cli.auth.is_provider_explicitly_configured",
-        lambda pid: pid == "kimi-coding",
-    )
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("anthropic")
-
-    # Should NOT have seeded the claude_code entry
-    assert pool.entries() == []
 
 
 def test_load_pool_seeds_qwen_oauth_via_cli_tokens(tmp_path, monkeypatch):
@@ -1502,51 +1258,7 @@ def test_nous_seed_from_singletons_preserves_obtained_at_timestamps(tmp_path, mo
     assert e.agent_key_reused is False
 
 
-
-
 # ── PR #10160 salvage: Nous OAuth cross-process sync tests ─────────────────
-
-
-
-
-
-# ── OpenAI Codex OAuth cross-process sync tests ────────────────────────────
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# xAI OAuth terminal error quarantine
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Codex OAuth terminal error quarantine
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
 
 
 def test_persist_preserves_concurrent_disk_only_entry(tmp_path, monkeypatch):
@@ -1555,14 +1267,12 @@ def test_persist_preserves_concurrent_disk_only_entry(tmp_path, monkeypatch):
     # Block external-credential autodiscovery: a real ~/.claude/.credentials.json
     # on a dev machine would seed an extra claude_code entry and break the
     # exact-id assertions below (passes on CI where no such file exists).
-    monkeypatch.setattr("agent.anthropic_credentials.read_hermes_oauth_credentials", lambda: None)
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
     _write_auth_store(
         tmp_path,
         {
             "version": 1,
             "credential_pool": {
-                "anthropic": [
+                "deepseek": [
                     {
                         "id": "cred-A",
                         "label": "primary",
@@ -1587,10 +1297,10 @@ def test_persist_preserves_concurrent_disk_only_entry(tmp_path, monkeypatch):
     from agent.credential_pool import load_pool
     from hermes_cli.auth import read_credential_pool, write_credential_pool
 
-    pool = load_pool("anthropic")
+    pool = load_pool("deepseek")
     assert {entry.id for entry in pool.entries()} == {"cred-A", "cred-B"}
 
-    disk_snapshot = read_credential_pool("anthropic")
+    disk_snapshot = read_credential_pool("deepseek")
     disk_snapshot.append(
         {
             "id": "cred-C",
@@ -1601,101 +1311,24 @@ def test_persist_preserves_concurrent_disk_only_entry(tmp_path, monkeypatch):
             "access_token": "sk-C",
         }
     )
-    write_credential_pool("anthropic", disk_snapshot)
+    write_credential_pool("deepseek", disk_snapshot)
 
     pool.mark_exhausted_and_rotate(status_code=429)
 
     final = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    final_ids = [entry["id"] for entry in final["credential_pool"]["anthropic"]]
+    final_ids = [entry["id"] for entry in final["credential_pool"]["deepseek"]]
     assert set(final_ids) == {"cred-A", "cred-B", "cred-C"}
     persisted_a = next(
         entry
-        for entry in final["credential_pool"]["anthropic"]
+        for entry in final["credential_pool"]["deepseek"]
         if entry["id"] == "cred-A"
     )
     assert persisted_a["last_status"] == "exhausted"
 
 
-
-
 # ---------------------------------------------------------------------------
 # _sync_anthropic_entry_from_credentials_file — parity fix tests
 # ---------------------------------------------------------------------------
-
-def _make_anthropic_claude_code_pool(tmp_path, monkeypatch, *, access_token, refresh_token, expires_at_ms=9_999_999_999_000):
-    """Helper: load an Anthropic pool seeded with a single claude_code entry."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {}})
-    monkeypatch.setattr("hermes_cli.auth.is_provider_explicitly_configured", lambda pid: pid == "anthropic")
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_hermes_oauth_credentials",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_claude_code_credentials",
-        lambda: {"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms},
-    )
-    from agent.credential_pool import load_pool
-    pool = load_pool("anthropic")
-    entry = pool.select()
-    assert entry is not None
-    assert entry.source == "claude_code"
-    return pool, entry
-
-
-
-
-
-
-
-
-def test_sync_anthropic_entry_clears_all_error_fields(tmp_path, monkeypatch):
-    """Syncing fresh tokens must clear all six error/status fields on the entry.
-
-    Before the fix, last_error_reason / last_error_message / last_error_reset_at
-    were left set, so a previously-exhausted entry could stay stuck even after
-    fresh tokens arrived from the credentials file.
-    """
-    from dataclasses import replace as dc_replace
-    from agent.credential_pool import STATUS_EXHAUSTED
-
-    pool, entry = _make_anthropic_claude_code_pool(
-        tmp_path, monkeypatch,
-        access_token="stale-access",
-        refresh_token="stale-refresh",
-    )
-
-    now = time.time()
-    exhausted = dc_replace(
-        entry,
-        last_status=STATUS_EXHAUSTED,
-        last_status_at=now,
-        last_error_code=401,
-        last_error_reason="token_expired",
-        last_error_message="Access token has expired",
-        last_error_reset_at=now + 300,
-    )
-    pool._replace_entry(entry, exhausted)
-
-    monkeypatch.setattr(
-        "agent.anthropic_credentials.read_claude_code_credentials",
-        lambda: {"accessToken": "fresh-access", "refreshToken": "fresh-refresh", "expiresAt": 9_999_999_999_000},
-    )
-
-    synced = pool._sync_anthropic_entry_from_credentials_file(exhausted)
-
-    assert synced is not exhausted
-    assert synced.access_token == "fresh-access"
-    assert synced.last_status is None
-    assert synced.last_status_at is None
-    assert synced.last_error_code is None
-    assert synced.last_error_reason is None
-    assert synced.last_error_message is None
-    assert synced.last_error_reset_at is None
-
 
 def _load_two_ok_pool(tmp_path, monkeypatch):
     """A pool with two OK anthropic entries, current = cred-1."""
@@ -1723,8 +1356,6 @@ def _load_two_ok_pool(tmp_path, monkeypatch):
     from agent.credential_pool import load_pool
 
     return load_pool("anthropic")
-
-
 
 
 class TestCredentialPoolQueryLocking:
@@ -1759,7 +1390,6 @@ class TestCredentialPoolQueryLocking:
         # current(), or it deadlocks on the non-reentrant lock (found when
         # rebasing this fix over the #69843 salvage which added the method).
         pool.try_refresh_matching()
-
 
 
 def _exhausted_billing_store(tmp_path, *, age_seconds: float):

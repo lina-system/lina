@@ -50,7 +50,6 @@ def _make_agent(
             "agent.context_compressor.get_model_context_length",
             return_value=200_000,
         ),
-        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(
             api_key="test-key-12345678",
@@ -79,7 +78,6 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 
 
-
 # =============================================================================
 # _restore_primary_runtime()
 # =============================================================================
@@ -89,26 +87,6 @@ class TestRestorePrimaryRuntime:
         agent = _make_agent()
         assert agent._fallback_activated is False
         assert agent._restore_primary_runtime() is False
-
-    def test_reasoning_replay_verdict_does_not_follow_the_session_to_another_route(self):
-        """#61552: a replay kill switch tripped on one route must not disable replay on the next."""
-        agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
-        tripped = (False, True)
-
-        def verdict():
-            return agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected
-
-        agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected = tripped
-        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_resolve(), None)):
-            assert agent._try_activate_fallback() is True
-        assert verdict() == (True, False)
-
-        agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected = tripped
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-            assert agent._restore_primary_runtime() is True
-        assert verdict() == (True, False)
-
-
 
     def test_does_not_label_temporary_model_restore_as_fallback_recovery(self):
         """`/model --once` reuses restore with no provider fallback lifecycle."""
@@ -268,7 +246,7 @@ class TestRestorePrimaryRuntime:
         """Issue #56885: plain-provider primary must not inherit a fallback
         provider's base_url via the restore-path pool reselect.
 
-        Repro: primary is openai-api/gpt-5.5, a transient failure falls back to
+        Repro: primary is zai/gpt-5.5, a transient failure falls back to
         deepseek and attaches deepseek's credential pool. On the next turn the
         restore reselect must NOT swap in the deepseek entry — otherwise the
         request goes out as model=gpt-5.5 to base_url=api.deepseek.com → 404.
@@ -293,8 +271,8 @@ class TestRestorePrimaryRuntime:
                 return _DeepseekEntry()
 
         agent = _make_agent(
-            provider="openai-api",
-            base_url="https://api.openai.com/v1",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
             fallback_model={"provider": "deepseek", "model": "deepseek-v4-flash"},
         )
         primary_base_url = agent.base_url
@@ -329,8 +307,8 @@ class TestRestorePrimaryRuntime:
     def test_restore_clears_fallback_pool_when_primary_pool_reload_fails(self):
         """A fallback pool must never remain attached to the restored primary."""
         agent = _make_agent(
-            provider="openai-api",
-            base_url="https://api.openai.com/v1",
+            provider="zai",
+            base_url="https://api.z.ai/api/paas/v4",
         )
         agent._fallback_activated = True
         fallback_pool = MagicMock()
@@ -347,7 +325,7 @@ class TestRestorePrimaryRuntime:
             result = agent._restore_primary_runtime()
 
         assert result is True
-        assert agent.provider == "openai-api"
+        assert agent.provider == "zai"
         assert agent._credential_pool is None
 
     def test_restore_swaps_matching_custom_pool_entry(self):
@@ -471,8 +449,6 @@ class TestRestorePrimaryRuntime:
         agent._swap_credential.assert_not_called()
 
 
-
-
 # =============================================================================
 # _try_recover_primary_transport()
 # =============================================================================
@@ -503,8 +479,6 @@ class TestTryRecoverPrimaryTransport:
         assert agent.request_overrides is not agent._primary_runtime["request_overrides"]
 
 
-
-
     def test_skipped_when_already_on_fallback(self):
         agent = _make_agent(provider="custom")
         agent._fallback_activated = True
@@ -514,46 +488,6 @@ class TestTryRecoverPrimaryTransport:
             error, retry_count=3, max_retries=3,
         )
         assert result is False
-
-
-
-
-    def test_allowed_for_nous_anthropic_messages(self):
-        """Portal Claude holds a local Anthropic SDK client — rebuild it."""
-        agent = _make_agent(
-            provider="nous",
-            base_url="https://inference-api.nousresearch.com/v1",
-        )
-        agent.api_mode = "anthropic_messages"
-        agent.model = "anthropic/claude-opus-4.8"
-        agent._primary_runtime.update({
-            "api_mode": "anthropic_messages",
-            "model": "anthropic/claude-opus-4.8",
-            "provider": "nous",
-            "anthropic_api_key": "portal-jwt",
-            "anthropic_base_url": "https://inference-api.nousresearch.com/v1",
-            "is_anthropic_oauth": False,
-        })
-        error = _make_transport_error("ReadTimeout")
-        rebuilt = MagicMock(name="anthropic-client")
-
-        with (
-            patch(
-                "agent.anthropic_adapter.build_anthropic_client",
-                return_value=rebuilt,
-            ),
-            patch("time.sleep"),
-        ):
-            result = agent._try_recover_primary_transport(
-                error, retry_count=3, max_retries=3,
-            )
-
-        assert result is True
-        assert agent._anthropic_client is rebuilt
-
-
-
-
 
 
     def test_survives_rebuild_failure(self):

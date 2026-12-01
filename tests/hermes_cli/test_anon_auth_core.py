@@ -81,8 +81,6 @@ class TestIdentityLifecycle:
 
     def test_opt_out_bool_disables_everything(self, portal, monkeypatch):
         _write_config(monkeypatch, guest=False)
-        # A developer machine's ~/.aws would answer the Bedrock rung and hide the AuthError.
-        monkeypatch.setattr("agent.bedrock_adapter.has_aws_credentials", lambda *_a, **_kw: False)
         assert anon_auth.ensure_portal_identity(explicit=True) is None
         assert portal.calls == []
         with pytest.raises(anon_auth.AuthError):
@@ -294,14 +292,12 @@ class TestRotationNeverRewritesTheConversationModel:
         from types import SimpleNamespace
         return SimpleNamespace(provider="nous", api_mode=api_mode, base_url="https://inference-api.nousresearch.com/v1",
                                api_key="k", model=model, _client_kwargs={}, _credential_pool_entry_id="p",
-                               _reapply_route_client_config=lambda **kw: None, _replace_primary_openai_client=lambda **kw: None,
-                               _anthropic_client=SimpleNamespace(close=lambda: None),
-                               _build_direct_anthropic_client=lambda key, url: object(), _anthropic_oauth_flag=lambda key: False)
+                               _reapply_route_client_config=lambda **kw: None, _replace_primary_openai_client=lambda **kw: None)
 
     def test_paid_conversation_refuses_a_welcome_route_on_every_wire_mode(self, portal):
         from types import SimpleNamespace
         from agent.client_lifecycle import ClientLifecycleMixin
-        for mode, model in (("chat_completions", "nous/paid-model"), ("anthropic_messages", "anthropic/claude-sonnet")):
+        for mode, model in (("chat_completions", "nous/paid-model"),):
             agent = self._agent(mode, model)
             ok = ClientLifecycleMixin._swap_credential(agent, SimpleNamespace(id="g", runtime_api_key="jwt", runtime_base_url=WELCOME))
             assert ok is False
@@ -325,7 +321,6 @@ class TestBootstrapNeverCreates:
         return fb
 
     def test_bootstrap_on_a_fresh_machine_mints_nothing(self, portal, monkeypatch):
-        monkeypatch.setattr("agent.bedrock_adapter.has_aws_credentials", lambda *_a, **_kw: False)
         from tests.hermes_cli.anon_portal import as_local_desktop_backend
         as_local_desktop_backend(monkeypatch)              # the trial is claimable here; boot still never claims it
         record = self._fresh().run_bootstrap(announce=False)
@@ -355,7 +350,6 @@ class TestBootstrapNeverCreates:
     def test_reads_never_mint(self, portal, monkeypatch):
         """status, provider resolution and the connector bearer are reads: with no identity they
         answer 'nothing' and touch no network."""
-        monkeypatch.setattr("agent.bedrock_adapter.has_aws_credentials", lambda *_a, **_kw: False)
         from tools.managed_tool_gateway import read_nous_access_token
         assert read_nous_access_token() is None
         with pytest.raises(anon_auth.AuthError):

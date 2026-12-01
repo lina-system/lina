@@ -109,14 +109,10 @@ class GatewayTurnPersistenceMixin:
         post-compression session_id propagation. Returns
         ``(response, _intentional_silence, agent_messages)``."""
         from gateway.run import (
-            _is_gateway_hidden_reasoning_incomplete_turn, _normalize_empty_agent_response,
+            _normalize_empty_agent_response,
             _sanitize_gateway_final_response, _should_clear_resume_pending_after_turn,
         )
         response = agent_result.get("final_response") or ""
-        # Hidden-reasoning-only retry exhaustion: the loop's sentinel text doubles as final_response
-        # and would be delivered verbatim (peer agents would ingest it as a completed turn).
-        if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
-            response = ""
         _intentional_silence = self._is_intentional_silence(agent_result, response)
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
@@ -332,11 +328,10 @@ class GatewayTurnPersistenceMixin:
 
     def _hmwa_classify_turn_failure(self, agent_result, history, session_entry):
         """Classify a finished turn for transcript persistence. Returns
-        ``(agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure)``.
+        ``(agent_failed_early, is_context_overflow_failure)``.
 
         Context-overflow failures must NOT persist the user message (session would grow and
         reproduce the failure forever); transient failures (429/timeout/5xx) DO."""
-        from gateway.run import _is_gateway_hidden_reasoning_incomplete_turn
         # Save the full conversation to the transcript, including tool calls. This preserves the complete
         # agent loop (tool_calls, tool results, intermediate reasoning) so sessions can be resumed with full
         # context and transcripts are useful for debugging and training data. IMPORTANT: For
@@ -347,7 +342,6 @@ class GatewayTurnPersistenceMixin:
         # message causes severe context loss on retry — the agent forgets what was just asked. Persist the
         # user turn so the conversation is preserved. (#7100)
         agent_failed_early = bool(agent_result.get("failed"))
-        hidden_reasoning_incomplete = _is_gateway_hidden_reasoning_incomplete_turn(agent_result)
         from gateway.run_turn import is_context_overflow_failure_result
         is_context_overflow_failure = is_context_overflow_failure_result(agent_result, len(history))
         if is_context_overflow_failure:
@@ -360,12 +354,7 @@ class GatewayTurnPersistenceMixin:
                 "Transient agent failure in session %s — persisting user "
                 "message so conversation context is preserved on retry.", session_entry.session_id,
             )
-        elif hidden_reasoning_incomplete:
-            logger.warning(
-                "Suppressing hidden-reasoning-only incomplete gateway turn for session %s: %s",
-                session_entry.session_id, agent_result.get("error", "processing incomplete"),
-            )
-        return agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure
+        return agent_failed_early, is_context_overflow_failure
 
     async def _hmwa_compression_exhaustion_reset(
         self, agent_result, response, session_entry, session_key, source,
@@ -485,7 +474,7 @@ class GatewayTurnPersistenceMixin:
 
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,
-        prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
+        prepared, response, agent_failed_early, is_context_overflow_failure,
     ):
         """Persist this turn to the transcript (session_meta on first turn, user-only on transient
         failure, nothing on context overflow), update last_prompt_tokens, and re-baseline the
@@ -495,15 +484,10 @@ class GatewayTurnPersistenceMixin:
         store = self.async_session_store
         sid = session_entry.session_id
         history = prepared.history
-        # The agent already persisted this turn's rows (codex app-server reports agent_persisted=True
-        # too); skip the DB write. Default = a session DB exists; non-persisting runtimes pass False.
         # The agent already persisted these messages to SQLite via _flush_messages_to_session_db(), so skip
-        # the DB write here to prevent the duplicate-write bug (#860 / #42039). This holds for the codex
-        # app-server runtime too: although it early-returns and bypasses conversation_loop's per-step
-        # flushes, it flushes its own projected assistant/tool messages before returning and reports
-        # agent_persisted=True (see agent/codex_runtime.py). Reading the flag (default = self._session_db is
-        # not None) keeps the persistence contract explicit and lets any future non-persisting runtime opt
-        # into a gateway-side write by returning False.
+        # the DB write here to prevent the duplicate-write bug (#860 / #42039). Reading the flag (default =
+        # self._session_db is not None) keeps the persistence contract explicit and lets a non-persisting
+        # runtime opt into a gateway-side write by returning False.
         agent_persisted = agent_result.get("agent_persisted", self._session_db is not None)
         _user_row = self._hmwa_user_transcript_entry(event, prepared, ts)
 
@@ -522,8 +506,8 @@ class GatewayTurnPersistenceMixin:
                     "platform": source.platform.value if source.platform else "",
                     "timestamp": ts,
                 })
-            if agent_failed_early or hidden_reasoning_incomplete:
-                # Transient failure / hidden-reasoning incomplete: persist only the user message (the
+            if agent_failed_early:
+                # Transient failure: persist only the user message (the
                 # assistant error text is a gateway hint, not model output). Dedupe on platform
                 # message_id (Telegram retries after transient failures).
                 if event.message_id and await store.has_platform_message_id(sid, str(event.message_id)):
