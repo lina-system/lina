@@ -14,20 +14,20 @@ def test_platform_env_key_round_trips_without_a_config_yaml_copy(tmp_path, monke
     config_path = tmp_path / "config.yaml"
     config_path.write_text("model:\n  default: test/model\n", encoding="utf-8")
 
-    cfg.set_config_value("FEISHU_HOME_CHANNEL", "oc_ROUTING_TEST")
+    cfg.set_config_value("TELEGRAM_HOME_CHANNEL", "-100123987")
 
     assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == {
         "model": {"default": "test/model"}
     }
     assert (tmp_path / ".env").read_text(encoding="utf-8") == (
-        "FEISHU_HOME_CHANNEL=oc_ROUTING_TEST\n"
+        "TELEGRAM_HOME_CHANNEL=-100123987\n"
     )
 
-    cfg.get_config_value("FEISHU_HOME_CHANNEL")
-    assert capsys.readouterr().out.strip().endswith("oc_ROUTING_TEST")
+    cfg.get_config_value("TELEGRAM_HOME_CHANNEL")
+    assert capsys.readouterr().out.strip().endswith("-100123987")
 
-    cfg.unset_config_value("FEISHU_HOME_CHANNEL")
-    assert "FEISHU_HOME_CHANNEL" not in (tmp_path / ".env").read_text(encoding="utf-8")
+    cfg.unset_config_value("TELEGRAM_HOME_CHANNEL")
+    assert "TELEGRAM_HOME_CHANNEL" not in (tmp_path / ".env").read_text(encoding="utf-8")
     assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == {
         "model": {"default": "test/model"}
     }
@@ -43,21 +43,21 @@ def test_registered_env_setting_converges_stale_config_yaml_copy(tmp_path, monke
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed"))
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
-        "model:\n  default: test/model\nDISCORD_ALLOWED_USERS: '111'\nWHATSAPP_MODE: web\n",
+        "model:\n  default: test/model\nTELEGRAM_ALLOWED_USERS: '111'\nAPI_SERVER_HOST: 127.0.0.1\n",
         encoding="utf-8")
 
-    cfg.set_config_value("DISCORD_ALLOWED_USERS", "222")
+    cfg.set_config_value("TELEGRAM_ALLOWED_USERS", "222")
     cfg.set_config_value("TAVILY_API_KEY", "tvly-control")
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "DISCORD_ALLOWED_USERS=222" in env_text and "TAVILY_API_KEY=tvly-control" in env_text
+    assert "TELEGRAM_ALLOWED_USERS=222" in env_text and "TAVILY_API_KEY=tvly-control" in env_text
     assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == {
-        "model": {"default": "test/model"}, "WHATSAPP_MODE": "web"}
+        "model": {"default": "test/model"}, "API_SERVER_HOST": "127.0.0.1"}
 
-    cfg.unset_config_value("WHATSAPP_MODE")  # only a stale yaml copy existed
+    cfg.unset_config_value("API_SERVER_HOST")  # only a stale yaml copy existed
     assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == {"model": {"default": "test/model"}}
     capsys.readouterr()
     with pytest.raises(SystemExit):
-        cfg.get_config_value("WHATSAPP_MODE")
+        cfg.get_config_value("API_SERVER_HOST")
 
 
 def test_unregistered_upper_snake_name_routes_to_env_by_shape(tmp_path, monkeypatch, capsys):

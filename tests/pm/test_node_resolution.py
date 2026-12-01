@@ -203,6 +203,32 @@ def npm_probe(node_store, monkeypatch):
     return home, node, binary, publish
 
 
+@pytest.fixture
+def npm_consumers(npm_probe, tmp_path, monkeypatch):
+    from agent.lsp.install import _install_npm
+
+    home, _node, _binary, _publish = npm_probe
+    return {
+        "lsp": (lambda: _install_npm("test-pkg", "test-server"), home / "lsp"),
+    }
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("consumer", ["lsp"])
+def test_npm_consumers_execute_with_pm_node(npm_probe, npm_consumers, consumer):
+    _home, node, binary, publish = npm_probe
+    publish()
+    call, output_dir = npm_consumers[consumer]
+    call()
+    result = json.loads((output_dir / "called.json").read_text())
+    assert Path(result["argv"][1]) == binary
+    assert shutil.which("node", path=result["env"]["PATH"]) == str(node)
+    if consumer == "lsp":
+        assert result["argv"][2:] == [
+            "install", "--prefix", str(output_dir), "--silent", "--no-fund", "--no-audit", "test-pkg",
+        ]
+
+
 @pytest.mark.platforms("posix")
 def test_lsp_node_server_inherits_pm_runtime_and_preserves_overrides(node_store, tmp_path, monkeypatch):
     from agent.lsp.servers import ServerContext, find_server_for_file

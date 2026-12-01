@@ -10,7 +10,7 @@ and every root-to-area chain at 30k, so it loads whole on 128k+ models: long for
 ## What Hermes Is
 
 Hermes is a personal AI agent that runs the same agent core across a CLI, a messaging
-gateway (~20 platforms), a TUI and an Electron desktop app. It
+gateway (Telegram and a hosted connector relay), a TUI and an Electron desktop app. It
 learns across sessions (memory + skills), delegates to subagents, runs scheduled jobs, and
 drives a real terminal and browser. It is extended primarily through **plugins and skills**,
 not by growing the core.

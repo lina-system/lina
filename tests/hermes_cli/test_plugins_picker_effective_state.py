@@ -2,7 +2,7 @@
 
 Bundled platforms are active without a ``plugins.enabled`` entry; the picker used to open them unticked
 and save every unticked row into ``plugins.disabled`` on any exit, so opening and closing it silenced
-Telegram and Slack on the next gateway restart. Drives the real ``cmd_toggle`` (text fallback) through
+Telegram and IRC on the next gateway restart. Drives the real ``cmd_toggle`` (text fallback) through
 real admission.
 """
 import pytest
@@ -19,7 +19,7 @@ def run_picker(plugin_world, monkeypatch):
     from hermes_cli import plugins_cmd
 
     world = plugin_world
-    for leaf in ("telegram", "slack"):
+    for leaf in ("telegram", "irc"):
         platform = world.core / "plugins" / "platforms" / leaf
         platform.mkdir(parents=True)
         (platform / "plugin.yaml").write_text(f"name: {leaf}-platform\nkind: platform\n", encoding="utf-8")
@@ -46,10 +46,10 @@ def test_open_and_exit_without_changes_writes_nothing(run_picker):
 
 def test_only_flipped_rows_are_written(run_picker):
     # Telegram is disabled under its canonical key AND its legacy manifest name; ticking it must clear
-    # both. Slack is unticked. The enabled entry for a plugin the picker never shows must survive.
+    # both. IRC is unticked. The enabled entry for a plugin the picker never shows must survive.
     plugins = run_picker(
         {"enabled": ["some/unshown-plugin"], "disabled": ["platforms/telegram", "telegram-platform"]},
-        toggle_keys=("platforms/telegram", "platforms/slack"),
+        toggle_keys=("platforms/telegram", "platforms/irc"),
     )
-    assert plugins["disabled"] == ["platforms/slack"]
+    assert plugins["disabled"] == ["platforms/irc"]
     assert sorted(plugins["enabled"]) == ["platforms/telegram", "some/unshown-plugin"]
