@@ -1080,9 +1080,10 @@ async fn a_reply_whose_arguments_are_not_json_is_asked_again() {
             "function": {"name": "read_file", "arguments": "{}"}}]})
     );
     assert_eq!(result["tool_call_id"], "call_3");
-    let error = result["content"].as_str().unwrap();
+    let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    let error = content["error"].as_str().unwrap();
     assert!(
-        error.starts_with("Error: Invalid JSON arguments. ")
+        error.starts_with("Invalid JSON arguments. ")
             && error.ends_with(
                 ". For tools with no required parameters, use an empty object: {}. Please retry with valid JSON."
             ),
