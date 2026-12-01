@@ -21,7 +21,8 @@ on:
   push:
     branches: [dev]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
-  # pull request never merges. A queue run is the last gate before dev and runs every suite.
+  # pull request never merges. A queue run is the last gate before dev. It runs the Linux
+  # suite on every entry and the macOS job only on the macos lane. A skip passes that check.
   merge_group:
     types: [checks_requested]
     branches: [dev]
@@ -57,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
-          # tests/ and the lister: the macos lane reads which test files are macOS-marked.
+          # tests/ and the lister: the macos lane reads which tests run on macOS and not Linux.
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
@@ -254,13 +255,12 @@ jobs:
           if [ "$CATALOG" = true ]; then test "$CATALOG_RESULT" = success; else test "$CATALOG_RESULT" = skipped; fi
 
   macos:
-    # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs, and
-    # on a pull request when detect's macos lane fires: a macOS-marked test file or a module one
-    # imports changed, or the pull request carries the dev-red-fix label (a label added after the
-    # last push counts on a re-run). Other pull requests skip it, which passes the check.
+    # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs.
+    # A pull request or merge-queue entry runs it when the macos lane is on. Other pull requests
+    # and queue entries skip it, which passes the check.
     name: Python tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
