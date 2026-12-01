@@ -10,7 +10,6 @@ import contextvars
 import logging
 import os
 import secrets
-import sys
 import threading
 import time
 from datetime import datetime, timezone, UTC
@@ -357,51 +356,9 @@ async def _start_device_code_flow(provider_id: str, profile: Optional[str] = Non
     return await starter(profile)
 
 
-def _claude_code_disconnect_command(platform: str) -> str:
-    """Host-native command that removes Claude Code's borrowed credential file.
-
-    Windows must not emit ``rm -f``. PowerShell aliases ``rm`` to ``Remove-Item``,
-    and ``-f`` binds both ``-Force`` and ``-Filter`` (AmbiguousParameter).
-    """
-    if platform == "win32":
-        literal = '"$HOME/.claude/.credentials.json"'
-        return (
-            f"if (Test-Path -LiteralPath {literal}) {{ "
-            f"Remove-Item -LiteralPath {literal} -Force -ErrorAction Stop }}"
-        )
-    rm_file = "rm -f ~/.claude/.credentials.json"
-    if platform == "darwin":
-        return f'security delete-generic-password -s "Claude Code-credentials" 2>/dev/null; {rm_file}'
-    return rm_file
-
-
-def _oauth_provider_disconnect_command(
-    provider: dict[str, Any], platform: Optional[str] = None
-) -> Optional[str]:
-    """Shell command that clears an external provider's credentials, or None.
-
-    The disconnect API never silently deletes files another CLI owns; the GUI runs
-    this in its embedded terminal so the user sees exactly what executes. Claude Code
-    has no scriptable logout, so remove what logout would: the macOS Keychain entry
-    and/or ``~/.claude/.credentials.json`` (the two ``read_claude_code_credentials()`` sources).
-    ``platform`` is the host the command will run on (default: this process). Pass it
-    explicitly in tests; do not fake ``sys.platform``.
-    """
-    if provider.get("flow") != "external" or provider.get("id") != "claude-code":
-        return None
-    return _claude_code_disconnect_command(platform or sys.platform)
-
-
 def _oauth_provider_disconnect_hint(provider: dict[str, Any], status: dict[str, Any]) -> Optional[str]:
     """Return the manual disconnect path when the API cannot clear this provider."""
-    # "anthropic" is flow == "external" (no in-dashboard login) but Hermes still
-    # OWNS its credential (the PKCE file ~/.hermes/.anthropic_oauth.json and its
-    # credential-pool entry, written by `hermes auth add anthropic`), so it is
-    # excluded from the "external providers can't be auto-disconnected" rule.
-    if provider.get("flow") == "external" and provider.get("id") != "anthropic":
-        if _oauth_provider_disconnect_command(provider):
-            # Fallback wording for surfaces without the one-click "run in terminal" path.
-            return "Managed outside Hermes — run the disconnect command to remove it."
+    if provider.get("flow") == "external":
         return "Managed by that provider's CLI; remove it there."
     if status.get("source") == "env_var":
         return "Remove the API key from Settings → Keys instead."
@@ -454,7 +411,7 @@ def _profile_account_row(d) -> Optional[dict[str, Any]]:
 @router.get("/api/providers/oauth")
 async def list_oauth_providers(profile: Optional[str] = None):
     """Every OAuth-capable provider with current status (token_preview is the last
-    N chars, never the full token; disconnect_command only for external providers)."""
+    N chars, never the full token)."""
     def _run():
         providers = []
         for p in _build_oauth_catalog():
@@ -464,7 +421,6 @@ async def list_oauth_providers(profile: Optional[str] = None):
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
                 "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
-                "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status,
             })
         return {"providers": providers}
@@ -476,27 +432,6 @@ def _reject_if_not_disconnectable(provider: dict[str, Any], status: dict[str, An
     disconnect_hint = _oauth_provider_disconnect_hint(provider, status)
     if disconnect_hint:
         raise HTTPException(400, f"{provider['name']} cannot be disconnected automatically. {disconnect_hint}")
-
-
-def _clear_anthropic_auth() -> bool:
-    """Clear only the Hermes-managed PKCE file and auth-store entry (never ~/.claude/*)."""
-    cleared = False
-    try:
-        from agent.anthropic_credentials import _get_hermes_oauth_file
-        oauth_file = _get_hermes_oauth_file()
-        if oauth_file.exists():
-            oauth_file.unlink()
-            cleared = True
-    except Exception:
-        _log.exception("disconnect anthropic OAuth file failed")
-        raise
-    try:
-        from hermes_cli.auth import clear_provider_auth
-        cleared = clear_provider_auth("anthropic") or cleared
-    except Exception:
-        _log.exception("disconnect anthropic auth store failed")
-        raise
-    return cleared
 
 
 def _disconnect_http_error(status_code: int, provider_name: str) -> HTTPException:
@@ -521,18 +456,6 @@ async def disconnect_oauth_provider(provider_id: str, request: Request, profile:
         _reject_if_not_disconnectable(provider, {})
         _reject_if_not_disconnectable(provider, _resolve_provider_status(provider_id, provider.get("status_fn")))
 
-        if provider_id == "anthropic":
-            try:
-                cleared = _clear_anthropic_auth()
-            except HTTPException:
-                raise
-            except Exception:
-                _log.exception("disconnect %s failed", provider_id)
-                raise _disconnect_http_error(500, provider["name"])
-            if not cleared:
-                raise _disconnect_http_error(409, provider["name"])
-            _log.info("oauth/disconnect: %s", provider_id)
-            return {"ok": True, "provider": provider_id}
         try:
             from hermes_cli.auth import clear_provider_auth, invalidate_nous_auth_status_cache
             cleared = clear_provider_auth(provider_id)
@@ -553,10 +476,7 @@ async def disconnect_oauth_provider(provider_id: str, request: Request, profile:
 
 # In-browser device-code sessions: /start spawns a poller thread and returns the
 # display fields; the UI polls .../poll/{session_id} until status != "pending" (on
-# "approved" the poller has already saved creds). Anthropic has NO dashboard PKCE
-# flow — an unattended endpoint minting Claude subscription tokens outside
-# Anthropic's own client violates its OAuth usage policy; that card is "external".
-# Sessions are in-memory (single-process), expire after 15 min, GC'd on /start.
+# "approved" the poller has already saved creds). Sessions are in-memory (single-process), expire after 15 min, GC'd on /start.
 
 
 def _gc_oauth_sessions() -> None:

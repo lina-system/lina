@@ -173,7 +173,7 @@ class TestLeavesNonEnvStateAlone:
 
     def test_skipped_for_non_chat_completions_api_mode(self, env):
         agent = _make_agent()
-        agent.api_mode = "anthropic_messages"
+        agent.api_mode = "plugin_dialect"
         assert agent._try_refresh_env_client_credentials() is False
 
     def test_skipped_when_no_key_resolves(self, env):

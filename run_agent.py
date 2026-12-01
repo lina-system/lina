@@ -111,7 +111,7 @@ from agent.client_lifecycle import ClientLifecycleMixin
 from agent.stream_delivery import StreamDeliveryMixin
 from agent.status_output import StatusOutputMixin
 from agent.api_request_hooks import ApiRequestHooksMixin
-from agent.api_error_summary import ApiErrorSummaryMixin, is_provider_stream_parse_error
+from agent.api_error_summary import ApiErrorSummaryMixin
 from agent.interrupt_control import InterruptControlMixin
 from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
@@ -450,11 +450,6 @@ class AIAgent(
     _stream_diag_capture_response = _forward("agent.stream_diag", "stream_diag_capture_response")
     _flatten_exception_chain = _forward_static("agent.stream_diag", "flatten_exception_chain")
 
-    def _is_provider_stream_parse_error(self, error: BaseException) -> bool:
-        """True for a malformed Anthropic event-stream frame (surfaced by the SDK as a plain ``ValueError``);
-        that is wire trouble, not local validation, so it follows the truncated-JSON retry path."""
-        return getattr(self, "api_mode", None) == "anthropic_messages" and is_provider_stream_parse_error(error)
-
     _log_stream_retry = _forward("agent.stream_diag", "log_stream_retry")
     _emit_stream_drop = _forward("agent.stream_diag", "emit_stream_drop")
 
@@ -553,7 +548,6 @@ class AIAgent(
         return base_url_host_matches(self._base_url_lower, "openrouter.ai")
 
     _anthropic_prompt_cache_policy = _forward("agent.agent_runtime_helpers", "anthropic_prompt_cache_policy")
-    _direct_native_anthropic_tool_cache_capability = _forward("agent.agent_runtime_helpers", "_direct_native_anthropic_tool_cache_capability")
 
     def _max_tokens_param(self, value: int) -> dict:
         """``max_completion_tokens`` for newer OpenAI families (and Azure / provider routes declaring it),
@@ -895,7 +889,6 @@ class AIAgent(
     def _close_request_clients(self, reason: str) -> None:
         """Drop the cached per-request wire clients (reused across sequential LLM calls)."""
         _quietly(self._close_cached_request_openai_client, reason=reason)
-        _quietly(self._close_cached_request_anthropic_client, reason=reason)
 
     @staticmethod
     def _trim_process_memory() -> None:

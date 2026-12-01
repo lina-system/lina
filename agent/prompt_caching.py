@@ -1,4 +1,5 @@
-"""Anthropic prompt caching strategy — pure functions, no AIAgent dependency.
+"""Anthropic-style ``cache_control`` planning for chat-completions routes that honor it
+(OpenRouter, Nous Portal, LiteLLM, Qwen/Alibaba) — pure functions, no AIAgent dependency.
 
 Default layout: 4 cache_control breakpoints — the static system prefix, the end of the
 system prompt, and the last 2 non-system messages (without a static prefix: one system
@@ -54,20 +55,18 @@ def _text_part(text: str, cache_marker: dict | None = None) -> dict:
     return part
 
 
-def _apply_cache_marker(msg: dict, cache_marker: dict, native_anthropic: bool = False,
-                        tool_part_markers: bool = True) -> None:
+def _apply_cache_marker(msg: dict, cache_marker: dict, tool_part_markers: bool = True) -> None:
     """Add cache_control to a single message, handling all format variations."""
     role = msg.get("role", "")
     content = msg.get("content")
 
-    if role == "tool" and not native_anthropic and not tool_part_markers:
+    if role == "tool" and not tool_part_markers:
         # LiteLLM-style envelope: a part marker → tool_result.content[0] → non-retryable 400.
         return
-    if (role == "tool" and native_anthropic) or content is None or content == "":
-        # Native role:tool: top-level marker, the adapter moves it inside tool_result. Empty
-        # content: no part can carry it, and OpenRouter rejects a top-level marker on role:tool
-        # (silent hang) and ignores it on empty assistant turns — skip those on the envelope.
-        if not (role in ("tool", "assistant") and not native_anthropic):
+    if content is None or content == "":
+        # No part can carry it, and OpenRouter rejects a top-level marker on role:tool (silent
+        # hang) and ignores it on empty assistant turns — skip those.
+        if role not in ("tool", "assistant"):
             msg["cache_control"] = cache_marker
     elif isinstance(content, str):
         # Builder-declared boundary: the scaffold carries the breakpoint and the volatile tail
@@ -99,15 +98,13 @@ def _split_unmarked_scaffolds(messages: list[dict[str, Any]]) -> None:
             messages[i] = {**msg, "content": parts}
 
 
-def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool = True) -> bool:
+def _can_carry_marker(msg: dict, tool_part_markers: bool = True) -> bool:
     """True if a marker on this message is actually honored by the provider.
 
-    Native Anthropic honors every message; the envelope layout only honors markers inside
-    content parts (empty content wastes a breakpoint) and ``tool_part_markers=False`` excludes
-    role:tool too (400). Must agree with :func:`_apply_cache_marker` (marks the LAST part).
+    The envelope layout only honors markers inside content parts (empty content wastes a
+    breakpoint) and ``tool_part_markers=False`` excludes role:tool too (400). Must agree with
+    :func:`_apply_cache_marker` (marks the LAST part).
     """
-    if native_anthropic:
-        return True
     if msg.get("role") == "tool" and not tool_part_markers:
         return False
     content = msg.get("content")
@@ -175,27 +172,19 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "")
     return "5m" if is_qwen_model(model) or provider_lower in ALIBABA_FAMILY_PROVIDERS else "1h"
 
 
-def _apply_system_cache_markers(
-    message: dict, cache_marker: dict, static_system_prefix: str | None, *,
-    native_anthropic: bool, mark_suffix: bool = True, fallback_to_whole: bool = True,
-) -> int:
-    """Mark the static system prefix (and optionally the full prompt); returns markers applied.
+def _apply_system_cache_markers(message: dict, cache_marker: dict, static_system_prefix: str | None) -> int:
+    """Mark the static system prefix and the full prompt; returns markers applied.
 
-    The stored system prompt stays one string, split only in the request. ``mark_suffix=False``
-    is the tool-cache-plan layout (suffix budget spent on the tools array); ``fallback_to_whole=
-    False`` marks nothing when the split is impossible. When the prompt IS the prefix the whole
-    message is one block — never an empty text block (400).
+    The stored system prompt stays one string, split only in the request. When the prompt IS
+    the prefix the whole message is one block — never an empty text block (400).
     """
     content = message.get("content")
     if isinstance(static_system_prefix, str) and static_system_prefix and isinstance(content, str) and content.startswith(static_system_prefix):
         suffix = content[len(static_system_prefix):]
         if suffix.strip():
-            message["content"] = [_text_part(static_system_prefix, cache_marker),
-                                  _text_part(suffix, cache_marker if mark_suffix else None)]
-            return 2 if mark_suffix else 1
-    elif not fallback_to_whole:
-        return 0
-    _apply_cache_marker(message, cache_marker, native_anthropic=native_anthropic)
+            message["content"] = [_text_part(static_system_prefix, cache_marker), _text_part(suffix, cache_marker)]
+            return 2
+    _apply_cache_marker(message, cache_marker)
     return 1
 
 
@@ -273,77 +262,21 @@ def _count_cache_markers(messages: list[dict[str, Any]], tools: list[dict[str, A
     return sum(1 for item in [*messages, *parts, *tools] if isinstance(item, dict) and "cache_control" in item)
 
 
-def _completed_transaction_endpoint_indexes(messages: list[dict[str, Any]], *, native_anthropic: bool) -> list[int]:
-    """Select legal ends of completed tool runs and ordinary turns."""
-
-    def _tool_run_end(start: int) -> int:
-        end = start
-        while end < len(messages) and isinstance(messages[end], dict) and messages[end].get("role") == "tool":
-            end += 1
-        return end
-
-    endpoints: list[int] = []
-    index = 0
-    while index < len(messages):
-        message = messages[index]
-        if not isinstance(message, dict) or message.get("role") == "system":
-            index += 1
-            continue
-        role = message.get("role")
-
-        if role == "assistant" and message.get("tool_calls"):
-            result_end = _tool_run_end(index + 1)
-            if result_end > index + 1 and _can_carry_marker(messages[result_end - 1], native_anthropic):
-                endpoints.append(result_end - 1)
-            index = result_end
-            continue
-
-        if role == "tool":
-            index = _tool_run_end(index)
-            continue
-
-        open_turn = (role == "user" and index + 1 < len(messages)) or (
-            role == "assistant" and message.get("content") in (None, ""))
-        if not open_turn and _can_carry_marker(message, native_anthropic):
-            endpoints.append(index)
-        index += 1
-    return endpoints
-
-
 def build_prompt_cache_plan(
     api_messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *,
-    cache_ttl: str = "5m", native_anthropic: bool = False, static_system_prefix: str | None = None,
-    direct_native_tool_cache: bool = False, tool_part_markers: bool = True,
+    cache_ttl: str = "5m", static_system_prefix: str | None = None, tool_part_markers: bool = True,
 ) -> PromptCachePlan:
     """Build copy-on-write cache sections for one resolved request destination
     (``tool_part_markers=False`` keeps markers off role:tool parts on LiteLLM-style routes)."""
-    planned_tools = strip_anthropic_tool_cache_control(tools)
-    if not direct_native_tool_cache or not planned_tools:
-        # apply_anthropic_cache_control re-canonicalises prior decoration itself.
-        planned_messages = apply_anthropic_cache_control(
-            list(api_messages or []), cache_ttl=cache_ttl, native_anthropic=native_anthropic,
-            static_system_prefix=static_system_prefix, tool_part_markers=tool_part_markers)
-        return PromptCachePlan(messages=planned_messages, tools=planned_tools)
-
-    messages = _strip_prior_decoration(list(api_messages or []))
-    marker = _build_marker(cache_ttl)
-    if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
-        # Tool-cache layout: only the static prefix carries a system-side marker; the
-        # volatile suffix's budget is spent on the tools array.
-        messages[0] = copy.deepcopy(messages[0])
-        _apply_system_cache_markers(messages[0], marker, static_system_prefix,
-                                    native_anthropic=True, mark_suffix=False, fallback_to_whole=False)
-    planned_tools[-1]["cache_control"] = dict(marker)
-    for endpoint in _completed_transaction_endpoint_indexes(messages, native_anthropic=True)[-2:]:
-        messages[endpoint] = copy.deepcopy(messages[endpoint])
-        _apply_cache_marker(messages[endpoint], marker, native_anthropic=True)
-    _split_unmarked_scaffolds(messages)
-
-    return PromptCachePlan(messages=messages, tools=planned_tools)
+    # apply_anthropic_cache_control re-canonicalises prior decoration itself.
+    planned_messages = apply_anthropic_cache_control(
+        list(api_messages or []), cache_ttl=cache_ttl,
+        static_system_prefix=static_system_prefix, tool_part_markers=tool_part_markers)
+    return PromptCachePlan(messages=planned_messages, tools=strip_anthropic_tool_cache_control(tools))
 
 
 def apply_anthropic_cache_control(
-    api_messages: list[dict[str, Any]], cache_ttl: str = "5m", native_anthropic: bool = False,
+    api_messages: list[dict[str, Any]], cache_ttl: str = "5m",
     static_system_prefix: str | None = None, tool_part_markers: bool = True,
 ) -> list[dict[str, Any]]:
     """Apply Anthropic cache-control markers to API messages.
@@ -364,14 +297,13 @@ def apply_anthropic_cache_control(
     breakpoints_used = 0
     if messages[0].get("role") == "system":
         messages[0] = copy.deepcopy(messages[0])
-        breakpoints_used = _apply_system_cache_markers(messages[0], marker, static_system_prefix,
-                                                       native_anthropic=native_anthropic)
+        breakpoints_used = _apply_system_cache_markers(messages[0], marker, static_system_prefix)
 
     non_sys = [i for i, m in enumerate(messages) if m.get("role") != "system"
-               and _can_carry_marker(m, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)]
+               and _can_carry_marker(m, tool_part_markers=tool_part_markers)]
     for idx in non_sys[-(4 - breakpoints_used):]:
         messages[idx] = copy.deepcopy(messages[idx])
-        _apply_cache_marker(messages[idx], marker, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)
+        _apply_cache_marker(messages[idx], marker, tool_part_markers=tool_part_markers)
     _split_unmarked_scaffolds(messages)
 
     return messages

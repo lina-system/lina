@@ -38,14 +38,14 @@ def test_same_endpoint_same_credential_entries_fold_to_one_row(monkeypatch):
             "name": "Palantir Claude 4.6 Opus",
             "base_url": "https://foundry.example.com/anthropic",
             "key_env": "PALANTIR_TOKEN",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "model": "ri.language-model-service..language-model.anthropic-claude-4-6-opus",
         },
         "palantir-claude47": {
             "name": "Palantir Claude 4.7 Opus",
             "base_url": "https://foundry.example.com/anthropic",
             "key_env": "PALANTIR_TOKEN",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "model": "ri.language-model-service..language-model.anthropic-claude-4-7-opus",
         },
     }))

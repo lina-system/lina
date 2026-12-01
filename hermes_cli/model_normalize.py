@@ -32,10 +32,6 @@ _VENDOR_PREFIXES: dict[str, str] = {
 _AGGREGATOR_PROVIDERS: frozenset[str] = frozenset({
     "openrouter", "nous", "ai-gateway", "kilocode"})
 
-# Providers that want bare names with dots replaced by hyphens.
-_DOT_TO_HYPHEN_PROVIDERS: frozenset[str] = frozenset({
-    "anthropic"})
-
 # Providers whose native naming is authoritative -- pass through unchanged.
 _AUTHORITATIVE_NATIVE_PROVIDERS: frozenset[str] = frozenset({
     "huggingface"})
@@ -218,10 +214,6 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
         if _oc_family == "opencode-zen" and name.lower().startswith("claude-"):
             return _dots_to_hyphens(name)
         return name
-
-    if provider in _DOT_TO_HYPHEN_PROVIDERS:
-        bare = _strip_matching_provider_prefix(name, provider)
-        return bare if "/" in bare else _dots_to_hyphens(bare)
 
     # A profile that owns its id space (alias table, dash-to-dot repair) answers first; a wrong
     # notation otherwise hits HTTP 400 model_not_supported. See issue #6879.

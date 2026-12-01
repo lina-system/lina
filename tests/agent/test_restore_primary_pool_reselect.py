@@ -76,7 +76,6 @@ class TestRestorePrimaryPoolReselect:
         agent._fallback_index = 1
         agent._rate_limited_until = 0
         agent._use_prompt_caching = False
-        agent._use_native_cache_layout = False
         agent.context_compressor = MagicMock()
         agent.context_compressor.update_model = MagicMock()
 
@@ -92,7 +91,6 @@ class TestRestorePrimaryPoolReselect:
                 "base_url": "https://api.x.ai/v1",
             },
             "use_prompt_caching": False,
-            "use_native_cache_layout": False,
             "compressor_model": "grok-4.3",
             "compressor_base_url": "https://api.x.ai/v1",
             "compressor_api_key": "original-key-entry-1",

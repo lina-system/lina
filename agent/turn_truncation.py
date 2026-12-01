@@ -26,7 +26,7 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
 
-_CONTINUABLE_MODES = {"chat_completions", "anthropic_messages"}
+_CONTINUABLE_MODES = {"chat_completions"}
 _THINK_TAG_RE = re.compile(r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>', re.IGNORECASE)
 _TRUNCATED_FINAL = site_copy("truncated")
 _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
@@ -156,11 +156,7 @@ def _prompt_filled_window(agent: Any, response: Any) -> Optional[tuple[int, int]
 
 
 def normalize_response_for_agent(agent: Any, response: Any) -> Any:
-    """One OpenAI-style message from any transport; Anthropic strips the OAuth tool prefix."""
-    if agent.api_mode == "anthropic_messages":
-        return agent._get_transport().normalize_response(
-            response, strip_tool_prefix=agent._is_anthropic_oauth
-        )
+    """One OpenAI-style message from the active transport."""
     return agent._get_transport().normalize_response(response)
 
 
@@ -373,31 +369,17 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
 
 
-def _model_output_limit(agent: Any) -> Optional[int]:
-    """The model's real max output tokens when Hermes knows it, else None."""
-    if getattr(agent, "api_mode", None) != "anthropic_messages":
-        return None
-    # Local: only Anthropic-Messages turns need the adapter module.
-    from agent.anthropic_adapter import _get_anthropic_max_output
-    return _get_anthropic_max_output(getattr(agent, "model", None) or "")
-
-
 def boosted_output_cap(agent: Any, requested_cap: Optional[int], n: int, base: Optional[int] = None) -> int:
     """Output budget for truncation retry ``n`` (1-based): ``base·2ⁿ``, never below the
-    failed request's cap, at most ``max(32768, 2×cap)``, and never above the model's
-    known output limit. ``base`` defaults to max_tokens, else the cap actually sent.
+    failed request's cap, at most ``max(32768, 2×cap)``. ``base`` defaults to max_tokens,
+    else the cap actually sent.
 
-    A ceiling equal to the requested cap would re-send the same budget (#72770); a
-    ceiling past the model limit only buys a provider 400 (#79715).
+    A ceiling equal to the requested cap would re-send the same budget (#72770).
     """
     if base is None:
         base = agent.max_tokens or requested_cap or 4096
     anchor = requested_cap or base
-    limit = _model_output_limit(agent)
-    if limit and anchor >= limit:
-        return anchor  # already at the model ceiling: doubling cannot help
-    boost = min(max(base * (2 ** n), requested_cap or 0), max(32768, anchor * 2))
-    return min(boost, limit) if limit else boost
+    return min(max(base * (2 ** n), requested_cap or 0), max(32768, anchor * 2))
 
 
 def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict:

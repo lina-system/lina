@@ -504,37 +504,6 @@ def _billing_or_entitlement_message(
     provider_label = (provider or "").strip() or "the selected provider"
     model_label = (model or "").strip() or "the selected model"
 
-    # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
-    # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
-    # content-filter rejection, so hedge and name the other cause.
-    if (provider or "").strip().lower() == "anthropic":
-        switch = (
-            "You can also switch to an Anthropic API key or another provider with "
-            "/model <model> --provider <provider>."
-        )
-        if unverified:
-            return "\n".join([
-                f"{provider_label} reported that your Claude subscription usage may be exhausted for "
-                f"{model_label} (included quota + extra-usage credits) — but this specific error is "
-                "not proof of a billing problem.",
-                "If https://claude.ai/settings/usage still shows quota remaining, this is probably NOT "
-                "a billing problem: on a Claude subscription (OAuth) token Anthropic returns this same "
-                "message when its content filter rejects part of the request — typically a phrase in "
-                "the system prompt.",
-                "If usage really is exhausted: wait for the billing cycle to reset, or add extra usage "
-                "at https://claude.ai/settings/usage",
-                switch,
-                # The exhaustion latch replays the stored error without a request.
-                "Retry with a fresh credential state: `hermes auth reset anthropic`. Until that "
-                "cooldown clears, this error can be replayed from cache without contacting the API.",
-            ])
-        return "\n".join([
-            f"{provider_label} reported that your Claude subscription usage is exhausted for "
-            f"{model_label} (included quota + extra-usage credits).",
-            "Options: wait for the billing cycle to reset, or add extra usage at https://claude.ai/settings/usage",
-            switch,
-        ])
-
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
     try:
         from agent.billing_links import build_billing_block
@@ -1307,11 +1276,7 @@ def _redecorate_prompt_cache_for_provider(
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
             cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model),
-            native_anthropic=agent._use_native_cache_layout,
             static_system_prefix=static if isinstance(static, str) else None,
-            direct_native_tool_cache=getattr(
-                agent, "_direct_native_anthropic_tool_cache_capability", lambda: False
-            )(),
             # LiteLLM-style envelope routes forward part-level markers into
             # tool_result.content[] → non-retryable 400 (#89886).
             tool_part_markers=envelope_tool_part_cache_markers_supported(

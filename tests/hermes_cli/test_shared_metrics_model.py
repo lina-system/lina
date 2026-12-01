@@ -106,9 +106,9 @@ def test_friction_is_attributed_to_the_model_that_produced_the_turn(direct_runti
     from hermes_cli.observability.shared_metrics_model import record_model_friction
 
     _turn("s1", "t1", "model-a", {"completed": True})
-    events.record_model_switch(from_provider="openrouter", to_provider="anthropic", surface="cli", from_model="model-a")
-    record_model_friction("retry", session_id="s1", provider="anthropic", model="model-b")
-    record_model_friction("undo", session_id="gone", provider="anthropic", model="model-b")
+    events.record_model_switch(from_provider="openrouter", to_provider="deepseek", surface="cli", from_model="model-a")
+    record_model_friction("retry", session_id="s1", provider="deepseek", model="model-b")
+    record_model_friction("undo", session_id="gone", provider="deepseek", model="model-b")
     _turn("s1", "t2", "model-a", {"interrupted": True, "turn_exit_reason": "interrupted_by_user"})
     _turn("s1", "t3", "model-a", {"failed": True, "turn_exit_reason": "failed"})
     lifecycle.finalize_session(session_id="s1")
@@ -124,7 +124,7 @@ def test_friction_is_attributed_to_the_model_that_produced_the_turn(direct_runti
     assert sorted((d["provider"], d["model"], d["signal"], v) for d, v in rows) == sorted([
         ("openrouter", "model-a", "switch_away", 1),
         ("openrouter", "model-a", "retry", 1),
-        ("anthropic", "model-b", "undo", 1),
+        ("deepseek", "model-b", "undo", 1),
         ("openrouter", "model-a", "interrupt", 1),
         ("openrouter", "model-a", "quick_abandon", 1),
     ])

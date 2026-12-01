@@ -33,8 +33,8 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
-from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, nous_api_mode
-from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int
+from hermes_cli.providers import determine_api_mode, is_actual_route
+from utils import base_url_host_matches, base_url_hostname, env_int
 
 
 # A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
@@ -107,45 +107,21 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 # ── api_mode detection ─────────────────────────────────────────────────────────────────────
 
 # Hosts that only speak one wire protocol. Mirrors host_mandated_api_mode in hermes_cli/providers.py
-# so the runtime resolver stays in lockstep: api.anthropic.com — native Messages.
-_HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions", "api.anthropic.com": "anthropic_messages"}
+# so the runtime resolver stays in lockstep.
+_HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions"}
 
-_VALID_API_MODES = {"chat_completions", "anthropic_messages"}
+_VALID_API_MODES = {"chat_completions"}
 
 
 def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
     """Auto-detect api_mode from the resolved base URL, or None. Exact-hostname matches reject
-    lookalike subdomains (api.anthropic.com.attacker.test) and path-segment spoofing
-    (proxy.test/api.anthropic.com/v1).
-
-    - Direct api.anthropic.com endpoints must use the native Messages API (``/v1/messages``). Anthropic also
-    exposes an OpenAI-compat ``/chat/completions`` shim on the same host, but Pro/Max OAuth subscriptions
-    are only billed against the native Messages route; hitting the shim accounts against a separate "extra
-    usage" pool that is empty by default and surfaces as HTTP 400 "You're out of extra usage."  See issue
-    #32243. - Third-party Anthropic-compatible gateways (MiniMax, Zhipu GLM, LiteLLM proxies, etc.)
-    conventionally expose the native Anthropic protocol under a ``/anthropic`` suffix — treat those as
-    ``anthropic_messages`` transport instead of the default ``chat_completions``. - Kimi Code's
-    ``api.kimi.com/coding`` endpoint also speaks the Anthropic Messages protocol (the /coding route accepts
-    Claude Code's native request shape).
-    """
-    normalized = (base_url or "").strip().lower().rstrip("/")
-    hostname = base_url_hostname(base_url)
-    mandated = _HOST_MANDATED_API_MODES.get(hostname)
-    if mandated:
-        return mandated
-    path = base_url_path(normalized)
-    if path.endswith(("/anthropic", "/anthropic/v1")) or (hostname == "api.kimi.com" and "/coding" in normalized):
-        # Direct native Anthropic host: realign with providers.determine_api_mode, which already maps this
-        # host to anthropic_messages. The exact-hostname match rejects lookalike subdomains
-        # (api.anthropic.com.attacker.test) and path-segment spoofing (proxy.test/api.anthropic.com/v1).
-        # (#32243)
-        return "anthropic_messages"
-    return None
+    lookalike subdomains and path-segment spoofing (#32243)."""
+    return _HOST_MANDATED_API_MODES.get(base_url_hostname(base_url))
 
 
 def _parse_api_mode(raw: Any) -> Optional[str]:
     """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
-    ``anthropic``, …) are canonicalized first so old configs keep their transport
+    …) are canonicalized first so old configs keep their transport
     instead of silently falling through to hostname-based detection. A mode with a registered
     transport (a provider plugin's own dialect) is valid too."""
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
@@ -159,41 +135,13 @@ def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
     """api_mode when no explicit/persisted mode applies: URL detection (host-mandated wire shapes)
     first, then the transport the provider overlay declares via ``providers.determine_api_mode``
     (``openai-api`` pointed at us.api.openai.com 400'd on every tool call without it), then
-    ``chat_completions``. A declared ``anthropic_messages`` is kept only on the provider's own
-    endpoint (#76836)."""
+    ``chat_completions``."""
     if is_actual_route(provider, base_url):
         return "chat_completions"
     detected = _detect_api_mode_for_url(base_url)
     if detected:
         return detected
-    declared = determine_api_mode(provider, base_url, model)
-    if declared == "anthropic_messages" and not _on_declared_anthropic_endpoint(provider, base_url):
-        # The declared Anthropic transport describes the provider's own endpoint. A base_url
-        # override at a foreign host (OpenAI-compatible relay, LiteLLM, egress proxy) or at the
-        # provider's OpenAI-compatible path (api.minimax.io/v1) speaks chat/completions; sending
-        # Messages-shaped requests with x-api-key there is a 401 on every turn (#76836).
-        return "chat_completions"
-    return declared
-
-
-def _on_declared_anthropic_endpoint(provider: str, base_url: str) -> bool:
-    """True when ``base_url`` is the provider's own Anthropic-protocol endpoint: the catalog
-    default's host (or a subdomain of it) and either the bare host — the provider's own host
-    with no path still means the native endpoint (#53054) — or the default's path
-    (``/anthropic`` for MiniMax, ``/plan/anthropic`` for Tencent) with or without a ``/v1``
-    tail. With nothing to compare — no URL, an overlay-only provider whose models.dev default
-    is not cached (offline), or a default with no path at all (``api.anthropic.com``: no sibling
-    OpenAI-compatible path exists to tell an override's protocol from) — keep the declared
-    transport: demoting the provider's own endpoint would be the worse failure."""
-    pdef = get_provider(provider, allow_network=False)
-    default = (pdef.base_url if pdef else "").strip()
-    default_path = base_url_path(default).removesuffix("/v1")
-    if not default_path or not (base_url or "").strip():
-        return True
-    if not base_url_host_matches(base_url, base_url_hostname(default)):
-        return False
-    path = base_url_path(base_url)
-    return path == "" or path == default_path or path.startswith(default_path + "/")
+    return determine_api_mode(provider, base_url, model)
 
 
 def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:
@@ -263,8 +211,8 @@ def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key:
 def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], base_url: str, effective_model: Any, *,
                                      opencode_by_model: bool) -> str:
     """Persisted ``model.api_mode`` when it belongs to this provider, else URL/transport fallback.
-    OpenCode Zen/Go serve both anthropic_messages and chat_completions models, so (when
-    ``opencode_by_model``) their mode is always re-derived from the effective model."""
+    OpenCode Zen/Go pick the wire per model, so (when ``opencode_by_model``) their mode is
+    always re-derived from the effective model."""
     if provider == "actual":
         configured_mode = _configured_api_mode(provider, model_cfg)
         if configured_mode and configured_mode != "chat_completions":
@@ -284,11 +232,6 @@ def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key
 
 
 # ── base_url / credential helpers ──────────────────────────────────────────────────────────
-
-_ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
-_NO_ANTHROPIC_CREDENTIALS_MSG = ("No Anthropic credentials found. Run 'hermes auth add anthropic' to sign in, "
-                                 "or set ANTHROPIC_TOKEN / ANTHROPIC_API_KEY.")
-
 
 def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
@@ -323,36 +266,6 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     if pconfig is None or not url or url == (pconfig.inference_base_url or "").rstrip("/"):
         return False
     return any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values())
-
-
-def _anthropic_base_url_override_ok(base_url: str) -> bool:
-    """Whether a configured ``model.base_url`` plausibly speaks the Anthropic Messages protocol:
-    official Anthropic/Claude hosts, Azure Foundry, or ``/anthropic`` / Kimi ``/coding`` proxies
-    (the same signal :func:`_detect_api_mode_for_url` uses). Otherwise the caller falls back to
-    ``https://api.anthropic.com`` so a stale non-Anthropic URL cannot hijack native Anthropic."""
-    candidate = (base_url or "").strip()
-    hostname = (base_url_hostname(candidate) or "").lower() if candidate else ""
-    return bool(hostname) and (hostname == "api.anthropic.com" or hostname.endswith((".anthropic.com", ".claude.com", ".azure.com"))
-                               or _detect_api_mode_for_url(candidate) == "anthropic_messages")
-
-
-def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
-    """Config base_url for native Anthropic, or "" when absent/untrustworthy."""
-    cfg_base_url = _config_base_url_for_provider(model_cfg, "anthropic")
-    return cfg_base_url if _anthropic_base_url_override_ok(cfg_base_url) else ""
-
-
-def _anthropic_token_or_raise(*, model: str | None = None) -> str:
-    from agent.anthropic_credentials import resolve_anthropic_token
-    token = resolve_anthropic_token(model=model)
-    if not token:
-        # A key the pool benched for *this* model is not a missing credential; telling the
-        # user to re-authenticate would send them chasing a cooldown that lifts on its own.
-        if model and resolve_anthropic_token():
-            raise AuthError(f"Anthropic credentials are rate-limited for {model}; "
-                            "other Claude models remain available (see `hermes auth list`).")
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG)
-    return token
 
 
 def _host_derived_api_key(base_url: str) -> str:
@@ -410,8 +323,7 @@ def _resolve_nous_creds() -> dict[str, Any]:
 
 def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     """Shared tail for pool-entry and api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
-    for OpenAI-compatible models but the Anthropic SDK prepends its own /v1/messages — strip for
-    anthropic_messages, re-append otherwise), then LM Studio normalization."""
+    for OpenAI-compatible models), then LM Studio normalization."""
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
@@ -502,13 +414,11 @@ from hermes_cli.runtime_provider_backends import (
 # ── credential-pool entries ────────────────────────────────────────────────────────────────
 
 # Pool-entry providers whose api_mode is fixed: provider -> (api_mode, default base_url when the
-# pool entry carries none). Callables are evaluated lazily (registry lookups). MiniMax OAuth tokens
-# are valid only against the Anthropic Messages endpoint, so a stale model.api_mode from a prior
-# OpenAI-compatible provider is never honoured for it (it would 404 on /chat/completions).
+# pool entry carries none). Callables are evaluated lazily (registry lookups).
 _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
     "xai-oauth": ("chat_completions", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": ("chat_completions", DEFAULT_QWEN_BASE_URL), "openrouter": ("chat_completions", OPENROUTER_BASE_URL),
-    "minimax-oauth": ("anthropic_messages", lambda: getattr(PROVIDER_REGISTRY.get("minimax-oauth"), "inference_base_url", "")),
+    "minimax-oauth": ("chat_completions", lambda: getattr(PROVIDER_REGISTRY.get("minimax-oauth"), "inference_base_url", "")),
     "xai": ("chat_completions", ""),
 }
 
@@ -527,10 +437,8 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             if base_url.rstrip("/") in ("", canonical):
                 base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
         return api_mode, base_url or (default_url() if callable(default_url) else default_url)
-    if provider == "anthropic":
-        return "anthropic_messages", _anthropic_cfg_base_url(model_cfg) or base_url or _ANTHROPIC_DEFAULT_BASE_URL
     if provider == "nous":
-        return nous_api_mode(effective_model), (_nous_inference_env_override() or "") or base_url
+        return "chat_completions", (_nous_inference_env_override() or "") or base_url
     if _per_model_profile(provider) is not None:
         api_mode = _profile_runtime_api_mode(provider, model_cfg, getattr(entry, "runtime_api_key", ""),
                                              target_model=effective_model)
@@ -622,12 +530,6 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
 # ── explicit (--api-key / --base-url) path ─────────────────────────────────────────────────
 
 
-def _explicit_anthropic(requested_provider, model_cfg, api_key, base_url, target_model):
-    base_url = base_url or _anthropic_cfg_base_url(model_cfg) or _ANTHROPIC_DEFAULT_BASE_URL
-    api_key = api_key or _anthropic_token_or_raise(model=target_model)
-    return _runtime("anthropic", "anthropic_messages", base_url, api_key, source="explicit", requested_provider=requested_provider)
-
-
 def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, resolve):
     """When no explicit key was given, take api_key / expiry / base_url from stored credentials
     (an explicit --base-url still wins over the stored one)."""
@@ -655,7 +557,7 @@ def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, ta
     api_key, base_url, expires_at = _creds_fallback(api_key, explicit_base_url, base_url,
                                                     state.get("agent_key_expires_at") or state.get("expires_at"), "expires_at",
                                                     _resolve_nous_creds)
-    return _runtime("nous", nous_api_mode(_effective_model(model_cfg, target_model)), base_url, api_key, source="explicit",
+    return _runtime("nous", "chat_completions", base_url, api_key, source="explicit",
                     expires_at=expires_at, requested_provider=requested_provider)
 
 
@@ -694,7 +596,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
 # Providers with a dedicated explicit-credential builder; everything else goes through the
 # registry ``api_key`` path (or None when the provider takes no explicit creds).
 _EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
-    "anthropic": _explicit_anthropic, "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
+    "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
 }
 
 
@@ -722,7 +624,7 @@ class _OAuthRuntimeSpec:
     """Env/auth-store OAuth providers resolved by a single credential call."""
 
     resolve: Callable[[], dict[str, Any]]
-    api_mode: Any  # str, or callable(model) -> str
+    api_mode: str
     default_source: str
     expiry_key: str
     failure_msg: str
@@ -732,7 +634,7 @@ class _OAuthRuntimeSpec:
 # ``resolve`` entries are late-bound lambdas so tests can monkeypatch the module-level
 # ``resolve_*_runtime_credentials`` names.
 _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
-    "nous": _OAuthRuntimeSpec(_resolve_nous_creds, nous_api_mode, "portal", "expires_at",
+    "nous": _OAuthRuntimeSpec(_resolve_nous_creds, "chat_completions", "portal", "expires_at",
                               "Auto-detected Nous provider but credentials failed"),
     "xai-oauth": _OAuthRuntimeSpec(lambda: resolve_xai_oauth_runtime_credentials(), "chat_completions", "hermes-auth-store",
                                    "last_refresh", "Auto-detected xAI OAuth provider but credentials failed", DEFAULT_XAI_OAUTH_BASE_URL),
@@ -746,8 +648,7 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
     creds = spec.resolve()
-    api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
-    return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
+    return _runtime(provider, spec.api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),
                     **{spec.expiry_key: creds.get(spec.expiry_key)}, requested_provider=requested_provider)
 
@@ -757,38 +658,11 @@ def _minimax_oauth_runtime(provider, requested_provider) -> Optional[dict[str, A
     if not (pconfig and pconfig.auth_type == "oauth_minimax"):
         return None
     creds = auth_mod.resolve_minimax_oauth_runtime_credentials()
-    return _runtime(provider, "anthropic_messages", creds["base_url"], creds["api_key"], source=creds.get("source", "oauth"),
+    return _runtime(provider, "chat_completions", creds["base_url"], creds["api_key"], source=creds.get("source", "oauth"),
                     requested_provider=requested_provider)
 
 
-# ── env/config paths for anthropic and registry api_key providers ──────────────────────────
-
-
-def _azure_anthropic_env_key(model_cfg: dict[str, Any]) -> str:
-    """Azure Anthropic key: `key_env` / `api_key_env` hints on the model config, then an inline
-    api_key (multi-profile setups), then the historical fixed names."""
-    for hint_key in ("key_env", "api_key_env"):
-        env_var = str(model_cfg.get(hint_key) or "").strip()
-        if env_var and (token := get_secret_str(env_var, "").strip()):
-            return token
-    return (str(model_cfg.get("api_key") or "").strip() or get_secret_str("AZURE_ANTHROPIC_KEY", "").strip()
-            or get_secret_str("ANTHROPIC_API_KEY", "").strip())
-
-
-def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:
-    """Native Anthropic (Messages API) from env/auth store; ``model.base_url`` honoured only when
-    the configured provider is anthropic (else another provider's endpoint would leak into Anthropic requests)."""
-    base_url = _anthropic_cfg_base_url(model_cfg) or _ANTHROPIC_DEFAULT_BASE_URL
-    # Microsoft Foundry endpoints reject Claude Code OAuth tokens, which resolve_anthropic_token()
-    # would return first — use the env key directly.
-    if base_url_host_matches(base_url, "azure.com"):
-        token = _azure_anthropic_env_key(model_cfg)
-        if not token:
-            raise AuthError("No Azure Anthropic API key found. Set AZURE_ANTHROPIC_KEY or ANTHROPIC_API_KEY, or point "
-                            "key_env/api_key_env in your config.yaml model section at a custom env var.")
-    else:
-        token = _anthropic_token_or_raise(model=target_model)
-    return _runtime("anthropic", "anthropic_messages", base_url, token, source="env", requested_provider=requested_provider)
+# ── env/config paths for registry api_key providers ────────────────────────────────────────
 
 
 def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model) -> dict[str, Any]:
@@ -867,13 +741,6 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
     if requested_provider == "moa":
         return _runtime("moa", "chat_completions", "moa://local", "moa-virtual-provider", source="moa-virtual-provider",
                         requested_provider=requested_provider)
-    # Azure Anthropic short-circuit: an explicit Azure endpoint with provider="anthropic" must
-    # bypass _resolve_named_custom_runtime (which would yield custom/chat_completions/no key).
-    eff_base = (explicit_base_url or "").strip()
-    if requested_provider == "anthropic" and base_url_host_matches(eff_base, "azure.com"):
-        return _runtime("anthropic", "anthropic_messages", eff_base.rstrip("/"),
-                        (explicit_api_key or "").strip() or _azure_anthropic_env_key({}), source="azure-explicit",
-                        requested_provider=requested_provider)
     return None
 
 
@@ -913,14 +780,14 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
     rung returns or raises, else falls to the next):
       1. disabled-provider guard (``providers.<name>.enabled: false``)
-      2. requested-name shortcuts: moa, anthropic@azure
+      2. requested-name shortcuts: moa
       3. named custom provider / llamacpp alias / bare-custom direct alias
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
       6. credential pool (OpenRouter pool only without custom endpoint/override)
       7. OAuth specs (nous/xai/qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → minimax-oauth
-         → external-process → anthropic env → registry api_key providers
+         → external-process → registry api_key providers
       8. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
@@ -989,8 +856,6 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
         yield _minimax_oauth_runtime(provider, requested_provider)
     if _is_external_process_provider(provider):
         yield _resolve_external_process_runtime(provider, requested_provider)
-    if provider == "anthropic":
-        yield _anthropic_env_runtime(requested_provider, model_cfg, target_model)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)

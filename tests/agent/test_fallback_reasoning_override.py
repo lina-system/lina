@@ -74,7 +74,6 @@ class TestFallbackReasoningOverride:
             "api_key": "key",
             "client_kwargs": {},
             "use_prompt_caching": False,
-            "use_native_cache_layout": False,
             "runtime_capabilities": {},
             "reasoning_config": {"enabled": True, "effort": "medium"},
             "compressor_model": "gemini-flash",

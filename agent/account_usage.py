@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx
 
-from agent.anthropic_credentials import _is_oauth_token, resolve_anthropic_token
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from hermes_time import safe_strftime
 
@@ -72,21 +71,6 @@ class AccountUsageSnapshot:
 
 def _snapshot(provider: str, source: str, windows: list, details: list, **kw: Any) -> AccountUsageSnapshot:
     return AccountUsageSnapshot(provider=provider, source=source, fetched_at=_utc_now(), windows=tuple(windows), details=tuple(details), **kw)
-
-
-def _parse_dt(value: Any) -> Optional[datetime]:
-    if value in {None, ""}:
-        return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=UTC)
-    if not isinstance(value, str) or not (text := value.strip()):
-        return None
-    text = text[:-1] + "+00:00" if text.endswith("Z") else text
-    try:
-        dt = datetime.fromisoformat(text)
-        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
-    except ValueError:
-        return None
 
 
 def _format_reset(dt: Optional[datetime]) -> str:
@@ -519,65 +503,6 @@ def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> Cred
     )
 
 
-def _get_json(url: str, headers: dict[str, str], *, timeout: float) -> dict:
-    with httpx.Client(timeout=timeout) as client:
-        response = client.get(url, headers=headers)
-        response.raise_for_status()
-    return response.json() or {}
-
-
-def _usage_windows(
-    source: dict, mapping: tuple[tuple[str, str], ...], used_key: str, reset_key: str, *, fraction: bool = False,
-    model_scoped: frozenset[str] | set[str] = frozenset(),
-) -> list[AccountUsageWindow]:
-    """Build windows from ``source[key][used_key]``; ``fraction`` scales values <= 1 to percent.
-    ``model_scoped`` keys build windows that cap only a model family, never the account."""
-    windows: list[AccountUsageWindow] = []
-    for key, label in mapping:
-        window = source.get(key) or {}
-        used = window.get(used_key)
-        if used is None:
-            continue
-        used = float(used)
-        if fraction and used <= 1:
-            used *= 100
-        windows.append(AccountUsageWindow(
-            label=label, used_percent=used, reset_at=_parse_dt(window.get(reset_key)),
-            scope="model" if key in model_scoped else "account",
-        ))
-    return windows
-
-
-def _fetch_anthropic_account_usage(
-    base_url: Optional[str] = None, api_key: Optional[str] = None
-) -> Optional[AccountUsageSnapshot]:
-    # An explicit api_key (live agent / per-credential pool read) must not be shadowed by
-    # the ambient OAuth singleton: fetch_account_usage(base_url, api_key) promises to
-    # report THAT credential's usage. An API key answers the OAuth usage endpoint with
-    # 401, so only an OAuth-shaped token reaches the fetch.
-    explicit = str(api_key or "").strip()
-    token = explicit or (resolve_anthropic_token() or "").strip()
-    if not token:
-        return None
-    if not _is_oauth_token(token):
-        return _snapshot("anthropic", "oauth_usage_api", [], [],
-                         unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
-               "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
-    payload = _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
-    windows = _usage_windows(
-        payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
-                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
-        model_scoped={"seven_day_opus", "seven_day_sonnet"},
-    )
-    details: list[str] = []
-    extra = payload.get("extra_usage") or {}
-    used_credits, monthly_limit = extra.get("used_credits"), extra.get("monthly_limit")
-    if extra.get("is_enabled") and _is_num(used_credits) and _is_num(monthly_limit):
-        details.append(f"Extra usage: {used_credits:.2f} / {monthly_limit:.2f} {extra.get('currency') or 'USD'}")
-    return _snapshot("anthropic", "oauth_usage_api", windows, details)
-
-
 def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
     runtime = resolve_runtime_provider(requested="openrouter", explicit_base_url=base_url, explicit_api_key=api_key)
     token = str(runtime.get("api_key", "") or "").strip()
@@ -616,7 +541,7 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
 
 
 _USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Optional[AccountUsageSnapshot]]] = {
-    "anthropic": _fetch_anthropic_account_usage, "openrouter": _fetch_openrouter_account_usage,
+    "openrouter": _fetch_openrouter_account_usage,
 }
 
 

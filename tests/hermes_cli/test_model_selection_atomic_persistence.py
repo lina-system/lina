@@ -34,14 +34,14 @@ _RESULT = ModelSwitchResult(
     new_model="new-model",
     target_provider="custom:new",
     base_url="https://new.example.test/v1",
-    api_mode="anthropic_messages",
+    api_mode="plugin_dialect",
     is_global=True,
 )
 _EXPECTED = {
     "default": "new-model",
     "provider": "custom:new",
     "base_url": "https://new.example.test/v1",
-    "api_mode": "anthropic_messages",
+    "api_mode": "plugin_dialect",
     "model_slots": {"fast": "keep-this"},
 }
 

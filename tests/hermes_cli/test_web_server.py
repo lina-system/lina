@@ -1860,7 +1860,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             json={
                 "id": "custom-responses", "name": "custom-responses",
                 "base_url": "https://responses-gateway.example.com/v1",
-                "model": "gpt-5.6-sol-high", "api_mode": "anthropic_messages", "make_default": True,
+                "model": "gpt-5.6-sol-high", "api_mode": "chat_completions", "make_default": True,
                 "models": ["gpt-5.6-sol", "gpt-5.6-sol-high"],
                 "model_details": [
                     {"id": "gpt-5.6-sol"},
@@ -1870,12 +1870,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         )
         assert response.status_code == 200
         row = next(e for e in response.json()["endpoints"] if e["id"] == "custom-responses")
-        assert row["api_mode"] == "anthropic_messages"
+        assert row["api_mode"] == "chat_completions"
         assert row["model"] == "gpt-5.6-sol"
 
         cfg = load_config()
         entry = cfg["providers"]["custom-responses"]
-        assert entry["api_mode"] == "anthropic_messages"
+        assert entry["api_mode"] == "chat_completions"
         assert entry["model"] == "gpt-5.6-sol"
         assert entry["models"]["gpt-5.6-sol-high"] == {"canonical_model": "gpt-5.6-sol", "reasoning_effort": "high"}
         assert cfg["model"]["default"] == "gpt-5.6-sol"
@@ -1885,7 +1885,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         self.client.post("/api/providers/custom-endpoints", json={
             "id": "custom-responses", "name": "custom-responses",
             "base_url": "https://responses-gateway.example.com/v1", "model": "gpt-5.6-sol"})
-        assert load_config()["providers"]["custom-responses"]["api_mode"] == "anthropic_messages"
+        assert load_config()["providers"]["custom-responses"]["api_mode"] == "chat_completions"
         self.client.post("/api/providers/custom-endpoints", json={
             "id": "custom-responses", "name": "custom-responses", "api_mode": "",
             "base_url": "https://responses-gateway.example.com/v1", "model": "gpt-5.6-sol"})
@@ -5652,12 +5652,12 @@ class TestSubmittedCustomEndpointSurvivesAssignment:
 
         cfg = {"model": {"provider": "openrouter", "default": "m"}}
         result = _validated_main_model_selection(
-            cfg, "custom", "qwen3:8b", "https://api.anthropic.com", "submitted-key")
+            cfg, "custom", "qwen3:8b", "https://relay.example.test/v1", "submitted-key")
 
-        assert result.base_url == "https://api.anthropic.com"
+        assert result.base_url == "https://relay.example.test/v1"
         # The wire protocol follows the endpoint that gets persisted, not the displaced env host.
-        assert result.api_mode == "anthropic_messages"
+        assert result.api_mode == "chat_completions"
         applied = _apply_main_model_assignment(cfg.get("model", {}), result, "submitted-key")
-        assert applied["base_url"] == "https://api.anthropic.com"
-        assert applied["api_mode"] == "anthropic_messages"
+        assert applied["base_url"] == "https://relay.example.test/v1"
+        assert applied["api_mode"] == "chat_completions"
         assert applied["api_key"] == "submitted-key"

@@ -47,7 +47,7 @@ FINAL = "CATALOG-TURN-COMPLETE"
 
 # Wire dialect the fake must see for each transport the runtime can resolve. A transport missing
 # here FAILS the matrix row (teach CatalogFake the dialect); it never becomes a skip.
-DIALECT_OF_API_MODE = {"chat_completions": "chat", "anthropic_messages": "anthropic"}
+DIALECT_OF_API_MODE = {"chat_completions": "chat", "plugin_dialect": "anthropic"}
 # Header that must carry the key, per dialect (Anthropic Messages = x-api-key; OpenAI wire = Bearer).
 AUTH_HEADER_OF_DIALECT = {"chat": "authorization", "anthropic": "x-api-key"}
 # Where the documented base-URL override points, per dialect (Anthropic needs a ``/anthropic``

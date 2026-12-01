@@ -115,21 +115,6 @@ def test_run_agent_azure_url_predicate():
     assert probe._is_azure_openai_url("https://openai.azure.com.evil.io/v1") is False
 
 
-def test_dotted_model_name_provider_allowlist_host_anchored():
-    from run_agent import AIAgent
-
-    probe = object.__new__(AIAgent)
-    probe.provider = ""
-    probe.base_url = "https://open.bigmodel.cn/api/paas/v4"
-    assert probe._anthropic_preserve_dots() is True
-    probe.base_url = "https://gateway.example.com/bigmodel.cn/v4"
-    assert probe._anthropic_preserve_dots() is False
-    probe.base_url = "https://aiplatform.googleapis.com/v1"
-    assert probe._anthropic_preserve_dots() is True
-    probe.base_url = "https://evil.io/aiplatform.googleapis.com/v1"
-    assert probe._anthropic_preserve_dots() is False
-
-
 def test_figma_remote_mcp_host_anchored():
     from tools.mcp_oauth import _is_figma_remote_mcp
 

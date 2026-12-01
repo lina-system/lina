@@ -27,7 +27,6 @@ def _make_call(api_kwargs, *, deltas_sent=False, api_mode="chat_completions"):
     call.agent = SimpleNamespace(
         provider="custom", model="gpt-5.6-sol", api_mode=api_mode,
         _interrupt_requested=False,
-        _is_provider_stream_parse_error=lambda e: False,
         _buffer_status=lambda text: call.buffered.append(text),
         _disable_streaming=False, _stream_5xx_probe_ts=None,
         _fire_stream_delta=lambda text: call.deltas.append(text),

@@ -43,24 +43,6 @@ def _jwt_with_claims(claims: dict) -> str:
     return f"{header}.{payload}.sig"
 
 
-class _FakeAnthropicStream:
-    def __init__(self, final_message):
-        self._final_message = final_message
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def __iter__(self):
-        # A completed Messages stream ends in message_stop (#121320 gate).
-        yield SimpleNamespace(type="message_stop")
-
-    def get_final_message(self):
-        return self._final_message
-
-
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Strip provider env vars so each test starts clean."""
@@ -334,27 +316,6 @@ class TestBuildCallKwargsMaxTokens:
     """
 
 
-    @pytest.mark.parametrize(
-        "provider,model,base_url",
-        [
-            ("minimax", "minimax-m2", "https://api.minimax.io/v1"),
-            ("custom", "claude", "https://proxy.example.com/anthropic/v1"),
-        ],
-    )
-    def test_keeps_max_tokens_on_anthropic_wire(self, provider, model, base_url):
-        from agent.auxiliary_client import _build_call_kwargs
-
-        kwargs = _build_call_kwargs(
-            provider=provider,
-            model=model,
-            messages=[{"role": "user", "content": "hi"}],
-            max_tokens=1234,
-            base_url=base_url,
-        )
-        assert kwargs["max_tokens"] == 1234
-        assert "max_completion_tokens" not in kwargs
-
-
     # ── MoA task should honor max_tokens on ALL providers (#reference_max_tokens) ──
 
     @pytest.mark.parametrize(
@@ -545,60 +506,6 @@ class TestResolveXaiOAuthForAux:
         )
 
 
-class TestAnthropicOAuthFlag:
-    """Test that OAuth tokens get is_oauth=True in auxiliary Anthropic client."""
-
-    def test_oauth_token_sets_flag(self, monkeypatch):
-        """OAuth tokens (sk-ant-oat01-*) should create client with is_oauth=True."""
-        monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-oat01-test-token")
-        with patch("agent.anthropic_adapter.build_anthropic_client") as mock_build:
-            mock_build.return_value = MagicMock()
-            from agent.auxiliary_client import _try_anthropic, AnthropicAuxiliaryClient
-            client, _model = _try_anthropic()
-            assert client is not None
-            assert isinstance(client, AnthropicAuxiliaryClient)
-            # The adapter inside should have is_oauth=True
-            adapter = client.chat.completions
-            assert adapter._is_oauth is True
-
-    def test_api_key_no_oauth_flag(self, monkeypatch):
-        """Regular API keys (sk-ant-api-*) should create client with is_oauth=False."""
-        with patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="sk-ant-api03-testkey1234"), \
-             patch("agent.anthropic_adapter.build_anthropic_client") as mock_build, \
-             patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            mock_build.return_value = MagicMock()
-            from agent.auxiliary_client import _try_anthropic, AnthropicAuxiliaryClient
-            client, _model = _try_anthropic()
-            assert client is not None
-            assert isinstance(client, AnthropicAuxiliaryClient)
-            adapter = client.chat.completions
-            assert adapter._is_oauth is False
-
-    def test_pool_entry_takes_priority_over_legacy_resolution(self):
-        class _Entry:
-            access_token = "sk-ant-oat01-pooled"
-            base_url = "https://api.anthropic.com"
-
-        class _Pool:
-            def has_credentials(self):
-                return True
-
-            def select(self):
-                return _Entry()
-
-        with (
-            patch("agent.auxiliary_client.load_pool", return_value=_Pool()),
-            patch("agent.anthropic_credentials.resolve_anthropic_token", side_effect=AssertionError("legacy path should not run")),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()) as mock_build,
-        ):
-            from agent.auxiliary_client import _try_anthropic
-
-            client, _model = _try_anthropic()
-
-        assert client is not None
-        assert mock_build.call_args.args[0] == "sk-ant-oat01-pooled"
-
-
 class TestResolveProviderClientUniversalModelFallback:
     """resolve_provider_client() picks a sensible model when callers pass none (#31845).
 
@@ -653,18 +560,6 @@ class TestResolveProviderClientUniversalModelFallback:
 
 class TestExplicitProviderRouting:
     """Test explicit provider selection bypasses auto chain correctly."""
-
-    def test_explicit_anthropic_api_key(self, monkeypatch):
-        """provider='anthropic' + regular API key should work with is_oauth=False."""
-        with patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="sk-ant-api-regular-key"), \
-             patch("agent.anthropic_adapter.build_anthropic_client") as mock_build, \
-             patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            mock_build.return_value = MagicMock()
-            client, _model = resolve_provider_client("anthropic")
-            assert client is not None
-            adapter = client.chat.completions
-            assert adapter._is_oauth is False
-
 
     def test_try_openrouter_pool_exhausted_falls_back_to_env(self, monkeypatch):
         """Pool present but exhausted → fall through to OPENROUTER_API_KEY env var."""
@@ -846,53 +741,6 @@ class TestGetTextAuxiliaryClient:
 
 class TestVisionClientFallback:
     """Vision client auto mode resolves known-good multimodal backends."""
-
-    def test_vision_auto_includes_active_provider_when_configured(self, monkeypatch):
-        """Active provider appears in available backends when credentials exist."""
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "***")
-        with (
-            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
-            patch("agent.auxiliary_client._read_main_provider", return_value="anthropic"),
-            patch("agent.auxiliary_client._read_main_model", return_value="claude-sonnet-4"),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="***"),
-        ):
-            backends = get_available_vision_backends()
-
-        assert "anthropic" in backends
-
-
-    def test_anthropic_auxiliary_client_aggregates_stream_response(self):
-        from agent.auxiliary_client import AnthropicAuxiliaryClient
-
-        final_message = SimpleNamespace(
-            content=[SimpleNamespace(type="text", text="streamed aux response")],
-            stop_reason="end_turn",
-            usage=SimpleNamespace(input_tokens=3, output_tokens=4),
-        )
-        messages_api = SimpleNamespace(
-            stream=MagicMock(return_value=_FakeAnthropicStream(final_message)),
-            create=MagicMock(return_value="raw event-stream text"),
-        )
-        real_client = SimpleNamespace(messages=messages_api)
-        client = AnthropicAuxiliaryClient(
-            real_client,
-            "claude-sonnet-4-20250514",
-            "sk-test",
-            "https://sse-only.example/v1",
-        )
-
-        response = client.chat.completions.create(
-            messages=[{"role": "user", "content": "summarize"}],
-            max_tokens=16,
-        )
-
-        messages_api.stream.assert_called_once()
-        messages_api.create.assert_not_called()
-        assert response.choices[0].message.content == "streamed aux response"
-        assert response.usage.prompt_tokens == 3
-        assert response.usage.completion_tokens == 4
-
 
 class TestAuxiliaryPoolAwareness:
 
@@ -1341,47 +1189,6 @@ class TestStaleFallbackCandidateSkip:
         return _AuxStreamTimeoutError(
             "auxiliary stream exceeded 120.0s total timeout")
 
-    def test_stale_anthropic_fallback_refreshes_and_retries(self, monkeypatch):
-        """401 from the fallback candidate → refresh its creds → retry succeeds."""
-        primary_client = MagicMock()
-        primary_client.base_url = "https://primary.example/v1"
-        primary_client.chat.completions.create.side_effect = self._timeout_err()
-
-        stale_fb = MagicMock()
-        stale_fb.base_url = "https://api.anthropic.com"
-        stale_fb.api_key = "expired-anthropic-token"
-        stale_fb.chat.completions.create.side_effect = _AuxAuth401("Invalid bearer token")
-
-        fresh_fb = MagicMock()
-        fresh_fb.base_url = "https://api.anthropic.com"
-        fresh_fb.chat.completions.create.return_value = _DummyResponse("fresh-fallback")
-
-        def _cached_client(provider, model=None, **kw):
-            if provider == "anthropic":
-                return (fresh_fb, "claude-haiku-4-5-20251001")
-            return (primary_client, "gpt-5.5")
-
-        with patch("agent.auxiliary_client._resolve_task_provider_model",
-                   return_value=("auto", None, None, None, None)), \
-             patch("agent.auxiliary_client._get_cached_client", side_effect=_cached_client), \
-             patch("agent.auxiliary_client._try_configured_fallback_chain",
-                   return_value=(None, None, "")), \
-             patch("agent.auxiliary_client._try_main_fallback_chain",
-                   return_value=(None, None, "")), \
-             patch("agent.auxiliary_client._try_payment_fallback",
-                   return_value=(stale_fb, "claude-haiku-4-5-20251001", "anthropic")), \
-             patch("agent.auxiliary_client._refresh_provider_credentials",
-                   return_value=True) as mock_refresh:
-            result = call_llm(
-                task="compression",
-                messages=[{"role": "user", "content": "summarize"}],
-            )
-
-        assert result.choices[0].message.content == "fresh-fallback"
-        mock_refresh.assert_called_once_with("anthropic", failed_api_key=stale_fb.api_key)
-        assert stale_fb.chat.completions.create.call_count == 1
-        assert fresh_fb.chat.completions.create.call_count == 1
-
     def test_unrefreshable_stale_candidate_is_skipped_to_next(self, monkeypatch):
         """Refresh fails (expired setup token) → candidate quarantined, chain
         walked again, next candidate serves the request."""
@@ -1684,43 +1491,6 @@ class TestTryMainAgentModelFallback:
 # ---------------------------------------------------------------------------
 # Gate: _resolve_api_key_provider must skip anthropic when not configured
 # ---------------------------------------------------------------------------
-
-
-def test_resolve_api_key_provider_skips_unconfigured_anthropic(monkeypatch):
-    """_resolve_api_key_provider must not try anthropic when user never configured it."""
-    from collections import OrderedDict
-    from hermes_cli.auth import ProviderConfig
-
-    # Build a minimal registry with only "anthropic" so the loop is guaranteed
-    # to reach it without being short-circuited by earlier providers.
-    fake_registry = OrderedDict({
-        "anthropic": ProviderConfig(
-            id="anthropic",
-            name="Anthropic",
-            auth_type="api_key",
-            inference_base_url="https://api.anthropic.com",
-            api_key_env_vars=("ANTHROPIC_API_KEY",),
-        ),
-    })
-
-    called = []
-
-    def mock_try_anthropic():
-        called.append("anthropic")
-        return None, None
-
-    monkeypatch.setattr("agent.auxiliary_client._try_anthropic", mock_try_anthropic)
-    monkeypatch.setattr("hermes_cli.auth.PROVIDER_REGISTRY", fake_registry)
-    monkeypatch.setattr(
-        "hermes_cli.auth.is_provider_explicitly_configured",
-        lambda pid: False,
-    )
-
-    from agent.auxiliary_client import _resolve_api_key_provider
-    _resolve_api_key_provider()
-
-    assert "anthropic" not in called, \
-        "_try_anthropic() should not be called when anthropic is not explicitly configured"
 
 
 def test_resolve_api_key_provider_skips_unconfigured_copilot(monkeypatch):
@@ -2359,70 +2129,6 @@ class TestAuxiliaryTaskExtraBody:
         assert any(rec.levelno == logging.WARNING for rec in caplog.records)
 
 
-    def test_anthropic_aux_client_forwards_extra_body_reasoning(self):
-        """_AnthropicCompletionsAdapter passes extra_body.reasoning into
-        build_anthropic_kwargs as reasoning_config."""
-        from agent.auxiliary_client import _AnthropicCompletionsAdapter
-
-        adapter = _AnthropicCompletionsAdapter(MagicMock(), "claude-sonnet-4-6", is_oauth=False)
-
-        with patch("agent.anthropic_adapter.build_anthropic_kwargs",
-                   return_value={"model": "claude-sonnet-4-6", "messages": [], "max_tokens": 64}) as mock_bak, \
-             patch("agent.anthropic_adapter.create_anthropic_message") as mock_create, \
-             patch("agent.transports.get_transport") as mock_gt:
-            mock_gt.return_value.normalize_response.return_value = MagicMock(
-                content="ok", tool_calls=None, reasoning=None, finish_reason="stop",
-                usage=None, provider_data=None,
-            )
-            adapter.create(
-                model="claude-sonnet-4-6",
-                messages=[{"role": "user", "content": "hi"}],
-                max_tokens=64,
-                extra_body={"reasoning": {"enabled": True, "effort": "low"}},
-            )
-
-        assert mock_bak.call_args.kwargs["reasoning_config"] == {
-            "enabled": True, "effort": "low",
-        }
-        mock_create.assert_called_once()
-
-    def _run_anthropic_adapter(self, *, call_extra_body=None, bak_result=None):
-        """Drive _AnthropicCompletionsAdapter.create() with mocked SDK layers;
-        return the api_kwargs handed to create_anthropic_message."""
-        from agent.auxiliary_client import _AnthropicCompletionsAdapter
-
-        adapter = _AnthropicCompletionsAdapter(MagicMock(), "claude-sonnet-4-6", is_oauth=False)
-        bak_result = bak_result or {
-            "model": "claude-sonnet-4-6", "messages": [], "max_tokens": 64,
-        }
-        with patch("agent.anthropic_adapter.build_anthropic_kwargs",
-                   return_value=dict(bak_result)), \
-             patch("agent.anthropic_adapter.create_anthropic_message") as mock_create, \
-             patch("agent.transports.get_transport") as mock_gt:
-            mock_gt.return_value.normalize_response.return_value = MagicMock(
-                content="ok", tool_calls=None, reasoning=None, finish_reason="stop",
-                usage=None, provider_data=None,
-            )
-            kwargs = {
-                "model": "claude-sonnet-4-6",
-                "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 64,
-            }
-            if call_extra_body is not None:
-                kwargs["extra_body"] = call_extra_body
-            adapter.create(**kwargs)
-        return mock_create.call_args.args[1]
-
-    def test_anthropic_aux_extra_body_passthrough(self):
-        """Bug B (#37217): vendor fields in extra_body reach the Anthropic SDK."""
-        api_kwargs = self._run_anthropic_adapter(
-            call_extra_body={"thinking": {"type": "disabled"}, "metadata": {"user_id": "u1"}},
-        )
-        assert api_kwargs["extra_body"] == {
-            "thinking": {"type": "disabled"}, "metadata": {"user_id": "u1"},
-        }
-
-
     def test_bare_custom_auth_error_does_not_fall_back_to_env_base_url(self, monkeypatch):
         """Bare 'custom' with nothing configured: the main resolver raises AuthError; aux must
         return no endpoint rather than route to a stale env OPENAI_BASE_URL with a placeholder key."""
@@ -2438,46 +2144,6 @@ class TestAuxiliaryTaskExtraBody:
 # ---------------------------------------------------------------------------
 # Anthropic-compatible image block conversion
 # ---------------------------------------------------------------------------
-
-class TestAnthropicCompatImageConversion:
-    """Tests for _is_anthropic_compat_endpoint and _convert_openai_images_to_anthropic."""
-
-
-    def test_url_based_detection(self):
-        from agent.auxiliary_client import _is_anthropic_compat_endpoint
-        assert _is_anthropic_compat_endpoint("custom", "https://api.minimax.io/anthropic")
-        assert _is_anthropic_compat_endpoint("custom", "https://example.com/anthropic/v1")
-        assert not _is_anthropic_compat_endpoint("custom", "https://api.openai.com/v1")
-
-
-    def test_url_image_converted(self):
-        from agent.auxiliary_client import _convert_openai_images_to_anthropic
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": "https://example.com/img.jpg"}}
-            ]
-        }]
-        result = _convert_openai_images_to_anthropic(messages)
-        img_block = result[0]["content"][0]
-        assert img_block["type"] == "image"
-        assert img_block["source"]["type"] == "url"
-        assert img_block["source"]["url"] == "https://example.com/img.jpg"
-
-
-    def test_url_video_converted_to_video_block(self):
-        from agent.auxiliary_client import _convert_openai_images_to_anthropic
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "video_url", "video_url": {"url": "https://example.com/clip.mp4"}}
-            ],
-        }]
-        result = _convert_openai_images_to_anthropic(messages)
-        vid_block = result[0]["content"][0]
-        assert vid_block["type"] == "video"
-        assert vid_block["source"] == {"type": "url", "url": "https://example.com/clip.mp4"}
-
 
 class _AuxAuth401(Exception):
     status_code = 401
@@ -2530,44 +2196,6 @@ class TestAuxiliaryAuthRefreshRetry:
         mock_refresh.assert_called_once_with("xai-oauth")
 
 
-    def test_refresh_provider_credentials_force_refreshes_anthropic_oauth_and_evicts_cache(self, monkeypatch):
-        stale_client = MagicMock()
-        from agent.auxiliary_client import _client_cache_key
-        cache_key = _client_cache_key("anthropic", async_mode=False)
-
-        monkeypatch.setenv("ANTHROPIC_TOKEN", "")
-        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "")
-
-        with (
-            patch("agent.auxiliary_client._client_cache", {cache_key: (stale_client, "claude-haiku-4-5-20251001", None)}),
-            # Anthropic credential sourcing lives in agent/anthropic_credentials.py;
-            # patch it at that definition site so both the direct call here and
-            # the re-read inside ``_refresh_oauth_token`` see the same stub.
-            patch("agent.anthropic_credentials.read_claude_code_credentials", return_value={
-                "accessToken": "expired-token",
-                "refreshToken": "refresh-token",
-                "expiresAt": 0,
-            }),
-            patch("agent.anthropic_credentials.refresh_anthropic_oauth_pure", return_value={
-                "access_token": "fresh-token",
-                "refresh_token": "refresh-token-2",
-                "expires_at_ms": 9999999999999,
-            }) as mock_refresh_oauth,
-            patch("agent.anthropic_credentials._write_claude_code_credentials") as mock_write,
-        ):
-            from agent.auxiliary_client import _refresh_provider_credentials
-
-            assert _refresh_provider_credentials("anthropic", failed_api_key="expired-token") is True
-            import agent.auxiliary_client as aux
-            assert cache_key not in aux._client_cache  # evicted, not closed (in-flight users)
-
-        mock_refresh_oauth.assert_called_once_with("refresh-token", use_json=False)
-        mock_write.assert_called_once_with(
-            "fresh-token", "refresh-token-2", 9999999999999, spent_refresh_token="refresh-token")
-        stale_client.close.assert_not_called()
-
-
 class TestAuxiliaryPoolRotationRetry:
     def test_call_llm_rotates_explicit_provider_pool_on_429(self):
         rate_err = Exception("usage limit reached")
@@ -2617,121 +2245,6 @@ class TestAuxiliaryPoolRotationRetry:
         assert len(pool.rotate_calls) == 1
         assert pool.rotate_calls[0]["status_code"] == 429
         mock_fallback.assert_not_called()
-
-
-class TestAnthropicAuxiliaryReasoningTranslation:
-    """Native Anthropic aux adapters must receive normalized Hermes reasoning.
-
-    MoA slot reasoning is carried through call_llm as a Hermes
-    ``reasoning_config``. The native Anthropic Messages path cannot consume the
-    generic OpenAI-style ``extra_body.reasoning`` fallback, so assert the final
-    ``messages.create`` kwargs contain Anthropic's provider-aware wire shape.
-    """
-
-    @staticmethod
-    def _build_adapter(model="claude-fable-5"):
-        from agent.auxiliary_client import _AnthropicCompletionsAdapter
-
-        captured = {}
-
-        class _Messages:
-            def create(self, **kwargs):
-                captured.update(kwargs)
-                return SimpleNamespace(
-                    content=[SimpleNamespace(type="text", text="ok")],
-                    stop_reason="end_turn",
-                    usage=SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2),
-                )
-
-        real_client = SimpleNamespace(messages=_Messages())
-        return _AnthropicCompletionsAdapter(real_client, model), captured
-
-    def test_reasoning_config_reaches_native_anthropic_wire_kwargs(self):
-        adapter, captured = self._build_adapter()
-
-        adapter.create(
-            model="claude-fable-5",
-            messages=[{"role": "user", "content": "hi"}],
-            _reasoning_config={"enabled": True, "effort": "medium"},
-        )
-
-        assert captured["thinking"] == {"type": "adaptive", "display": "summarized"}
-        assert captured["output_config"] == {"effort": "medium"}
-        assert "extra_body" not in captured
-
-    def test_build_call_kwargs_private_reasoning_only_for_anthropic_messages(self):
-        anthropic_kwargs = _build_call_kwargs(
-            "anthropic",
-            "claude-fable-5",
-            [{"role": "user", "content": "hi"}],
-            reasoning_config={"enabled": True, "effort": "medium"},
-            base_url="https://api.anthropic.com/v1",
-        )
-        assert anthropic_kwargs["_reasoning_config"] == {"enabled": True, "effort": "medium"}
-
-        proxy_kwargs = _build_call_kwargs(
-            "custom",
-            "claude-fable-5",
-            [{"role": "user", "content": "hi"}],
-            reasoning_config={"enabled": True, "effort": "medium"},
-            base_url="https://example.test/anthropic/v1",
-        )
-        assert proxy_kwargs["_reasoning_config"] == {"enabled": True, "effort": "medium"}
-
-        openai_wire_kwargs = _build_call_kwargs(
-            "custom",
-            "gpt-compatible",
-            [{"role": "user", "content": "hi"}],
-            reasoning_config={"enabled": True, "effort": "medium"},
-            base_url="https://example.test/v1",
-        )
-        assert "_reasoning_config" not in openai_wire_kwargs
-
-    def test_anthropic_messages_profile_keeps_reasoning_reachable(self, monkeypatch):
-        # synthetic-messages: OpenAI-shaped URL, anthropic_messages api_mode, and a profile
-        # class that overrides build_api_kwargs_extras (so the generic extra_body.reasoning
-        # fallback the adapter used to read is suppressed). The adapter must still be told.
-        import providers
-        from providers.base import ProviderProfile
-
-        providers.list_providers()
-        class MessagesProfile(ProviderProfile):
-            def build_api_kwargs_extras(self, **context):
-                return {}, {}
-
-        monkeypatch.setitem(providers._REGISTRY, "synthetic-messages",
-                            MessagesProfile(name="synthetic-messages", api_mode="anthropic_messages"))
-
-        assert providers.get_provider_profile("synthetic-messages") is not None
-        rc = {"enabled": False}
-        kwargs = _build_call_kwargs(
-            "synthetic-messages", "claude-haiku-4-5-20251001", [{"role": "user", "content": "hi"}],
-            reasoning_config=rc, base_url="https://synthetic.example/v1",
-        )
-        assert kwargs["_reasoning_config"] == rc
-        chat_kwargs = _build_call_kwargs(
-            "magpie", "Qwen/Qwen3.7-Max", [{"role": "user", "content": "hi"}],
-            reasoning_config=rc, base_url="https://synthetic.example/v1",
-        )
-        assert "_reasoning_config" not in chat_kwargs
-
-    def test_anthropic_messages_profile_resolves_to_messages_adapter(self, monkeypatch):
-        import providers
-        from providers.base import ProviderProfile
-        from hermes_cli.auth import PROVIDER_REGISTRY, ProviderConfig
-        from agent.auxiliary_client import AnthropicAuxiliaryClient
-
-        providers.list_providers()
-        profile = ProviderProfile(name="synthetic-messages", api_mode="anthropic_messages")
-        monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
-        monkeypatch.setitem(PROVIDER_REGISTRY, profile.name, ProviderConfig(
-            id=profile.name, name="Synthetic Messages", auth_type="api_key",
-            inference_base_url="https://synthetic.example/v1", api_key_env_vars=("SYNTHETIC_API_KEY",),
-        ))
-        monkeypatch.setenv("SYNTHETIC_API_KEY", "sk-test-synthetic")
-        client, _ = resolve_provider_client(profile.name, model="claude-haiku-4-5-20251001")
-
-        assert isinstance(client, AnthropicAuxiliaryClient)
 
 
 class TestAuxiliaryProviderProfileReasoning:
@@ -2850,21 +2363,22 @@ class TestAuxiliaryClientPoisonedCacheEviction:
         sync wrapper's _real_client walk but missed the async wrappers.
         """
         from agent.auxiliary_client import (
-            _client_cache, _client_cache_lock, _evict_cached_client_instance,
-            AnthropicAuxiliaryClient, AsyncAnthropicAuxiliaryClient,
+            _AsyncAuxiliaryClientBase, _client_cache, _client_cache_lock, _evict_cached_client_instance,
         )
 
         real = SimpleNamespace(close=lambda: None)
-        sync_wrapper = AnthropicAuxiliaryClient(real, "claude-haiku-4-5", "k", "https://api.anthropic.com")
-        async_wrapper = AsyncAnthropicAuxiliaryClient(sync_wrapper)
+        sync_wrapper = SimpleNamespace(
+            _real_client=real, api_key="k", base_url="https://adapter.example/v1",
+            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: None)))
+        async_wrapper = _AsyncAuxiliaryClientBase(sync_wrapper)
         with _client_cache_lock:
             _client_cache.clear()
-            _client_cache[("anthropic", False, None, None, None)] = (sync_wrapper, "claude-haiku-4-5", None)
-            _client_cache[("anthropic", True, None, None, None)] = (async_wrapper, "claude-haiku-4-5", None)
+            _client_cache[("adapter", False, None, None, None)] = (sync_wrapper, "m", None)
+            _client_cache[("adapter", True, None, None, None)] = (async_wrapper, "m", None)
         try:
             assert _evict_cached_client_instance(real) is True
-            assert ("anthropic", False, None, None, None) not in _client_cache
-            assert ("anthropic", True, None, None, None) not in _client_cache, (
+            assert ("adapter", False, None, None, None) not in _client_cache
+            assert ("adapter", True, None, None, None) not in _client_cache, (
                 "async cache entry survived eviction — wrapper is missing _real_client"
             )
         finally:
@@ -3052,32 +2566,6 @@ def test_pool_runtime_base_url_uses_nous_env_override(monkeypatch):
     monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://ai.wildebeest-newton.ts.net/v1")
 
     assert _pool_runtime_base_url(entry) == "https://ai.wildebeest-newton.ts.net/v1"
-
-
-class TestAnthropicExplicitApiKey:
-    """Test that explicit_api_key is correctly propagated to _try_anthropic().
-
-    Parity with the OpenRouter fix in #18768: resolve_provider_client() passes
-    explicit_api_key to _try_openrouter(), but the anthropic branch was not
-    updated — _try_anthropic() always fell back to resolve_anthropic_token()
-    even when an explicit key was supplied (e.g. from a fallback_model entry).
-    """
-
-
-    def test_resolve_provider_client_passes_explicit_api_key_to_anthropic(self):
-        """resolve_provider_client(provider='anthropic', explicit_api_key=...) must propagate the key."""
-        with patch("agent.anthropic_credentials.resolve_anthropic_token", return_value="env-key"), \
-             patch("agent.anthropic_adapter.build_anthropic_client") as mock_build, \
-             patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)):
-            mock_build.return_value = MagicMock()
-            client, _model = resolve_provider_client(
-                provider="anthropic",
-                explicit_api_key="explicit-fallback-key",
-            )
-        assert client is not None
-        assert mock_build.call_args.args[0] == "explicit-fallback-key", (
-            "resolve_provider_client must forward explicit_api_key to _try_anthropic()"
-        )
 
 
 # ── Auxiliary unhealthy-provider TTL cache (issue #23570) ────────────────
@@ -3674,98 +3162,6 @@ class TestNoProgressTimeoutTaskConfigGating:
         assert "no_progress_timeout" not in client.chat.completions.create.call_args.kwargs
 
 
-class TestSynchronousFallbackCachePlans:
-    @staticmethod
-    def _run_configured_fallback(monkeypatch, entry):
-        from agent.auxiliary_client import (
-            _call_fallback_candidate_sync,
-            _try_configured_fallback_chain,
-        )
-
-        client = MagicMock()
-        client.base_url = entry["base_url"]
-        client.chat.completions.create.return_value = _DummyResponse()
-        resolved_calls = []
-
-        def resolve(provider, model=None, **kwargs):
-            resolved_calls.append((provider, model, kwargs))
-            return client, model
-
-        monkeypatch.setattr("agent.auxiliary_client.resolve_provider_client", resolve)
-        monkeypatch.setattr(
-            "agent.auxiliary_client._get_auxiliary_task_config",
-            lambda task: {"fallback_chain": [entry]},
-        )
-        fallback_client, fallback_model, label = _try_configured_fallback_chain(
-            task="moa_aggregator",
-            failed_provider="primary",
-        )
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "lookup",
-                "parameters": {"type": "object", "properties": {}},
-            },
-        }]
-        _call_fallback_candidate_sync(
-            fallback_client,
-            fallback_model,
-            label,
-            task="moa_aggregator",
-            messages=[
-                {"role": "system", "content": "stable prefix"},
-                {"role": "user", "content": "lookup"},
-            ],
-            temperature=None,
-            max_tokens=None,
-            tools=tools,
-            effective_timeout=30.0,
-            effective_extra_body={},
-            reasoning_config=None,
-        )
-        return client, resolved_calls, tools
-
-    def test_direct_anthropic_fallback_uses_entry_destination_for_tool_marker(self, monkeypatch):
-        client, resolved_calls, tools = self._run_configured_fallback(monkeypatch, {
-            "provider": "anthropic",
-            "model": "claude-sonnet-4-6",
-            "base_url": "https://api.anthropic.com",
-            "api_mode": "anthropic_messages",
-        })
-
-        assert resolved_calls == [(
-            "anthropic",
-            "claude-sonnet-4-6",
-            {
-                "explicit_base_url": "https://api.anthropic.com",
-                "explicit_api_key": None,
-                "api_mode": "anthropic_messages",
-            },
-        )]
-        wire_tools = client.chat.completions.create.call_args.kwargs["tools"]
-        assert "cache_control" in wire_tools[-1]
-        assert "cache_control" not in tools[-1]
-
-    def test_third_party_anthropic_fallback_keeps_message_markers_without_tool_marker(self, monkeypatch):
-        client, resolved_calls, tools = self._run_configured_fallback(monkeypatch, {
-            "provider": "custom",
-            "model": "claude-sonnet-4-6",
-            "base_url": "https://api.minimax.io/anthropic",
-            "api_mode": "anthropic_messages",
-        })
-
-        assert resolved_calls[0][2]["explicit_base_url"] == "https://api.minimax.io/anthropic"
-        assert resolved_calls[0][2]["api_mode"] == "anthropic_messages"
-        wire_request = client.chat.completions.create.call_args.kwargs
-        assert "cache_control" not in wire_request["tools"][-1]
-        assert "cache_control" not in tools[-1]
-        assert any(
-            isinstance(part, dict) and "cache_control" in part
-            for message in wire_request["messages"]
-            for part in (message.get("content") if isinstance(message.get("content"), list) else [])
-        )
-
-
 class TestAsynchronousFallbackCachePlans:
     @pytest.mark.asyncio
     async def test_async_fallback_replans_cache_sections_like_sync(self, monkeypatch):
@@ -3776,10 +3172,10 @@ class TestAsynchronousFallbackCachePlans:
         )
 
         entry = {
-            "provider": "anthropic",
-            "model": "claude-sonnet-4-6",
-            "base_url": "https://api.anthropic.com",
-            "api_mode": "anthropic_messages",
+            "provider": "openrouter",
+            "model": "anthropic/claude-sonnet-4.6",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
         }
         client = MagicMock()
         client.base_url = entry["base_url"]
@@ -3824,8 +3220,8 @@ class TestAsynchronousFallbackCachePlans:
             reasoning_config=None,
         )
 
-        wire_tools = client.chat.completions.create.call_args.kwargs["tools"]
-        assert "cache_control" in wire_tools[-1]
+        wire_messages = client.chat.completions.create.call_args.kwargs["messages"]
+        assert any("cache_control" in part for part in wire_messages[0]["content"])
         assert "cache_control" not in tools[-1]
 
 

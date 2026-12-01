@@ -240,5 +240,5 @@ def test_should_use_direct_api_call_gate_is_unchanged():
     assert should_use_direct_api_call(mk("cron")) is True
     assert should_use_direct_api_call(mk("subagent")) is True
     assert should_use_direct_api_call(mk("cli")) is False
-    assert should_use_direct_api_call(mk("cron", api_mode="anthropic_messages")) is False
+    assert should_use_direct_api_call(mk("cron", api_mode="plugin_dialect")) is False
     assert should_use_direct_api_call(mk("cron", provider="moa")) is False

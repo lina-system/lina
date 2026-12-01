@@ -16,7 +16,6 @@ class TurnRetryState:
 
     # Per-provider OAuth / credential refresh guards
     xai_oauth_auth_retry_attempted: bool = False
-    anthropic_auth_retry_attempted: bool = False
     nous_auth_retry_attempted: bool = False
     nous_paid_entitlement_refresh_attempted: bool = False
     # Nous free tier: one model move onto the tier's own model after a ``model_not_free``
@@ -33,7 +32,6 @@ class TurnRetryState:
     image_shrink_retry_attempted: bool = False
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_attempted: bool = False
-    oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
 
     # Transport / rate-limit recovery

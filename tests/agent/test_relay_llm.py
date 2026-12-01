@@ -41,7 +41,7 @@ def relay_turn(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "api_mode",
-    ["chat_completions", "anthropic_messages"],
+    ["chat_completions", "plugin_dialect"],
 )
 def test_relay_request_body_omits_client_timeout(api_mode):
     request = {"model": "test-model", "timeout": 1800.0}
@@ -160,21 +160,20 @@ def test_stream_execution_uses_canonical_relay_operation_name(relay_turn, monkey
         name="custom",
         model_name="test-model",
         finalizer=lambda: {"content": "done"},
-        metadata={"api_mode": "anthropic_messages"},
+        metadata={"api_mode": "chat_completions"},
     )
 
     try:
         assert list(stream) == [{"delta": "done"}]
     finally:
         stream.close()
-    assert observed_names == ["anthropic.messages"]
+    assert observed_names == ["openai.chat_completions"]
 
 
 @pytest.mark.parametrize(
     ("api_mode", "operation", "codec_class"),
     [
         ("chat_completions", "openai.chat_completions", "OpenAIChatCodec"),
-        ("anthropic_messages", "anthropic.messages", "AnthropicMessagesCodec"),
     ],
 )
 def test_relay_protocol_drives_operation_and_codec(
@@ -243,7 +242,7 @@ def test_provider_request_overlays_interceptor_added_extra_body():
 
 @pytest.mark.parametrize(
     "api_mode",
-    ["chat_completions", "anthropic_messages"],
+    ["chat_completions"],
 )
 def test_provider_request_maps_headers_for_supported_sdk_modes(api_mode):
     original = {"model": "test-model"}
@@ -547,60 +546,6 @@ def test_live_stream_defers_runtime_shutdown_until_exhaustion(
         relay_runtime._reset_for_tests()
 
 
-def test_anthropic_stream_accumulator_merges_plain_provider_object():
-    accumulator = relay_llm.AnthropicStreamAccumulator()
-    accumulator.observe({
-        "type": "message_start",
-        "message": {
-            "id": "message-1",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-test",
-            "usage": {"input_tokens": 10},
-        },
-    })
-    accumulator.observe({
-        "type": "content_block_start",
-        "index": 0,
-        "content_block": {"type": "text", "text": "hello"},
-    })
-
-    response = accumulator.response(
-        SimpleNamespace(
-            id="message-1",
-            type="message",
-            role="assistant",
-            model="claude-test",
-            content=[],
-            stop_reason=None,
-            usage={"input_tokens": 10},
-        )
-    )
-
-    assert response.id == "message-1"
-    assert response.content[0].text == "hello"
-    assert response.usage.input_tokens == 10
-
-
-def test_anthropic_stream_accumulator_null_delta_usage_keeps_message_start_counts():
-    """The SDK's ``MessageDeltaUsage`` serializes the fields message_delta omits as null; they
-    must not erase the input / cache counts message_start reported (span token counts went null)."""
-    accumulator = relay_llm.AnthropicStreamAccumulator()
-    accumulator.observe({"type": "message_start", "message": {
-        "id": "message-1", "type": "message", "role": "assistant", "model": "claude-test",
-        "usage": {"input_tokens": 12, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 200,
-                  "output_tokens": 1},
-    }})
-    accumulator.observe({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {
-        "output_tokens": 42, "input_tokens": None, "cache_read_input_tokens": None,
-        "cache_creation_input_tokens": None,
-    }})
-
-    assert accumulator.finalize()["usage"] == {
-        "input_tokens": 12, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 200, "output_tokens": 42,
-    }
-
-
 def test_jsonable_does_not_probe_dynamic_attributes():
     class DynamicProviderObject:
         def __getattr__(self, name):
@@ -638,97 +583,6 @@ async def test_async_provider_callback_preserves_caller_context(relay_turn):
     )
 
     assert result == {"caller_value": "caller"}
-
-
-def test_anthropic_stream_callbacks_do_not_reenter_captured_context(
-    relay_turn,
-    monkeypatch,
-):
-    del relay_turn
-    caller_value = contextvars.ContextVar(
-        "anthropic_stream_caller_value",
-        default="default",
-    )
-    caller_value.set("caller")
-    callback_context = contextvars.copy_context()
-    real_copy_context = contextvars.copy_context
-    copy_count = 0
-
-    def capture_callback_context():
-        nonlocal copy_count
-        copy_count += 1
-        if copy_count == 1:
-            return callback_context
-        return real_copy_context()
-
-    monkeypatch.setattr(
-        relay_llm.contextvars,
-        "copy_context",
-        capture_callback_context,
-    )
-    observed = []
-    accumulator = relay_llm.AnthropicStreamAccumulator()
-
-    def observe_chunk(chunk):
-        observed.append(caller_value.get())
-        accumulator.observe(chunk)
-
-    chunks = [
-        {
-            "type": "message_start",
-            "message": {
-                "id": "message-1",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-test",
-                "usage": {"input_tokens": 1, "output_tokens": 0},
-            },
-        },
-        {
-            "type": "message_delta",
-            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-            "usage": {"output_tokens": 1},
-        },
-    ]
-    stream = relay_llm.stream(
-        {
-            "model": "claude-test",
-            "max_tokens": 16,
-            "messages": [{"role": "user", "content": "hi"}],
-        },
-        lambda _request: iter(chunks),
-        session_id="session-1",
-        name="anthropic",
-        model_name="claude-test",
-        finalizer=accumulator.finalize,
-        on_chunk=observe_chunk,
-        metadata={
-            "api_mode": "anthropic_messages",
-            "api_request_id": "request-anthropic-context-reentry",
-        },
-    )
-
-    entered = threading.Event()
-    release = threading.Event()
-
-    def hold_callback_context() -> None:
-        def wait() -> None:
-            entered.set()
-            assert release.wait(timeout=5)
-
-        callback_context.run(wait)
-
-    holder = threading.Thread(target=hold_callback_context)
-    holder.start()
-    assert entered.wait(timeout=1)
-    try:
-        assert list(stream) == chunks
-    finally:
-        release.set()
-        holder.join(timeout=1)
-
-    assert holder.is_alive() is False
-    assert observed == ["caller", "caller"]
 
 
 def test_explicit_stream_close_surfaces_provider_close_failure(relay_turn):
@@ -1250,7 +1104,7 @@ def test_anthropic_codec_preserves_tool_history_and_cached_system_blocks(relay_t
         name="anthropic",
         model_name="claude-sonnet-4-5",
         metadata={
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "api_request_id": "request-anthropic",
         },
     )

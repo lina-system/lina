@@ -79,7 +79,6 @@ model:
   #   "openrouter"   - OpenRouter (requires: OPENROUTER_API_KEY or OPENAI_API_KEY)
   #   "nous"         - Nous Portal OAuth (requires: hermes auth add nous)
   #   "nous-api"     - Nous Portal API key (requires: NOUS_API_KEY)
-  #   "anthropic"    - Direct Anthropic API (requires: ANTHROPIC_API_KEY)
   #   "gemini"      - Use Google AI Studio direct (requires: GOOGLE_API_KEY or GEMINI_API_KEY)
   #   "zai"         - Use z.ai / ZhipuAI GLM models (requires: GLM_API_KEY)
   #   "kimi-coding"  - Kimi / Moonshot AI (requires: KIMI_API_KEY)
@@ -149,7 +148,6 @@ model:
   #   X-Stainless-*) when a custom provider sits behind a gateway/WAF that
   #   rejects them — e.g. an upstream that returns "502 Upstream access
   #   forbidden" for the SDK default User-Agent but accepts a plain one.
-  #   Applies on the OpenAI wire only (not native Anthropic).
   #
   # default_headers:
   #   User-Agent: "curl/8.7.1"
@@ -238,8 +236,7 @@ model:
 #     api_mode: chat_completions
 #     key_cmd: "my-auth-cli print-token --profile prod"
 #
-# Worked example — an AI gateway that routes by model family, so one entry per
-# wire format shares the same credential helper:
+# Worked example — an AI gateway whose OpenAI-compatible route shares a credential helper:
 #
 # providers:
 #   dbx:                             # OpenAI-compatible (MLflow) route
@@ -247,17 +244,11 @@ model:
 #     api_mode: chat_completions
 #     model: databricks-claude-sonnet-4-6
 #     key_cmd: "databricks auth token -p MY-PROFILE"
-#   dbx-claude:                      # Anthropic Messages route
-#     base_url: "https://<workspace>.cloud.databricks.com/ai-gateway/anthropic"
-#     api_mode: anthropic_messages
-#     model: databricks-claude-fable-5
-#     key_cmd: "databricks auth token -p MY-PROFILE"
 
 # Named provider overrides (optional)
 # Use this for per-provider request timeouts, non-stream stale timeouts,
 # and per-model exceptions.
-# Applies to the primary turn client on every api_mode (OpenAI-wire, native
-# Anthropic, and Anthropic-compatible providers), the fallback chain, and
+# Applies to the primary turn client, the fallback chain, and
 # client rebuilds during credential rotation.  For OpenAI-wire chat
 # completions (streaming and non-streaming) the configured value is also
 # used as the per-request ``timeout=`` kwarg so it wins over the legacy
@@ -265,7 +256,7 @@ model:
 # ``stale_timeout_seconds`` controls the non-streaming stale-call detector and
 # wins over the legacy HERMES_API_CALL_STALE_TIMEOUT env var. Leaving these
 # unset keeps the legacy defaults (HERMES_API_TIMEOUT=1800s,
-# HERMES_API_CALL_STALE_TIMEOUT=90s, native Anthropic 900s). The
+# HERMES_API_CALL_STALE_TIMEOUT=90s). The
 # implicit non-stream stale detector is auto-disabled for local endpoints
 # and can scale upward for very large contexts.
 #
@@ -273,12 +264,8 @@ model:
 #   ollama-local:
 #     request_timeout_seconds: 300   # Longer timeout for local cold-starts
 #     stale_timeout_seconds: 900     # Explicitly re-enable stale detection on local endpoints
-#   anthropic:
-#     request_timeout_seconds: 30    # Fast-fail cloud requests
-#     models:
-#       claude-opus-4.6:
-#         timeout_seconds: 600       # Longer timeout for extended-thinking Opus calls
 #   openrouter:
+#     request_timeout_seconds: 30    # Fast-fail cloud requests
 #     models:
 #       openai/gpt-5.4:
 #         stale_timeout_seconds: 1800  # Longer non-stream stale timeout for slow large-context turns
@@ -820,8 +807,8 @@ compression:
 # =============================================================================
 # Anthropic prompt caching TTL
 # =============================================================================
-# When prompt caching is active (Claude via OpenRouter or native Anthropic),
-# Anthropic supports two TTL tiers for cached prefixes: "5m" (default) and
+# When prompt caching is active (Claude via OpenRouter and the other
+# cache_control routes), Anthropic supports two TTL tiers for cached prefixes: "5m" (default) and
 # "1h". Other values are ignored and "5m" is used.
 #
 prompt_caching:
@@ -1334,8 +1321,8 @@ agent:
   #   "deepseek/deepseek-v4-pro": "xhigh" # dots and dashes are interchangeable
   reasoning_overrides: {}
 
-  # Fast mode (OpenAI Priority Processing / xAI Grok 4.6 / Anthropic Fast Mode
-  # on Opus 4.8+). Premium pricing; only sent to first-party endpoints.
+  # Fast mode (OpenAI Priority Processing / xAI Grok 4.6). Premium pricing;
+  # only sent to first-party endpoints.
   #   "" / "normal" - off (default)
   #   "fast"        - every request
   #   "auto"        - only the first fast_auto_seconds of every turn
@@ -1849,8 +1836,8 @@ delegation:
   #         model: "google/gemini-3-flash-preview"
   #       - name: deep
   #         description: "Slow and careful; hard debugging and design work."
-  #         provider: "anthropic"
-  #         model: "claude-opus-5"
+  #         provider: "openrouter"
+  #         model: "anthropic/claude-opus-5"
   #         reasoning_effort: "high"
   #         service_tier: "fast"              # optional: that task is refused when the route has no such tier
   #         # fallback_providers: [...]         # optional; absent = delegation.fallback_providers, [] = none
@@ -2102,8 +2089,8 @@ display:
 #
 # model_aliases:
 #   opus:
-#     model: claude-opus-4-6
-#     provider: anthropic
+#     model: anthropic/claude-opus-4.6
+#     provider: openrouter
 #   qwen:
 #     model: "qwen3.5:397b"
 #     provider: custom
@@ -2196,16 +2183,6 @@ telemetry:
     enabled: false
     send: false
     # endpoint: https://telemetry.nousresearch.com/v1/telemetry
-
-
-# =============================================================================
-# Login Policy (credentials themselves live in auth.json / .env)
-# =============================================================================
-auth:
-  # Borrow and refresh the Claude Code login when Hermes has no usable login of its own. Its
-  # refresh tokens are single-use, so two programs on one login can log each other out; set false
-  # to make Hermes use only its own logins.
-  adopt_external_logins: true
 
 
 # =============================================================================
@@ -2357,7 +2334,7 @@ updates:
 #     # single `op read` at startup.
 #     env:
 #       OPENAI_API_KEY: "op://Private/OpenAI/api key"
-#       ANTHROPIC_API_KEY: "op://Private/Anthropic/credential"
+#       OPENROUTER_API_KEY: "op://Private/OpenRouter/credential"
 #     account: ""                                   # op --account shorthand; "" = default
 #     service_account_token_env: OP_SERVICE_ACCOUNT_TOKEN  # headless auth; unset = desktop session
 #     binary_path: ""                               # "" = resolve op via PATH; else absolute path

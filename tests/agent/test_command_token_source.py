@@ -156,7 +156,6 @@ class TestBuilder:
         assert build_command_token_provider("   ") is None
 
 
-
 class TestResolutionYieldsACallable:
     """The integration contract: a callable reaches the wire client."""
 
@@ -202,34 +201,6 @@ class TestResolutionYieldsACallable:
             requested="custom:dbx", explicit_api_key="sk-explicit-override"
         )
         assert runtime["api_key"] == "sk-explicit-override"
-
-
-class TestCallableKeyGetsBearerAuth:
-    """A callable api_key must reach the Anthropic bearer-hook client path.
-
-    This is why key_cmd needs no per-vendor auth wiring: a static string is
-    sent as ``x-api-key`` (which OAuth-gated gateways reject with 401), while a
-    callable routes through the per-request ``Authorization: Bearer`` hook the
-    Entra ID path already established. Verified against a live gateway with the
-    SAME token value: static -> 401, callable -> 200.
-    """
-
-    def test_callable_takes_the_bearer_hook_path(self, monkeypatch):
-        import agent.anthropic_adapter as aa
-
-        seen = {}
-
-        def _fake_hook(api_key, base_url, timeout, **kw):
-            seen["callable"] = callable(api_key)
-            return object()
-
-        monkeypatch.setattr(
-            aa, "_build_anthropic_client_with_bearer_hook", _fake_hook
-        )
-        aa.build_anthropic_client(
-            lambda: "minted-token", "https://gateway.invalid/anthropic"
-        )
-        assert seen.get("callable") is True
 
 
 class TestAbsoluteExpiry:

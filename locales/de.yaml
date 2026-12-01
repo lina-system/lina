@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "Reasoning-Stärke und -Anzeige verwalten"
   fast:
-    description: "Schnellmodus — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Schnellmodus — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Anzeige-Skin/Theme anzeigen oder ändern"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "Stil der Beschäftigt-Anzeige"
       note: "Die TUI übernimmt den neuen Stil beim nächsten Rendern."
     fast:
-      not_supported: "(._.) /fast ist nur für Modelle verfügbar, die den Schnellmodus unterstützen (OpenAI Priority Processing oder Anthropic Fast Mode)."
-      feature_generic: "Schnellmodus"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast ist nur für Modelle verfügbar, die den Schnellmodus unterstützen (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Ultrafast ist für {model} mit diesem Konto oder dieser Route nicht verfügbar."

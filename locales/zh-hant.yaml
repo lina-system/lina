@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "管理推理強度與顯示"
   fast:
-    description: "快速模式 — OpenAI Priority Processing／Anthropic Fast Mode（normal/fast/auto/cold）"
+    description: "快速模式 — OpenAI Priority Processing（normal/fast/auto/cold）"
   skin:
     description: "顯示或變更顯示外觀／主題"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "忙碌指示器樣式"
       note: "TUI 會在下次重新繪製時套用新樣式。"
     fast:
-      not_supported: "(._.) /fast 僅適用於支援快速模式的模型（OpenAI Priority Processing 或 Anthropic Fast Mode）。"
-      feature_generic: "快速模式"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast 僅適用於支援快速模式的模型（OpenAI Priority Processing）。"
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) 此帳戶或路由無法為 {model} 使用 Ultrafast。"

@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
-from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import FailoverReason, classify_api_error
@@ -236,8 +235,7 @@ def recover_before_classification(
     api_kwargs: Any, active_system_prompt: Any,
 ) -> tuple[bool, Any]:
     """Recovery branches that run BEFORE ``classify_api_error``: UnicodeEncodeError
-    sanitization, Anthropic fast mode with no capacity (drop ``speed`` for that model),
-    provider image-content rejection (record the (provider, model);
+    sanitization, provider image-content rejection (record the (provider, model);
     build_api_request strips images from that model's requests only), an unknown-field
     rejection naming a replayed reasoning key (recorded per (provider, host, model),
     stripped on the retry). Returns ``(retry_now, active_system_prompt)``;
@@ -248,14 +246,6 @@ def recover_before_classification(
         )
         if _recovered:
             return True, active_system_prompt
-
-    # Anthropic fast mode with no capacity: a 429 whose fast-mode limit header is 0 can never
-    # succeed at fast speed, and it says nothing about the key's standard-speed limits. Stop
-    # sending ``speed`` to this model and retry now, before credential rotation benches the key.
-    if fast_mode_unprovisioned(api_error, api_kwargs) and mark_fast_mode_unavailable(agent):
-        _vlines(agent, f"⚠️  Fast mode isn't available for {agent.model} on this Anthropic organization — using standard speed for this session, retrying...")
-        logger.warning("%sFast mode: %s has a fast-mode limit of 0; standard speed for this session", agent.log_prefix, agent.model)
-        return True, active_system_prompt
 
     # Some providers 4xx on image_url content: record the (provider, model) and retry;
     # build_api_request strips images from that model's requests only. English phrase
@@ -343,41 +333,12 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     )
 
 
-def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
-    """Anthropic 401 that survived a credential refresh: show auth method + fixes."""
-    from agent.anthropic_credentials import _is_oauth_token
-    from hermes_constants import display_hermes_home
-    _plines(agent, "🔐 Anthropic 401 — authentication failed.")
-    if callable(key) and not isinstance(key, str):
-        # key_cmd token provider: minted per request by an httpx hook, so there is no prefix to show.
-        _plines(agent, "   Auth method: token provider (key_cmd, minted per request)")
-    else:
-        auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
-        _plines(
-            agent,
-            f"   Auth method: {auth_method}",
-            f"   Token prefix: {key[:12]}..." if isinstance(key, str) and len(key) > 12 else "   Token: (empty or short)",
-        )
-    _dhh = display_hermes_home()
-    _plines(
-        agent,
-        "   Troubleshooting:",
-        f"     • Check ANTHROPIC_TOKEN in {_dhh}/.env for Hermes-managed OAuth/setup tokens",
-        f"     • Check ANTHROPIC_API_KEY in {_dhh}/.env for API keys or legacy token values",
-        "     • For API keys: verify at https://platform.claude.com/settings/keys",
-        "     • Hermes login (OAuth): run 'hermes auth add anthropic' to sign in again, then retry",
-        "     • Inspect what Hermes holds: hermes auth list anthropic",
-        "     • Legacy cleanup: hermes config set ANTHROPIC_TOKEN \"\"",
-        "     • Clear stale keys: hermes config set ANTHROPIC_API_KEY \"\"",
-    )
-
-
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
     """Per-provider one-shot credential refresh on 401 (xai-oauth, nous, a profile's
-    ``refresh_runtime_credentials``, anthropic), printing user-facing diagnostics when the
-    nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
+    ``refresh_runtime_credentials``), printing user-facing diagnostics when the
+    nous refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
 
     if status_code != 401:
@@ -388,7 +349,7 @@ def _refresh_credentials_after_401(
             agent._buffer_vprint("🔐 xAI OAuth auth refreshed after 401. Retrying request...")
             return True
     if (
-        agent.api_mode in ("chat_completions", "anthropic_messages")
+        agent.api_mode == "chat_completions"
         and agent.provider == "nous"
         and not _retry.nous_auth_retry_attempted
     ):
@@ -404,16 +365,6 @@ def _refresh_credentials_after_401(
             agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
                 f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")))
             return True
-    if (
-        agent.api_mode == "anthropic_messages"
-        and hasattr(agent, '_anthropic_api_key')
-        and not _retry.anthropic_auth_retry_attempted
-    ):
-        _retry.anthropic_auth_retry_attempted = True
-        if agent._try_refresh_anthropic_client_credentials():
-            _plines(agent, "🔐 Anthropic credentials refreshed after 401. Retrying request...")
-            return True
-        _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key)
     return False
 
 
@@ -424,29 +375,20 @@ def _recover_format_errors(
     """One-shot format-recovery strips: thinking-signature → invalid-encrypted-content
     replay disable → native-compaction reject → llama.cpp grammar strip. Returns True when
     the request was repaired and should be retried."""
-    # Upstream mutation can invalidate a thinking signature. Native Anthropic has multiple replay
-    # carriers and preserved historical blocks, so suppress the rejected opaque blocks across all
-    # carriers and persist that suppression. Other transports keep their established one-request
-    # repair: drop reasoning_details only.
+    # Upstream mutation can invalidate a thinking signature: one-request repair, drop
+    # reasoning_details only.
     if classified.reason == FailoverReason.thinking_signature and not _retry.thinking_sig_retry_attempted:
         _retry.thinking_sig_retry_attempted = True
-        from agent.anthropic_thinking_replay import remember_rejected_thinking, tracks_rejected_thinking
-
-        if tracks_rejected_thinking(agent):
-            removed = remember_rejected_thinking(agent, api_messages)
-            detail = "suppressed rejected Anthropic replay blocks"
-        else:
-            removed = 0
-            for message in api_messages:
-                if isinstance(message, dict) and "reasoning_details" in message:
-                    message.pop("reasoning_details", None)
-                    removed += 1
-            detail = "stripped reasoning_details"
-        _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
+        removed = 0
+        for message in api_messages:
+            if isinstance(message, dict) and "reasoning_details" in message:
+                message.pop("reasoning_details", None)
+                removed += 1
+        _vlines(agent, "⚠️  Thinking block signature invalid, stripped reasoning_details and retrying...")
         logger.warning(
-            "%sThinking block signature recovery: %s from %d carrier/message(s) "
+            "%sThinking block signature recovery: stripped reasoning_details from %d message(s) "
             "(canonical messages unchanged)",
-            agent.log_prefix, detail, removed,
+            agent.log_prefix, removed,
         )
         return True
 
@@ -582,7 +524,7 @@ def recover_after_classification(
     generic retry path. Order is load-bearing (each branch may ``return`` early):
     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
     credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
+    strip → per-provider 401 credential refresh →
     format-recovery strips.
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
     from agent.conversation_loop import _is_nous_inference_route
@@ -695,27 +637,6 @@ def recover_after_classification(
         if _strip_request_images_and_retry(agent, api_messages):
             return True, recovered_with_pool
         logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
-
-    # Anthropic OAuth subscription rejected the 1M-context beta: disable it for this
-    # session, rebuild the client, retry once. Reactive so capable subscriptions keep 1M.
-    if (
-        # See PR #17680 for the original report (we chose reactive recovery over the proposed unconditional
-        # omit so capable subscriptions don't silently lose the capability).
-        classified.reason == FailoverReason.oauth_long_context_beta_forbidden
-        and agent.api_mode == "anthropic_messages"
-        and agent._is_anthropic_oauth
-        and not _retry.oauth_1m_beta_retry_attempted
-    ):
-        _retry.oauth_1m_beta_retry_attempted = True
-        if not getattr(agent, "_oauth_1m_beta_disabled", False):
-            agent._oauth_1m_beta_disabled = True
-            try:
-                agent._anthropic_client.close()
-            except Exception:
-                pass
-            agent._rebuild_anthropic_client()
-            _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
-            return True, recovered_with_pool
 
     if _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
@@ -1450,9 +1371,7 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
         return False, []
     if response is None:
         return True, ["response is None"]
-    if agent.api_mode == "anthropic_messages":
-        detail = "response.content invalid (not a non-empty list)"
-    elif not hasattr(response, 'choices'):
+    if not hasattr(response, 'choices'):
         detail = "response has no 'choices' attribute"
     elif response.choices is None:
         detail = "response.choices is None"

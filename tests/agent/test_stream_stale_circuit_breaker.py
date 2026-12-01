@@ -11,7 +11,7 @@ These tests cover the guard added to ``interruptible_streaming_api_call``:
 - a successful stream resets the consecutive-stale streak;
 - a stale-stream kill increments the consecutive-stale streak.
 
-The harness mirrors tests/agent/test_anthropic_stream_pool_cleanup.py.
+The harness drives the chat-completions stream through ``_StreamingCall._open_chat_stream``.
 """
 
 import threading
@@ -23,41 +23,60 @@ from unittest.mock import MagicMock
 from types import SimpleNamespace
 
 
-def _make_anthropic_agent(**kwargs):
+def _make_agent(**kwargs):
     from run_agent import AIAgent
 
     defaults = dict(
         api_key="test-key",
         base_url="https://example.com/v1",
-        model="claude-opus-4-7",
+        model="test-model",
         quiet_mode=True,
         skip_context_files=True,
         skip_memory=True,
     )
     defaults.update(kwargs)
     agent = AIAgent(**defaults)
-    agent.api_mode = "anthropic_messages"
-    agent._anthropic_client = MagicMock()
-    agent._anthropic_api_key = "test-anthropic-key"
-    # #67142: anthropic streams now run on a request-local client; route it to
-    # the test mock so .messages.stream is exercised.
-    agent._create_request_anthropic_client = lambda *a, **k: agent._anthropic_client
+    agent.api_mode = "chat_completions"
+    agent._create_request_openai_client = lambda *a, **k: MagicMock()
+    agent._close_request_openai_client = lambda *a, **k: None
     return agent
 
 
-def _good_stream_cm():
-    """Context manager whose stream completes (message_stop) and returns a valid message."""
-    cm = MagicMock()
-    stream = MagicMock()
-    stream.__iter__ = MagicMock(return_value=iter([SimpleNamespace(type="message_stop")]))
-    msg = MagicMock()
-    msg.content = []
-    msg.stop_reason = "end_turn"
-    msg.usage = SimpleNamespace(input_tokens=10, output_tokens=5)
-    stream.get_final_message = MagicMock(return_value=msg)
-    cm.__enter__ = MagicMock(return_value=stream)
-    cm.__exit__ = MagicMock(return_value=False)
-    return cm
+class _ChatStream:
+    """A raw provider stream (no ``choices``: a completed response would short-circuit)."""
+
+    response = None
+
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    def __iter__(self):
+        return self._chunks
+
+    def close(self):
+        pass
+
+
+def _serve(monkeypatch, chunks_factory):
+    """Each attempt registers its request client (what a stale kill aborts) and its chat
+    stream yields ``chunks_factory()``; returns the list of opened attempts."""
+    from agent import chat_completion_helpers as h
+
+    opened = []
+
+    def _open(self, stream_kwargs):
+        opened.append(1)
+        self._attempt_request_client = self.clients.set_client(MagicMock())
+        return _ChatStream(chunks_factory())
+
+    monkeypatch.setattr(h._StreamingCall, "_open_chat_stream", _open)
+    return opened
+
+
+def _good_chunks():
+    delta = SimpleNamespace(content="ok", tool_calls=None, reasoning_content=None, reasoning=None)
+    yield SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta, finish_reason="stop")],
+                          model="test-model", usage=None)
 
 
 class TestStreamStaleCircuitBreaker:
@@ -70,7 +89,7 @@ class TestStreamStaleCircuitBreaker:
         )
 
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "2")
-        agent = _make_anthropic_agent()
+        agent = _make_agent()
         agent._consecutive_stale_streams = 0
 
         assert _record_interrupted_provider_wait(agent, 29.9, response_started=False) is False
@@ -90,14 +109,15 @@ class TestStreamStaleCircuitBreaker:
         immediately without opening a stream or waiting out the stale timeout."""
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "3")
 
-        agent = _make_anthropic_agent()
+        agent = _make_agent()
         agent._consecutive_stale_streams = 3  # simulate prior wedged turns
 
         # The stream must never be opened on the short-circuit path.
+        opened = _serve(monkeypatch, _good_chunks)
         with pytest.raises(RuntimeError, match="unresponsive"):
             agent._interruptible_streaming_api_call({})
 
-        agent._anthropic_client.messages.stream.assert_not_called()
+        assert opened == []
         # The streak is NOT reset on the short-circuit so subsequent turns
         # keep failing fast instead of re-attempting forever.
         assert agent._consecutive_stale_streams == 3
@@ -108,9 +128,9 @@ class TestStreamStaleCircuitBreaker:
         streak so a recovered provider resumes normally."""
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "3")
 
-        agent = _make_anthropic_agent()
+        agent = _make_agent()
         agent._consecutive_stale_streams = 2  # below the giveup=3 threshold
-        agent._anthropic_client.messages.stream.return_value = _good_stream_cm()
+        _serve(monkeypatch, _good_chunks)
 
         resp = agent._interruptible_streaming_api_call({})
         assert resp is not None
@@ -123,7 +143,7 @@ class TestStreamStaleCircuitBreaker:
         monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "0.1")
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "50")
 
-        agent = _make_anthropic_agent()
+        agent = _make_agent()
         agent._consecutive_stale_streams = 0
         unblock = threading.Event()
 
@@ -132,20 +152,11 @@ class TestStreamStaleCircuitBreaker:
             raise httpx.ConnectError("connection dropped after close()")
             yield  # make this a generator so next() triggers the wait
 
-        def _stream_side_effect(*args, **kwargs):
-            cm = MagicMock()
-            stream = MagicMock()
-            stream.__iter__ = MagicMock(return_value=_blocking_gen())
-            cm.__enter__ = MagicMock(return_value=stream)
-            cm.__exit__ = MagicMock(return_value=False)
-            return cm
-
         # Every attempt blocks, trips the stale detector, and fails.
-        agent._anthropic_client.messages.stream.side_effect = _stream_side_effect
-        # #67142: the stale detector now aborts the request-local client's
-        # sockets from the poll thread (not close() on the shared client), so
-        # unblock on the abort to simulate the socket shutdown waking the read.
-        agent._abort_request_anthropic_client = lambda *a, **k: unblock.set()
+        _serve(monkeypatch, _blocking_gen)
+        # #67142: the stale detector aborts the request-local client's sockets from the
+        # poll thread, so unblock on the abort to simulate the socket shutdown waking the read.
+        agent._abort_request_openai_client = lambda *a, **k: unblock.set()
 
         with pytest.raises(Exception):
             agent._interruptible_streaming_api_call({})
@@ -164,7 +175,7 @@ class TestStreamStaleCircuitBreaker:
         monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "0.1")
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "50")
         monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
-        agent = _make_anthropic_agent()
+        agent = _make_agent()
         agent._consecutive_stale_streams = 0
         unblock = threading.Event()
 
@@ -176,24 +187,16 @@ class TestStreamStaleCircuitBreaker:
                 return start(self)
 
             monkeypatch.setattr(h._StreamingCall, "_start_stream_attempt", _late_start)
-            agent._abort_request_anthropic_client = lambda *a, **k: unblock.set()
+            agent._abort_request_openai_client = lambda *a, **k: unblock.set()
         else:
-            agent._abort_request_anthropic_client = lambda *a, **k: None  # the kill never wakes the read
+            agent._abort_request_openai_client = lambda *a, **k: None  # the kill never wakes the read
 
         def _blocking_gen():
             unblock.wait(timeout=1.2)
             raise httpx.ConnectError("connection dropped")
             yield
 
-        def _stream_side_effect(*args, **kwargs):
-            cm = MagicMock()
-            stream = MagicMock()
-            stream.__iter__ = MagicMock(return_value=_blocking_gen())
-            cm.__enter__ = MagicMock(return_value=stream)
-            cm.__exit__ = MagicMock(return_value=False)
-            return cm
-
-        agent._anthropic_client.messages.stream.side_effect = _stream_side_effect
+        _serve(monkeypatch, _blocking_gen)
         with caplog.at_level("WARNING", logger="agent.chat_completion_helpers"), pytest.raises(Exception):
             agent._interruptible_streaming_api_call({})
 

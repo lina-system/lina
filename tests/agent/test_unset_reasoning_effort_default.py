@@ -87,5 +87,5 @@ def test_unset_effort_default_keeps_the_field_off_where_it_would_be_wrong():
         assert _wire_reasoning_config(_Agent(None, provider="nous")) is None
         # Not a chat-completions wire: the Anthropic adapter's "unset = no thinking kwargs" stands.
         from agent.reasoning_params import unset_reasoning_default
-        assert unset_reasoning_default(_Agent(None, api_mode="anthropic_messages")) is None
+        assert unset_reasoning_default(_Agent(None, api_mode="plugin_dialect")) is None
 

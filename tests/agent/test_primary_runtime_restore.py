@@ -50,7 +50,6 @@ def _make_agent(
             "agent.context_compressor.get_model_context_length",
             return_value=200_000,
         ),
-        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(
             api_key="test-key-12345678",
@@ -77,7 +76,6 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 # _primary_runtime snapshot
 # =============================================================================
-
 
 
 # =============================================================================
@@ -451,8 +449,6 @@ class TestRestorePrimaryRuntime:
         agent._swap_credential.assert_not_called()
 
 
-
-
 # =============================================================================
 # _try_recover_primary_transport()
 # =============================================================================
@@ -483,8 +479,6 @@ class TestTryRecoverPrimaryTransport:
         assert agent.request_overrides is not agent._primary_runtime["request_overrides"]
 
 
-
-
     def test_skipped_when_already_on_fallback(self):
         agent = _make_agent(provider="custom")
         agent._fallback_activated = True
@@ -494,46 +488,6 @@ class TestTryRecoverPrimaryTransport:
             error, retry_count=3, max_retries=3,
         )
         assert result is False
-
-
-
-
-    def test_allowed_for_nous_anthropic_messages(self):
-        """Portal Claude holds a local Anthropic SDK client — rebuild it."""
-        agent = _make_agent(
-            provider="nous",
-            base_url="https://inference-api.nousresearch.com/v1",
-        )
-        agent.api_mode = "anthropic_messages"
-        agent.model = "anthropic/claude-opus-4.8"
-        agent._primary_runtime.update({
-            "api_mode": "anthropic_messages",
-            "model": "anthropic/claude-opus-4.8",
-            "provider": "nous",
-            "anthropic_api_key": "portal-jwt",
-            "anthropic_base_url": "https://inference-api.nousresearch.com/v1",
-            "is_anthropic_oauth": False,
-        })
-        error = _make_transport_error("ReadTimeout")
-        rebuilt = MagicMock(name="anthropic-client")
-
-        with (
-            patch(
-                "agent.anthropic_adapter.build_anthropic_client",
-                return_value=rebuilt,
-            ),
-            patch("time.sleep"),
-        ):
-            result = agent._try_recover_primary_transport(
-                error, retry_count=3, max_retries=3,
-            )
-
-        assert result is True
-        assert agent._anthropic_client is rebuilt
-
-
-
-
 
 
     def test_survives_rebuild_failure(self):

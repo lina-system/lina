@@ -73,19 +73,10 @@ def _build_provider_env_blocklist() -> frozenset:
                 blocked.add(name)
     except ImportError:
         pass
-    # CLAUDE_CODE_OAUTH_TOKEN (via the anthropic registry entry) belongs to the user's
-    # Claude Code install, not Hermes: stripping it made agent-spawned ``claude`` CLIs
-    # fall through to the shared Keychain / ~/.claude store and, on auth failure, wipe
-    # it — logging the user out. BUZZ_* is deliberately NOT discarded: this list feeds
-    # every scrub surface, so an import-time discard would leak BUZZ_PRIVATE_KEY into
-    # non-terminal children; the Buzz carve-out is terminal-only and context-gated
-    # (``_is_terminal_first_party_env``).
-    # It is set and owned by the user's Claude Code install (subscription OAuth), not a Hermes-managed
-    # inference credential — Claude subscription auth is not a working Hermes provider path. It arrives via
-    # the registry loop above (anthropic api_key_env_vars), so remove it explicitly. See #55878.
-    blocked.discard("CLAUDE_CODE_OAUTH_TOKEN")
-    # BUZZ_* is deliberately NOT discarded here, even for Buzz-managed agents (BUZZ_MANAGED_AGENT set by the
-    # buzz-acp harness). See #76243, #78026, #78065, #78511.
+    # BUZZ_* is deliberately NOT discarded here, even for Buzz-managed agents (BUZZ_MANAGED_AGENT set
+    # by the buzz-acp harness): this list feeds every scrub surface, so an import-time discard would
+    # leak BUZZ_PRIVATE_KEY into non-terminal children; the Buzz carve-out is terminal-only and
+    # context-gated (``_is_terminal_first_party_env``). See #76243, #78026, #78065, #78511.
     return frozenset(blocked)
 
 
@@ -208,9 +199,8 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
 # only skill/config passthrough names resolve through the profile secret scope. The snapshot mechanism
 # treats these names like profile-scoped passthrough names (see
 # ``LocalEnvironment._additional_profile_scoped_passthrough_names``) so they never persist in the shared
-# terminal snapshot across profiles. Contrast with CLAUDE_CODE_OAUTH_TOKEN above, which is discarded from
-# the blocklist entirely because it is NOT a Hermes credential; these ARE Hermes-managed first-party
-# platform credentials, so they stay IN the blocklist for every non-terminal surface. See issue #78026 (Buzz
+# terminal snapshot across profiles. These ARE Hermes-managed first-party platform credentials, so they
+# stay IN the blocklist for every non-terminal surface. See issue #78026 (Buzz
 # agents could not use ``buzz`` from the terminal tool) and #76243 (Buzz Desktop managed agent wakes but
 # cannot reply).
 _TERMINAL_FIRST_PARTY_ENV_PREFIXES = ("BUZZ_",)

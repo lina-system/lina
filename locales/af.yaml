@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "Bestuur redenering-inspanning en -vertoon"
   fast:
-    description: "Vinnige modus — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Vinnige modus — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Wys of verander die vertoon-skin/tema"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "Besig-aanwyserstyl"
       note: "Die TUI neem die nuwe styl by sy volgende vertoning oor."
     fast:
-      not_supported: "(._.) /fast is slegs beskikbaar vir modelle wat vinnige modus ondersteun (OpenAI Priority Processing of Anthropic Fast Mode)."
-      feature_generic: "Vinnige modus"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast is slegs beskikbaar vir modelle wat vinnige modus ondersteun (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Ultrafast is nie beskikbaar vir {model} op hierdie rekening of roete nie."

@@ -62,7 +62,7 @@ class TestPlanCacheSectionsHonorsDisable:
             tools,
             provider="anthropic",
             base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
+            api_mode="plugin_dialect",
             model="claude-opus-4.8",
             cache_disabled=True,
         )
@@ -85,39 +85,11 @@ class TestPlanCacheSectionsHonorsDisable:
                 None,
                 provider="anthropic",
                 base_url="https://api.anthropic.com",
-                api_mode="anthropic_messages",
+                api_mode="plugin_dialect",
                 model="claude-opus-4.8",
             )
         assert not _has_cache_control(out_msgs)
         assert out_tools is None or not _has_cache_control(out_tools)
-
-    def test_enabled_still_adds_markers_on_native_anthropic(self):
-        from agent.agent_runtime_helpers import plan_cache_sections_for_destination
-
-        messages = [
-            {"role": "system", "content": "You are helpful."},
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-            {"role": "user", "content": "again"},
-        ]
-        with patch(
-            "hermes_cli.config.load_config_readonly",
-            return_value={"prompt_caching": {"cache_ttl": "5m"}},
-        ):
-            out_msgs, _ = plan_cache_sections_for_destination(
-                messages,
-                None,
-                provider="anthropic",
-                base_url="https://api.anthropic.com",
-                api_mode="anthropic_messages",
-                model="claude-opus-4.8",
-                cache_disabled=False,
-            )
-        assert _has_cache_control(out_msgs), (
-            "With caching enabled, native Anthropic destinations must still "
-            "receive cache_control breakpoints."
-        )
-
 
 class TestMoASlotDecorationHonorsDisable:
     def test_maybe_apply_skips_markers_when_disabled(self):
@@ -133,7 +105,7 @@ class TestMoASlotDecorationHonorsDisable:
             "provider": "anthropic",
             "model": "claude-opus-4.8",
             "base_url": "",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         }
         out = _maybe_apply_moa_cache_control(
             messages, runtime, cache_disabled=True
@@ -155,7 +127,7 @@ class TestMoASlotDecorationHonorsDisable:
             "provider": "anthropic",
             "model": "claude-opus-4.8",
             "base_url": "",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         }
         with patch(
             "hermes_cli.config.load_config_readonly",
@@ -196,7 +168,7 @@ class TestPreparedAggregatorNoAgentConfigOff:
                     "provider": "anthropic",
                     "model": "claude-sonnet-4-6",
                     "base_url": "https://api.anthropic.com",
-                    "api_mode": "anthropic_messages",
+                    "api_mode": "plugin_dialect",
                 },
             ),
             patch(
@@ -254,8 +226,6 @@ class TestPreparedAggregatorNoAgentConfigOff:
         assert tools == canonical_tools
 
 
-
-
 class TestOneShotSynthesisAgentDisable:
     """aggregate_moa_context must pin agent._cache_disabled onto decoration
     so the one-shot synthesis path cannot re-enable markers mid-session.
@@ -290,7 +260,7 @@ class TestOneShotSynthesisAgentDisable:
                     "provider": "anthropic",
                     "model": "claude-opus-4.8",
                     "base_url": "",
-                    "api_mode": "anthropic_messages",
+                    "api_mode": "plugin_dialect",
                 },
             ),
             # Config would enable caching; agent snapshot must win.
@@ -335,7 +305,7 @@ class TestAdvisorRuntimeDisable:
                     "provider": "anthropic",
                     "model": "claude-sonnet-4-6",
                     "base_url": "https://api.anthropic.com",
-                    "api_mode": "anthropic_messages",
+                    "api_mode": "plugin_dialect",
                     "_cache_disabled": True,
                 },
             )

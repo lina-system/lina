@@ -81,7 +81,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
     sync_credential_pool_entry_id(agent)
 
-    agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy(
+    agent._use_prompt_caching = agent._anthropic_prompt_cache_policy(
         provider=provider, base_url=base_url, api_mode=api_mode, model=model)
     agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
     _update_fallback_context_compressor(agent)
@@ -100,15 +100,9 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     _apply_primary_runtime_fields(agent, rt)
     _restore_runtime_capabilities(agent, rt)
     agent._use_prompt_caching = rt["use_prompt_caching"]
-    # Default to native layout for snapshots predating the native-vs-proxy split.
-    agent._use_native_cache_layout = rt.get(
-        "use_native_cache_layout",
-        agent.api_mode == "anthropic_messages" and agent.provider == "anthropic",
-    )
     # An operator cache disable (_cache_disabled) must survive snapshot restoration.
     if getattr(agent, "_cache_disabled", False):
         agent._use_prompt_caching = False
-        agent._use_native_cache_layout = False
     _rebuild_primary_client(agent, rt, reason="restore_primary")
     agent.context_compressor.update_model(
         model=rt["compressor_model"], context_length=rt["compressor_context_length"],

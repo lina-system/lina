@@ -1030,7 +1030,7 @@ class TestCustomProviderCompatibility:
                             "name": "OpenAI Direct",
                             "base_url": "https://api.openai.com/v1",
                             "api_key": "test-key",
-                            "api_mode": "anthropic_messages",
+                            "api_mode": "plugin_dialect",
                             "model": "gpt-5-mini",
                         }
                     ],
@@ -1049,7 +1049,7 @@ class TestCustomProviderCompatibility:
             "api_key": "test-key",
             "default_model": "gpt-5-mini",
             "name": "OpenAI Direct",
-            "transport": "anthropic_messages",
+            "transport": "plugin_dialect",
         }
         # custom_providers removed by migration — runtime reads via compat layer
         assert "custom_providers" not in raw
@@ -1069,7 +1069,7 @@ class TestCustomProviderCompatibility:
                             "name": "Kimi Coding Plan",
                             "base_url": "https://api.kimi.example.com/coding",
                             "api_key_env": "KIMI_CODING_API_KEY",
-                            "api_mode": "anthropic_messages",
+                            "api_mode": "plugin_dialect",
                             "model": "kimi-k2.6",
                             "models": model_map,
                             "context_length": 262144,
@@ -1099,7 +1099,7 @@ class TestCustomProviderCompatibility:
         provider = raw["providers"]["kimi-coding-plan"]
         assert provider["api"] == "https://api.kimi.example.com/coding"
         assert provider["key_env"] == "KIMI_CODING_API_KEY"
-        assert provider["transport"] == "anthropic_messages"
+        assert provider["transport"] == "plugin_dialect"
         assert provider["default_model"] == "kimi-k2.6"
         assert provider["models"] == model_map
         assert provider["context_length"] == 262144
@@ -1133,7 +1133,7 @@ class TestCustomProviderCompatibility:
                             "api_key": "test-key",
                             "default_model": "gpt-5-mini",
                             "name": "OpenAI Direct",
-                            "transport": "anthropic_messages",
+                            "transport": "plugin_dialect",
                         }
                     },
                 }
@@ -1148,7 +1148,7 @@ class TestCustomProviderCompatibility:
         assert compatible[0]["name"] == "OpenAI Direct"
         assert compatible[0]["base_url"] == "https://api.openai.com/v1"
         assert compatible[0]["provider_key"] == "openai-direct"
-        assert compatible[0]["api_mode"] == "anthropic_messages"
+        assert compatible[0]["api_mode"] == "plugin_dialect"
 
 
     def test_compatible_custom_providers_prefers_base_url_then_url_then_api(self, tmp_path):

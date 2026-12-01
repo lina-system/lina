@@ -1393,7 +1393,6 @@ class TestProviderCodeOnlyErrors:
     @pytest.mark.parametrize("provider, code, reason", [
         ("gemini", "UNAVAILABLE", FailoverReason.overloaded),
         ("google", "DEADLINE_EXCEEDED", FailoverReason.timeout),
-        ("anthropic", "API_ERROR", FailoverReason.server_error),
         ("openai", "SERVER_ERROR", FailoverReason.server_error),
     ])
     def test_provider_native_code_maps_to_structured_reason(self, provider, code, reason):
@@ -1986,14 +1985,14 @@ class TestAuthErrorNamesOffRouteEndpoint:
 
     def test_stale_base_url_names_contacted_host(self):
         e = MockAPIError("Unauthorized", status_code=401, body=self._BODY)
-        result = classify_api_error(e, provider="anthropic", model="claude", base_url="https://chatgpt.com/backend-api/codex")
+        result = classify_api_error(e, provider="deepseek", model="deepseek-chat", base_url="https://chatgpt.com/backend-api/codex")
         assert result.reason == FailoverReason.auth
         assert result.message == "API keys are not supported by this endpoint. (endpoint: chatgpt.com)"
 
     def test_stock_endpoint_and_no_base_url_keep_plain_message(self):
         e = MockAPIError("Unauthorized", status_code=401, body=self._BODY)
-        for base_url in ("", "https://api.anthropic.com/v1"):
-            result = classify_api_error(e, provider="anthropic", model="claude", base_url=base_url)
+        for base_url in ("", "https://api.deepseek.com/v1"):
+            result = classify_api_error(e, provider="deepseek", model="deepseek-chat", base_url=base_url)
             assert result.message == "API keys are not supported by this endpoint.", base_url
 
 

@@ -190,16 +190,16 @@ model:
         """Vision-capable main provider should be returned by auto chain."""
         _write_config(isolated_home, """
 model:
-  provider: anthropic
-  default: claude-sonnet-4-6
+  provider: openrouter
+  default: anthropic/claude-sonnet-4.6
 """)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client
         provider, client, _model = resolve_vision_provider_client(provider="auto")
         assert client is not None
-        assert provider == "anthropic"
+        assert provider == "openrouter"
 
     def test_unknown_capability_does_not_block(self, isolated_home, monkeypatch):
         """When models.dev has no entry, fall back to permissive (attempt the call).

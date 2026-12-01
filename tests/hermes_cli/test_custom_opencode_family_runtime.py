@@ -44,12 +44,6 @@ def _resolve(provider, model):
 
 
 class TestCustomOpencodeFamilyRuntime:
-    def test_family_provider_routes_minimax_to_messages_and_strips_v1(self, _bridge_env):
-        _bridge_env("opencode-go-bridge")
-        r = _resolve("opencode-go-bridge", "minimax-m2.7")
-        assert r["api_mode"] == "anthropic_messages"
-        # /v1 stripped so the Anthropic SDK's own /v1/messages doesn't double up
-        assert r["base_url"].rstrip("/").endswith("/zen/go")
 
     def test_family_provider_keeps_chat_models_on_v1(self, _bridge_env):
         _bridge_env("opencode-go-bridge")
@@ -62,10 +56,3 @@ class TestCustomOpencodeFamilyRuntime:
         _bridge_env("opencode-go-bridge", extra="    transport: chat_completions\n")
         r = _resolve("opencode-go-bridge", "minimax-m2.7")
         assert r["api_mode"] == "chat_completions"
-
-    def test_arbitrary_name_on_opencode_host_derives_family(self, _bridge_env):
-        """A provider with a non-family name pointing at opencode.ai still
-        gets per-model routing (host match)."""
-        _bridge_env("my-oc-proxy", default="minimax-m2.7")
-        r = _resolve("my-oc-proxy", "minimax-m2.7")
-        assert r["api_mode"] == "anthropic_messages"

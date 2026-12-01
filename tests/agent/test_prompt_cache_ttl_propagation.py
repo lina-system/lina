@@ -38,10 +38,10 @@ class TestPlanCacheSectionsThreadsTtlAndPrefix:
         out_msgs, _ = plan_cache_sections_for_destination(
             messages,
             None,
-            provider="anthropic",
-            base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
-            model="claude-opus-4.8",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_mode="chat_completions",
+            model="anthropic/claude-opus-4.8",
             cache_disabled=False,
             cache_ttl="1h",
         )
@@ -61,10 +61,10 @@ class TestPlanCacheSectionsThreadsTtlAndPrefix:
         out_msgs, _ = plan_cache_sections_for_destination(
             messages,
             None,
-            provider="anthropic",
-            base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
-            model="claude-opus-4.8",
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_mode="chat_completions",
+            model="anthropic/claude-opus-4.8",
             cache_disabled=False,
             cache_ttl="5m",
             static_system_prefix="stable prefix",
@@ -112,10 +112,10 @@ class TestMoACacheControlThreadsTtl:
             {"role": "user", "content": "q2"},
         ]
         runtime = {
-            "provider": "anthropic",
-            "model": "claude-opus-4.8",
-            "base_url": "",
-            "api_mode": "anthropic_messages",
+            "provider": "openrouter",
+            "model": "anthropic/claude-opus-4.8",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
         }
         out = _maybe_apply_moa_cache_control(
             messages, runtime, cache_disabled=False, cache_ttl="1h"
@@ -158,10 +158,10 @@ class TestMoACacheControlThreadsTtl:
             {"role": "user", "content": "q1"},
         ]
         runtime = {
-            "provider": "anthropic",
-            "model": "claude-opus-4.8",
-            "base_url": "",
-            "api_mode": "anthropic_messages",
+            "provider": "openrouter",
+            "model": "anthropic/claude-opus-4.8",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
         }
         out = _maybe_apply_moa_cache_control(
             messages, runtime, cache_disabled=False
@@ -208,10 +208,10 @@ class TestAuxFallbackReplanThreadsTtl:
             lambda: {"prompt_caching": {"cache_ttl": "1h"}},
         )
         destination = auxiliary_client._FallbackDestination(
-            "anthropic",
-            "https://api.anthropic.com",
-            "anthropic_messages",
-            "claude-opus-4.8",
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "chat_completions",
+            "anthropic/claude-opus-4.8",
         )
         # Multi-turn: a later call can read this prefix back, so it stays cacheable.
         messages = [
@@ -244,8 +244,6 @@ class TestAuxFallbackReplanThreadsTtl:
         ]
         for destination in (
             auxiliary_client._FallbackDestination(
-                "anthropic", "https://api.anthropic.com", "anthropic_messages", "claude-opus-4.8"),
-            auxiliary_client._FallbackDestination(
                 "openrouter", "https://openrouter.ai/api/v1", "chat_completions", "anthropic/claude-opus-4.8"),
         ):
             out_msgs, _ = auxiliary_client._replan_synchronous_cache_sections(
@@ -255,8 +253,8 @@ class TestAuxFallbackReplanThreadsTtl:
         # A caller that decorated its own request (MoA advisor, iteration 1 of a
         # per-iteration fan-out) will replay that prefix: its markers survive the replan.
         from agent.prompt_caching import apply_anthropic_cache_control
-        advisor = apply_anthropic_cache_control(messages, cache_ttl="1h", native_anthropic=True)
+        advisor = apply_anthropic_cache_control(messages, cache_ttl="1h")
         out_msgs, _ = auxiliary_client._replan_synchronous_cache_sections(
             advisor, None, destination=auxiliary_client._FallbackDestination(
-                "anthropic", "https://api.anthropic.com", "anthropic_messages", "claude-opus-4.8"))
+                "openrouter", "https://openrouter.ai/api/v1", "chat_completions", "anthropic/claude-opus-4.8"))
         assert _collect_cache_controls(out_msgs), "a pre-decorated advisor request must keep caching"

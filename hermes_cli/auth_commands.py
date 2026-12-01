@@ -27,12 +27,10 @@ from hermes_cli.secret_prompt import masked_secret_prompt
 
 
 # Providers that support OAuth login in addition to API keys.
-_OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "xai-oauth", "qwen-oauth", "minimax-oauth", "openrouter"}
+_OAUTH_CAPABLE_PROVIDERS = {"nous", "xai-oauth", "qwen-oauth", "minimax-oauth", "openrouter"}
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
-# Providers whose sibling CLI login Hermes may borrow (``auth.adopt_external_logins``).
-EXTERNAL_LOGIN_PROVIDERS = {"anthropic"}
 
 
 def _get_custom_provider_entries() -> list[dict]:
@@ -202,14 +200,6 @@ def _format_exhausted_status(entry) -> str:
     return f"{head} ({wait} left)"
 
 
-def _anthropic_oauth_login(args) -> dict:
-    from agent import anthropic_credentials as anthropic_mod
-    creds = anthropic_mod.run_hermes_oauth_login_pure()
-    if not creds:
-        raise SystemExit("Anthropic OAuth login did not return credentials.")
-    return creds
-
-
 def _qwen_oauth_login(args) -> dict:
     from hermes_cli.auth_qwen import _mark_qwen_oauth_active
 
@@ -233,14 +223,6 @@ class _OAuthAddSpec:
 
 
 _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
-    "anthropic": _OAuthAddSpec(
-        login=_anthropic_oauth_login,
-        token=lambda creds: creds["access_token"],
-        source=f"{SOURCE_MANUAL}:hermes_pkce",
-        fields=lambda creds, provider: {
-            "refresh_token": creds.get("refresh_token"),
-            "expires_at_ms": creds.get("expires_at_ms"),
-            "base_url": _provider_base_url(provider)}),
     "xai-oauth": _OAuthAddSpec(
         login=lambda args: auth_mod._xai_oauth_device_code_login(
             timeout_seconds=getattr(args, "timeout", None) or 20.0,
@@ -439,10 +421,7 @@ def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep
           f"(#{moved.priority + 1} in `hermes auth list {provider}`)")
     size = len(pool.entries())
     if moved.priority != requested:
-        if requested < 0 or requested >= size:
-            reason = f"the pool has {size} credentials, so it was clamped"
-        else:
-            reason = "anthropic keeps manually added credentials ahead of seeded ones"
+        reason = f"the pool has {size} credentials, so it was clamped"
         print(f"note: requested priority {requested}; effective priority is {moved.priority} "
               f"because {reason}.", file=sys.stderr)
     strategy = get_pool_strategy(provider)
@@ -510,15 +489,6 @@ def auth_list_command(args) -> None:
             )
             print(row.rstrip())
         print()
-    if not provider_filter or provider_filter in EXTERNAL_LOGIN_PROVIDERS:
-        _print_external_login_notice()
-
-
-def _print_external_login_notice() -> None:
-    """One line telling the user why no Claude Code login shows up when adoption is off."""
-    from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
-    if not adopt_external_logins_enabled():
-        print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)
 
 
     _print_oauth_heal_notices()
@@ -659,8 +629,6 @@ def auth_status_command(args) -> None:
     if not status.get("logged_in"):
         reason = status.get("error")
         print(f"{provider}: logged out" + (f" ({reason})" if reason else ""))
-        if provider in EXTERNAL_LOGIN_PROVIDERS:
-            _print_external_login_notice()
         return
     print(f"{provider}: logged in")
     for key in ("auth_type", "client_id", "redirect_uri", "scope", "expires_at", "api_base_url"):

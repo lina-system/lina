@@ -45,16 +45,11 @@ def _make_agent(current_provider, current_model, current_pool):
         "api_key": "***",
         "base_url": f"https://{current_provider}.example/v1",
     }
-    agent._anthropic_client = None
-    agent._anthropic_api_key = ""
-    agent._anthropic_base_url = None
-    agent._is_anthropic_oauth = False
     agent._config_context_length = None
     agent._transport_cache = {}
     agent._cached_system_prompt = "cached-system-prompt"
     agent.context_compressor = None
     agent._use_prompt_caching = False
-    agent._use_native_cache_layout = False
     agent._primary_runtime = {}
     agent._fallback_activated = False
     agent._fallback_index = 0

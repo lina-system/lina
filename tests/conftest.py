@@ -20,7 +20,6 @@ test runner at ``scripts/run_tests.sh``.
 
 import asyncio
 import atexit
-import importlib
 import os
 import shutil
 import sqlite3
@@ -589,33 +588,6 @@ def _neutralize_webbrowser(monkeypatch):
     return opened
 
 
-@pytest.fixture(autouse=True)
-def _neutralize_macos_keychain_creds(request, monkeypatch):
-    """Default Anthropic credential resolution away from the real macOS Keychain."""
-    if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
-        return
-
-    try:
-        _mod = importlib.import_module("agent.anthropic_credentials")
-    except Exception:
-        return
-    monkeypatch.setattr(
-        _mod,
-        "_read_claude_code_credentials_from_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    # The #98334 refresh write also mirrors into the Keychain; keep that out of
-    # the real store in any test that hasn't explicitly opted in.
-    monkeypatch.setattr(
-        _mod,
-        "_mirror_claude_code_credentials_to_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    return
-
-
 # ── Kanban write guard (#69283) ─────────────────────────────────────────────
 # When hermetic isolation is bypassed (stale checkout, wrong rootdir, direct
 # invocation), kanban writes silently pollute the real ~/.hermes. This autouse
@@ -1037,7 +1009,6 @@ def _wal_is_usable() -> bool:
 # is the env var alone.
 
 _AUDIO_GUARD_BYPASS_MARK = "real_audio_playback"
-_ALLOW_MACOS_KEYCHAIN_MARK = "allow_macos_keychain"
 
 
 def _relocate_basetemp_outside_operator_home(config) -> None:
@@ -1251,11 +1222,6 @@ def pytest_configure(config):
         "platforms(*specs, arch=None, arch_negate=False): run only on hosts "
         "matching at least one spec — linux/macos/windows/posix/any, "
         "'not X' negation, optional arch filter (e.g. arch='arm64')",
-    )
-    config.addinivalue_line(
-        "markers",
-        f"{_ALLOW_MACOS_KEYCHAIN_MARK}: allow a test to exercise the macOS "
-        "Keychain credential reader with its own subprocess/platform mocks.",
     )
     config.addinivalue_line(
         "markers",

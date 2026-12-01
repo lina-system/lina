@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "Gestionar el esfuerzo de razonamiento y su visualización"
   fast:
-    description: "Modo rápido: OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Modo rápido: OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Mostrar o cambiar el skin/tema de la interfaz"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "Estilo del indicador de ocupado"
       note: "La TUI aplicará el nuevo estilo en su próximo renderizado."
     fast:
-      not_supported: "(._.) /fast solo está disponible para modelos que admiten el modo rápido (OpenAI Priority Processing o Anthropic Fast Mode)."
-      feature_generic: "Modo rápido"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast solo está disponible para modelos que admiten el modo rápido (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Ultrafast no está disponible para {model} en esta cuenta o ruta."

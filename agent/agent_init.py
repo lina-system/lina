@@ -249,31 +249,19 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-_EXPLICIT_API_MODES = {"chat_completions", "anthropic_messages"}
+_EXPLICIT_API_MODES = {"chat_completions"}
 
 
-def _resolve_api_mode(agent, api_mode, provider_name, base_url):
+def _resolve_api_mode(agent, api_mode, base_url):
     """Set ``agent.api_mode`` (and provider rewrites) — ordered ladder, first match wins."""
     from hermes_cli.providers import is_actual_route
     from agent.transports import registered_api_modes
-    host, url = agent._base_url_hostname, agent._base_url_lower
     if is_actual_route(agent.provider, base_url):
         agent.api_mode = "chat_completions"
     elif api_mode in _EXPLICIT_API_MODES or (api_mode and api_mode in registered_api_modes()):
         # A provider plugin's own dialect (``register_transport(api_mode, cls)``) is as explicit
         # as the in-tree modes; rewriting it to chat_completions silently dropped its transport.
         agent.api_mode = api_mode
-    elif agent.provider == "anthropic" or (provider_name is None and host == "api.anthropic.com"):
-        agent.api_mode = "anthropic_messages"
-        agent.provider = "anthropic"
-    elif url.rstrip("/").endswith("/anthropic"):
-        # Third-party Anthropic-compatible endpoints (MiniMax, DashScope) end in /anthropic.
-        agent.api_mode = "anthropic_messages"
-    elif agent.provider in {"nous", "nous-portal", "nousresearch"}:
-        # Portal is dual-wire (anthropic/* → Messages, else chat_completions); covers direct
-        # AIAgent construction without a resolved runtime.
-        from hermes_cli.providers import nous_api_mode
-        agent.api_mode = nous_api_mode(agent.model)
     else:
         # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
         try:
@@ -286,10 +274,7 @@ def _resolve_api_mode(agent, api_mode, provider_name, base_url):
 
 def _finalize_routing(agent, api_mode, credential_pool):
     from hermes_cli.providers import is_actual_route
-    # Credential-pool validation runs AFTER provider auto-detection so a pool scoped to
-    # "anthropic" isn't rejected for provider=None + anthropic.com URL.
-    # Regression from #63048 which placed this check before the URL-based auto-detection block above (fixed
-    # #63425).
+    # Credential-pool validation runs AFTER provider auto-detection (#63425).
     if credential_pool is not None:
         try:
             from agent.credential_pool import credential_pool_matches_provider
@@ -478,11 +463,9 @@ _STREAM_STATE: dict[str, Any] = {
 
 
 def _init_prompt_cache_config(agent):
-    # Anthropic prompt caching (~75% input savings): auto-enabled for Claude on native
-    # Anthropic, OpenRouter and anthropic_messages gateways. See _anthropic_prompt_cache_policy.
-    agent._use_prompt_caching, agent._use_native_cache_layout = (
-        agent._anthropic_prompt_cache_policy()
-    )
+    # Anthropic-style prompt caching (~75% input savings): auto-enabled for Claude on OpenRouter
+    # and the other envelope-marker routes. See _anthropic_prompt_cache_policy.
+    agent._use_prompt_caching = agent._anthropic_prompt_cache_policy()
     agent._cache_disabled = False
     # cache_ttl: "5m" (default), "1h" (2x write cost; pays off with >5-minute pauses) or "auto"
     # (1h when a person paces the session, 5m when a machine does); unknown values keep "5m". A falsy/off value disables caching entirely (OAuth plans
@@ -509,7 +492,6 @@ def _init_prompt_cache_config(agent):
             agent._cache_ttl = auto_cache_ttl_for_source(session_source_for(getattr(agent, "platform", None)))
         elif cache_ttl_means_disabled(_ttl):
             agent._use_prompt_caching = False
-            agent._use_native_cache_layout = False
             agent._cache_ttl = None
             agent._cache_disabled = True
     except Exception as exc:  # health: allow BLE001 -- init must survive any config failure; the class is logged
@@ -559,48 +541,6 @@ def _print_key_banner(key, label: str, warn_missing: bool = False) -> None:
         print(f"🔑 Using {label}: {key[:8]}...{key[-4:]}")
     elif warn_missing:
         print("⚠️  Warning: API key appears invalid or missing")
-
-
-def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
-    """anthropic_messages: native Anthropic SDK."""
-    from agent.anthropic_adapter import build_anthropic_client
-    from agent.anthropic_credentials import resolve_anthropic_token
-    agent.client = None
-    agent._client_kwargs = {}
-    agent._anthropic_base_url = base_url
-    # ANTHROPIC_TOKEN fallback only for native Anthropic — other anthropic_messages providers
-    # must use their own key or Anthropic credentials leak to third-party endpoints.
-    # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
-    _is_native_anthropic = agent.provider == "anthropic"
-    effective_key = api_key or (resolve_anthropic_token(model=getattr(agent, "model", None)) if _is_native_anthropic else None) or ""
-
-    # MiniMax OAuth tokens live ~15 min and the SDK freezes api_key at construction, so use a
-    # callable provider: build_anthropic_client mints a fresh bearer per request (re-reading
-    # auth.json, so other processes' refreshes are seen).
-    if agent.provider == "minimax-oauth" and isinstance(effective_key, str) and effective_key:
-        try:
-            from hermes_cli.auth import build_minimax_oauth_token_provider
-            effective_key = build_minimax_oauth_token_provider()
-        except Exception as _mm_exc:
-            logging.getLogger(__name__).warning(
-                "MiniMax OAuth: failed to install per-request token provider "
-                "(%s); falling back to static bearer that will expire ~15min in.",
-                _mm_exc,
-            )
-
-    agent.api_key = effective_key
-    agent._anthropic_api_key = effective_key
-    # OAuth only for native Anthropic routes (the anthropic provider, or a custom provider whose host
-    # is exactly api.anthropic.com, incl. a key_cmd callable token — #114967). Third-party
-    # providers (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the Anthropic protocol must never
-    # trip OAuth code paths — doing so injects Claude-Code identity headers and system prompts that
-    # cause 401/403 on their endpoints. See #1739.
-    from agent.anthropic_credentials import anthropic_route_is_oauth
-    agent._is_anthropic_oauth = anthropic_route_is_oauth(base_url, effective_key, provider=agent.provider)
-    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout)
-    if not agent.quiet_mode:
-        print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic native)")
-        _print_key_banner(effective_key, "token")
 
 
 def _init_moa_client(agent, api_key):
@@ -767,7 +707,7 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     OpenRouter Claude beta header → model.default_headers → custom-provider TLS/extra_headers."""
     # Fine-grained tool streaming for Claude on OpenRouter: without the beta header
     # Anthropic buffers the whole tool call and OpenRouter's proxy times out.
-    from agent.anthropic_adapter import _TOOL_STREAMING_BETA
+    _TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14"
 
     _effective_base = str(client_kwargs.get("base_url", "")).lower()
     if base_url_host_matches(_effective_base, "openrouter.ai") and "claude" in (agent.model or "").lower():
@@ -828,12 +768,8 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
 
 def _build_client(agent, api_key, base_url, fallback_model):
     # LLM client per wire mode. One provider/model timeout up front so every path applies it.
-    agent._anthropic_client = None
-    agent._is_anthropic_oauth = False
     _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)
-    if agent.api_mode == "anthropic_messages":
-        _init_anthropic_client(agent, api_key, base_url, _provider_timeout)
-    elif agent.provider == "moa":
+    if agent.provider == "moa":
         _init_moa_client(agent, api_key)
     else:
         _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
@@ -942,13 +878,7 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         prompt_preview = agent.ephemeral_system_prompt[:60] + "..." if len(agent.ephemeral_system_prompt) > 60 else agent.ephemeral_system_prompt
         print(f"🔒 Ephemeral system prompt: '{prompt_preview}' (not saved to trajectories)")
     if agent._use_prompt_caching:
-        if agent._use_native_cache_layout and agent.provider == "anthropic":
-            source = "native Anthropic"
-        elif agent._use_native_cache_layout:
-            source = "Anthropic-compatible endpoint"
-        else:
-            source = "Claude via OpenRouter"
-        print(f"💾 Prompt caching: ENABLED ({source}, {agent._cache_ttl} TTL)")
+        print(f"💾 Prompt caching: ENABLED (Claude via OpenRouter, {agent._cache_ttl} TTL)")
 
 
 def _publish_session_id(session_id: str) -> None:
@@ -1994,7 +1924,7 @@ def init_agent(
     agent._credential_pool = credential_pool
     agent.acp_command = acp_command or command
     agent.acp_args = list(acp_args or args or [])
-    _resolve_api_mode(agent, api_mode, provider_name, base_url)
+    _resolve_api_mode(agent, api_mode, base_url)
     _finalize_routing(agent, api_mode, credential_pool)
 
     # Platform callbacks are stored under their parameter names verbatim.
@@ -2015,9 +1945,6 @@ def init_agent(
     # Routes that rejected image content / named reasoning keys; build_api_request strips those from wire copies only.
     agent._image_rejecting_models = set()
     agent._reasoning_rejecting_routes = {}  # (provider, host, model) -> rejected reasoning keys
-    # Models whose Anthropic organization answered a fast request with a fast-mode limit of 0;
-    # agent.fast_mode stops sending ``speed`` to them for the rest of the session.
-    agent._fast_mode_unavailable_models = set()
 
     _init_prompt_cache_config(agent)
     _init_turn_state(agent, run_budget_seconds)

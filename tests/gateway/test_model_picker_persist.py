@@ -170,7 +170,7 @@ async def _drive_picker(runner, event):
             "base_url": "https://api.custom.example/v1",
             "context_length": 1_048_576,
             "api_key": "sk-stale",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         },
         # Flat-string model: must be coerced to a nested dict on a tap (same
         # scalar-``model:`` guard the text path has) instead of raising

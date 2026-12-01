@@ -41,7 +41,7 @@ def _cli(monkeypatch, conn):
     monkeypatch.setattr("hermes_cli.inventory.load_picker_context", lambda: SimpleNamespace(
         user_providers=None, custom_providers=None,
         with_overrides=lambda **_: SimpleNamespace(user_providers=None, custom_providers=None)))
-    _pick(monkeypatch, "claude-sonnet-4.6", "anthropic", "https://api.anthropic.com", "anthropic_messages")
+    _pick(monkeypatch, "claude-sonnet-4.6", "anthropic", "https://api.anthropic.com", "plugin_dialect")
     monkeypatch.setattr("hermes_cli.model_switch.resolve_display_context_length", lambda *a, **k: None)
     return cli_mod, stub, printed
 

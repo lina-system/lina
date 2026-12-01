@@ -77,7 +77,6 @@ class LiveCase:
     price_out: float  # $/M output tokens
     cache_expected: bool = False  # assert cache-read > 0 on the follow-up turn
     pad_tokens: int = 0  # grow the prefix past the vendor's minimum cacheable length
-    native_anthropic: bool = False
 
 
 # Cheapest tool-capable model per family (verified live Sep 2026). The first
@@ -104,9 +103,6 @@ LIVE_CASES: tuple[LiveCase, ...] = (
              ("deepseek/deepseek-v4-flash", "qwen/qwen3.7-flash", "google/gemini-2.5-flash-lite",
               "openai/gpt-4.1-nano"),
              ("inference-api.nousresearch.com", "portal.nousresearch.com"), 0.30, 1.20),
-    LiveCase("anthropic-direct", "anthropic", "ANTHROPIC_API_KEY",
-             ("claude-haiku-4-5", "claude-haiku-4-5-20251001"), ("api.anthropic.com",), 1.0, 5.0,
-             cache_expected=True, pad_tokens=4600, native_anthropic=True),
     LiveCase("openai-direct", "openai", "OPENAI_API_KEY",
              ("gpt-5-nano", "gpt-5.4-nano", "gpt-4.1-nano"), ("api.openai.com",), 0.05, 0.40),
     LiveCase("gemini-direct", "gemini", "GEMINI_API_KEY",

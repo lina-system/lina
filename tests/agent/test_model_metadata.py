@@ -1316,7 +1316,6 @@ class TestFallbackWarning:
             ("agent.model_metadata.fetch_model_metadata", {}),
             ("agent.model_metadata.fetch_endpoint_model_metadata", {}),
             ("agent.model_metadata._query_ollama_api_show", None),
-            ("agent.model_metadata._query_anthropic_context_length", None),
             ("agent.model_metadata._endpoint_scoped_context_length", None),
             ("agent.model_metadata._resolve_endpoint_context_length", None),
             ("agent.models_dev.lookup_models_dev_context", None),

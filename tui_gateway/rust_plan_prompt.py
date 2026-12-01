@@ -43,7 +43,6 @@ class RustPlanPrompt:
     _reasoning_echo_opt_in = ReasoningParamsMixin._reasoning_echo_opt_in
     _sanitize_tool_calls_for_strict_api = staticmethod(ReasoningParamsMixin._sanitize_tool_calls_for_strict_api)
     _anthropic_prompt_cache_policy = runtime.anthropic_prompt_cache_policy
-    _direct_native_anthropic_tool_cache_capability = runtime._direct_native_anthropic_tool_cache_capability
 
     if TYPE_CHECKING:
         # RustPlanAccounting owns the borrowed handle and its compressor binding.

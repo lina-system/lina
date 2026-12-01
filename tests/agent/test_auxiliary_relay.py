@@ -673,14 +673,14 @@ _MESSAGES = [{"role": "system", "content": "advise"}, {"role": "user", "content"
 def _native_mode_sync(task, sent):
     return auxiliary_client._relay_sync_completion(
         _chat_client(sent), {"model": "gpt-6-astra", "messages": _MESSAGES},
-        provider="anthropic", api_mode="anthropic_messages")
+        provider="anthropic", api_mode="plugin_dialect")
 
 
 @auxiliary_client._relay_auxiliary_call
 def _native_mode_stream(task, sent):
     return auxiliary_client._relay_sync_stream(
         _chat_client(sent), {"model": "gpt-6-astra", "messages": _MESSAGES, "stream": True},
-        provider="anthropic", api_mode="anthropic_messages")
+        provider="anthropic", api_mode="plugin_dialect")
 
 
 def _native_mode_async(task, sent):
@@ -688,7 +688,7 @@ def _native_mode_async(task, sent):
     async def run():
         return await auxiliary_client._relay_async_completion(
             _chat_client(sent, is_async=True), {"model": "gpt-6-astra", "messages": _MESSAGES},
-            provider="anthropic", api_mode="anthropic_messages")
+            provider="anthropic", api_mode="plugin_dialect")
 
     return asyncio.run(run())
 

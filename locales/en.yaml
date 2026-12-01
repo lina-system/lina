@@ -1680,7 +1680,7 @@ slash:
   reasoning:
     description: "Manage reasoning effort and display"
   fast:
-    description: "Fast mode — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Fast mode — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Show or change the display skin/theme"
   indicator:
@@ -2798,9 +2798,7 @@ cli:
       label: "Busy-indicator style"
       note: "The TUI picks up the new style on its next render."
     fast:
-      not_supported: "(._.) /fast is only available for models that support fast mode (OpenAI Priority Processing or Anthropic Fast Mode)."
-      feature_generic: "Fast mode"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast is only available for models that support fast mode (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Ultrafast isn't available for {model} on this account or route."

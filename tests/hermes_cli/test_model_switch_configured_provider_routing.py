@@ -182,7 +182,7 @@ def test_legacy_duplicate_of_same_endpoint_collapses_by_identity():
 
 
 @pytest.mark.parametrize("delta", [
-    {"key_env": "OTHER_KEY"}, {"api_mode": "anthropic_messages"}, {"base_url": "https://backup.example/v1"},
+    {"key_env": "OTHER_KEY"}, {"api_mode": "plugin_dialect"}, {"base_url": "https://backup.example/v1"},
 ], ids=["credential", "protocol", "endpoint"])
 def test_same_named_legacy_row_with_different_identity_stays_ambiguous(delta):
     """Identity collapse is exact: a legacy row sharing the display name but differing in credential,

@@ -1627,7 +1627,7 @@ slash:
   reasoning:
     description: "Gondolkodási erőfeszítés és megjelenítés kezelése"
   fast:
-    description: "Gyors mód — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Gyors mód — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "A megjelenítési skin/téma megjelenítése vagy módosítása"
   indicator:
@@ -2717,9 +2717,7 @@ cli:
       label: "Elfoglaltság-jelző stílusa"
       note: "A TUI a következő újrarajzolásnál veszi át az új stílust."
     fast:
-      not_supported: "(._.) A /fast csak a gyors módot támogató modelleknél érhető el (OpenAI Priority Processing vagy Anthropic Fast Mode)."
-      feature_generic: "Gyors mód"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) A /fast csak a gyors módot támogató modelleknél érhető el (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Az Ultrafast nem érhető el a(z) {model} modellhez ezen a fiókon vagy útvonalon."

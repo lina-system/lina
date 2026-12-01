@@ -1,11 +1,10 @@
 """Dashboard OAuth/login-status helpers: provider catalog, per-provider device pollers,
-Anthropic/Claude-Code status probes, and the poller for provider-profile device logins.
+and the poller for provider-profile device logins.
 """
 
 import contextlib
 import logging
 import functools
-import os
 import threading
 import time
 from datetime import datetime, timezone, UTC
@@ -13,9 +12,6 @@ from typing import Any, Dict, Optional
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
-
-
-_LOGGED_OUT: dict[str, Any] = {"logged_in": False, "source": None}
 
 
 def _truncate_token(value: Optional[str], visible: int = 6) -> str:
@@ -30,66 +26,6 @@ def _truncate_token(value: Optional[str], visible: int = 6) -> str:
     if s.count(".") >= 2:
         s = s.rsplit(".", 1)[-1]
     return s if len(s) <= visible else f"…{s[-visible:]}"
-
-
-def _token_status(source: str, source_label: str, creds: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "logged_in": True, "source": source, "source_label": source_label,
-        "token_preview": _truncate_token(creds.get("accessToken")),
-        "expires_at": creds.get("expiresAt"), "has_refresh_token": bool(creds.get("refreshToken")),
-    }
-
-
-def _anthropic_oauth_status() -> dict[str, Any]:
-    """Status for the "Anthropic Account" card: Hermes-managed PKCE file first, then the
-    registry-ordered env vars (process env — where Bitwarden-sourced secrets land — then .env).
-
-    Claude Code's ``~/.claude/.credentials.json`` is deliberately NOT read here; it has its own
-    ``claude-code`` entry, and counting it here would shadow a real ANTHROPIC_API_KEY.
-    """
-    try:
-        from agent.anthropic_credentials import read_hermes_oauth_credentials, _get_hermes_oauth_file
-        hermes_creds = read_hermes_oauth_credentials()
-    except Exception:
-        hermes_creds = None
-    if hermes_creds and hermes_creds.get("accessToken"):
-        return _token_status("hermes_pkce", f"Hermes PKCE ({_get_hermes_oauth_file()})", hermes_creds)
-
-    env_var_order: tuple = ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY
-        env_var_order = PROVIDER_REGISTRY["anthropic"].api_key_env_vars
-    except (ImportError, KeyError):
-        pass
-    from hermes_cli.config import get_env_value
-    from hermes_cli.env_loader import format_secret_source_suffix
-    for var in env_var_order:
-        value = get_env_value(var) or os.getenv(var)
-        if value:
-            return {
-                "logged_in": True, "source": "env_var", "source_label": f"{var}{format_secret_source_suffix(var)}",
-                "token_preview": _truncate_token(value), "expires_at": None, "has_refresh_token": False,
-            }
-    return dict(_LOGGED_OUT)
-
-
-def _claude_code_only_status() -> dict[str, Any]:
-    """Claude Code CLI credentials as their own entry, independent of the Anthropic card.
-
-    Connected follows the same local validity gate as Anthropic resolution. A
-    persisted access token that has already expired is not a usable login.
-    """
-    try:
-        from agent.anthropic_credentials import (
-            is_claude_code_token_valid,
-            read_claude_code_credentials,
-        )
-        creds = read_claude_code_credentials()
-        if creds and is_claude_code_token_valid(creds):
-            return _token_status("claude_code_cli", "~/.claude/.credentials.json", creds)
-    except Exception:
-        pass
-    return dict(_LOGGED_OUT)
 
 
 def _external_process_cli_command(provider_id: str, default: str) -> str:
@@ -115,8 +51,7 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
 # (``flow``, ``status_fn``, ``cli_command``, display order). OVERRIDE BASE for
 # ``_build_oauth_catalog()``, which unions them with every accounts-tab provider so new
 # providers appear automatically (a provider profile customises its own card through
-# ``account_card`` / ``account_status`` / ``start_device_login``). Also carries two non-catalog rows:
-# the Anthropic credential-status card and the synthetic ``claude-code`` row.
+# ``account_card`` / ``account_status`` / ``start_device_login``).
 # ``flow``: ``device_code`` = show code + URL + poll; ``external`` = delegated to a terminal/CLI.
 _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     # status_fn None → dispatched via auth.get_<provider>_auth_status.
@@ -133,15 +68,6 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     {"id": "xai-oauth", "name": "xAI Grok OAuth (SuperGrok / Premium+)", "flow": "device_code",
      "cli_command": "hermes auth add xai-oauth",
      "docs_url": "https://hermes-agent.nousresearch.com/docs/guides/xai-grok-oauth", "status_fn": None},
-    # Anthropic / Claude entries sit at the bottom. Deliberately flow == "external": an
-    # in-dashboard Connect button would let a scriptable HTTP endpoint mint Claude Pro/Max
-    # subscription tokens outside Anthropic's own client, against its OAuth usage policies.
-    # Login works via the terminal (`hermes auth add anthropic`) or a plain API key.
-    {"id": "anthropic", "name": "Anthropic Account", "flow": "external", "cli_command": "hermes auth add anthropic",
-     "docs_url": "https://docs.claude.com/en/api/getting-started", "status_fn": _anthropic_oauth_status},
-    {"id": "claude-code", "name": "Anthropic OAuth: Required Extra Usage Credits to Use Subscription",
-     "flow": "external", "cli_command": "claude setup-token",
-     "docs_url": "https://docs.claude.com/en/docs/claude-code", "status_fn": _claude_code_only_status},
 )
 _oauth_sessions: dict[str, dict[str, Any]] = {}
 _oauth_sessions_lock = threading.Lock()

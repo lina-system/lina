@@ -37,7 +37,7 @@ async def test_adopted_acp_thread_keeps_its_saved_route_and_workspace(tmp_path, 
     # An older row: the workspace only in model_config (the cwd column was added later).
     authority.db.create_session('old-editor-thread', source='acp', model='saved-model', model_config={
         'cwd': str(workspace), 'provider': 'custom', 'base_url': 'http://127.0.0.1:8080/v1',
-        'api_mode': 'anthropic_messages'})
+        'api_mode': 'plugin_dialect'})
     try:
         resolve_local_target(authority, actor, 'old-editor-thread')
         policy = local_receipt(authority.db, 'old-editor-thread')['policy']
@@ -45,7 +45,7 @@ async def test_adopted_acp_thread_keeps_its_saved_route_and_workspace(tmp_path, 
         assert policy['source'] == 'acp' and policy['model'] == 'saved-model'
         assert policy['cwd'] == str(workspace)
         assert (route['provider'], route['base_url'], route['api_mode']) == (
-            'custom', 'http://127.0.0.1:8080/v1', 'anthropic_messages'), route
+            'custom', 'http://127.0.0.1:8080/v1', 'plugin_dialect'), route
     finally:
         store._db.close()
 

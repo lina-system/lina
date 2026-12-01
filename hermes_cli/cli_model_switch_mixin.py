@@ -78,9 +78,9 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         # The endpoint and its wire belong to the provider this chat left; resolve the stored one's own.
         base_url = api_mode = None
     # A row's api_mode/base_url were written for whichever model the session last ran. Providers that
-    # pick the wire per model (OpenCode Zen/Go, Nous, plugin profiles) re-derive both from the stored model, or a
-    # resumed opencode-go session keeps a MiniMax-era anthropic_messages route for a chat_completions
-    # model (#96066) — the CLI/oneshot twin of tui_gateway's _rederive_per_model_route.
+    # pick the wire per model (OpenCode Zen/Go, plugin profiles) re-derive both from the stored model, or a
+    # resumed session keeps another model's route (#96066) — the CLI/oneshot twin of tui_gateway's
+    # _rederive_per_model_route.
     from hermes_cli.model_switch import model_derived_api_mode
     derived = model_derived_api_mode(provider or "", stored_model)
     if derived is not None:
@@ -175,10 +175,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         if mi.max_output:
             _cprint(f"    {t('gateway.model.max_output_label', tokens=f'{mi.max_output:,}')}")
         _cprint(f"    {t('gateway.model.capabilities_label', capabilities=mi.format_capabilities())}")
-    cache_enabled = (
-        (base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower())
-        or result.api_mode == "anthropic_messages")
-    if cache_enabled:
+    if base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower():
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")

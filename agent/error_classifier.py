@@ -61,7 +61,6 @@ class FailoverReason(enum.Enum):
     # Provider-specific
     thinking_signature = "thinking_signature"  # Anthropic thinking block sig invalid
     long_context_tier = "long_context_tier"    # Anthropic "extra usage" tier gate
-    oauth_long_context_beta_forbidden = "oauth_long_context_beta_forbidden"  # Anthropic OAuth rejects 1M beta — disable beta and retry
     llama_cpp_grammar_pattern = "llama_cpp_grammar_pattern"  # llama.cpp grammar rejects regex `pattern`/`format` — strip from tools and retry
     unknown = "unknown"                  # Unclassifiable — retry with backoff
 
@@ -690,8 +689,8 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
-# (no HTTP status, no prose): gRPC canonical names from Gemini, Anthropic error
-# types, OpenAI's ``server_error``. Scoped per provider so a coincidentally named
+# (no HTTP status, no prose): gRPC canonical names from Gemini, OpenAI's
+# ``server_error``. Scoped per provider so a coincidentally named
 # code from another backend stays ``unknown`` (#70414). Provider aliases collapse
 # to the family key before lookup.
 _PROVIDER_CODE_FAMILIES = {"google": "gemini", "google-gemini": "gemini",
@@ -699,7 +698,6 @@ _PROVIDER_CODE_FAMILIES = {"google": "gemini", "google-gemini": "gemini",
 _PROVIDER_CODE_VERDICTS: dict[str, dict[str, Verdict]] = {
     "openai": {"server_error": _V_SERVER_ERROR},
     "gemini": {"unavailable": _V_OVERLOADED, "deadline_exceeded": _V_TIMEOUT, "internal": _V_SERVER_ERROR},
-    "anthropic": {"api_error": _V_SERVER_ERROR, "rate_limit_error": _V_RATE_LIMIT},
 }
 
 # Generic ``invalid_request_error`` is deliberately NOT a 400 validation
@@ -902,9 +900,6 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
         return _v(_R.long_context_tier, should_compress=True)
-    # Anthropic OAuth rejects the 1M beta header; run_agent retries without it.
-    if status == 400 and "long context beta" in msg and "not yet available" in msg:
-        return _v(_R.oauth_long_context_beta_forbidden)
     # llama.cpp grammar rejects regex ``pattern``/``format`` in tool schemas; the
     # retry loop strips them. Exclude the Qwen/vLLM "No user query found" error
     # local engines wrap as "Unable to generate parser for this template" —

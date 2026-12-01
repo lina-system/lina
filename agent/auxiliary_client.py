@@ -1,8 +1,8 @@
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
-native Anthropic → direct API-key providers → None. Vision auto chain: main
-provider (if a supported vision backend) → OpenRouter → Nous → Anthropic → custom.
+direct API-key providers → None. Vision auto chain: main
+provider (if a supported vision backend) → OpenRouter → Nous → custom.
 ``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. HTTP 402 in
 call_llm() falls through the chain.
 """
@@ -352,40 +352,6 @@ def _field(obj: Any, key: str, default: Any = None) -> Any:
     return default if val is None else val
 
 
-def _anthropic_event_has_content(event: Any) -> bool:
-    """Whether an Anthropic stream event carries a non-empty payload."""
-    event_type = _field(event, "type")
-    if event_type == "content_block_delta":
-        delta = _field(event, "delta")
-        return any(bool(_field(delta, f)) for f in ("text", "thinking", "partial_json", "signature", "citation"))
-    if event_type == "content_block_start":
-        block = _field(event, "content_block")
-        return _field(block, "type") == "tool_use" and any(bool(_field(block, f)) for f in ("id", "name"))
-    return False
-
-
-def _anthropic_aux_stream_event_hook() -> Callable[[Any], None]:
-    """Per-event callback for the Anthropic aux wire: progress only for substantive payloads
-    (keepalives must not keep a stalled summary alive), stop at the host deadline or explicit
-    cancel. The ``TimeoutError`` text must say "timed out" so ``_is_timeout_error`` classifies it."""
-    host_deadline = _current_aux_stream_deadline()
-    started = time.monotonic()
-
-    def _on_event(event: Any) -> None:
-        if _anthropic_event_has_content(event):
-            _notify_aux_provider_response()
-        else:
-            _notify_aux_timing_response()
-        if _aux_interrupt_cancel_requested():
-            raise AuxiliaryExplicitCancellation()
-        if host_deadline is not None and time.monotonic() >= host_deadline:
-            raise TimeoutError(
-                "Anthropic auxiliary stream timed out at the host compression "
-                f"deadline after {time.monotonic() - started:.0f}s (the caller already stopped waiting)")
-
-    return _on_event
-
-
 # A dead stream fails at the no-progress window (first token AND between tokens); a live
 # stream re-arms per event, bounded by _aux_stream_total_ceiling().
 _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 60.0
@@ -600,6 +566,24 @@ def _is_openai_default_temperature_only(model: Optional[str]) -> bool:
     return bare.startswith(("gpt-5", "o1", "o3", "o4")) and not bare.startswith("gpt-5-chat")
 
 
+# Claude families that still accept non-default temperature/top_p/top_k: the 4.6 adaptive family and
+# the legacy manual-thinking families (``claude-3`` covers 3/3.5/3.7; ``-2025`` are dated 4.0 ids).
+# Opus 4.7 and later 400 on any of them, and unknown Claude defaults to forbidding.
+_SAMPLING_CLAUDE_SUBSTRINGS = (
+    "claude-opus-4-6", "claude-opus-4.6", "claude-sonnet-4-6", "claude-sonnet-4.6",
+    "claude-3", "claude-opus-4-0", "claude-opus-4.0", "claude-opus-4-1", "claude-opus-4.1",
+    "claude-sonnet-4-0", "claude-sonnet-4.0", "claude-opus-4-2025", "claude-sonnet-4-2025",
+    "claude-opus-4-5", "claude-opus-4.5", "claude-sonnet-4-5", "claude-sonnet-4.5", "claude-haiku-4-5",
+    "claude-haiku-4.5",
+)
+
+
+def _forbids_sampling_params(model: str) -> bool:
+    """True for Claude models that 400 on any non-default temperature/top_p/top_k."""
+    m = (model or "").lower()
+    return "claude" in m and not any(v in m for v in _SAMPLING_CLAUDE_SUBSTRINGS)
+
+
 # Routes (host + model) that rejected ``temperature`` at runtime; the next call omits it up front
 # instead of paying the 400 round-trip again (the retry alone left #51083's first call to time out).
 _TEMPERATURE_REJECTED_ROUTES: set = set()
@@ -768,7 +752,7 @@ def _get_aux_model_for_provider(provider_id: str, *, prefer_fast: bool = False) 
 _API_KEY_PROVIDER_AUX_MODELS_FALLBACK: dict[str, str] = {
     "gemini": "gemini-3.6-flash", "zai": "glm-4.5-flash", "kimi-coding": "kimi-k2-turbo-preview",
     "stepfun": "step-3.5-flash", "kimi-coding-cn": "kimi-k2-turbo-preview",
-    "gmi": "google/gemini-3.1-flash-lite-preview", "anthropic": "claude-haiku-4-5-20251001",
+    "gmi": "google/gemini-3.1-flash-lite-preview",
     "ai-gateway": "google/gemini-3-flash", "opencode-zen": "gemini-3-flash", "opencode-go": "glm-5",
     "kilocode": "google/gemini-3.6-flash", "ollama-cloud": "nemotron-3-nano:30b",
     "tencent-tokenhub": "hy4-preview", "tencent-tokenplan": "hy4-preview",
@@ -907,7 +891,6 @@ auxiliary_is_nous: bool = False
 _OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 _NOUS_MODEL = "google/gemini-3.6-flash"
 _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
-_ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 _AUTH_JSON_PATH = get_hermes_home() / "auth.json"
 _AUTH_JSON_PATH_AT_IMPORT = _AUTH_JSON_PATH
 
@@ -1031,27 +1014,6 @@ def _pool_runtime_base_url(entry: Any, fallback: str = "") -> str:
     return str(url or "").strip().rstrip("/")
 
 
-# Hosts the aux Anthropic path may be pointed at via model.base_url; anything else falls back
-# to the Anthropic default so a foreign host never leaks in.
-_ANTHROPIC_COMPATIBLE_HOSTS = frozenset({"api.anthropic.com"})
-
-
-def _is_anthropic_compatible_host(url: str) -> bool:
-    """True for native Anthropic hosts and gateways serving Messages under a ``/anthropic`` path
-    (same convention as runtime_provider / ``_wrap_if_needed``), so a configured ``model.base_url``
-    whose gateway holds auth is not discarded. A bare non-Anthropic base_url is False."""
-    if not url:
-        return False
-    try:
-        parsed = urlparse(url)
-        if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:
-            return True
-        path = (parsed.path or "").rstrip("/").lower()
-        return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
-    except Exception:
-        return False
-
-
 def _nous_min_key_ttl_seconds() -> int:
     try:
         return max(60, int(os.getenv("HERMES_NOUS_MIN_KEY_TTL_SECONDS", "1800")))
@@ -1112,226 +1074,6 @@ class _AsyncAuxiliaryClientBase:
             # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
             # until the gateway restarts.
             self._real_client = sync_wrapper._real_client
-
-
-_AsyncAnthropicCompletionsAdapter = _AsyncCompletionsAdapter  # imported by tests
-
-
-def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], response_format: Any) -> None:
-    """Merge an OpenAI response format into Anthropic ``output_config``."""
-    if not isinstance(response_format, dict):
-        return
-    format_type = response_format.get("type")
-    if format_type == "json_schema":
-        json_schema = response_format.get("json_schema")
-        if not isinstance(json_schema, dict) or "schema" not in json_schema:
-            return
-        schema = json_schema["schema"]
-    elif format_type == "json_object":
-        # Anthropic SDK has no schema-less JSON mode; only ``json_schema``.
-        schema = {"type": "object"}
-    else:
-        return
-    output_config = anthropic_kwargs.get("output_config")
-    if not isinstance(output_config, dict):
-        output_config = {}
-        anthropic_kwargs["output_config"] = output_config
-    output_config["format"] = {"type": "json_schema", "schema": schema}
-
-
-class _AnthropicCompletionsAdapter:
-    """OpenAI-client-compatible adapter for Anthropic Messages API."""
-
-    def __init__(self, real_client: Any, model: str, is_oauth: bool = False, base_url: str | None = None):
-        self._client = real_client
-        self._model = model
-        self._is_oauth = is_oauth
-        # Caller URL first; fall back to the SDK client's host only for Nous Portal — a blanket
-        # fallback would flip MiniMax/Zhipu aux adapters to third-party handling (strips thinking sigs).
-        self._base_url = base_url or None
-        if not self._base_url:
-            candidate = str(getattr(real_client, "base_url", "") or "") or None
-            if candidate:
-                with contextlib.suppress(Exception):
-                    from agent.anthropic_endpoints import _is_nous_portal_endpoint
-                    if _is_nous_portal_endpoint(candidate):
-                        self._base_url = candidate
-
-    def create(self, **kwargs) -> Any:
-        from agent.anthropic_adapter import build_anthropic_kwargs, create_anthropic_message
-        from agent.transports import get_transport
-        model = kwargs.get("model", self._model)
-        # ZAI's Anthropic endpoint rejects max_tokens on vision models (code 1210);
-        # callers signal this via _skip_zai_max_tokens.
-        if kwargs.pop("_skip_zai_max_tokens", False):
-            max_tokens = None
-        else:
-            max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-        temperature = kwargs.get("temperature")
-        # Reasoning priority: explicit per-call _reasoning_config (MoA per-slot) wins over
-        # extra_body.reasoning; build_anthropic_kwargs translates to ``thinking``.
-        reasoning_cfg = kwargs.get("_reasoning_config")
-        if reasoning_cfg is None:
-            _eb = kwargs.get("extra_body")
-            _rc = _eb.get("reasoning") if isinstance(_eb, dict) else None
-            if isinstance(_rc, dict):
-                reasoning_cfg = _rc
-        # OpenAI tool_choice (str or dict) → Anthropic-style name/mode string.
-        tool_choice = kwargs.get("tool_choice")
-        if isinstance(tool_choice, dict):
-            choice_type = str(tool_choice.get("type", "")).lower()
-            if choice_type == "function":
-                tool_choice = tool_choice.get("function", {}).get("name")
-            else:
-                tool_choice = choice_type if choice_type in {"auto", "required", "none"} else None
-        elif not isinstance(tool_choice, str):
-            tool_choice = None
-        anthropic_kwargs = build_anthropic_kwargs(
-            model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
-            max_tokens=max_tokens, reasoning_config=reasoning_cfg, tool_choice=tool_choice,
-            is_oauth=self._is_oauth,
-            # Portal routes on ``anthropic/<slug>`` ids and replays signed thinking
-            # keyed off base_url; omitting it breaks Portal model resolution.
-            base_url=self._base_url,
-        )
-        # Opus 4.7+ rejects non-default temperature/top_p/top_k; build_anthropic_kwargs
-        # also strips these as a safety net — keep both layers.
-        if temperature is not None:
-            from agent.anthropic_adapter import _forbids_sampling_params
-            if not _forbids_sampling_params(model):
-                anthropic_kwargs["temperature"] = temperature
-        # Per-request HTTP headers (OpenCode session affinity) — the Anthropic SDK accepts
-        # ``extra_headers`` on messages.create/stream too.
-        if isinstance(kwargs.get("extra_headers"), dict) and kwargs["extra_headers"]:
-            anthropic_kwargs["extra_headers"] = {
-                **(anthropic_kwargs.get("extra_headers") or {}),
-                **kwargs["extra_headers"],
-            }
-        # response_format: top-level gets the same translation as the extra_body form; when both
-        # are present the extra_body form wins. Passthrough excludes ``reasoning``/``response_format``
-        # (already TRANSLATED to native fields — raw would 400 on strict gateways) and ``_`` Hermes plumbing.
-        # The adapter builds the Messages body from a fixed allow-list of kwargs, so before this an
-        # unrecognized top-level kwarg was dropped on the floor: the request succeeded but the schema
-        # contract silently became prompt compliance (#85626 review, point 2).
-        top_level_response_format = kwargs.get("response_format")
-        if top_level_response_format is not None:
-            _translate_anthropic_response_format(anthropic_kwargs, top_level_response_format)
-        caller_extra_body = kwargs.get("extra_body")
-        if caller_extra_body and isinstance(caller_extra_body, dict):
-            _translate_anthropic_response_format(anthropic_kwargs, caller_extra_body.get("response_format"))
-            passthrough = {
-                k: v for k, v in caller_extra_body.items()
-                if k not in {"reasoning", "response_format"} and not str(k).startswith("_")
-            }
-            if passthrough:
-                existing = anthropic_kwargs.get("extra_body") or {}
-                if not isinstance(existing, dict):
-                    existing = {}
-                anthropic_kwargs["extra_body"] = {**existing, **passthrough}
-        response = create_anthropic_message(
-            self._client,
-            anthropic_kwargs,
-            # Record provider-response timing every event, but tick forward progress only for
-            # substantive payloads so keepalives can't hold a stalled summary open. None keeps
-            # the fast get_final_message path.
-            on_stream_event=(_anthropic_aux_stream_event_hook() if _aux_progress_active() else None),
-        )
-        _nr = get_transport("anthropic_messages").normalize_response(response, strip_tool_prefix=self._is_oauth)
-        usage = None
-        if hasattr(response, "usage") and response.usage:
-            prompt_tokens = getattr(response.usage, "input_tokens", 0) or 0
-            completion_tokens = getattr(response.usage, "output_tokens", 0) or 0
-            usage = SimpleNamespace(
-                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-                total_tokens=getattr(response.usage, "total_tokens", 0) or (prompt_tokens + completion_tokens),
-            )
-        # ToolCall already duck-types as OpenAI shape via properties.
-        choice = SimpleNamespace(
-            index=0,
-            message=SimpleNamespace(content=_nr.content, tool_calls=_nr.tool_calls, reasoning=_nr.reasoning),
-            finish_reason=_nr.finish_reason,
-        )
-        return SimpleNamespace(choices=[choice], model=model, usage=usage)
-
-
-class AnthropicAuxiliaryClient:
-    """OpenAI-client-compatible wrapper over a native Anthropic client."""
-
-    def __init__(self, real_client: Any, model: str, api_key: str, base_url: str, is_oauth: bool = False):
-        self._real_client = real_client
-        self.chat = _ChatShim(_AnthropicCompletionsAdapter(real_client, model, is_oauth=is_oauth, base_url=base_url))
-        self.api_key = api_key
-        self.base_url = base_url
-
-    def close(self):
-        close_fn = getattr(self._real_client, "close", None)
-        if callable(close_fn):
-            close_fn()
-
-
-class AsyncAnthropicAuxiliaryClient(_AsyncAuxiliaryClientBase):
-    pass
-
-
-def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
-    """True if ``base_url`` speaks Anthropic Messages, not OpenAI chat.completions.
-
-    Mirrors ``hermes_cli.runtime_provider._detect_api_mode_for_url`` so aux and main agree: any
-    ``/anthropic`` URL (MiniMax, Zhipu, LiteLLM), ``api.kimi.com/coding`` (chat 404s), ``api.anthropic.com``.
-    """
-    normalized = (base_url or "").strip().lower().rstrip("/")
-    if not normalized:
-        return False
-    if urlparse(normalized).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
-        return True
-    hostname = base_url_hostname(normalized)
-    return hostname == "api.anthropic.com" or bool(hostname == "api.kimi.com" and "/coding" in normalized)
-
-
-def _maybe_wrap_anthropic(
-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
-) -> Any:
-    """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
-
-    Single transport-correction chokepoint at the end of every ``resolve_provider_client`` branch; returns
-    ``client_obj`` unchanged for probe stubs/specialized adapters, OpenAI-wire, explicit non-Anthropic
-    ``api_mode``, or missing ``anthropic`` SDK.
-    """
-    # Anthropic wrappers, plus any client declaring HERMES_SKIP_TRANSPORT_WRAP
-    # (native/ACP shims, in-tree or plugin), must never be re-dispatched through a wire adapter —
-    # a class-attribute declaration rather than isinstance so this hot path never imports them.
-    if (
-        isinstance(client_obj, _AuxProbeClientStub)
-        or _safe_isinstance(client_obj, AnthropicAuxiliaryClient)
-        or _client_declares(client_obj, "HERMES_SKIP_TRANSPORT_WRAP")
-    ):
-        return client_obj
-    # Explicit non-anthropic api_mode wins over URL heuristics.
-    if api_mode != "anthropic_messages" and (api_mode or not _endpoint_speaks_anthropic_messages(base_url)):
-        return client_obj
-    try:
-        from agent.anthropic_adapter import build_anthropic_client
-    except ImportError:
-        logger.warning(
-            "Endpoint %s speaks Anthropic Messages but the anthropic SDK is "
-            "not installed — falling back to OpenAI-wire (will likely 404).",
-            base_url,
-        )
-        return client_obj
-    try:
-        real_client = build_anthropic_client(api_key, base_url)
-    except Exception as exc:
-        logger.warning(
-            "Failed to build Anthropic client for %s (%s) — falling back to "
-            "OpenAI-wire client.", base_url, exc,
-        )
-        return client_obj
-    logger.debug(
-        "Auxiliary transport: wrapping client in AnthropicAuxiliaryClient "
-        "(model=%s, base_url=%s, api_mode=%s)",
-        model, base_url[:60] if base_url else "", api_mode or "auto-detected",
-    )
-    return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=False)
 
 
 def _read_nous_auth() -> Optional[dict]:
@@ -1501,13 +1243,6 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         if _is_provider_unhealthy(provider_id):
             logger.debug("Auxiliary api-key chain: %s is unhealthy, skipping", provider_id)
             continue
-        if provider_id == "anthropic":
-            # Explicit-config gate: Claude Code credentials must not silently become aux fallback.
-            with contextlib.suppress(ImportError):
-                from hermes_cli.auth import is_provider_explicitly_configured
-                if not is_provider_explicitly_configured("anthropic"):
-                    continue
-            return _try_anthropic()
         from providers import get_provider_profile
         if getattr(get_provider_profile(provider_id), "ambient_credentials", False):
             # Explicit-config gate: ambient credentials (another tool's login) must not silently become aux fallback (#114740).
@@ -1540,7 +1275,7 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
                 api_key = runtime["api_key"]
             via = " (session endpoint)"
         logger.debug("Auxiliary text client: %s (%s)%s", pconfig.name, model, via)
-        # Native Gemini, else OpenAI-wire + Anthropic rewrap.
+        # Native Gemini, else OpenAI-wire.
         base_url = _to_openai_base_url(raw_base_url)
         if provider_id == "gemini":
             from agent.gemini_native_adapter import GeminiNativeClient, is_native_gemini_base_url
@@ -1556,8 +1291,7 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         merged = _apply_user_default_headers(extra.get("default_headers"))
         if merged:
             extra["default_headers"] = merged
-        client = _create_openai_client(api_key=api_key, base_url=base_url, **extra)
-        return _maybe_wrap_anthropic(client, model, api_key, raw_base_url), model
+        return _create_openai_client(api_key=api_key, base_url=base_url, **extra), model
     return None, None
 
 
@@ -2249,24 +1983,7 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
     _custom_headers = _apply_user_default_headers(None)
     if _custom_headers:
         _extra["default_headers"] = _custom_headers
-    if custom_mode == "anthropic_messages":
-        # OAuth identity only when the host is exactly api.anthropic.com (key_cmd callable included,
-        # #114967); third-party Anthropic-compatible gateways never get it.
-        try:
-            from agent.anthropic_adapter import build_anthropic_client
-            from agent.anthropic_credentials import anthropic_route_is_oauth
-            real_client = build_anthropic_client(custom_key, custom_base)
-        except ImportError:
-            logger.warning(
-                "Custom endpoint declares api_mode=anthropic_messages but the "
-                "anthropic SDK is not installed — falling back to OpenAI-wire."
-            )
-            return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra), model
-        return AnthropicAuxiliaryClient(real_client, model, custom_key, custom_base,
-                                        is_oauth=anthropic_route_is_oauth(custom_base, custom_key)), model
-    # URL-based anthropic detection for custom endpoints without explicit api_mode.
-    _fallback_client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
-    return _maybe_wrap_anthropic(_fallback_client, model, custom_key, custom_base, custom_mode), model
+    return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra), model
 
 
 def _build_xai_oauth_aux_client(model: str) -> tuple[Optional[Any], Optional[str]]:
@@ -2290,64 +2007,6 @@ def _build_xai_oauth_aux_client(model: str) -> tuple[Optional[Any], Optional[str
         api_key=api_key, base_url=base_url, default_headers=hermes_xai_default_headers()
     )
     return client, model
-
-
-def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
-                   explicit_base_url: Optional[str] = None) -> tuple[Optional[Any], Optional[str]]:
-    try:
-        from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token
-    except ImportError:
-        return None, None
-    pool_present, entry = _select_pool_entry("anthropic")
-    if pool_present and entry is not None:
-        token = explicit_api_key or _pool_runtime_api_key(entry)
-    else:
-        # Pool absent/empty: legacy resolver so a dead pool entry can't wedge aux tasks when a standalone credential exists.
-        entry = None
-        token = explicit_api_key or resolve_anthropic_token()
-    if not token:
-        return None, None
-    # Honor config.yaml model.base_url only when provider is anthropic AND the URL is
-    # Anthropic-compatible; a foreign host (e.g. OpenRouter) would 401 every aux call.
-    base_url = _pool_runtime_base_url(entry, _ANTHROPIC_DEFAULT_BASE_URL) if pool_present else _ANTHROPIC_DEFAULT_BASE_URL
-    with contextlib.suppress(Exception):
-        from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly()
-        model_cfg = cfg.get("model")
-        if isinstance(model_cfg, dict):
-            cfg_provider = str(model_cfg.get("provider") or "").strip().lower()
-            if cfg_provider == "anthropic":
-                cfg_base_url = (model_cfg.get("base_url") or "").strip().rstrip("/")
-                if cfg_base_url and _is_anthropic_compatible_host(cfg_base_url):
-                    base_url = cfg_base_url
-    # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) wins over
-    # both the pool row and config.yaml, under the same Anthropic-compatible host rule the
-    # primary path applies. A foreign host is REFUSED outright rather than silently demoted to
-    # the canonical host: continuing would send the explicit credential to a target the caller
-    # did not ask for (#121359).
-    override_url = (explicit_base_url or "").strip().rstrip("/")
-    if override_url:
-        if not _is_anthropic_compatible_host(override_url):
-            logger.warning(
-                "Auxiliary client: refusing anthropic explicit base_url %r — not an "
-                "Anthropic-compatible host; no client built and no request sent.",
-                override_url,
-            )
-            return None, None
-        base_url = override_url
-    from agent.anthropic_credentials import _is_oauth_token
-    is_oauth = _is_oauth_token(token)
-    model = _get_aux_model_for_provider("anthropic") or "claude-haiku-4-5-20251001"
-    if _aux_probe_active():
-        # Probe: token + adapter import resolved; skip real client construction.
-        return _AuxProbeClientStub(api_key="", base_url=base_url), model
-    logger.debug("Auxiliary client: Anthropic native (%s) at %s (oauth=%s)", model, base_url, is_oauth)
-    try:
-        real_client = build_anthropic_client(token, base_url)
-    except ImportError:
-        return None, None  # Adapter imports fine but the anthropic SDK itself is missing.
-    return AnthropicAuxiliaryClient(real_client, model, token, base_url, is_oauth=is_oauth), model
 
 
 _MAIN_RUNTIME_FIELDS = ("provider", "model", "base_url", "api_key", "api_mode", "auth_mode")
@@ -2855,11 +2514,11 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
 _POOL_PROVIDER_BY_HOST = (
     ("openrouter.ai", "openrouter"),
-    ("inference-api.nousresearch.com", "nous"), ("api.anthropic.com", "anthropic"),
+    ("inference-api.nousresearch.com", "nous"),
     ("api.kimi.com", "kimi-coding"), ("api.x.ai", "xai-oauth"),
 )
 _AUTH_REFRESH_PROVIDER_BY_HOST = (
-    ("api.anthropic.com", "anthropic"), ("inference-api.nousresearch.com", "nous"),
+    ("inference-api.nousresearch.com", "nous"),
     # An aux call that inherits the main xai-oauth route arrives as "auto"; without this row the
     # 403 bad-credentials rung skipped the refresh and benched the only grant (#84845).
     ("api.x.ai", "xai-oauth"),
@@ -2999,8 +2658,6 @@ def _prepare_same_provider_retry(
     # retry: dropping them would let a recovery retry silently lose capability gating (#60293).
     if extra_headers:
         retry_kwargs["extra_headers"] = dict(extra_headers)
-    if _is_anthropic_compat_endpoint(resolved_provider, retry_base):
-        retry_kwargs["messages"] = _convert_openai_images_to_anthropic(retry_kwargs["messages"])
     return retry_client, retry_kwargs
 
 
@@ -3036,21 +2693,6 @@ def _refresh_nous_credentials() -> bool:
     ))
 
 
-def _refresh_anthropic_credentials(failed_api_key: str = "") -> bool:
-    from agent.anthropic_credentials import read_claude_code_credentials, _refresh_oauth_token
-    token = failed_api_key
-    if not token:
-        return False
-    pool = load_pool("anthropic")
-    if pool.entry_id_for_api_key(token):
-        return pool.try_refresh_matching(api_key_hint=token) is not None
-    creds = read_claude_code_credentials()
-    # Never spend an ambient login's refresh rotation for another request's key.
-    if isinstance(creds, dict) and creds.get("accessToken") == token and creds.get("refreshToken"):
-        return bool(_refresh_oauth_token(creds))
-    return False
-
-
 def _refresh_xai_oauth_credentials() -> bool:
     """Pool-level refresh first, then the singleton auth-store resolver."""
     pool = load_pool("xai-oauth")
@@ -3065,12 +2707,12 @@ def _refresh_xai_oauth_credentials() -> bool:
 
 # Each refresher returns True when a usable credential exists; the caller then evicts cached clients.
 _CREDENTIAL_REFRESHERS: dict[str, Callable[..., bool]] = {
-    "nous": _refresh_nous_credentials, "anthropic": _refresh_anthropic_credentials,
+    "nous": _refresh_nous_credentials,
     "xai-oauth": _refresh_xai_oauth_credentials,
 }
 
 
-def _refresh_provider_credentials(provider: str, *, failed_api_key: str = "") -> bool:
+def _refresh_provider_credentials(provider: str) -> bool:
     """Refresh short-lived credentials for OAuth-backed auxiliary providers."""
     normalized = _normalize_aux_provider(provider)
     refresher = _CREDENTIAL_REFRESHERS.get(normalized)
@@ -3081,7 +2723,7 @@ def _refresh_provider_credentials(provider: str, *, failed_api_key: str = "") ->
             return False
         refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized")
     try:
-        if not (refresher(failed_api_key) if normalized == "anthropic" else refresher()):
+        if not refresher():
             return False
         _evict_cached_clients(normalized)
         return True
@@ -3159,15 +2801,12 @@ def _complete_fallback_destination(
     provider: str, base_url: str, api_mode: Optional[str], model: Optional[str]
 ) -> _FallbackDestination:
     if not api_mode:
-        if _endpoint_speaks_anthropic_messages(base_url):
-            api_mode = "anthropic_messages"
-        else:
-            with contextlib.suppress(Exception):
-                from hermes_cli.runtime_provider import resolve_runtime_provider
-                runtime = resolve_runtime_provider(
-                    requested=provider, explicit_base_url=base_url or None, target_model=model or ""
-                )
-                api_mode = str(runtime.get("api_mode") or "").strip() or None
+        with contextlib.suppress(Exception):
+            from hermes_cli.runtime_provider import resolve_runtime_provider
+            runtime = resolve_runtime_provider(
+                requested=provider, explicit_base_url=base_url or None, target_model=model or ""
+            )
+            api_mode = str(runtime.get("api_mode") or "").strip() or None
     return _FallbackDestination(provider, base_url, api_mode, model)
 
 
@@ -3287,13 +2926,11 @@ def _plan_fallback_auth_retry(
     destination: _FallbackDestination,
     rebuild: Callable[[str, Any, Optional[str]], tuple[_FallbackDestination, dict[str, Any]]], *,
     async_mode: bool,
-    failed_api_key: str = "",
 ) -> tuple[str, Optional[tuple[Any, dict[str, Any], _FallbackDestination]]]:
     """After an auth error on a fallback candidate: refresh credentials and rebuild the request.
     Returns ``(refresh_provider, retry)``; ``retry`` = ``(client, kwargs, destination)`` or None."""
     fb_provider = _auth_refresh_provider_for_route(destination.provider, destination.base_url)
-    refresh_kwargs = {"failed_api_key": failed_api_key} if fb_provider == "anthropic" else {}
-    if fb_provider not in {"auto", "", None} and _refresh_provider_credentials(fb_provider, **refresh_kwargs):
+    if fb_provider not in {"auto", "", None} and _refresh_provider_credentials(fb_provider):
         retry_client, retry_model = _get_cached_client(
             fb_provider, destination.model, **({"async_mode": True} if async_mode else {}),
             base_url=destination.base_url or None, api_mode=destination.api_mode,
@@ -3353,8 +2990,7 @@ def _call_fallback_candidate_sync(
                 task, fb_label, destination.provider, fb_err, base_url=destination.base_url,
                 reason=capacity)
             return None
-        fb_provider, retry = _plan_fallback_auth_retry(
-            destination, rebuild, async_mode=False, failed_api_key=getattr(fb_client, "api_key", ""))
+        fb_provider, retry = _plan_fallback_auth_retry(destination, rebuild, async_mode=False)
         failed_destination = destination
         if retry is not None:
             failed_destination = retry[2]
@@ -3405,8 +3041,7 @@ async def _call_fallback_candidate_async(
                 task, fb_label, destination.provider, fb_err, base_url=destination.base_url,
                 tag=" (async)", reason=capacity)
             return None
-        fb_provider, retry = _plan_fallback_auth_retry(
-            destination, rebuild, async_mode=True, failed_api_key=getattr(fb_client, "api_key", ""))
+        fb_provider, retry = _plan_fallback_auth_retry(destination, rebuild, async_mode=True)
         failed_destination = destination
         if retry is not None:
             failed_destination = retry[2]
@@ -3900,8 +3535,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     from openai import AsyncOpenAI
     if isinstance(sync_client, _AuxProbeClientStub):
         return sync_client, model
-    if isinstance(sync_client, AnthropicAuxiliaryClient):
-        return AsyncAnthropicAuxiliaryClient(sync_client), model
     with contextlib.suppress(ImportError):
         from agent.gemini_native_adapter import GeminiNativeClient, AsyncGeminiNativeClient
         if isinstance(sync_client, GeminiNativeClient):
@@ -4028,31 +3661,11 @@ def _is_actual_auxiliary_route(req: _ResolveRequest, base_url: str) -> bool:
     )
 
 
-def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
-                    base_url_str: str = "", api_key_str: str = ""):
-    """Wrap a plain OpenAI client in the right transport adapter; specialized wrappers pass through.
-    Anthropic (Messages): ``api_mode=anthropic_messages``, any ``/anthropic`` suffix,
-    ``api.kimi.com/coding``, or ``api.anthropic.com``."""
+def _tag_actual_route(req: _ResolveRequest, client_obj: Any, base_url_str: str = "") -> Any:
+    """Tag a client on the Actual route with its effective provider; other clients pass through."""
     if _is_actual_auxiliary_route(req, base_url_str):
         client_obj._hermes_aux_effective_provider = "actual"
-        return client_obj
-    # OpenCode relay targets pick the wire per model; a task/provider-level api_mode is stale for
-    # every other model (#98799), so it is re-derived here like the main runtime does.
-    from agent.opencode_affinity import opencode_transport
-    _oc_mode, _oc_base = opencode_transport(req.provider, final_model_str, base_url_str)
-    if _oc_mode:
-        req, base_url_str = req._replace(api_mode=_oc_mode), _oc_base
-    # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
-    # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
-    api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
-
-
-def _profile_declared_messages_wire(provider: str) -> Optional[str]:
-    """``"anthropic_messages"`` when the registered profile declares that api_mode, else None."""
-    from providers import get_provider_profile
-    profile = get_provider_profile(str(provider or "").strip().lower())
-    return "anthropic_messages" if profile is not None and profile.api_mode == "anthropic_messages" else None
+    return client_obj
 
 
 def _route_client(req: _ResolveRequest, client_obj: Any, final_model_str: Optional[str]) -> _ResolveResult:
@@ -4112,15 +3725,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     if client is None:
         logger.warning("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None
-    final_model = _normalize_resolved_model(model or default, req.provider)
-    # Dual-wire: anthropic/* → /v1/messages, else /chat/completions. Derive from the catalog id
-    # (not a stale api_mode) so aux matches the main agent.
-    from hermes_cli.providers import nous_api_mode
-    client = _maybe_wrap_anthropic(
-        client, final_model, str(getattr(client, "api_key", "") or ""),
-        str(getattr(client, "base_url", "") or ""), nous_api_mode(final_model),
-    )
-    return _route_client(req, client, final_model)
+    return _route_client(req, client, _normalize_resolved_model(model or default, req.provider))
 
 
 def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -4135,18 +3740,13 @@ def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:
 def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     """Custom endpoint (OPENAI_BASE_URL + OPENAI_API_KEY)."""
     provider, model, main_runtime = req.provider, req.model, req.main_runtime
-    # wrap_base: base for the Anthropic-wrap decision. anthropic_messages must keep the raw
-    # /anthropic base while the plain OpenAI client uses the /v1-rewritten custom_base (never
-    # /anthropic/chat/completions). Empty means "use custom_base".
-    custom_base = custom_key = wrap_base = ""
+    custom_base = custom_key = ""
     if req.explicit_base_url:
         custom_base = _to_openai_base_url(req.explicit_base_url).strip()
         # Ollama/vLLM/llama.cpp serve the OpenAI surface under /v1; a bare host posts to the
         # native API and 404s (#106010). Only the alias group gets the tail — ``custom`` is verbatim.
         if req.original_provider in _LOCAL_SERVER_ALIASES and not urlparse(custom_base).path.strip("/"):
             custom_base = custom_base.rstrip("/") + "/v1"
-        if req.api_mode == "anthropic_messages":
-            wrap_base = (req.explicit_base_url or "").strip().rstrip("/")
         if req.original_provider in _LOCAL_SERVER_ALIASES:
             # SECURITY: a local-server alias never borrows OPENAI_API_KEY or the main key —
             # the alias means "this is my own server"; sending an OpenAI secret to whatever
@@ -4186,18 +3786,14 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
-        client = _wrap_transport(req, client, final_model, wrap_base or custom_base, custom_key)
+        client = _tag_actual_route(req, client, custom_base)
         return _route_client(req, client, final_model)
     # Try custom first, then API-key providers.
     for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
         client, default = try_fn()
         if client is not None:
             final_model = _normalize_resolved_model(model or default, provider)
-            # ``client.api_key`` may be a callable (key_cmd token provider);
-            # wrapping decisions only need base_url + api_mode.
-            _raw_ckey = getattr(client, "api_key", "")
-            _ckey = "" if (callable(_raw_ckey) and not isinstance(_raw_ckey, str)) else str(_raw_ckey or "")
-            client = _wrap_transport(req, client, final_model, str(getattr(client, "base_url", "") or ""), _ckey)
+            client = _tag_actual_route(req, client, str(getattr(client, "base_url", "") or ""))
             return _route_client(req, client, final_model)
     logger.warning("resolve_provider_client: custom/main requested but no endpoint credentials found")
     return None, None
@@ -4268,27 +3864,8 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         entry_api_mode, custom_base = _oc_mode, _oc_base
     logger.debug("resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
                  provider, final_model, entry_api_mode or "chat_completions")
-    # anthropic_messages: route via AnthropicAuxiliaryClient (mirrors _try_custom_endpoint);
-    # the Anthropic SDK sees the original (un-rewritten) URL.
-    # Mirrors the anonymous-custom branch in _try_custom_endpoint(). See #15033.
-    if entry_api_mode == "anthropic_messages":
-        try:
-            from agent.anthropic_adapter import build_anthropic_client
-            from agent.anthropic_credentials import anthropic_route_is_oauth
-            real_client = build_anthropic_client(custom_key, custom_base)
-            if entry_headers:
-                # Same entry headers as the two OpenAI-wire arms; ``with_options`` merges onto the
-                # beta/credential-Omit headers the builder installed (#109595).
-                real_client = real_client.with_options(default_headers=entry_headers)
-        except ImportError:
-            logger.warning("Named custom provider %r declares api_mode=anthropic_messages but the anthropic SDK "
-                           "is not installed — falling back to OpenAI-wire.", provider)
-            return _route_client(req, _named_custom_openai_wire_client(custom_base, custom_key, entry_headers), final_model)
-        return _route_client(
-            req, AnthropicAuxiliaryClient(real_client, final_model, custom_key, custom_base,
-                                          is_oauth=anthropic_route_is_oauth(custom_base, custom_key)), final_model)
     client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
-    client = _wrap_transport(req, client, final_model, custom_base, custom_key)
+    client = _tag_actual_route(req, client, custom_base)
     return _route_client(req, client, final_model)
 
 
@@ -4317,13 +3894,8 @@ def _api_key_profile_supplied_client(provider: str, **client_kwargs: Any) -> Any
 
 
 def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: Callable) -> _ResolveResult:
-    """PROVIDER_REGISTRY ``api_key`` providers (Anthropic via its own resolver), honouring explicit overrides."""
+    """PROVIDER_REGISTRY ``api_key`` providers, honouring explicit overrides."""
     provider = req.provider
-    if provider == "anthropic":
-        client, default_model = _try_anthropic(explicit_api_key=req.explicit_api_key,
-                                               explicit_base_url=req.explicit_base_url)
-        return _route_or_warn(req, client, default_model,
-                              "resolve_provider_client: anthropic requested but no Anthropic credentials found")
     creds = resolve_creds(provider)
     api_key = str(creds.get("api_key", "")).strip()
     # Explicit api_key override (fallback_model / custom_providers entry) lets callers
@@ -4362,8 +3934,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
             return _route_client(req, client, final_model)
     headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
-    # api_mode handling for Anthropic-wire endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
-    client = _wrap_transport(req, client, final_model, raw_base_url, api_key)
+    client = _tag_actual_route(req, client, raw_base_url)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return _route_client(req, client, final_model)
 
@@ -4461,7 +4032,7 @@ def resolve_provider_client(
     The client always exposes ``.chat.completions.create()``; non-OpenAI-wire providers get an adapter.
     ``provider``: built-in name, ``custom:<name>``, "custom" (OPENAI_BASE_URL + OPENAI_API_KEY) or "auto"
     (full auto-detection chain). ``model=None`` → provider's default aux model. ``api_mode`` forces
-    "chat_completions"/"anthropic_messages" instead of auto-detect. Returns (client, resolved_model) or (None, None)."""
+    a transport instead of auto-detect. Returns (client, resolved_model) or (None, None)."""
     _validate_proxy_env_urls()
     # Keep the pre-alias name so a custom_providers entry named like a built-in alias
     # (e.g. "kimi" → "kimi-coding") is still reachable via the named-custom branch.
@@ -4577,13 +4148,10 @@ def _deepinfra_strict_vision_backend(model: Optional[str]) -> tuple[Optional[Any
     return resolve_provider_client("deepinfra", vision_model, is_vision=True)
 
 
-# Strict (explicitly requested) vision backends by normalized provider name. nous MUST go
-# through resolve_provider_client so anthropic/* picks wrap onto /v1/messages (a bare _try_nous
-# client 404s).
+# Strict (explicitly requested) vision backends by normalized provider name.
 _STRICT_VISION_BACKENDS: dict[str, Callable[[Optional[str]], tuple[Optional[Any], Optional[str]]]] = {
     "openrouter": lambda model: _try_openrouter(model=model),
     "nous": lambda model: resolve_provider_client("nous", model, is_vision=True),
-    "anthropic": lambda model: _try_anthropic(),
     "deepinfra": _deepinfra_strict_vision_backend,
     "custom": lambda model: _try_custom_endpoint(),
 }
@@ -5159,7 +4727,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"anthropic", "minimax-oauth", "nous", "qwen-oauth", "xai-oauth"}
+        return (name in {"minimax-oauth", "nous", "qwen-oauth", "xai-oauth"}
                 or _profile_credentials_bypass_custom(name))
 
 
@@ -5203,7 +4771,7 @@ def _resolve_task_provider_model(
 
     Priority: explicit args > config auxiliary.{task}.* > "auto". A bare base_url means custom,
     but a first-class provider + base_url keeps the provider identity so its auth/transport
-    shaping still applies. api_mode is "chat_completions", "anthropic_messages", or None (auto).
+    shaping still applies. api_mode is "chat_completions" or None (auto).
     """
     cfg_provider = cfg_model = cfg_base_url = cfg_api_key = resolved_api_mode = None
     if task:
@@ -5517,53 +5085,6 @@ def _reset_aux_semaphores() -> None:
         _aux_async_semaphores.clear()
 
 
-# Anthropic-compatible endpoints reached via the OpenAI SDK wrapper; their image content blocks
-# must use Anthropic format.
-_ANTHROPIC_COMPAT_PROVIDERS = frozenset({"minimax", "minimax-oauth", "minimax-cn"})
-
-
-def _is_anthropic_compat_endpoint(provider: str, base_url: str) -> bool:
-    """True for known Anthropic-compatible providers or any ``/anthropic`` URL path."""
-    return provider in _ANTHROPIC_COMPAT_PROVIDERS or "/anthropic" in (base_url or "").lower()
-
-
-# OpenAI block type → (Anthropic block type, default media type for data: URLs). MiniMax's
-# Anthropic-compatible endpoint wants type="video" (not "video_url"/"input_video") with the same
-# ``source`` shape as "image".
-_ANTHROPIC_MEDIA_BLOCKS = {"image_url": ("image", "image/png"), "video_url": ("video", "video/mp4")}
-
-
-def _convert_openai_images_to_anthropic(messages: list) -> list:
-    """Convert OpenAI ``image_url``/``video_url`` blocks to Anthropic ``image``/``video``;
-    only list-content messages with such blocks change."""
-    converted = []
-    for msg in messages:
-        content = msg.get("content")
-        if not isinstance(content, list):
-            converted.append(msg)
-            continue
-        new_content = []
-        changed = False
-        for block in content:
-            block_type = block.get("type")
-            if block_type not in _ANTHROPIC_MEDIA_BLOCKS:
-                new_content.append(block)
-                continue
-            url = (block.get(block_type) or {}).get("url", "")
-            anth_type, media_type = _ANTHROPIC_MEDIA_BLOCKS[block_type]
-            if url.startswith("data:"):
-                header, _, b64data = url.partition(",")
-                if ":" in header and ";" in header:
-                    media_type = header.split(":", 1)[1].split(";", 1)[0]
-                source = {"type": "base64", "media_type": media_type, "data": b64data}
-            else:
-                source = {"type": "url", "url": url}
-            new_content.append({"type": anth_type, "source": source})
-            changed = True
-        converted.append({**msg, "content": new_content} if changed else msg)
-    return converted
-
-
 _PROFILE_REASONING_KEYS = {
     "reasoning", "reasoning_effort", "thinking", "thinking_config", "thinkingconfig",
     "thinking_budget", "thinkingbudget", "enable_thinking", "think", "verbosity",
@@ -5581,14 +5102,6 @@ def _contains_profile_reasoning_fields(value: Any) -> bool:
 
 
 _NOUS_PROVIDER_NAMES = frozenset({"nous", "nous-portal", "nousresearch"})
-
-
-def _nous_on_messages_wire(provider_norm: str, model: str) -> bool:
-    """True when a Nous Portal route serves ``model`` over /v1/messages (dual-wire catalog)."""
-    if provider_norm not in _NOUS_PROVIDER_NAMES:
-        return False
-    from hermes_cli.providers import nous_api_mode
-    return nous_api_mode(model) == "anthropic_messages"
 
 
 _NVIDIA_PROVIDER_NAMES = {"nvidia", "nvidia-nim", "nim", "build-nvidia", "nemotron"}
@@ -5612,15 +5125,12 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
     """Whether an explicit max_tokens is forwarded on this route.
 
     No default cap elsewhere (omitted = provider default; avoids max_completion_tokens / ZAI-vision
-    quirks). Forward only where mandatory or honored: Anthropic Messages wire (400 without it);
-    NVIDIA NIM (empty choices[] when omitted); MoA reference slots; Gemini native (fixed 65,535
+    quirks). Forward only where mandatory or honored: NVIDIA NIM (empty choices[] when omitted); MoA reference slots; Gemini native (fixed 65,535
     ceiling otherwise); OpenRouter (budgets the FULL window when omitted → 402 on low credit);
     managed local llama-server (uncapped decode with no EOS burns the GPU to the context window).
     """
     return (
-        _is_anthropic_compat_endpoint(provider, effective_base)
-        or _nous_on_messages_wire(provider_norm, model)
-        or provider_norm in _NVIDIA_PROVIDER_NAMES
+        provider_norm in _NVIDIA_PROVIDER_NAMES
         or base_url_host_matches(effective_base, "integrate.api.nvidia.com")
         or str(task) == "moa_reference"
         or _is_gemini_native_route(provider_norm, effective_base)
@@ -5650,7 +5160,6 @@ class _ProfileProjection(NamedTuple):
     reasoning_extra: dict[str, Any]
     top_level: dict[str, Any]
     handles_reasoning: bool
-    messages_wire: bool = False
 
 
 def _routes_to_custom_endpoint(provider_norm: str) -> bool:
@@ -5675,7 +5184,6 @@ def _project_provider_profile(
     reasoning_extra: dict[str, Any] = {}
     top_level: dict[str, Any] = {}
     handles_reasoning = False
-    messages_wire = False
     try:
         from providers import get_provider_profile
         from providers.base import ProviderProfile
@@ -5688,7 +5196,6 @@ def _project_provider_profile(
             # gateway that only accepts top-level ``reasoning_effort`` -> 400 (#75089).
             profile = get_provider_profile("custom")
         if profile is not None:
-            messages_wire = profile.api_mode == "anthropic_messages"
             body = profile.build_extra_body(model=model, base_url=effective_base, reasoning_config=reasoning_config, data_use=data_use) or {}
             reasoning_extra, top_level = profile.build_api_kwargs_extras(
                 reasoning_config=reasoning_config, supports_reasoning=reasoning_config is not None,
@@ -5704,7 +5211,7 @@ def _project_provider_profile(
             )
     except Exception as exc:
         logger.debug("_build_call_kwargs: provider profile projection failed for %s: %s", provider, exc)
-    return _ProfileProjection(body, reasoning_extra, top_level, handles_reasoning, messages_wire)
+    return _ProfileProjection(body, reasoning_extra, top_level, handles_reasoning)
 
 
 def _merge_aux_extra_body(
@@ -5775,7 +5282,6 @@ def _build_call_kwargs(
     elif fixed_temperature is not None:
         temperature = fixed_temperature
     if temperature is not None:
-        from agent.anthropic_adapter import _forbids_sampling_params
         if not _forbids_sampling_params(model):
             kwargs["temperature"] = temperature
     provider_norm = str(provider or "").strip().lower()
@@ -5806,19 +5312,6 @@ def _build_call_kwargs(
         merged_extra = without_unsupported_response_format(merged_extra, provider_norm, effective_base, model, task)
     if merged_extra:
         kwargs["extra_body"] = merged_extra
-    # Anthropic Messages adapters take reasoning via a private kwarg that plain OpenAI SDK clients
-    # would reject; Portal Claude is dual-wire, so include it only when the catalog id selects
-    # /v1/messages. A profile declaring api_mode=anthropic_messages (commandcode-anthropic) is on
-    # that wire regardless of URL shape — once it overrides build_api_kwargs_extras the generic
-    # ``extra_body.reasoning`` fallback the adapter used to read is gone, so this is the adapter's
-    # only path. _wrap_transport wraps such providers on the same declaration.
-    if reasoning_config and isinstance(reasoning_config, dict):
-        raw_base = base_url or ""
-        if (
-            provider_norm == "anthropic" or projection.messages_wire or _nous_on_messages_wire(provider_norm, model)
-            or _endpoint_speaks_anthropic_messages(raw_base) or _is_anthropic_compat_endpoint(provider_norm, raw_base)
-        ):
-            kwargs["_reasoning_config"] = dict(reasoning_config)
     # Conversation affinity (OpenCode relay, opt-in custom-provider header) — same key as the main
     # turn so compression/title/vision calls stay on the conversation's warm backend.
     from agent.opencode_affinity import merge_session_affinity_headers
@@ -6028,12 +5521,6 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
     return max(_AUX_STREAM_CEILING_FLOOR_SECONDS, _AUX_STREAM_CEILING_MULTIPLIER * timeout)
 
 
-def _client_streams_internally(client: Any) -> bool:
-    """Adapters that stream inside .create() tick the hook themselves (Anthropic); none
-    accept ``stream=True`` from us."""
-    return isinstance(client, AnthropicAuxiliaryClient)
-
-
 def _provider_requires_stream(provider: str, base_url: Optional[str]) -> bool:
     """Providers that only accept streaming (non-stream = 400): Tencent Copilot, any
     ``auxiliary.stream_only_base_urls`` substring, and the managed local llama-server
@@ -6142,10 +5629,9 @@ def _create_with_progress_once(
     # reset the compression inactivity fence, or a zero-output attempt runs to the
     # total ceiling instead of idling out (#114938). Progress ticks only for
     # substantive stream payloads or a completed usable response.
-    if (not _aux_progress_active() and not force_stream) or _client_streams_internally(client):
+    if not _aux_progress_active() and not force_stream:
         response = client.chat.completions.create(**kwargs)
-        if not _client_streams_internally(client):
-            _notify_aux_provider_response()
+        _notify_aux_provider_response()
         return response
     stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
     try:
@@ -6360,11 +5846,6 @@ async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Option
     return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling)
 
 
-def _async_client_streams_internally(client: Any) -> bool:
-    """Async twin of :func:`_client_streams_internally` (the async adapters are separate classes)."""
-    return isinstance(client, AsyncAnthropicAuxiliaryClient)
-
-
 async def _acreate_with_progress(
     client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False
 ) -> Any:
@@ -6373,10 +5854,9 @@ async def _acreate_with_progress(
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
-    if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
+    if not _aux_progress_active() and not force_stream:
         response = await client.chat.completions.create(**kwargs)
-        if not _async_client_streams_internally(client):
-            _notify_aux_provider_response()
+        _notify_aux_provider_response()
         return response
     stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
     try:
@@ -6537,10 +6017,6 @@ def _prepare_aux_request(
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task)
     if extra_headers:
         kwargs["extra_headers"] = dict(extra_headers)
-    # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
-    client_base = str(getattr(client, "base_url", "") or "")
-    if _is_anthropic_compat_endpoint(request_provider, client_base):
-        kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
     return _PreparedAuxRequest(
         client, final_model, kwargs, resolved_provider, request_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, effective_timeout,
@@ -6768,9 +6244,7 @@ def _ladder_credential_rungs(
         resolved_provider, route.base_info, _effective_provider_for_client(client, ""))
     if (_is_auth_error(first_err) and auth_refresh_provider not in {"auto", "", None}
             and not client_is_nous):
-        refresh_kwargs = ({"failed_api_key": getattr(client, "api_key", "")}
-                          if auth_refresh_provider == "anthropic" else {})
-        if _refresh_provider_credentials(auth_refresh_provider, **refresh_kwargs):
+        if _refresh_provider_credentials(auth_refresh_provider):
             if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
                 # The stale client is cached under the route label (e.g. "auto"), not the
                 # concrete backend we refreshed.

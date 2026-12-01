@@ -140,14 +140,3 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     assert [json.loads(c.function.arguments)["calls"] for c in expanded] == [[local], [remote]]
     assert call.function.arguments == original
     assert [c.id for c in expand_local_tool_batches([call])] == [c.id for c in expanded]
-    thinking = {"type": "thinking", "thinking": "opaque", "signature": "signed"}
-    provider_data = {
-        "anthropic_content_blocks": [thinking, {"type": "tool_use", "id": "batch",
-            "name": "tool_call", "input": json.loads(original)}],
-    }
-    expanded = expand_local_tool_batches([call], provider_data=provider_data)
-    assert provider_data["anthropic_content_blocks"][0] is thinking
-    for index, child in enumerate(expanded, 1):
-        anthropic = provider_data["anthropic_content_blocks"][index]
-        assert anthropic["id"] == child.id
-        assert anthropic["input"] == json.loads(child.function.arguments)

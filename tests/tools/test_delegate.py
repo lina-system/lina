@@ -53,8 +53,6 @@ def _make_mock_parent(depth=0):
     return parent
 
 
-
-
 class TestStripBlockedTools(unittest.TestCase):
     def test_removes_blocked_toolsets(self):
         result = _strip_blocked_tools(["terminal", "file", "delegation", "clarify", "memory", "code_execution"])
@@ -185,7 +183,7 @@ class TestDelegateTask(unittest.TestCase):
         parent.base_url = "https://api.anthropic.com"
         parent.api_key="***"
         parent.provider = "anthropic"
-        parent.api_mode = "anthropic_messages"
+        parent.api_mode = "plugin_dialect"
 
         with patch("run_agent.AIAgent") as MockAgent:
             mock_child = MagicMock()
@@ -329,19 +327,12 @@ class TestDelegateTask(unittest.TestCase):
                     child_db.close()
                 parent_db.close()
 
-    def test_nous_child_rederives_api_mode_from_model(self):
-        """Portal is dual-wire — same provider + different model prefix must
-        not inherit the parent's Messages/chat_completions mode verbatim.
-        Native wire selected (opt-in since 2026-09-06, ``nous.anthropic_wire``)."""
-        with patch("hermes_cli.providers._nous_anthropic_wire", return_value="native"):
-            self._nous_child_rederives_api_mode_from_model()
-
     def _nous_child_rederives_api_mode_from_model(self):
         parent = _make_mock_parent(depth=0)
         parent.base_url = "https://inference-api.nousresearch.com/v1"
         parent.api_key = "portal-jwt"
         parent.provider = "nous"
-        parent.api_mode = "anthropic_messages"
+        parent.api_mode = "plugin_dialect"
         parent.model = "anthropic/claude-opus-4.8"
 
         with patch("run_agent.AIAgent") as MockAgent:
@@ -382,7 +373,7 @@ class TestDelegateTask(unittest.TestCase):
             )
 
             _, kwargs = MockAgent.call_args
-            self.assertEqual(kwargs["api_mode"], "anthropic_messages")
+            self.assertEqual(kwargs["api_mode"], "plugin_dialect")
 
 class TestToolNamePreservation(unittest.TestCase):
     """Verify _last_resolved_tool_names is restored after subagent runs."""
@@ -407,8 +398,6 @@ class TestToolNamePreservation(unittest.TestCase):
             delegate_task(goal="Test tool preservation", parent_agent=parent)
 
         self.assertEqual(model_tools._last_resolved_tool_names, original_tools)
-
-
 
 
 class TestDelegateObservability(unittest.TestCase):
@@ -662,7 +651,6 @@ class TestDelegateFailedChildStatus(unittest.TestCase):
             return result["results"][0]
 
 
-
     def test_error_without_failed_flag_marks_failed(self):
         """A child result that carries a non-empty error string but OMITS the
         ``failed`` key entirely (not ``failed=False`` — the key is absent, as in
@@ -866,24 +854,6 @@ class TestDelegationCredentialResolution(unittest.TestCase):
         self.assertEqual(creds["api_key"], "local-key")
         self.assertEqual(creds["api_mode"], "chat_completions")
 
-    def test_direct_endpoint_auto_detects_anthropic_messages_suffix(self):
-        # Issue #10213: Azure AI Foundry exposes Anthropic-compatible models at
-        # a /anthropic URL suffix. Subagents must pick anthropic_messages
-        # automatically, matching the main agent's runtime resolver.
-        parent = _make_mock_parent(depth=0)
-        cfg = {
-            "model": "claude-opus-4-6",
-            "provider": "custom",
-            "base_url": "https://myfoundry.services.ai.azure.com/anthropic",
-            "api_key": "foundry-key",
-        }
-        creds = _resolve_delegation_credentials(cfg, parent)
-        self.assertEqual(creds["provider"], "custom")
-        self.assertEqual(creds["base_url"], "https://myfoundry.services.ai.azure.com/anthropic")
-        self.assertEqual(creds["api_key"], "foundry-key")
-        self.assertEqual(creds["api_mode"], "anthropic_messages")
-
-
     @patch("hermes_cli.runtime_provider.resolve_runtime_provider")
     def test_base_url_with_provider_carries_runtime_request_overrides(self, mock_resolve):
         """#65035: the base_url short-circuit must not drop the configured
@@ -1081,7 +1051,7 @@ class TestChildCredentialPoolResolution(unittest.TestCase):
     def test_fixed_proxy_child_does_not_lease_provider_default_pool(self):
         parent = _make_mock_parent()
         parent.provider = "anthropic"
-        parent.api_mode = "anthropic_messages"
+        parent.api_mode = "plugin_dialect"
         parent.base_url = "https://api.anthropic.com"
         parent.api_key = ""
         parent._client_kwargs = {
@@ -1558,7 +1528,6 @@ class TestDispatchDelegateTask(unittest.TestCase):
         self.assertNotIn("acp_args", captured["tasks"][0])
 
 
-
 class TestConcurrencyDefaults(unittest.TestCase):
     """Tests for the concurrency default and no hard ceiling."""
 
@@ -1756,7 +1725,6 @@ class TestOrchestratorRoleBehavior(unittest.TestCase):
 
 
     # ── Role-aware system prompt ────────────────────────────────────────
-
 
 
 class TestOrchestratorEndToEnd(unittest.TestCase):

@@ -15,9 +15,8 @@ from utils import base_url_host_matches, env_float
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
 _QWEN_CODE_VERSION = "0.14.1"  # Qwen Portal mimics the QwenCode CLI
-# Per-request cache slot attribute names (OpenAI-style and Anthropic clients).
+# Per-request cache slot attribute name.
 _OPENAI_SLOT = "_request_client_cache"
-_ANTHROPIC_SLOT = "_request_anthropic_client_cache"
 _NO_SOCKETS_SUFFIX = " — no sockets found; in-flight request may keep running until the provider finishes"
 
 
@@ -67,17 +66,6 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     # The SDK exposes an empty/stale api_key when a rotating source is installed.
     key_provider = vars(fb_client).get("_api_key_provider")
     credential = key_provider if callable(key_provider) else fb_client.api_key
-    if fb_api_mode == "anthropic_messages":
-        from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token, anthropic_route_is_oauth
-        is_anthropic = fb_provider == "anthropic"
-        effective_key = credential or (resolve_anthropic_token(model=getattr(agent, "model", None)) if is_anthropic else None) or ""
-        agent.api_key = agent._anthropic_api_key = effective_key
-        agent._anthropic_base_url = fb_base_url
-        agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout)
-        agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
-        agent.client, agent._client_kwargs = None, {}
-        return
     agent.api_key = credential
     agent.client = fb_client
     # Keep provider headers resolve_provider_client() baked into fb_client (SDK: _custom_headers), else
@@ -136,9 +124,6 @@ class ClientLifecycleMixin:
             f"thread={thread.name}:{thread.ident} provider={getattr(self, 'provider', 'unknown')} "
             f"base_url={getattr(self, 'base_url', 'unknown')} model={getattr(self, 'model', 'unknown')}"
         )
-
-    def _anthropic_log_context(self) -> str:
-        return f"provider={getattr(self, 'provider', None)} model={getattr(self, 'model', None)}"
 
     def _openai_client_lock(self) -> threading.RLock:
         if getattr(self, "_client_lock", None) is None:
@@ -243,18 +228,14 @@ class ClientLifecycleMixin:
             logger.debug("Abandoned-worker drain: shared client sweep failed", exc_info=True)
         # Cached per-request wire clients: abort (shutdown + poison the reuse slot) so the unwinding
         # worker discards them instead of re-caching.
-        for slot_attr, abort, label in (
-            (_OPENAI_SLOT, self._abort_request_openai_client, "request"),
-            (_ANTHROPIC_SLOT, self._abort_request_anthropic_client, "anthropic"),
-        ):
-            try:
-                with self._openai_client_lock():
-                    cache = getattr(self, slot_attr, None)
-                    cached = cache["client"] if cache else None
-                if cached is not None:
-                    abort(cached, reason=reason)
-            except Exception:
-                logger.debug("Abandoned-worker drain: %s client abort failed", label, exc_info=True)
+        try:
+            with self._openai_client_lock():
+                cache = getattr(self, _OPENAI_SLOT, None)
+                cached = cache["client"] if cache else None
+            if cached is not None:
+                self._abort_request_openai_client(cached, reason=reason)
+        except Exception:
+            logger.debug("Abandoned-worker drain: request client abort failed", exc_info=True)
         # Inline (cron-style) request abort hook, when registered.
         try:
             abort_active = getattr(self, "_active_request_abort", None)
@@ -396,9 +377,7 @@ class ClientLifecycleMixin:
         """
         if client is None:
             return
-        anthropic = slot_attr == _ANTHROPIC_SLOT
-        label = "Anthropic" if anthropic else "OpenAI"
-        context = self._anthropic_log_context() if anthropic else self._client_log_context()
+        label, context = "OpenAI", self._client_log_context()
         with self._openai_client_lock():
             cache = self._request_slot(slot_attr)
             if cache["client"] is client:
@@ -470,74 +449,6 @@ class ClientLifecycleMixin:
     def _abort_request_openai_client(self, client: Any, *, reason: str) -> None:
         self._abort_request_slot_client(_OPENAI_SLOT, client, reason=reason)
 
-    def _request_anthropic_client_key(self) -> tuple:
-        """Cache key over everything forcing a fresh client: credential, base URL, timeout, 1M-beta flag."""
-        return (
-            "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
-            get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
-        )
-
-    def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
-        """Native Anthropic client for ``token``/``base_url`` with the provider/model request timeout."""
-        from agent.anthropic_adapter import build_anthropic_client
-        return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model))
-
-    def _anthropic_oauth_flag(self, token: str) -> bool:
-        """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
-        from agent.anthropic_credentials import anthropic_route_is_oauth
-        return anthropic_route_is_oauth(getattr(self, "_anthropic_base_url", None), token, provider=self.provider)
-
-    def _build_anthropic_client_for_key(self, key: tuple) -> Any:
-        from agent.anthropic_adapter import build_anthropic_client
-        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4])
-
-    def _create_request_anthropic_client(self, *, reason: str) -> Any:
-        """Build (or reuse) a request-local Anthropic client for one in-flight call.
-
-        The watchdog must never ``close()`` a client a worker is still reading (fd recycled under a live SSL BIO →
-        TLS record in a SQLite header); per-request clients let the stranger ``shutdown()`` while the owner closes.
-        """
-        if self.api_mode == "anthropic_messages":
-            self._try_refresh_anthropic_client_credentials()
-        key = self._request_anthropic_client_key()
-        cached, stale = self._checkout_request_slot(_ANTHROPIC_SLOT, key)
-        if cached is not None:
-            return cached
-        if stale is not None:
-            self._close_request_anthropic_client(stale, reason=f"reuse_evict:{reason}")
-        client = self._build_anthropic_client_for_key(key)
-        logger.debug("Anthropic request client created (%s, shared=False) %s", reason, self._anthropic_log_context())
-        self._store_request_slot(_ANTHROPIC_SLOT, client, key)
-        return client
-
-    def _close_request_anthropic_client(self, client: Any, *, reason: str) -> None:
-        """Owner-thread close: clean finish keeps the pool warm; otherwise force-close sockets (CLOSE-WAIT) + SDK close."""
-        if client is None or self._release_request_slot(_ANTHROPIC_SLOT, client, reason):
-            return
-        try:
-            self._force_close_tcp_sockets(client)
-            client.close()
-            logger.info("Anthropic client closed (%s, shared=False) %s", reason, self._anthropic_log_context())
-        except Exception as exc:
-            logger.debug(
-                "Anthropic client close failed (%s, shared=False) %s error=%s", reason, self._anthropic_log_context(), exc,
-            )
-
-    def _close_cached_request_anthropic_client(self, *, reason: str) -> None:
-        """Teardown hook: really close the cached per-request Anthropic client."""
-        client, in_use = self._take_request_slot(_ANTHROPIC_SLOT)
-        if client is None:
-            return
-        if in_use:  # checked out by a worker — same reasoning as the OpenAI teardown hook
-            self._abort_request_anthropic_client(client, reason=f"{reason}_in_flight")
-            return
-        with suppress(Exception):
-            self._force_close_tcp_sockets(client)
-            client.close()
-
-    def _abort_request_anthropic_client(self, client: Any, *, reason: str) -> None:
-        self._abort_request_slot_client(_ANTHROPIC_SLOT, client, reason=reason)
-
     # ------------------------------------------------------------------ credential refresh
     def _sync_client_kwargs_credentials(self) -> None:
         """Mirror ``self.api_key`` / ``self.base_url`` into the OpenAI-style client kwargs."""
@@ -585,8 +496,7 @@ class ClientLifecycleMixin:
         return self._adopt_openai_credentials(api_key, base_url, reason="xai-oauth_credential_refresh")
 
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
-        # Portal serves anthropic/* on the native Messages route, so either client kind may hold the expiring JWT.
-        if self.provider != "nous" or self.api_mode not in ("chat_completions", "anthropic_messages"):
+        if self.provider != "nous" or self.api_mode != "chat_completions":
             return False
         try:
             from hermes_cli.auth import resolve_nous_runtime_credentials
@@ -617,11 +527,6 @@ class ClientLifecycleMixin:
                     "than the one in hand; keeping the current credential."
                 )
                 return False
-        if self.api_mode == "anthropic_messages":
-            self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
-            self._anthropic_api_key, self._anthropic_base_url = self.api_key, self.base_url
-            self._rebuild_anthropic_client()
-            return True
         # Nous requests should not inherit OpenRouter-only attribution headers.
         self._client_kwargs.pop("default_headers", None)
         return self._adopt_openai_credentials(api_key, base_url, reason="nous_credential_refresh")
@@ -787,62 +692,6 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _try_refresh_anthropic_client_credentials(self) -> bool:
-        # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
-        # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
-        anthropic_base_url = getattr(self, "_anthropic_base_url", "") or ""
-        if (
-            self.api_mode != "anthropic_messages" or not hasattr(self, "_anthropic_api_key")
-            or self.provider != "anthropic" or base_url_host_matches(anthropic_base_url, "azure.com")
-        ):
-            return False
-        # Off the official hosts (a /anthropic proxy the resolver accepts, or a URL-bearing alias,
-        # #28660) rotate only a credential the endpoint already holds: swapping a custom key for
-        # ANTHROPIC_API_KEY / the OAuth token would leak it (#17829). Hostname match, not substring,
-        # so ``proxy.example/anthropic.com`` stays foreign.
-        official_host = not anthropic_base_url or any(
-            base_url_host_matches(anthropic_base_url, host) for host in ("anthropic.com", "claude.com"))
-        current_key = str(self._anthropic_api_key or "")
-        if not official_host and not (current_key.startswith("sk-ant-") or getattr(self, "_is_anthropic_oauth", False)):
-            return False
-        try:
-            from agent.anthropic_credentials import resolve_anthropic_token
-            new_token = resolve_anthropic_token(model=self.model)
-        except Exception as exc:
-            logger.debug("Anthropic credential refresh failed: %s", exc)
-            return False
-        new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
-            return False
-        with suppress(Exception):
-            self._anthropic_client.close()
-        try:
-            base_url = getattr(self, "_anthropic_base_url", None)
-            self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
-        except Exception as exc:
-            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc)
-            return False
-        old_token = self._anthropic_api_key
-        self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
-        # Claude Code revokes the old token on refresh: every holder of it (agent.api_key, the compressor's
-        # main_runtime, the fallback-restore snapshot) must move too, or compression 401s for the session's life.
-        if self.api_key == old_token:
-            self.api_key = new_token
-        cc = getattr(self, "context_compressor", None)
-        if cc is not None and getattr(cc, "api_key", None) == old_token:
-            cc.api_key = new_token
-        rt = getattr(self, "_primary_runtime", None) or {}
-        if rt.get("anthropic_api_key") == old_token:  # fallback restore rebuilds from the key + flag pair
-            rt["is_anthropic_oauth"] = self._is_anthropic_oauth
-        for k in ("api_key", "anthropic_api_key", "compressor_api_key"):
-            if rt.get(k) == old_token:
-                rt[k] = new_token
-        # The turn's aux runtime was published before the first request triggered this refresh, so
-        # same-turn `auto` aux calls (approvals, goal judge, plugin llm) would still send the revoked token.
-        from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
-        rotate_runtime_main_api_key(old_token, new_token)
-        return True
-
     # ------------------------------------------------------------------ route-derived client config
     def _apply_client_headers_for_base_url(self, base_url: str, *, apply_user_headers: bool = True) -> None:
         for host, build in _ROUTE_DEFAULT_HEADERS:
@@ -868,18 +717,15 @@ class ClientLifecycleMixin:
         if apply_user_headers:
             self._apply_user_default_headers()
         # Per-provider extra_headers last so they survive swaps/rebuilds. SECURITY: may carry credentials; never log.
-        if self.api_mode != "anthropic_messages":
-            try:
-                from hermes_cli.config import apply_custom_provider_extra_headers_to_client_kwargs
-                apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url)
-            except Exception:
-                logger.debug("custom-provider extra_headers skipped", exc_info=True)
+        try:
+            from hermes_cli.config import apply_custom_provider_extra_headers_to_client_kwargs
+            apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url)
+        except Exception:
+            logger.debug("custom-provider extra_headers skipped", exc_info=True)
 
     def _apply_user_default_headers(self) -> None:
         """Merge config ``model.default_headers`` onto the OpenAI client (user wins; WAFs rejecting SDK headers).
-        Delegates to ``agent.auxiliary_client`` so main and aux clients cannot drift. No-op for Anthropic."""
-        if self.api_mode == "anthropic_messages":
-            return
+        Delegates to ``agent.auxiliary_client`` so main and aux clients cannot drift."""
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
         merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
         if merged:
@@ -909,14 +755,6 @@ class ClientLifecycleMixin:
         self._credential_pool_entry_id = getattr(entry, "id", None)
         from hermes_cli.route_identity import normalize_route_base_url
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
-        if self.api_mode == "anthropic_messages":
-            with suppress(Exception):
-                self._anthropic_client.close()
-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
-            self.api_key, self.base_url = runtime_key, stripped_base
-            return True
         self.api_key, self.base_url = runtime_key, stripped_base
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
         self._client_kwargs["api_key"] = self.api_key
@@ -942,20 +780,3 @@ class ClientLifecycleMixin:
         except Exception:
             logger.debug("custom-provider TLS resolution skipped on credential rotation", exc_info=True)
         self._apply_client_headers_for_base_url(self.base_url, apply_user_headers=not route_changed)
-
-    def _anthropic_messages_create(self, api_kwargs: dict, *, client: Any = None):
-        # A supplied request-local client was already refreshed in _create_request_anthropic_client.
-        if client is None and self.api_mode == "anthropic_messages":
-            self._try_refresh_anthropic_client_credentials()
-        # Strips Responses-only kwargs that leak in under an api_mode-flip race.
-        from agent.anthropic_adapter import create_anthropic_message
-        # on_response: rate-limit + credits state live in response headers, which the parsed Message drops.
-        return create_anthropic_message(
-            client or self._anthropic_client, api_kwargs, log_prefix=getattr(self, "log_prefix", ""),
-            prefer_stream=not bool(getattr(self, "_disable_streaming", False)),
-            on_response=self._capture_anthropic_response_headers,
-        )
-
-    def _rebuild_anthropic_client(self) -> None:
-        """Rebuild the Anthropic client after an interrupt/stale call (honors 1M-beta flag)."""
-        self._anthropic_client = self._build_anthropic_client_for_key(self._request_anthropic_client_key())

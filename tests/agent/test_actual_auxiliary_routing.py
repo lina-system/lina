@@ -119,7 +119,7 @@ def actual_endpoint(monkeypatch):
 @pytest.mark.parametrize(
     "hosted,use_api_key", [(False, False), (False, True), (True, True)]
 )
-@pytest.mark.parametrize("stale_mode", [None, "anthropic_messages"])
+@pytest.mark.parametrize("stale_mode", [None, "plugin_dialect"])
 def test_actual_background_tasks_reach_chat_completions(
     tmp_path,
     monkeypatch,
@@ -365,7 +365,7 @@ def test_actual_auxiliary_fallback_reaches_chat_completions(
             "actual-relay": {
                 "base_url": actual_url,
                 "key_env": "ACTUAL_API_KEY",
-                "transport": "anthropic_messages",
+                "transport": "plugin_dialect",
             }
         },
         "auxiliary": {
@@ -377,7 +377,7 @@ def test_actual_auxiliary_fallback_reaches_chat_completions(
                     {
                         "provider": provider,
                         "model": "test-model",
-                        "api_mode": "anthropic_messages",
+                        "api_mode": "plugin_dialect",
                         "base_url": actual_url,
                     }
                 ],

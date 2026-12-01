@@ -19,7 +19,7 @@ def responses_default(monkeypatch):
 
     providers.list_providers()  # discovery first, so the fake survives it
     providers.register_provider(MessagesDefault(
-        name="respdefault", base_url="https://api.respdefault.test/v1", api_mode="anthropic_messages",
+        name="respdefault", base_url="https://api.respdefault.test/v1", api_mode="plugin_dialect",
         env_vars=("RESPDEFAULT_API_KEY",)))
     monkeypatch.setenv("RESPDEFAULT_API_KEY", "sk-fake")
     yield
@@ -30,9 +30,9 @@ def responses_default(monkeypatch):
 
 
 @pytest.mark.parametrize(("model", "api_mode"), [
-    ("gpt-x", "anthropic_messages"),     # hook None -> the declared default
+    ("gpt-x", "plugin_dialect"),     # hook None -> the declared default
     ("claude-y", "chat_completions"),    # the hook's per-model exception
-    ("broken-z", "anthropic_messages"),  # a raising hook degrades to the declared default
+    ("broken-z", "plugin_dialect"),  # a raising hook degrades to the declared default
 ])
 def test_hook_none_keeps_the_profiles_declared_api_mode(responses_default, model, api_mode):
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -47,4 +47,4 @@ def test_a_model_pick_with_a_raising_hook_gets_the_wire_resolution_gave(response
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     resolved = resolve_runtime_provider(requested="respdefault", target_model="broken-z")["api_mode"]
-    assert model_derived_api_mode("respdefault", "broken-z", "sk-fake") == resolved == "anthropic_messages"
+    assert model_derived_api_mode("respdefault", "broken-z", "sk-fake") == resolved == "plugin_dialect"

@@ -76,7 +76,7 @@ def test_generic_endpoint_keeps_explicit_api_mode():
     assert host_mandated_api_mode("https://api.openai.com.attacker.test/v1") is None
     assert host_mandated_api_mode("https://proxy.test/api.openai.com/v1") is None
     # The real endpoint is mandated.
-    assert host_mandated_api_mode("https://api.anthropic.com") == "anthropic_messages"
+    assert host_mandated_api_mode("https://api.actual.inc/v1") == "chat_completions"
 
 def test_generic_relay_not_clobbered_on_meta_switch():
     """A generic relay keeps the resolver's api_mode on switch."""

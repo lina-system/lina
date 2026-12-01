@@ -284,7 +284,7 @@ class TestCustomProviderModelSwitch:
             "    name: CRS Henkee\n"
             "    base_url: http://127.0.0.1:3000/api/v1\n"
             "    key_env: HERMES_CRS_HENKEE_KEY\n"
-            "    transport: anthropic_messages\n"
+            "    transport: plugin_dialect\n"
             "    model: claude-opus-4-7\n"
             "    default_model: claude-opus-4-7\n"
             "custom_providers: []\n"
@@ -299,7 +299,7 @@ class TestCustomProviderModelSwitch:
             "api_key": "",
             "key_env": "HERMES_CRS_HENKEE_KEY",
             "model": "claude-opus-4-7",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "provider_key": "crs-henkee",
             "api_key_ref": "",
         }
@@ -399,7 +399,7 @@ class TestCustomProviderModelSwitch:
             "    base_url: http://127.0.0.1:3000/api/v1\n"
             "    api_key: ${HERMES_CRS_HENKEE_KEY}\n"
             "    key_env: HERMES_CRS_HENKEE_KEY\n"
-            "    transport: anthropic_messages\n"
+            "    transport: plugin_dialect\n"
             "    model: claude-opus-4-7\n"
             "    default_model: claude-opus-4-7\n"
             "custom_providers: []\n"
@@ -412,7 +412,7 @@ class TestCustomProviderModelSwitch:
             "api_key": "cr_live_secret_xyz",  # expanded by load_config
             "key_env": "HERMES_CRS_HENKEE_KEY",
             "model": "claude-opus-4-7",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "provider_key": "crs-henkee",
             "api_key_ref": "${HERMES_CRS_HENKEE_KEY}",  # raw template preserved
         }

@@ -510,7 +510,7 @@ def _seed_stale_custom_model(tmp_path, monkeypatch):
                     "base_url": "https://api.neuralwatt.com/v1",
                     "api_key": "${NEURALWATT_API_KEY}",
                     "api": "legacy-stale-key",
-                    "api_mode": "anthropic_messages",
+                    "api_mode": "plugin_dialect",
                 }
             },
             sort_keys=False,
@@ -690,7 +690,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     answers = iter(
         [
             "https://relay.example.com/v1",
-            "3",
+            "2",
             "chosen-model",
             "",
             "",
@@ -703,8 +703,8 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
 
     assert saved_cfg["model"]["provider"] == "custom"
     assert saved_cfg["model"]["base_url"] == "https://relay.example.com/v1"
-    assert saved_cfg["model"]["api_mode"] == "anthropic_messages"
-    assert captured_provider["api_mode"] == "anthropic_messages"
+    assert saved_cfg["model"]["api_mode"] == "chat_completions"
+    assert captured_provider["api_mode"] == "chat_completions"
 
     # The key itself goes to .env; config.yaml only references it (#69449).
     key_env = captured_provider["key_env"]

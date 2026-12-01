@@ -35,12 +35,6 @@ class TestNormalizeVisionProvider:
         assert _normalize_vision_provider("main") == "openrouter"
 
 
-
-
-
-
-
-
 class TestResolveProviderClientMainAlias:
     """resolve_provider_client('main', ...) should resolve to actual main provider."""
 
@@ -252,64 +246,6 @@ class TestAutoClientCacheModelCompatibility:
             mock_resolve.assert_called_once()
         finally:
             ac._client_cache.clear()
-
-
-
-
-class TestProvidersDictApiModeAnthropicMessages:
-    """Regression guard for #15033.
-
-    Named providers declared under the ``providers:`` dict with
-    ``api_mode: anthropic_messages`` must route auxiliary calls through
-    the Anthropic Messages API (via AnthropicAuxiliaryClient), not
-    through an OpenAI chat-completions client.
-
-    The bug had two halves: the providers-dict branch of
-    ``_get_named_custom_provider`` dropped the ``api_mode`` field, and
-    ``resolve_provider_client``'s named-custom branch never read it.
-    """
-
-
-
-
-    def test_resolve_provider_client_returns_anthropic_client(self, tmp_path, monkeypatch):
-        """Named custom provider with api_mode=anthropic_messages must
-        route through AnthropicAuxiliaryClient, carrying the entry's extra_headers
-        like the OpenAI-wire arms do (#109595)."""
-        monkeypatch.setenv("MYRELAY_API_KEY", "sk-test")
-        _write_config(tmp_path, {
-            "providers": {
-                "myrelay": {
-                    "name": "myrelay",
-                    "base_url": "https://example-relay.test/anthropic",
-                    "key_env": "MYRELAY_API_KEY",
-                    "api_mode": "anthropic_messages",
-                    "default_model": "claude-opus-4-7",
-                    "extra_headers": {"X-Gateway-Token": "gw-1"},
-                },
-            },
-        })
-        from agent.auxiliary_client import (
-            resolve_provider_client,
-            AnthropicAuxiliaryClient,
-            AsyncAnthropicAuxiliaryClient,
-        )
-        sync_client, sync_model = resolve_provider_client("myrelay", async_mode=False)
-        assert isinstance(sync_client, AnthropicAuxiliaryClient), (
-            f"expected AnthropicAuxiliaryClient, got {type(sync_client).__name__}"
-        )
-        assert sync_model == "claude-opus-4-7"
-        sdk_headers = sync_client._real_client._custom_headers
-        assert sdk_headers.get("X-Gateway-Token") == "gw-1"
-        assert "anthropic-beta" in sdk_headers, "entry headers must merge onto, not replace, the builder's headers"
-
-        async_client, async_model = resolve_provider_client("myrelay", async_mode=True)
-        assert isinstance(async_client, AsyncAnthropicAuxiliaryClient), (
-            f"expected AsyncAnthropicAuxiliaryClient, got {type(async_client).__name__}"
-        )
-        assert async_model == "claude-opus-4-7"
-
-
 
 
 class TestCustomProviderAliasCollision:

@@ -160,7 +160,7 @@ class TestAddCommand:
                 "provider": "anthropic",
                 "default": "claude-sonnet-4-6",
                 "base_url": "https://api.anthropic.com",
-                "api_mode": "anthropic_messages",
+                "api_mode": "plugin_dialect",
             },
         })
 
@@ -192,7 +192,7 @@ class TestAddCommand:
         assert cfg["model"]["provider"] == "anthropic"
         assert cfg["model"]["default"] == "claude-sonnet-4-6"
         assert cfg["model"]["base_url"] == "https://api.anthropic.com"
-        assert cfg["model"]["api_mode"] == "anthropic_messages"
+        assert cfg["model"]["api_mode"] == "plugin_dialect"
         # Fallback added
         assert len(cfg["fallback_providers"]) == 1
         assert cfg["fallback_providers"][0]["provider"] == "openrouter"
@@ -236,7 +236,7 @@ class TestAddCommand:
             "provider": "anthropic",
             "default": "claude-sonnet-4-6",
             "base_url": "https://api.anthropic.com",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         }
         _write_config(isolated_home, {"model": primary_model, "theme": "midnight"})
 

@@ -84,8 +84,8 @@ def _build_apikey_providers_list() -> list:
     ]
     _known_names = {t[0] for t in _static}
     # Providers with a dedicated health check (custom headers/auth): skip their pluggable profiles so
-    # the generic Bearer loop doesn't run a duplicate, broken check (Anthropic needs x-api-key).
-    _dedicated_canonical = {"anthropic", "openrouter"}
+    # the generic Bearer loop doesn't run a duplicate check.
+    _dedicated_canonical = {"openrouter"}
     # Canonical profile names of the static rows, so profiles without a display_name don't duplicate.
     _known_canonical = {
         "zai", "kimi-coding", "stepfun", "kimi-coding-cn", "arcee", "gmi", "deepseek", "huggingface", "nvidia",
@@ -148,31 +148,6 @@ def _probe_openrouter() -> ProbeResult:
     return _row(name, "fail", detail, [issue] if issue else None)
 
 
-def _probe_anthropic() -> ProbeResult:
-    name = "Anthropic API"
-    from hermes_cli.auth import get_anthropic_key
-    key = get_anthropic_key()
-    if not key:
-        return _skip(name)
-    try:
-        import httpx
-        from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
-        from agent.anthropic_credentials import _is_oauth_token
-        is_oauth = _is_oauth_token(key)
-        headers = {"anthropic-version": "2023-06-01", **({"Authorization": f"Bearer {key}", "anthropic-beta": ",".join(_COMMON_BETAS + _OAUTH_ONLY_BETAS)}
-                                                         if is_oauth else {"x-api-key": key})}
-        url = "https://api.anthropic.com/v1/models"
-        r = httpx.get(url, headers=headers, timeout=10)
-        # OAuth subscriptions without 1M context reject with 400 "long context beta is not yet available";
-        # retry once with that beta stripped so doctor doesn't falsely report Anthropic as unreachable.
-        if is_oauth and r.status_code == 400 and "long context beta" in r.text.lower() and "not yet available" in r.text.lower():
-            headers["anthropic-beta"] = ",".join([b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS))
-            r = httpx.get(url, headers=headers, timeout=10)
-    except Exception as e:
-        return _row(name, "warn", f"({e})")
-    return _row(name, *{200: ("ok",), 401: ("fail", "(invalid API key)")}.get(r.status_code, ("warn", "(couldn't verify)")))
-
-
 def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_health_check) -> ProbeResult:
     key = next((k for k in (os.getenv(ev, "") for ev in env_vars) if k), "")
     if not key:
@@ -183,15 +158,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     try:
         import httpx
         base, url, headers = _apikey_request(key, base_env, default_url)
-        if base.rstrip("/").endswith("/anthropic"):
-            # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
-            r = _anthropic_messages_probe(base, key)
-            if r.status_code == 400:  # Anthropic-shaped 400 still proves route + auth (#66756)
-                return _row(pname, "ok", label=label)
-            if r.status_code == 403:
-                return _row(pname, "fail", "(access denied)", [f"Check {env_vars[0]} in .env"], label=label)
-        else:
-            r = httpx.get(url, headers=headers, timeout=10)
+        r = httpx.get(url, headers=headers, timeout=10)
         if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
             r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
@@ -199,30 +166,6 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     if r.status_code == 401:
         return _row(pname, "fail", "(invalid API key)", [f"Check {env_vars[0]} in .env"], label=label)
     return _row(pname, "ok", label=label) if r.status_code == 200 else _row(pname, "warn", f"(HTTP {r.status_code})", label=label)
-
-
-def _anthropic_messages_probe(base: str, key: str):
-    """POST ``<base>/v1/messages`` with ``max_tokens=1`` exactly as the Anthropic adapter would: same
-    auth family (Bearer for Azure Foundry, else x-api-key) and the same ``api-version`` query. Azure
-    Foundry's ``/anthropic`` route 404s on ``GET /models`` even when chat works (#66756)."""
-    import httpx
-    from agent.anthropic_adapter import _base_client_kwargs
-    from agent.anthropic_endpoints import _requires_bearer_auth
-    normalized, kwargs = _base_client_kwargs(base, None)
-    auth = {"Authorization": f"Bearer {key}"} if _requires_bearer_auth(normalized) else {"x-api-key": key}
-    headers = {"anthropic-version": "2023-06-01", "User-Agent": hermes_user_agent(), **auth}
-    model = str(_model_cfg().get("default") or "").strip() or "claude-sonnet-4-5"
-    body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
-    return httpx.post(normalized + "/v1/messages", headers=headers, params=kwargs.get("default_query"), json=body, timeout=10)
-
-
-def _model_cfg() -> dict:
-    try:
-        from hermes_cli.config import load_config_readonly
-        model_cfg = (load_config_readonly() or {}).get("model")
-    except Exception:
-        return {}
-    return model_cfg if isinstance(model_cfg, dict) else {}
 
 
 def _apikey_request(key: str, base_env, default_url) -> tuple:
@@ -345,7 +288,7 @@ def build_probes() -> list:
         _APIKEY_PROVIDERS_CACHE = _build_apikey_providers_list()
     return [
         ("IPv6 route", _probe_ipv6_path),
-        ("OpenRouter API", _probe_openrouter), ("Anthropic API", _probe_anthropic),
+        ("OpenRouter API", _probe_openrouter),
         # functools.partial binds each row's args so every callable keeps its own provider.
         *((row[0], functools.partial(_probe_apikey_provider, *row)) for row in _APIKEY_PROVIDERS_CACHE),
         ("GitHub token", _probe_github_token),

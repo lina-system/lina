@@ -74,7 +74,7 @@ def _agent_ladder_mode(provider: str, base_url: str, api_mode: str) -> str:
     from agent.agent_init import _resolve_api_mode
     agent = SimpleNamespace(provider=provider, model="example-model", _base_url_hostname="relay.example.test",
                             _base_url_lower=base_url.lower(), api_mode=None)
-    _resolve_api_mode(agent, api_mode, provider, base_url)
+    _resolve_api_mode(agent, api_mode, base_url)
     return agent.api_mode
 
 

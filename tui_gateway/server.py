@@ -1474,11 +1474,7 @@ def _fast_tier_applies(agent, model: str, provider: str, *, route_known: bool, t
     report Fast there either. ``route_known`` is False while a switch is pending: the agent's base URL still
     belongs to the old route."""
     from hermes_cli.models import resolve_fast_mode_overrides
-    base_url = None
-    if route_known and agent is not None:
-        if getattr(agent, "api_mode", None) == "anthropic_messages":
-            base_url = getattr(agent, "_anthropic_base_url", None)
-        base_url = base_url or getattr(agent, "base_url", None)
+    base_url = getattr(agent, "base_url", None) if route_known and agent is not None else None
     try:
         return resolve_fast_mode_overrides(model, provider=provider or None, base_url=base_url, tier=tier) is not None
     except Exception:

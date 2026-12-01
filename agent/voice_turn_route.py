@@ -78,10 +78,6 @@ def _lowest_effort(agent: Any) -> Optional[str]:
     off = {"enabled": False}
     if known_reasoning_floor(off, agent.provider, agent.base_url, agent.model, TASK) is not off:
         return REASONING_FLOOR_EFFORT
-    if agent.api_mode == "anthropic_messages":
-        from agent.anthropic_adapter import _MANDATORY_THINKING_CLAUDE_SUBSTRINGS, _model_matches
-        # Mandatory-thinking Claude omits the disable and thinks at its default effort.
-        return REASONING_FLOOR_EFFORT if _model_matches(agent.model, _MANDATORY_THINKING_CLAUDE_SUBSTRINGS) else None
     return None
 
 
@@ -97,7 +93,7 @@ def _voice_reasoning(agent: Any, effort: Optional[dict[str, Any]]) -> Optional[d
 def _capture(agent: Any) -> dict[str, Any]:
     from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
     return {
-        "snapshot": _build_primary_runtime_snapshot(agent, agent.api_mode),
+        "snapshot": _build_primary_runtime_snapshot(agent),
         **{name: getattr(agent, name, None) for name in _EXTRA_FIELDS},
     }
 
@@ -169,8 +165,6 @@ class _SessionRuntimeView:
         snapshot = state.get("snapshot") or {}
         own = {name: snapshot[name] for name in
                ("model", "provider", "requested_provider", "base_url", "api_mode") if name in snapshot}
-        if "anthropic_base_url" in snapshot:
-            own["_anthropic_base_url"] = snapshot["anthropic_base_url"]
         own["reasoning_config"] = state.get("reasoning_config")
         self.__dict__.update(_agent=agent, _own=own)
 

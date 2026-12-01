@@ -42,7 +42,6 @@ def opens_spy(monkeypatch):
 
 def _writers(home: Path, monkeypatch):
     """``(label, callable, target_path)`` for every private-credential writer."""
-    from agent import anthropic_credentials
     from agent.secret_sources._cache import CachedFetch, DiskCache
     from agent.proxy_sources import iron_proxy
     from agent.vault_store import VaultStore
@@ -58,8 +57,6 @@ def _writers(home: Path, monkeypatch):
     return [
         ("auth.json", lambda: auth_mod._save_auth_store({"version": auth_mod.AUTH_STORE_VERSION, "providers": {}}),
          auth_mod._auth_file_path()),
-        ("third-party credentials", lambda: anthropic_credentials._atomic_write_private_json(
-            home / "cc" / ".credentials.json", {"tok": 1}), home / "cc" / ".credentials.json"),
         ("mcp oauth tokens", lambda: mcp_oauth._write_json(home / "mcp" / "probe.tokens.json", {"access_token": "x"}),
          home / "mcp" / "probe.tokens.json"),
         ("secret-source cache", lambda: cache.write("k", CachedFetch(secrets={"A": "b"}, fetched_at=1.0), 60, home),

@@ -3,7 +3,7 @@
 Regression coverage for the silent api_mode vocabulary break: earlier
 releases accepted ``api_mode: openai`` on custom provider entries. The
 canonical set consumed by ``agent_init`` is now {chat_completions,
-anthropic_messages}, and an unrecognized value was silently ignored at BOTH consumption sites:
+plugin_dialect}, and an unrecognized value was silently ignored at BOTH consumption sites:
 
 * ``hermes_cli.config._normalize_custom_provider_entry`` passed the raw
   string through, so ``agent_init``'s accepted-set check dropped it and
@@ -39,8 +39,6 @@ class TestCanonicalApiMode:
             (" openai ", "chat_completions"),
             ("openai_chat", "chat_completions"),
             ("chat-completions", "chat_completions"),
-            ("anthropic", "anthropic_messages"),
-            ("messages", "anthropic_messages"),
         ],
     )
     def test_alias_maps_to_canonical(self, alias, canonical):
@@ -82,9 +80,9 @@ class TestNormalizedEntryCanonicalizes:
 
     def test_canonical_value_unchanged(self):
         normalized = _normalize_custom_provider_entry(
-            self._entry("anthropic_messages"), provider_key="relay"
+            self._entry("plugin_dialect"), provider_key="relay"
         )
-        assert normalized["api_mode"] == "anthropic_messages"
+        assert normalized["api_mode"] == "plugin_dialect"
 
     def test_transport_key_also_canonicalized(self):
         entry = {
@@ -103,7 +101,7 @@ class TestRuntimeParseApiMode:
         assert _parse_api_mode("openai") == "chat_completions"
 
     def test_canonical_value_still_valid(self):
-        assert _parse_api_mode("anthropic_messages") == "anthropic_messages"
+        assert _parse_api_mode("chat_completions") == "chat_completions"
 
     def test_unknown_value_still_rejected(self):
         assert _parse_api_mode("bogus") is None

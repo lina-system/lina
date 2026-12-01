@@ -47,9 +47,7 @@ Every `api_mode` directory has these files.
 ```
 
 `input` is what the turn hands the request builder: the model, the messages in the stored
-(OpenAI chat) row shape, and the tools in OpenAI function form. A mode may add keys of its own:
-`anthropic_messages` reads `route` (`"native"` builds the client as for Anthropic's own API instead
-of a third-party relay, which changes thinking replay) and `reasoning_config`.
+(OpenAI chat) row shape, and the tools in OpenAI function form. A mode may add keys of its own.
 
 The loopback base URL is spelled `http://127.0.0.1:<PORT>` everywhere in a fixture, because the
 replay port changes every run. Replace it with the real base URL in `input` before sending, and

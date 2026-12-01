@@ -1,12 +1,12 @@
 """Tests for hermes_cli.runtime_provider._detect_api_mode_for_url.
 
 The helper maps base URLs to api_modes for two cases:
-  * api.anthropic.com → anthropic_messages (Pro/Max OAuth is only billed
+  * api.anthropic.com → plugin_dialect (Pro/Max OAuth is only billed
                                             against /v1/messages; the
                                             chat_completions shim counts
                                             against a separate empty
                                             "extra usage" pool, see #32243)
-  * */anthropic       → anthropic_messages (third-party gateways like MiniMax,
+  * */anthropic       → plugin_dialect (third-party gateways like MiniMax,
                                             Zhipu GLM, LiteLLM proxies)
 
 Consolidating the /anthropic detection in this helper (instead of three
@@ -34,7 +34,7 @@ class TestDirectAnthropicHost:
     def test_lookalike_subdomain_does_not_match(self):
         # ``api.anthropic.com.attacker.test`` is an attacker-controlled
         # host; the registrable label is ``attacker``, not Anthropic.
-        # Must NOT be routed to anthropic_messages — leaking an
+        # Must NOT be routed to plugin_dialect — leaking an
         # Anthropic OAuth token there is the worst case.
         assert (
             _detect_api_mode_for_url("https://api.anthropic.com.attacker.test/v1")

@@ -18,7 +18,7 @@ class Agent(StatusOutputMixin):
     quiet_mode = save_trajectories = _use_prompt_caching = False
     ephemeral_system_prompt = _compression_warning = _memory_store = None
     status_callback = notice_callback = tool_progress_callback = None
-    api_mode = "anthropic_messages"
+    api_mode = "plugin_dialect"
     max_iterations = 1
 
     def __init__(self, platform, **attrs):

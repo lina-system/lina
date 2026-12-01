@@ -224,12 +224,6 @@ def record_response_usage(
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident,
     )
-    # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
-    if agent.session_api_calls == 1 and (agent.provider or "") == "nous":
-        with suppress(Exception):
-            from agent.nous_wire import maybe_switch_wire_after_first_response
-            maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
-
     cost_args = (agent, aggregator_usage, canonical_usage, _moa_client, _moa_ref_cost)
     if deferred_costs is None:
         _record_response_cost(*cost_args)

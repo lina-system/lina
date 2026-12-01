@@ -189,7 +189,7 @@ class TestRequestLocalSplit:
         original = scaffold + "volatile"
         messages = [{"role": "user", "content": original}]
 
-        plan = build_prompt_cache_plan(messages, [], native_anthropic=True)
+        plan = build_prompt_cache_plan(messages, [])
 
         assert messages == [{"role": "user", "content": original}]
         assert isinstance(plan.messages[0]["content"], list)
@@ -230,20 +230,6 @@ class TestRequestLocalSplit:
         assert again == apply_anthropic_cache_control(copy.deepcopy(original[:1]))
         assert again[0]["content"][0]["cache_control"] == MARKER
         assert "cache_control" not in again[0]["content"][1]
-
-    def test_direct_tool_cache_plan_keeps_the_split_outside_the_marker_window(self):
-        """The native tool-cache layout plans without apply_anthropic_cache_control, so it needs
-        the same unmarked split or its third request re-writes the scaffold."""
-        scaffold = "stable scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
-        register_stable_prefix(scaffold)
-        history = [{"role": "user", "content": scaffold + "ticket=one"}]
-        history += [{"role": role, "content": f"turn {i}"} for i in range(4) for role in ("assistant", "user")]
-        tools = [{"type": "function", "function": {"name": "terminal", "parameters": {}}}]
-
-        plan = build_prompt_cache_plan(history, tools, native_anthropic=True, direct_native_tool_cache=True)
-
-        assert plan.messages[0]["content"] == [{"type": "text", "text": scaffold}, {"type": "text", "text": "ticket=one"}]
-        assert isinstance(history[0]["content"], str)
 
     def test_strip_flattens_even_after_the_prefix_was_evicted(self):
         """Mid-turn failover re-decorates a request built many messages ago
@@ -288,10 +274,10 @@ class TestRealBuilders:
         )
 
         first_blocks = apply_anthropic_cache_control(
-            [{"role": "user", "content": first}], native_anthropic=True
+            [{"role": "user", "content": first}]
         )[0]["content"]
         second_blocks = apply_anthropic_cache_control(
-            [{"role": "user", "content": second}], native_anthropic=True
+            [{"role": "user", "content": second}]
         )[0]["content"]
 
         assert len(first_blocks) == len(second_blocks) == 2

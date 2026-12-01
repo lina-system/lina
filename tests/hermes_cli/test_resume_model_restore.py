@@ -204,7 +204,7 @@ def test_persist_model_switch_clears_stale_route_keys(tmp_path, monkeypatch):
 
     patch_session_model_config merges key-level and only deletes on explicit
     None — dropping falsy values from the patch left the FIRST switch's
-    api_mode (e.g. anthropic_messages) alive under the SECOND switch's
+    api_mode (e.g. plugin_dialect) alive under the SECOND switch's
     provider, corrupting the wire protocol on TUI/desktop resume.
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
@@ -216,7 +216,7 @@ def test_persist_model_switch_clears_stale_route_keys(tmp_path, monkeypatch):
         new_model = "claude-x"
         target_provider = "custom:feather"
         base_url = "https://feather/v1"
-        api_mode = "anthropic_messages"
+        api_mode = "plugin_dialect"
 
     class _Second:
         new_model = "gpt-5.4"
@@ -231,14 +231,14 @@ def test_persist_model_switch_clears_stale_route_keys(tmp_path, monkeypatch):
     config = json.loads(meta["model_config"])
     # Top-level keys: stale values deleted.
     assert config["provider"] == "openrouter"
-    assert "api_mode" not in config, config  # stale anthropic_messages deleted
+    assert "api_mode" not in config, config  # stale plugin_dialect deleted
     # Nested gateway_runtime: stale values replaced with None (the merge
     # replaces the entire gateway_runtime dict, not deep-merging its keys).
     # The reader's `or None` / `if v` filtering treats None the same as
     # absent, so stale values are effectively erased.
     gw = config.get("gateway_runtime", {})
     assert gw.get("provider") == "openrouter"
-    assert gw.get("api_mode") is None  # stale anthropic_messages erased
+    assert gw.get("api_mode") is None  # stale plugin_dialect erased
     runtime = SessionDB.session_gateway_runtime(meta)
     assert runtime["provider"] == "openrouter"
     assert "api_mode" not in runtime
@@ -342,7 +342,7 @@ def test_restore_session_model_billing_custom_without_configured_entry_keeps_amb
 
 
 def test_restore_session_model_rederives_per_model_wire_for_opencode_rows(monkeypatch):
-    """A row persisted while an opencode-go session ran an anthropic_messages model (MiniMax) must not
+    """A row persisted while an opencode-go session ran an plugin_dialect model (MiniMax) must not
     pin that wire onto a chat_completions model on resume — api_mode and the relay URL follow the
     stored model, and a fixed-wire provider's row is still honored verbatim (#96066)."""
     import hermes_cli.runtime_provider as rp
@@ -351,14 +351,14 @@ def test_restore_session_model_rederives_per_model_wire_for_opencode_rows(monkey
                       base_url="https://opencode.ai/zen/go/v1", api_mode="chat_completions")
     stub._restore_session_model(_row(model="deepseek-v4-flash-vision-exp", model_config={
         "gateway_runtime": {"provider": "opencode-go", "base_url": "https://opencode.ai/zen/go",
-                            "api_mode": "anthropic_messages"}}))
+                            "api_mode": "plugin_dialect"}}))
     assert (stub.api_mode, stub.base_url) == ("chat_completions", "https://opencode.ai/zen/go/v1")
 
     stub = _make_stub()
     stub._restore_session_model(_row(model="MiniMax-M2.5", model_config={
         "gateway_runtime": {"provider": "minimax", "base_url": "https://api.minimax.io/anthropic",
-                            "api_mode": "anthropic_messages"}}))
-    assert (stub.api_mode, stub.base_url) == ("anthropic_messages", "https://api.minimax.io/anthropic")
+                            "api_mode": "plugin_dialect"}}))
+    assert (stub.api_mode, stub.base_url) == ("plugin_dialect", "https://api.minimax.io/anthropic")
 
 
 # ── round trip: persist → get_session shape → restore ───────────────

@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "Керувати рівнем зусиль міркування та його показом"
   fast:
-    description: "Швидкий режим — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Швидкий режим — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Показати або змінити оформлення (тему) інтерфейсу"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "Стиль індикатора зайнятості"
       note: "TUI застосує новий стиль під час наступного перемалювання."
     fast:
-      not_supported: "(._.) /fast доступний лише для моделей, що підтримують швидкий режим (OpenAI Priority Processing або Anthropic Fast Mode)."
-      feature_generic: "Швидкий режим"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast доступний лише для моделей, що підтримують швидкий режим (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Ultrafast недоступний для {model} у цьому обліковому записі або маршруті."

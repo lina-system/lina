@@ -20,7 +20,6 @@ def _make_agent(fallback_model=None):
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.context_compressor.get_model_context_length", return_value=200_000),
-        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(
             api_key=_TEST_KEY, base_url="https://my-llm.example.com/v1", provider="custom",

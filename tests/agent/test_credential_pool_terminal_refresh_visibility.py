@@ -1,6 +1,6 @@
 """A terminally rejected OAuth refresh token must leave a trace at the default log level.
 
-The pool quarantines a dead ``xai-oauth`` / ``nous`` / ``anthropic`` refresh
+The pool quarantines a dead ``xai-oauth`` / ``nous`` refresh
 token — for the user this is the moment the login is lost, and a debug-only line made it look like
 "I signed in once and Hermes keeps failing" (#113023). Two invariants: the WARNING carries the
 ``hermes auth add <provider>`` hint, and a row the quarantine does not drop (an independent
@@ -17,7 +17,6 @@ import time
 
 import pytest
 
-from agent import anthropic_credentials as ac
 from agent import credential_pool as cp
 from agent.credential_pool import STATUS_DEAD, CredentialPool, PooledCredential
 
@@ -69,40 +68,6 @@ def test_terminal_refresh_quarantine_warns_with_reauth_hint(
     assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
     assert expected_hint in warnings[0].getMessage()
     assert "invalid_grant" in warnings[0].getMessage()
-
-
-def test_anthropic_dead_grant_warns_and_marks_dead(monkeypatch, caplog):
-    """A dead Anthropic grant is not a transient 'exhausted': WARNING with the re-auth hint, row DEAD."""
-    pool = _pool("anthropic")
-    entry = _entry("anthropic", source="manual:hermes_pkce")
-    pool._entries = [entry]
-    monkeypatch.setattr(pool, "_sync_entry_from_pool_store", lambda e: e)
-    monkeypatch.setattr(pool, "_persist", lambda *a, **k: None)
-    exc = ac.AnthropicOAuthError(400, "invalid_grant", "refresh token revoked", what="refresh")
-
-    with caplog.at_level(logging.INFO, logger=cp.logger.name):
-        result = pool._recover_failed_refresh(entry, exc)
-
-    assert result is None
-    row = pool._entries[0]
-    assert row.last_status == STATUS_DEAD and row.last_error_reason == "invalid_grant"
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "terminally invalid" in r.getMessage()]
-    assert len(warnings) == 1 and "hermes auth add anthropic" in warnings[0].getMessage()
-
-
-def test_anthropic_transient_refresh_failure_stays_exhausted(monkeypatch, caplog):
-    """Control: a network-shaped failure is still benched as transient, silently."""
-    pool = _pool("anthropic")
-    entry = _entry("anthropic", source="manual:hermes_pkce")
-    pool._entries = [entry]
-    monkeypatch.setattr(pool, "_sync_entry_from_pool_store", lambda e: e)
-    monkeypatch.setattr(pool, "_persist", lambda *a, **k: None)
-
-    with caplog.at_level(logging.INFO, logger=cp.logger.name):
-        assert pool._recover_failed_refresh(entry, TimeoutError("token endpoint timed out")) is None
-
-    assert pool._entries[0].last_status == cp.STATUS_EXHAUSTED
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
 def test_surviving_manual_entry_is_marked_dead_after_terminal_refresh(monkeypatch):

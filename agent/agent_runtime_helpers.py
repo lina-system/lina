@@ -917,10 +917,7 @@ def _is_entitlement_403(agent, status_code, error_context) -> bool:
     )
     if "oauth authentication is currently not allowed for this organization" in haystack:
         return True
-    provider = agent.provider or ""
-    if provider == "anthropic" and getattr(agent, "api_mode", "") == "anthropic_messages":
-        return True
-    if provider == "xai-oauth":
+    if (agent.provider or "") == "xai-oauth":
         return not (
             "[wke=unauthenticated:" in haystack
             or "oauth2 access token could not be validated" in haystack
@@ -1142,21 +1139,8 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent._client_kwargs = dict(rt["client_kwargs"])
 
 
-def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
-    """Rebuild the native Anthropic client from a ``_primary_runtime`` snapshot."""
-    from agent.anthropic_adapter import build_anthropic_client
-    agent._anthropic_api_key = rt["anthropic_api_key"]
-    agent._anthropic_base_url = rt["anthropic_base_url"]
-    agent._anthropic_client = build_anthropic_client(
-        rt["anthropic_api_key"], rt["anthropic_base_url"],
-        timeout=get_provider_request_timeout(agent.provider, agent.model),
-    )
-    agent._is_anthropic_oauth = rt["is_anthropic_oauth"]
-    agent.client = None
-
-
 def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
-    """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / native Anthropic / OpenAI wire)."""
+    """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / OpenAI wire)."""
     if (agent.provider or "").strip().lower() == "moa":
         # MoA has empty client_kwargs; rebuild via the shared facade factory so the
         # reference_callback relay survives recovery.
@@ -1166,9 +1150,6 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         # after a fallback must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
         # factory so the restored facade keeps the reference_callback relay wired at init — a bare
         # MoAClient() would silently stop emitting moa.reference/moa.aggregating display events (#53802).
-        agent._anthropic_client = None
-    elif agent.api_mode == "anthropic_messages":
-        _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
 
@@ -1181,12 +1162,8 @@ def try_recover_primary_transport(
     error_type = type(api_error).__name__
     if agent._fallback_activated or error_type not in _TRANSIENT_TRANSPORT_ERRORS or agent._is_openrouter_url():
         return False
-    # Portal OpenAI-wire traffic rides aggregator retry infra (skip), but Portal Claude on native
-    # Messages holds a local Anthropic client that needs the rebuild.
-    if (
-        (agent.provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}
-        and getattr(agent, "api_mode", None) != "anthropic_messages"
-    ):
+    # Portal traffic rides aggregator retry infra.
+    if (agent.provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}:
         return False
     try:
         # Never hard-close the shared client here: stale streaming workers may still be unwinding on
@@ -1511,15 +1488,11 @@ def dump_api_request_debug(
     try:
         body = {k: v for k, v in copy.deepcopy(api_kwargs).items() if v is not None and k != "timeout"}
         api_key = None
-        # anthropic_messages keeps its SDK client on ``_anthropic_client`` (``client`` is None):
-        # read the key from there so the dump does not say "Bearer None" (#24293).
-        anthropic = agent.api_mode == "anthropic_messages"
         try:
-            live = getattr(agent, "_anthropic_client", None) if anthropic else agent.client
-            api_key = getattr(live, "api_key", None) or getattr(live, "auth_token", None)
+            api_key = getattr(agent.client, "api_key", None)
         except Exception as e:
             _ra().logger.debug("Could not extract API key for debug dump: %s", e)
-        endpoint = "/messages" if anthropic else "/chat/completions"
+        endpoint = "/chat/completions"
         dump_payload: dict[str, Any] = {
             "timestamp": datetime.now().isoformat(), "session_id": agent.session_id, "reason": reason,
             "request": {
@@ -1552,16 +1525,6 @@ def dump_api_request_debug(
         if agent.verbose_logging:
             logger.warning("Failed to dump API request debug payload: %s", dump_error)
         return None
-
-
-def _direct_native_anthropic_tool_cache_capability(
-    agent, *, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_mode: Optional[str] = None, model: Optional[str] = None,
-) -> bool:
-    """Return whether this resolved destination accepts native tool markers."""
-    eff_base_url = base_url if base_url is not None else (agent.base_url or "")
-    eff_api_mode = api_mode if api_mode is not None else (agent.api_mode or "")
-    return eff_api_mode == "anthropic_messages" and base_url_hostname(eff_base_url) == "api.anthropic.com"
 
 
 # The cache_ttl tiers accepted by config; mirrored by agent_init's live-agent snapshot.
@@ -1634,8 +1597,7 @@ def plan_cache_sections_for_destination(
     # is the only sanctioned stub so _cache_disabled cannot be left off again (#76085).
     stub = blank_cache_policy_stub(cache_disabled)
     dest = dict(provider=provider, base_url=base_url, api_mode=api_mode, model=model)
-    should_cache, native_layout = anthropic_prompt_cache_policy(stub, **dest)
-    if not should_cache:
+    if not anthropic_prompt_cache_policy(stub, **dest):
         canonical_messages = copy.deepcopy(messages or [])
         strip_anthropic_cache_control(canonical_messages)
         return canonical_messages, strip_anthropic_tool_cache_control(tools)
@@ -1643,9 +1605,7 @@ def plan_cache_sections_for_destination(
         messages, tools,
         # effective_cache_ttl resolves None → "5m"; cache-disabled agents never reach here.
         cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model),
-        native_anthropic=native_layout,
         static_system_prefix=static_system_prefix if isinstance(static_system_prefix, str) else None,
-        direct_native_tool_cache=_direct_native_anthropic_tool_cache_capability(stub, **dest),
         # LiteLLM-style envelope routes forward part-level markers into tool_result.content[] →
         # non-retryable 400.
         tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
@@ -1666,7 +1626,7 @@ def _has_litellm_token(value: str, delimiters: str) -> bool:
     return "litellm" in value.translate(str.maketrans(delimiters, " " * len(delimiters))).split()
 
 
-def _moa_aggregator_cache_policy(agent, eff_model: str) -> tuple[bool, bool]:
+def _moa_aggregator_cache_policy(agent, eff_model: str) -> bool:
     """MoA virtual provider: resolve the policy from the preset's real aggregator slot (the
     virtual provider matches no caching branch and would silently lose caching)."""
     try:
@@ -1687,7 +1647,7 @@ def _moa_aggregator_cache_policy(agent, eff_model: str) -> tuple[bool, bool]:
             )
     except Exception as _moa_exc:  # pragma: no cover - defensive
         logger.debug("MoA aggregator cache-policy resolution failed: %s", _moa_exc)
-    return False, False
+    return False
 
 
 def _route_may_be_custom(agent, eff_provider: str, provider_lower: str, eff_base_url: str) -> bool:
@@ -1723,13 +1683,30 @@ def _route_may_be_custom(agent, eff_provider: str, provider_lower: str, eff_base
         return provider_lower.startswith("custom:")
 
 
+# Kimi / Moonshot family model-name prefixes: official slugs (``kimi-k2.5``, ``kimi_thinking``,
+# ``moonshot-v1-8k``) and release lines (``k1.5-…``, ``k2-thinking``, ``k25-…``, ``k3.x``/``k3-…``).
+# Matched case-insensitively after stripping any ``vendor/`` prefix.
+_KIMI_FAMILY_MODEL_PREFIXES = (
+    "kimi-", "kimi_", "moonshot-", "moonshot_", "k1.", "k1-", "k2.", "k2-", "k25", "k2.5", "k3.", "k3-",
+)
+# Bare release slugs with no separator suffix (Kimi Coding Plan serves K3 as exactly ``k3``);
+# exact-match so unrelated names sharing the prefix don't match.
+_KIMI_FAMILY_EXACT_SLUGS = frozenset({"k3"})
+
+
+def _model_name_is_kimi_family(model: str | None) -> bool:
+    if not isinstance(model, str):
+        return False
+    m = model.strip().lower().rsplit("/", 1)[-1]  # ``moonshotai/kimi-k2.5`` -> ``kimi-k2.5``
+    return bool(m) and (m in _KIMI_FAMILY_EXACT_SLUGS or m.startswith(_KIMI_FAMILY_MODEL_PREFIXES))
+
+
 def anthropic_prompt_cache_policy(
     agent, *, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_mode: Optional[str] = None, model: Optional[str] = None,
-) -> tuple[bool, bool]:
-    """Decide whether to apply Anthropic prompt caching; returns ``(should_cache, use_native_layout)``.
-    Native layout puts markers on inner content blocks (Anthropic wire), else on the message
-    envelope (OpenRouter / OpenAI-wire proxies; Qwen/Alibaba too). The operator disable is read
+) -> bool:
+    """Decide whether to apply Anthropic-style ``cache_control`` markers (envelope layout on the
+    OpenAI wire: OpenRouter, Nous Portal, LiteLLM, Qwen/Alibaba). The operator disable is read
     from ``_cache_disabled`` (not ``_cache_ttl``, unset during init) so it survives switches
     and restores. Branch ORDER is load-bearing (see inline notes).
 
@@ -1739,7 +1716,7 @@ def anthropic_prompt_cache_policy(
     re-billing the full prompt on every turn.
     """
     if getattr(agent, "_cache_disabled", False):
-        return (False, False)
+        return False
     eff_provider = (provider if provider is not None else agent.provider) or ""
     eff_base_url = base_url if base_url is not None else (agent.base_url or "")
     eff_api_mode = api_mode if api_mode is not None else (agent.api_mode or "")
@@ -1754,29 +1731,20 @@ def anthropic_prompt_cache_policy(
     is_claude = "claude" in model_lower
     # Kimi/Moonshot via OpenRouter uses the same envelope cache_control as Claude; without this it
     # serves ~1% cache hits. Family matcher covers bare k1./k2. slugs.
-    # Without this branch moonshotai/kimi-k2.6 falls through to (False, False), serving ~1% cache hits on
+    # Without this branch moonshotai/kimi-k2.6 falls through to False, serving ~1% cache hits on
     # 64K-token prompts and re-billing the full prompt on every turn. Observed within-turn progression with
     # cache enabled: 1% → 67% → 84% → 97% (#25970). Reuses the canonical family matcher (covers bare
     # k1./k2./k25 release slugs the substring check missed).
-    from agent.anthropic_endpoints import _model_name_is_kimi_family
     is_kimi = _model_name_is_kimi_family(eff_model) or "moonshot" in model_lower
     is_openrouter = base_url_host_matches(eff_base_url, "openrouter.ai")
     # Nous Portal proxies to OpenRouter; treat as OpenRouter-equivalent for cache layout.
     is_nous_portal = base_url_host_matches(eff_base_url, "nousresearch.com")
-    is_anthropic_wire = eff_api_mode == "anthropic_messages"
-    is_native_anthropic = is_anthropic_wire and (
-        eff_provider == "anthropic" or base_url_hostname(eff_base_url) == "api.anthropic.com"
-    )
     # Honor a configured route's per-model ``prompt_caching`` capability (explicit false too); only
-    # for the two transports this planner handles.
-    supports_cache_markers = eff_api_mode in {"anthropic_messages", "chat_completions"}
-    litellm_openai_wire = (
-        eff_api_mode == "chat_completions" and is_claude and _is_litellm_route(provider_lower, eff_base_url)
-    )
+    # for the transport this planner handles.
+    supports_cache_markers = eff_api_mode == "chat_completions"
+    litellm_openai_wire = supports_cache_markers and is_claude and _is_litellm_route(provider_lower, eff_base_url)
     if supports_cache_markers and (
-        is_anthropic_wire
-        or litellm_openai_wire
-        or _route_may_be_custom(agent, eff_provider, provider_lower, eff_base_url)
+        litellm_openai_wire or _route_may_be_custom(agent, eff_provider, provider_lower, eff_base_url)
     ):
         try:
             from hermes_cli.config import get_custom_provider_model_capability
@@ -1785,44 +1753,19 @@ def anthropic_prompt_cache_policy(
                 custom_providers=getattr(agent, "_custom_providers", None),
             )
             if custom_prompt_caching is not None:
-                # Layout follows the transport: native Messages → inner blocks; OpenAI wire → envelope.
-                return custom_prompt_caching, custom_prompt_caching and is_anthropic_wire
+                return custom_prompt_caching
         except Exception as _cap_exc:
             logger.debug("custom-provider prompt_caching capability lookup failed: %s", _cap_exc)
-    # MiniMax-M3 uses server-side automatic prefix caching; explicit markers are dead weight.
-    # Checked BEFORE the native-Anthropic return since provider="anthropic" may point at a MiniMax
-    # proxy.
-    is_minimax_route = (
-        provider_lower in {"minimax", "minimax-cn"}
-        or base_url_host_matches(eff_base_url, "api.minimax.io")
-        or base_url_host_matches(eff_base_url, "api.minimaxi.com")
-    )
-    if is_anthropic_wire and is_minimax_route:
-        from agent.model_metadata import _model_name_suggests_minimax_m3
-        if _model_name_suggests_minimax_m3(eff_model):
-            return False, False
-    if is_native_anthropic:
-        return True, True
-    # Envelope layout is OpenAI-wire only; Portal Claude on native Messages must fall through to the
-    # anthropic_messages branch (inner-block markers) or it serves 0% cache hits.
-    if (is_openrouter or is_nous_portal) and (is_claude or is_kimi) and not is_anthropic_wire:
-        return True, False
+    if (is_openrouter or is_nous_portal) and (is_claude or is_kimi):
+        return True
     # Nous Portal Qwen takes the envelope path too; the alibaba-family check below only matches
     # provider=opencode/alibaba and would leave Portal traffic uncached.
     if is_nous_portal and "qwen" in model_lower:
-        return True, False
-    if is_anthropic_wire and is_claude:
-        return True, True  # third-party Anthropic-compatible gateway
+        return True
     # LiteLLM fronting Claude on the OpenAI wire supports cache_control but matched no grant above.
-    # Claude-only: strict relays reject the block format for other models. Envelope layout: native
-    # top-level markers are only relocated by the anthropic_messages adapter and 400 via LiteLLM.
-    # Gated on chat_completions.
+    # Claude-only: strict relays reject the block format for other models. Gated on chat_completions.
     if litellm_openai_wire:
-        return True, False
-    # MiniMax's own models (M2.x) on its Anthropic-compatible endpoint support cache_control; opt
-    # them in past the is_claude gate. M3 is excluded above.
-    if is_anthropic_wire and is_minimax_route:
-        return True, True
+        return True
     # Qwen/Alibaba on OpenCode and DashScope accept envelope cache_control on the OpenAI wire
     # (pi-mono's "alibaba" cacheControlFormat). DeepSeek on OpenCode is excluded: its relay 400s on
     # block-array content. Family set/predicate shared with the effective_cache_ttl clamp.
@@ -1832,9 +1775,7 @@ def anthropic_prompt_cache_policy(
     # OpenCode Zen's relay rejects the Anthropic-style content block format that cache markers produce
     # (content becomes a block array instead of a plain string), causing HTTP 400 (#77217).
     from agent.prompt_caching import ALIBABA_FAMILY_PROVIDERS, is_qwen_model
-    if provider_lower in ALIBABA_FAMILY_PROVIDERS and is_qwen_model(model_lower):
-        return True, False
-    return False, False
+    return provider_lower in ALIBABA_FAMILY_PROVIDERS and is_qwen_model(model_lower)
 
 
 def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
@@ -2055,7 +1996,6 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 # Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
-    "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id",
 )
@@ -2083,8 +2023,6 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from hermes_cli.models import opencode_provider_family
-    # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:
         api_mode = determine_api_mode(new_provider, base_url, model=new_model)
     if not base_url and new_norm == "openai":
@@ -2101,56 +2039,17 @@ def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mo
             from hermes_cli.auth import normalize_actual_base_url
             base_url = normalize_actual_base_url(effective_base_url)
     destination_capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
-    # Guard against a trailing /v1 on OpenCode base_url reaching the anthropic_messages client
-    # (double-/v1 404); model_switch already strips it, direct callers may not.
-    if (
-        api_mode == "anthropic_messages"
-        and opencode_provider_family(new_provider) is not None
-        and isinstance(base_url, str)
-        and base_url
-    ):
-        base_url = re.sub(r"/v1/?$", "", base_url)
     return api_mode, base_url, destination_capabilities
 
 
 def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm) -> None:
-    """Build the client for the switched-to destination (MoA facade / native Anthropic / OpenAI wire)."""
+    """Build the client for the switched-to destination (MoA facade / OpenAI wire)."""
     if new_norm == "moa":
         from agent.moa_loop import bind_moa_runtime
         # MoA speaks only chat.completions via the MoAClient facade; the aggregator's real transport
         # is applied inside the fan-out. The binder pins api_mode so the loop never dispatches
         # client.responses.create against the facade (same pins as agent_init / fallback).
         bind_moa_runtime(agent, agent.model, api_key)
-        return
-    if api_mode == "anthropic_messages":
-        from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token, anthropic_route_is_oauth
-        # Only fall back to ANTHROPIC_TOKEN for native Anthropic; other anthropic_messages providers
-        # must never receive Anthropic credentials.
-        is_native_anthropic = new_provider == "anthropic"
-        effective_key = api_key or agent.api_key or (
-            resolve_anthropic_token(model=getattr(agent, "model", None)) if is_native_anthropic else ""
-        ) or ""
-        # MiniMax OAuth: per-request callable token provider survives 15-min expiry (rationale in
-        # agent_init.py).
-        if new_provider == "minimax-oauth" and isinstance(effective_key, str) and effective_key:
-            try:
-                from hermes_cli.auth import build_minimax_oauth_token_provider
-                effective_key = build_minimax_oauth_token_provider()
-            except Exception as _mm_exc:
-                logger.warning(
-                    "MiniMax OAuth: failed to install per-request token provider "
-                    "on switch (%s); using static bearer.", _mm_exc,
-                )
-        agent.api_key = agent._anthropic_api_key = effective_key
-        agent._anthropic_base_url = base_url or getattr(agent, "_anthropic_base_url", None)
-        agent._anthropic_client = build_anthropic_client(
-            effective_key, agent._anthropic_base_url,
-            timeout=get_provider_request_timeout(agent.provider, agent.model),
-        )
-        agent._is_anthropic_oauth = anthropic_route_is_oauth(agent._anthropic_base_url, effective_key, provider=new_provider)
-        agent.client = None
-        agent._client_kwargs = {}
         return
     effective_base = base_url or agent.base_url
     agent._client_kwargs = {"api_key": api_key or agent.api_key, "base_url": effective_base}
@@ -2371,7 +2270,7 @@ def switch_model(
     # sees flags added to config.yaml after session start.
     if custom_providers is not None:
         agent._custom_providers = custom_providers
-    agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy(
+    agent._use_prompt_caching = agent._anthropic_prompt_cache_policy(
         provider=new_provider, base_url=agent.base_url, api_mode=api_mode, model=new_model
     )
     if hasattr(agent, "context_compressor") and agent.context_compressor:
@@ -2396,7 +2295,7 @@ def switch_model(
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak
     _reset_stale_streak(agent)
-    agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
+    agent._primary_runtime = _build_primary_runtime_snapshot(agent)
     _finish_switch(agent, new_provider, old_norm, new_norm)
     logger.info(
         "Model switched in-place: %s (%s) -> %s (%s)",

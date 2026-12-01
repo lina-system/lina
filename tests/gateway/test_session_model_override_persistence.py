@@ -164,7 +164,7 @@ def test_rehydrate_llamacpp_override_follows_live_managed_port(store_factory):
 
 def test_rehydrate_opencode_override_heals_relay_url_for_rederived_wire(store_factory):
     """api_mode is re-resolved from the target model, so a relay URL persisted by an older build for the
-    previous wire (/v1-stripped for anthropic_messages) must be healed to match, not kept verbatim (#96066)."""
+    previous wire (/v1-stripped for plugin_dialect) must be healed to match, not kept verbatim (#96066)."""
     store = store_factory()
     session_key = store.get_or_create_session(_make_source()).session_key
     store.set_model_override(session_key, {

@@ -373,7 +373,6 @@ class TestProviderLabelCannotSelectAKeyForAnArbitraryHost:
         return result, probed
 
     @pytest.mark.parametrize("provider, env_var", [
-        ("anthropic", "ANTHROPIC_API_KEY"),
         ("openai", "OPENAI_API_KEY"),
         ("openrouter", "OPENROUTER_API_KEY"),
     ])
@@ -394,13 +393,13 @@ class TestProviderLabelCannotSelectAKeyForAnArbitraryHost:
     def test_authoritative_host_still_resolves_its_vendor_key(self, monkeypatch):
         """Host gating is the point, not a blanket refusal: an alias whose URL
         IS authoritative for the vendor still authenticates."""
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anthropic-SECRET")
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek-SECRET")
         result, _ = self._switch(
             monkeypatch,
-            {"model": "c", "provider": "anthropic",
-             "base_url": "https://api.anthropic.com/v1"},
+            {"model": "c", "provider": "deepseek",
+             "base_url": "https://api.deepseek.com/v1"},
         )
-        assert result.api_key == "sk-anthropic-SECRET"
+        assert result.api_key == "sk-deepseek-SECRET"
 
 
 class TestSessionCredentialIsScopedToTheOrigin:

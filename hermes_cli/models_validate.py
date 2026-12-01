@@ -358,10 +358,7 @@ def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
-    # Probe with the auth shape the api_mode expects.
-    anthropic_style = req.api_mode == "anthropic_messages"
-    probe_kwargs = {"api_mode": req.api_mode} if anthropic_style else {}
-    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers, **probe_kwargs)
+    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers)
     api_models = probe.get("models")
     if api_models is not None:
         match = _match_in_catalog(req.lookup, api_models, suggest_query=req.requested)
@@ -378,10 +375,10 @@ def _validate_custom(req: _Request) -> dict[str, Any]:
                         "Consider saving that as your base URL.")
         return _soft_accept(message)
 
-    # Many OpenAI-compatible and Anthropic-compatible proxies (DashScope coding plan, Cline,
-    # MiniMax) never implement GET /models; /chat/completions works fine. Rejecting the switch
-    # here bricked `/model` for them (#12220), so both chat modes persist the name unverified.
-    accepted = req.api_mode in ("chat_completions", "anthropic_messages")
+    # Many OpenAI-compatible proxies (DashScope coding plan, Cline, MiniMax) never implement
+    # GET /models; /chat/completions works fine. Rejecting the switch here bricked `/model` for
+    # them (#12220), so chat mode persists the name unverified.
+    accepted = req.api_mode == "chat_completions"
     message = f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
     if accepted:
         message += (f"`{req.requested}` was accepted without verification — if this endpoint does not "
@@ -491,48 +488,6 @@ def _validate_minimax(req: _Request) -> Optional[dict[str, Any]]:
         f"{match.suggestion_text}"
         "\n  MiniMax does not expose a /models endpoint, so Hermes cannot verify the model name."
         "\n  The model may still work if it exists on the server."
-    )
-
-
-def _validate_anthropic(req: _Request) -> Optional[dict[str, Any]]:
-    """Native Anthropic: /v1/models needs x-api-key (or OAuth Bearer) + anthropic-version, so the
-    generic Bearer probe 401s — use the native fetcher. None (fall through) when no token is
-    resolvable or the network failed."""
-    from hermes_cli import models as _m
-
-    models = _m._fetch_anthropic_models(base_url=req.base_url or None, api_key=req.api_key or None)
-    if models is None:
-        return None
-    match = _match_in_catalog(req.lookup, models, suggest_query=req.requested)
-    # Accept anyway — Anthropic gates newer/preview models (snapshot IDs, early access) behind
-    # accounts even though they aren't listed on /v1/models.
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` was not found in Anthropic's /v1/models listing. "
-        f"It may still work if you have early-access or snapshot IDs."
-        f"{match.suggestion_text}"
-    )
-
-
-def _validate_anthropic_messages(req: _Request) -> dict[str, Any]:
-    """Anthropic Messages transport: probe /v1/models and soft-accept either way, but say which
-    happened — a proxy that never implemented the listing is a different situation from a reachable
-    listing that simply doesn't name the slug (vendors alias ids: ``kimi-k3`` is served as ``k3``)."""
-    from hermes_cli import models as _m
-
-    models = _m.fetch_api_models(req.api_key, req.base_url, api_mode=req.api_mode)
-    if models is None:
-        return _soft_accept(
-            f"Note: could not verify `{req.requested}` against this endpoint's model listing.  Many "
-            "Anthropic-compatible proxies do not implement GET /v1/models.  The model name has been accepted "
-            "without verification."
-        )
-    # Vendor alias pairs sit below the default 0.5 similarity cutoff (kimi-k3 vs k3 ≈ 0.44).
-    match = _match_in_catalog(req.lookup, models, case_insensitive=True, suggest_query=req.requested,
-                              suggest_cutoff=0.4)
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` is not named in this endpoint's model listing (it may still serve it "
-        f"under an alias).{match.suggestion_text}"
-        "\n  The model name has been accepted without verification."
     )
 
 
@@ -717,8 +672,8 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
 # base_url) → OpenRouter preset parse → LM Studio → Ollama native → custom →
-# xai static → MiniMax → managed local (staged library) → Anthropic native →
-# Anthropic Messages → external process → live listing → curated-catalog fallback (always decides).
+# xai static → MiniMax → managed local (staged library) → external process → live listing →
+# curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
@@ -729,8 +684,6 @@ _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[d
     (_for("xai-oauth"), _validate_static_catalog),
     (_for("minimax", "minimax-cn"), _validate_minimax),
     (_for("llamacpp", "llama.cpp", "llama-cpp"), _validate_managed_local),
-    (_for("anthropic"), _validate_anthropic),
-    (lambda req: req.api_mode == "anthropic_messages", _validate_anthropic_messages),
     (lambda req: True, _validate_external_process),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.

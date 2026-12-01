@@ -72,7 +72,7 @@ def _make_result():
         target_provider="anthropic",
         api_key="sk-ant",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         provider_label="Anthropic",
     )
 

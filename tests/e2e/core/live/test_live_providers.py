@@ -252,7 +252,7 @@ def test_three_turn_tool_conversation(case: LiveCase, live_home: Path, monkeypat
             markers = cache_markers(first3)
             assert 1 <= len(markers) <= 4, f"{case.id} turn3: cache breakpoints {markers}"
             for m in (first3.get("messages") or []):
-                if m.get("role") == "tool" and not case.native_anthropic:
+                if m.get("role") == "tool":
                     assert "cache_control" not in m, "top-level cache_control on role:tool (OpenRouter hangs)"
                 content = m.get("content")
                 for part in content if isinstance(content, list) else []:

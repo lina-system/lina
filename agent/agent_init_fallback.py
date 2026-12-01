@@ -44,7 +44,7 @@ def recompute_init_fallback_api_mode(agent, fb_client) -> None:
     """Give an init-time fallback its own api_mode instead of the unreachable primary's.
 
     Otherwise a fallback inherits a primary api_mode its own profile does not serve
-    (``api_mode_for_model``), e.g. a Nous primary on ``anthropic_messages`` (#46527).
+    (``api_mode_for_model``) (#46527).
     The per-turn path (``try_activate_fallback``) already recomputes via
     ``_fallback_api_mode_resolved``; this keeps init in agreement, and runs before the
     ``_primary_runtime`` snapshot so ``restore_primary_runtime`` replays the recomputed mode.

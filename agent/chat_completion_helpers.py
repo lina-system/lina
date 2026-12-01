@@ -16,7 +16,6 @@ import logging
 import math
 import os
 import re
-import sys
 import threading
 import time
 import uuid
@@ -43,7 +42,7 @@ from agent.gemini_native_adapter import is_native_gemini_base_url
 # misidentify and, without an api_key, return 401 on every leg (issue #89863).
 from agent.model_metadata import is_local_endpoint
 from agent.message_content import flatten_message_text
-from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
+from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
     normalize_finish_reason as _normalize_finish_reason, sanitize_outbound_kwargs, strip_images_for_rejecting_model,
@@ -468,22 +467,6 @@ def _prompt_cache_scope_for_agent(agent) -> str | None:
         return None
 
 
-def _merge_nous_portal_messages_extra_body(agent, anthropic_kwargs: dict, api_messages: list) -> dict:
-    """The Nous profile body on the Messages wire, which the profile hook never reaches; never
-    ``provider_preferences`` (OpenAI-wire routing the Portal 400s on)."""
-    if getattr(agent, "provider", None) not in {"nous", "nous-portal", "nousresearch"}:
-        return anthropic_kwargs
-    try:
-        from providers import get_provider_profile
-        nous_profile = get_provider_profile("nous")
-        if nous_profile is not None:
-            anthropic_kwargs.setdefault("extra_body", {}).update(nous_profile.build_extra_body(
-                session_id=getattr(agent, "session_id", None), data_use=data_use_requirement(api_messages)))
-    except Exception as exc:
-        logger.debug("Nous Portal extra_body merge failed: %s", exc)
-    return anthropic_kwargs
-
-
 def _estimate_chunk_bytes(chunk: Any) -> int:
     """Cheap per-chunk size estimate for the stream diagnostic counters: delta
     string lengths plus a framing floor (~3x cheaper than ``len(repr(chunk))``
@@ -664,15 +647,10 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     """Run one non-streaming LLM request for the active api_mode and return it.
 
     Shared by ``interruptible_api_call`` and ``direct_api_call``. ``make_client(reason,
-    kind=...)`` builds the per-request client (``"openai"`` / ``"anthropic_messages"``)
+    kind=...)`` builds the per-request client
     so callers can register it with their abort/close machinery; MoA
     manages its own client. Interrupt/abort/close semantics stay in callers.
     """
-    if agent.api_mode == "anthropic_messages":
-        # Request-local client so the stale/interrupt watchdog aborts sockets
-        # from the stranger thread while the worker owns the SDK close (#67142).
-        request_client = make_client("anthropic_messages_request", kind="anthropic_messages")
-        return agent._anthropic_messages_create(api_kwargs, client=request_client)
     if agent.provider == "moa":
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
@@ -929,7 +907,7 @@ class _RequestClientRegistry:
     """Per-request client / stream-handle registry shared by the request worker
     and the stranger threads (interrupt loop, stale detector) that may abort it.
 
-    ``kind`` (``"openai"`` / ``"anthropic_messages"`` / ``"stream"``) routes
+    ``kind`` (``"openai"`` / ``"stream"``) routes
     :meth:`close_once` (#67142). ``"stream"`` registers a stream handle: under the
     MoA facade the singleton client has no per-request sockets, so interrupts
     must close the stream object itself (#57354).
@@ -986,9 +964,7 @@ class _RequestClientRegistry:
                 and owner_tid != threading.get_ident()
             )
             if stranger_thread:
-                abort = (self.agent._abort_request_anthropic_client if request_kind == "anthropic_messages"
-                         else self.agent._abort_request_openai_client)
-                abort(request_client, reason=reason)
+                self.agent._abort_request_openai_client(request_client, reason=reason)
                 return
             self.client = None
             self.owner_tid = None
@@ -996,8 +972,6 @@ class _RequestClientRegistry:
             return
         if request_kind == "stream":
             self._close_stream_handle(request_client, reason)
-        elif request_kind == "anthropic_messages":
-            self.agent._close_request_anthropic_client(request_client, reason=reason)
         else:
             self.agent._close_request_openai_client(request_client, reason=reason)
 
@@ -1120,23 +1094,6 @@ def _consume_ephemeral_max_output(agent):
     return ephemeral_out
 
 
-def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):
-    ctx_len = getattr(agent, "context_compressor", None)
-    ephemeral_out = _consume_ephemeral_max_output(agent)
-    anthropic_kwargs = agent._get_transport().build_kwargs(model=agent.model,
-        messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
-        max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
-        reasoning_config=reasoning_config, is_oauth=agent._is_anthropic_oauth,
-        preserve_dots=agent._anthropic_preserve_dots(),
-        context_length=ctx_len.context_length if ctx_len else None,
-        base_url=getattr(agent, "_anthropic_base_url", None),
-        fast_mode=request_overrides.get("speed") == "fast",
-        drop_context_1m_beta=bool(getattr(agent, "_oauth_1m_beta_disabled", False)))
-    # Portal reads ``tags`` / ``session_id`` on its Messages route too, but the profile hook
-    # is only consulted by the OpenAI-wire transport — merge here to keep sticky routing.
-    return _merge_nous_portal_messages_extra_body(agent, anthropic_kwargs, api_messages)
-
-
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     transport = agent._get_transport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
@@ -1208,7 +1165,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
 
     Wraps the per-api_mode builder so the conversation-affinity headers (OpenCode's
     ``x-opencode-session``, a custom provider's opt-in ``session_affinity_header``) ride on
-    every request regardless of transport (chat_completions / anthropic_messages). No-op for every other provider.
+    every request. No-op for every other provider.
     """
     from agent.opencode_affinity import merge_session_affinity_headers
 
@@ -1230,9 +1187,7 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
-    if agent.api_mode == "anthropic_messages":
-        return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
-    # Rotation-stable logical cache scope (memoized on the agent); anthropic above doesn't use it.
+    # Rotation-stable logical cache scope (memoized on the agent).
     cache_scope_id = _prompt_cache_scope_for_agent(agent)
     return _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config,
         request_overrides, cache_scope_id)
@@ -1383,12 +1338,6 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
         if preserved:
             msg["reasoning_details"] = preserved
 
-    # Provider-native carriers replayed verbatim on later turns:
-    # anthropic_content_blocks keeps interleaved thinking + tool_use order
-    # (reconstruction reorders signed blocks -> HTTP 400).
-    if value := getattr(assistant_message, "anthropic_content_blocks", None):
-        msg["anthropic_content_blocks"] = value
-
     from agent.reasoning_carriers import carrier_record
     if record := carrier_record(assistant_message):
         # Gemini text-turn signature / profile-declared reasoning carriers: top-level for the live
@@ -1460,7 +1409,6 @@ _FALLBACK_REASON_LABELS = {
     FailoverReason.multimodal_tool_content_unsupported: "multimodal tool content unsupported",
     FailoverReason.thinking_signature: "thinking signature rejected",
     FailoverReason.long_context_tier: "long-context tier unavailable",
-    FailoverReason.oauth_long_context_beta_forbidden: "OAuth long-context beta unavailable",
     FailoverReason.llama_cpp_grammar_pattern: "grammar pattern rejected",
     FailoverReason.unknown: "provider failure",
 }
@@ -1472,18 +1420,9 @@ def _fallback_reason_text(reason: FailoverReason | None) -> str:
     return label or str(getattr(reason, "value", None) or reason or "provider failure").replace("_", " ")
 
 
-def _is_anthropic_wire_url(url: str) -> bool:
-    """Same Messages-only host match as determine_api_mode() / _detect_api_mode_for_url(): api.anthropic.com,
-    a /anthropic suffix, or Kimi Code's api.kimi.com/coding (its /chat/completions 404s — #77256)."""
-    from hermes_cli.providers import host_mandated_api_mode
-    return host_mandated_api_mode(url) == "anthropic_messages"
-
-
 def _fallback_api_mode_hint(fb: dict, fb_provider: str, fb_base_url_hint: Optional[str]) -> tuple[bool, str]:
-    """(explicit, api_mode) for a fallback entry from its ORIGINAL base_url: resolve_provider_client()
-    rewrites a dual-surface /anthropic base to /v1, losing the Anthropic wire signal. An explicit
-    ``api_mode`` always wins (even "chat_completions") and suppresses later re-detection;
-    ``provider: anthropic`` without a base_url still resolves to anthropic_messages."""
+    """(explicit, api_mode) for a fallback entry. An explicit ``api_mode`` always wins (even
+    "chat_completions") and suppresses later re-detection."""
     from hermes_cli.runtime_provider import _get_named_custom_provider, _parse_api_mode
     # Entries accept the same ``api_mode`` / ``transport`` spellings as ``providers.<name>``.
     explicit = _parse_api_mode(fb.get("api_mode") or fb.get("transport"))
@@ -1491,14 +1430,12 @@ def _fallback_api_mode_hint(fb: dict, fb_provider: str, fb_base_url_hint: Option
         return True, explicit
     # A named ``providers.<name>`` block declares its wire once (``api_mode``/``transport``); a
     # fallback entry naming that provider inherits it instead of being re-detected from the host
-    # (#33062, #81932: an Anthropic-Messages or Responses-only relay on a plain host was downgraded
-    # to chat_completions while resolve_provider_client had already built the declared client).
+    # (#33062, #81932: a declared relay on a plain host was downgraded to chat_completions while
+    # resolve_provider_client had already built the declared client).
     if fb_provider and fb_provider not in {"custom", "moa"}:
         declared = (_get_named_custom_provider(fb_provider) or {}).get("api_mode")
         if declared:
             return True, declared
-    if fb_provider == "anthropic" or (fb_base_url_hint and _is_anthropic_wire_url(fb_base_url_hint)):
-        return False, "anthropic_messages"
     return False, "chat_completions"
 
 
@@ -1509,17 +1446,9 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom
     opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
     if opencode_family is not None:
-        # OpenCode Zen/Go/free serve Responses-only (muse-spark, gpt-*, grok-*), anthropic_messages
-        # (minimax, qwen) and chat_completions models behind one provider; the primary /model path
-        # already re-derives per model — the fallback wire must agree (#102148).
+        # OpenCode Zen/Go/free pick the wire per model; the primary /model path already
+        # re-derives per model — the fallback wire must agree (#102148).
         return opencode_model_api_mode(opencode_family, fb_model)
-    if fb_provider in {"nous", "nous-portal", "nousresearch"}:
-        # Portal is dual-wire: anthropic/* must land on /v1/messages (the swap rebuilds the native client).
-        from hermes_cli.providers import nous_api_mode
-        return nous_api_mode(fb_model)
-    if _is_anthropic_wire_url(fb_base_url):
-        # Named custom providers (cron-anthropic) resolve base_url from config; the hint pass never saw it.
-        return "anthropic_messages"
     return "chat_completions"
 
 
@@ -1852,30 +1781,17 @@ def _managed_summary_call(agent, api_request_id: str, request, callback, *, retr
     )
 
 
-def _summary_text(agent, response, **normalize_kwargs) -> str:
+def _summary_text(agent, response) -> str:
     if is_router_timeout_shim(response):
         # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
         logger.warning("Iteration summary returned a router timeout shim; retrying")
         return ""
-    normalized = agent._get_transport().normalize_response(response, **normalize_kwargs)
+    normalized = agent._get_transport().normalize_response(response)
     if normalized.tool_calls:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
         logger.warning("Iteration summary emitted tool calls; discarding them")
     return (normalized.content or "").strip()
-
-
-def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
-    def _attempt(retry_count: int) -> str:
-        ant_kw = agent._get_transport().build_kwargs(
-            model=agent.model, messages=api_messages, tools=None, max_tokens=agent.max_tokens,
-            reasoning_config=agent.reasoning_config, is_oauth=agent._is_anthropic_oauth,
-            preserve_dots=agent._anthropic_preserve_dots(), base_url=getattr(agent, "_anthropic_base_url", None))
-        ant_kw = _merge_nous_portal_messages_extra_body(agent, ant_kw, api_messages)
-        response = _managed_summary_call(
-            agent, api_request_id, ant_kw, agent._interruptible_api_call, retry_count=retry_count)
-        return _summary_text(agent, response, strip_tool_prefix=agent._is_anthropic_oauth)
-    return _attempt
 
 
 def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
@@ -1901,9 +1817,6 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
     return _attempt
 
 
-_SUMMARY_ATTEMPT_BUILDERS = {"anthropic_messages": _anthropic_summary_attempt}
-
-
 def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     """Request a summary when max iterations are reached. Returns the final response text."""
     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
@@ -1924,8 +1837,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
 
     try:
         api_messages = _iteration_summary_api_messages(agent, messages)
-        build_attempt = _SUMMARY_ATTEMPT_BUILDERS.get(agent.api_mode, _chat_summary_attempt)
-        attempt = build_attempt(agent, api_messages, summary_api_request_id)
+        attempt = _chat_summary_attempt(agent, api_messages, summary_api_request_id)
 
         # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
@@ -1983,7 +1895,7 @@ def cleanup_task_resources(agent, task_id: str) -> None:
 
 
 def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, usage_obj, *,
-    dropped_tool_names=None, overflow_terminal=False, api_mode=None, clean_eof=False):
+    dropped_tool_names=None, overflow_terminal=False, clean_eof=False):
     """Stub for an SSE stream that ended without ``finish_reason`` after
     delivering content. Tagged ``PARTIAL_STREAM_STUB_ID`` + ``FINISH_REASON_LENGTH``
     so the loop enters its continuation/retry path instead of accepting
@@ -1994,32 +1906,12 @@ def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, u
     would grow every later request into the same overflow (#106260); the loop
     treats the marker as terminal and ends the turn via the recovery contract.
 
-    ``api_mode="anthropic_messages"`` returns a Messages-shaped stub (``content``
-    block list + ``stop_reason="max_tokens"``) so AnthropicTransport validates it
-    and the loop continues instead of entering the invalid-response retry ladder
-    (#45908). Empty content keeps one empty text block: validate_response rejects
-    an empty list for ``max_tokens``.
-
     ``clean_eof``: the stream ended with no transport exception and no
     ``finish_reason`` (server/intermediary closed cleanly). Only the two
     clean-EOF sites in ``_finish_chat_stream`` pass True; the stub built after a
     real transport exception keeps False so the loop can word the two failure
     modes differently (#102766).
     """
-    if api_mode == "anthropic_messages":
-        return SimpleNamespace(
-            id=PARTIAL_STREAM_STUB_ID,
-            type="message",
-            role=role,
-            model=model_name,
-            content=[SimpleNamespace(type="text", text=full_content or "")],
-            stop_reason="max_tokens",
-            stop_sequence=None,
-            usage=usage_obj,
-            _dropped_tool_names=dropped_tool_names or None,
-            _overflow_terminal=overflow_terminal,
-            _clean_eof=clean_eof,
-        )
     return SimpleNamespace(
         id=PARTIAL_STREAM_STUB_ID,
         model=model_name,
@@ -2067,13 +1959,6 @@ def _wait_stream_retry_backoff(agent, delay: float) -> None:
         if remaining <= 0:
             return
         time.sleep(min(0.1, remaining))
-
-
-def _anthropic_connection_error_types() -> tuple:
-    # An Anthropic error instance implies the SDK is already imported; never import
-    # (or lazy-install) it from inside an error handler.
-    anthropic = sys.modules.get("anthropic")
-    return (anthropic.APIConnectionError,) if anthropic is not None else ()
 
 
 def _is_sse_connection_error(exc: BaseException) -> bool:
@@ -2135,7 +2020,7 @@ def _with_stream_emitters(agent, run):
 
 
 class _StreamingCall(StreamingWaitMonitor):
-    """One streaming request on the chat_completions / anthropic_messages wire.
+    """One streaming request on the chat_completions wire.
     State shared between the request worker and the poll-loop monitor (heartbeat,
     stale kill, interrupt abort) lives on the instance, mutated from both threads."""
 
@@ -2415,11 +2300,7 @@ class _StreamingCall(StreamingWaitMonitor):
             return
         self._shutdown_stale_attempt_socket(response)
         if self._attempt_request_client is not None:
-            # Kind-aware: the anthropic_messages wire (incl. anthropic-compatible custom endpoints)
-            # runs on a request-local Anthropic client with its own slot sweep.
-            abort = (self.agent._abort_request_anthropic_client if self.agent.api_mode == "anthropic_messages"
-                     else self.agent._abort_request_openai_client)
-            abort(self._attempt_request_client, reason="cancelled_attempt_late_connect")
+            self.agent._abort_request_openai_client(self._attempt_request_client, reason="cancelled_attempt_late_connect")
 
     def _accept_chat_chunk(self, stream_attempt_id: int, chunk: Any) -> bool:
         with contextlib.suppress(Exception):
@@ -2792,141 +2673,6 @@ class _StreamingCall(StreamingWaitMonitor):
             flush_pending()
         return response
 
-    # ── anthropic_messages wire ─────────────────────────────────────────
-
-    @staticmethod
-    def _check_anthropic_message(message, *, tool_drop: bool = True):
-        """Raise EmptyStreamError for a message the stream never completed: no
-        content and no stop_reason (eventless -> retry), or with ``tool_drop`` a
-        ``tool_use`` block and no stop_reason — the SSE closed mid tool call and
-        its input is a partial snapshot (usually ``{}``), so raising blocks the
-        empty-args execution (bounded retry, or stub/continuation after text)."""
-        content = getattr(message, "content", None)
-        if not content and getattr(message, "stop_reason", None) is None:
-            raise EmptyStreamError(
-                "Provider returned an empty stream with no stop_reason (possible upstream error or malformed event stream).")
-        if tool_drop and getattr(message, "stop_reason", None) is None and any(
-            getattr(block, "type", None) == "tool_use" for block in content or []):
-            raise EmptyStreamError(
-                "Stream ended with no stop_reason while a tool_use block was still incomplete; "
-                "treating as a mid-tool-call stream drop (#80498).")
-        return message
-
-    def _call_anthropic(self, request_client):
-        """Stream an Anthropic Messages API response; fires delta callbacks but
-        returns the native Message from get_final_message(). Runs on the
-        per-request ``request_client`` so the watchdog can abort this socket
-        without closing the shared client mid-flight."""
-        has_tool_use = False
-        # No message_stop -> EmptyStreamError; saw_stream_event only picks the message.
-        saw_stream_event = False
-        saw_message_stop = False
-        self.last_chunk_time["t"] = time.time()
-        _diag = self._new_diag()
-        self._writer_token = self._attempt_stream_response = None
-        self._attempt_request_client = request_client
-        _stream_context = {"manager": None, "stream": None}
-        base_final_message = None
-        text_watch, thinking_watch = RunawayStreamWatch(), RunawayStreamWatch()
-        runaway = None
-
-        from agent import relay_llm
-        from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs
-        accumulator = relay_llm.AnthropicStreamAccumulator()
-
-        def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
-            final_kwargs = dict(next_api_kwargs)
-            sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = request_client.messages.stream(**final_kwargs)
-            _stream_context["manager"] = manager
-            return normalize_stream_usage(manager.__enter__())
-
-        def _anthropic_stream_created(raw_stream: Any) -> None:
-            _stream_context["stream"] = raw_stream
-            # Same wiring as the chat_completions wire: MessageStream exposes the httpx response,
-            # so the interrupt/stale abort can shut down THIS attempt's socket (#98974).
-            response = self._attempt_stream_response = getattr(raw_stream, "response", None)
-            # Snapshot response diagnostics now so they survive a stream dying before the first event.
-            self._quiet(lambda: self.agent._stream_diag_capture_response(_diag, response))
-            self._writer_token = claim_stream_writer(self.agent)
-            self._reabort_if_cancelled(response)
-
-        stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_anthropic_stream,
-            **_relay_stream_identity(self.agent, "anthropic"), finalizer=accumulator.finalize,
-            on_stream_created=_anthropic_stream_created, on_chunk=accumulator.observe,
-            accept_chunk=lambda _event: self._writer_still_current("Anthropic streaming"),
-            metadata=_relay_stream_metadata(self.agent, "anthropic_messages"), defer_logical_completion=True))
-        try:
-            for event in stream:
-                saw_stream_event = True
-                self._count_chunk(_diag, event)
-                if self.agent._interrupt_requested:
-                    break
-                event_type = getattr(event, "type", None)
-                if event_type == "message_stop":
-                    saw_message_stop = True
-                elif event_type == "message_delta":
-                    self._mark_finish_seen(_diag, getattr(getattr(event, "delta", None), "stop_reason", None))
-                elif event_type == "content_block_start":
-                    block = getattr(event, "content_block", None)
-                    if block and getattr(block, "type", None) == "tool_use":
-                        has_tool_use = True
-                        if getattr(block, "name", None):
-                            self._emit_tool_started(block.name)
-                            # Same as the chat_completions wire: a stream that dies inside the
-                            # tool args is retried (no tool has run yet) instead of stubbed.
-                            self.result["partial_tool_names"].append(block.name)
-                elif event_type == "content_block_delta":
-                    delta = getattr(event, "delta", None)
-                    delta_type = getattr(delta, "type", None) if delta else None
-                    if delta_type == "text_delta":
-                        text = getattr(delta, "text", "")
-                        if text and not has_tool_use:
-                            self._emit_text(text)
-                        if text_watch.feed(text):
-                            runaway = "content"
-                            break
-                    elif delta_type == "thinking_delta" and getattr(delta, "thinking", ""):
-                        self._emit_reasoning(delta.thinking)
-                        if thinking_watch.feed(delta.thinking):
-                            runaway = "reasoning"
-                            break
-            raw_stream = _stream_context["stream"]
-            if not self.agent._interrupt_requested and raw_stream is not None and not runaway:
-                if not saw_message_stop:
-                    raise EmptyStreamError(
-                        "Anthropic Messages stream ended before message_stop (possible upstream stream drop)."
-                        if saw_stream_event else
-                        "Provider returned an empty stream with no events (possible upstream error or malformed event stream).")
-                base_final_message = raw_stream.get_final_message()
-                # The SDK snapshot keeps only stop_reason/stop_sequence from message_delta; the
-                # refusal's stop_details (category/explanation) survives only in our accumulator.
-                _stop_details = accumulator.finalize().get("stop_details")
-                if _stop_details is not None and getattr(base_final_message, "stop_details", None) is None:
-                    base_final_message.stop_details = _stop_details
-        finally:
-            try:
-                self._close_managed_stream()
-            finally:
-                manager = _stream_context["manager"]
-                if manager is not None:
-                    manager.__exit__(None, None, None)
-
-        if self.agent._interrupt_requested:
-            return None
-        if runaway:
-            self._log_runaway_cut(runaway)
-            # No message_stop, so no final message: the SDK's snapshot is what streamed so far.
-            message = accumulator.response(_stream_context["stream"].current_message_snapshot)
-            message.stop_reason = "max_tokens"
-            message._runaway_repetition = True  # same hand-off as the chat_completions wire
-            return message
-        if base_final_message is not None:
-            self._check_anthropic_message(base_final_message, tool_drop=False)
-            if not stream.output_modified:
-                return self._check_anthropic_message(base_final_message)
-        return self._check_anthropic_message(accumulator.response(base_final_message))
-
     # ── retry loop ──────────────────────────────────────────────────────
 
     def _retry_after_drop(self, e, attempt: int, max_retries: int, *, mid_tool_call: bool, reason: str) -> None:
@@ -2935,9 +2681,6 @@ class _StreamingCall(StreamingWaitMonitor):
         OpenAI primary is replaced lazily."""
         self.agent._emit_stream_drop(
             error=e, attempt=attempt + 1, max_attempts=max_retries + 1, mid_tool_call=mid_tool_call, diag=self.clients.diag)
-        if self.agent._is_provider_stream_parse_error(e):
-            from agent.anthropic_adapter import buffer_anthropic_tool_input
-            buffer_anthropic_tool_input(self.api_kwargs, getattr(self.agent, "_anthropic_base_url", None))
         self._cancel_current_stream_attempt(reason)
         self.clients.close_once(reason)
         # Exponential backoff between stream-level reconnects (back-to-back retries
@@ -2951,8 +2694,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _maybe_disable_streaming(self, e) -> None:
         """Flip to non-streaming for failures streaming itself cannot survive, or that
-        re-streaming can only repeat: the provider rejecting streams outright, a custom anthropic_messages
-        provider emitting SSE events out of order (#72833), or a gateway answering
+        re-streaming can only repeat: the provider rejecting streams outright, or a gateway answering
         with contentless SSE keepalive frames (a degraded gateway answers every
         streaming request that way, so the retry must change channel to make progress).
         llama-server stays on streaming: the router can't cancel a non-streamed request."""
@@ -2971,22 +2713,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 "⚠️ Provider stream returned an empty keepalive frame — retrying this turn "
                 "without streaming (streaming stays off for this session).")
             return
-        from agent.anthropic_adapter import _is_stream_unavailable_error
-        if not _is_stream_unavailable_error(e):
-            return
         _err_lower = str(e).lower()
-        _is_stream_unsupported = "stream" in _err_lower and "not supported" in _err_lower
-        if "unexpected event order" in _err_lower and not _is_stream_unsupported:
-            # Custom anthropic_messages SSE out of order (#72833): re-streaming repeats it.
-            if self.agent.api_mode != "anthropic_messages":
-                return
-            self.agent._disable_streaming = True
-            self.agent._safe_print(
-                "\n⚠  Provider sent Anthropic stream events out of order. Switching to non-streaming.\n",
-                diagnostic=True,
-            )
+        if not ("stream" in _err_lower and "not supported" in _err_lower):
             return
-        # Remaining match: stream rejected outright.
         self.agent._disable_streaming = True
         self.agent._safe_print(
             "\n⚠  Streaming is not supported for this model/provider. Switching to non-streaming.\n"
@@ -3007,14 +2736,10 @@ class _StreamingCall(StreamingWaitMonitor):
         e = self._as_lifetime_error(e)  # a cap kill: transient, and its copy names the setting
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout, StreamLifetimeExceeded))
         # ReadError: abort/reset mid-body (stale-kill shutdown under a parked reader, ECONNRESET) — retry loop owns it.
-        # anthropic.APIConnectionError: the Anthropic SDK wraps connect/read drops
-        # (incl. stale-kill aborts) in its own type, not httpx's.
-        _is_conn_err = isinstance(e, (_httpx.ConnectError, _httpx.ReadError, _httpx.RemoteProtocolError, ConnectionError,
-                                      *_anthropic_connection_error_types()))
-        _is_stream_parse_err = self.agent._is_provider_stream_parse_error(e)
+        _is_conn_err = isinstance(e, (_httpx.ConnectError, _httpx.ReadError, _httpx.RemoteProtocolError, ConnectionError))
         _is_empty_stream = isinstance(e, EmptyStreamError)
         _is_sse_conn_err = not _is_timeout and not _is_conn_err and _is_sse_connection_error(e)
-        _is_transient = _is_timeout or _is_conn_err or _is_sse_conn_err or _is_stream_parse_err
+        _is_transient = _is_timeout or _is_conn_err or _is_sse_conn_err
 
         if not self.deltas_were_sent["yes"] and not getattr(self.agent, "_stream_options_unsupported", False) and _rejects_stream_options(e):
             # Nothing streamed yet: drop the usage extension for this session and re-open.
@@ -3055,11 +2780,9 @@ class _StreamingCall(StreamingWaitMonitor):
             self.agent._log_stream_retry(kind="exhausted", error=e, attempt=max_retries + 1,
                 max_attempts=max_retries + 1, mid_tool_call=False, diag=self.clients.diag)
             # Empty stream: "connection failed" would send users chasing network issues.
-            if _is_stream_parse_err or _is_empty_stream:
-                _what = ("Provider returned malformed streaming data after" if _is_stream_parse_err
-                         else "Provider returned an empty response stream after")
+            if _is_empty_stream:
                 self.agent._buffer_diagnostic_status(
-                    f"❌ {_what} {max_retries + 1} attempts. The provider may be experiencing issues — try again in a moment.")
+                    f"❌ Provider returned an empty response stream after {max_retries + 1} attempts. The provider may be experiencing issues — try again in a moment.")
             else:
                 from agent.stream_diag import buffer_connect_exhausted_notice
                 buffer_connect_exhausted_notice(self.agent, e, attempts=max_retries + 1, base_url=self.agent.base_url)
@@ -3142,14 +2865,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.result["response"] = replayed
         return True
 
-    def _call_wire(self, stream_attempt_id: int):
-        if self.agent.api_mode != "anthropic_messages":
-            return self._call_chat_completions(stream_attempt_id)
-        # Per-request client so the watchdog aborts its socket, not the shared one.
-        request_client = self.clients.set_client(
-            self.agent._create_request_anthropic_client(reason="anthropic_stream_request"), kind="anthropic_messages")
-        return self._call_anthropic(request_client)
-
     def _call(self):
         _max_stream_retries = env_int("HERMES_STREAM_RETRIES", 2)
         # The one stream_options compatibility retry (#9705) is not a network retry and must not
@@ -3167,7 +2882,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     raise InterruptedError("Agent interrupted before stream retry")
                 try:
                     self.result["response"] = _with_stream_emitters(
-                        self.agent, lambda: self._call_wire(stream_attempt_id))
+                        self.agent, lambda: self._call_chat_completions(stream_attempt_id))
                     return  # success
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
@@ -3279,7 +2994,6 @@ class _StreamingCall(StreamingWaitMonitor):
         _killed_response = self._attempt_stream_response
         with contextlib.suppress(Exception):
             self._cancel_current_stream_attempt("stream_interrupt_abort")
-            # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
             self.clients.close_once("stream_interrupt_abort")
         self._shutdown_stale_attempt_socket(_killed_response)
         # Let the worker unwind Relay-managed scopes first; raising first lets
@@ -3347,7 +3061,6 @@ class _StreamingCall(StreamingWaitMonitor):
             return _build_partial_stream_stub(
                 "assistant", None, None, getattr(self.agent, "model", "unknown"), None,
                 dropped_tool_names=_partial_names, overflow_terminal=True,
-                api_mode=getattr(self.agent, "api_mode", None),
             )
         if not _partial_names:
             logger.warning(
@@ -3355,8 +3068,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 "recovered content so the loop can continue from where the stream died: %s",
                 len(_partial_text or ""), error)
         _stub = _build_partial_stream_stub("assistant", _partial_text, None,
-            getattr(self.agent, "model", "unknown"), None, dropped_tool_names=_partial_names,
-            api_mode=getattr(self.agent, "api_mode", None))
+            getattr(self.agent, "model", "unknown"), None, dropped_tool_names=_partial_names)
         if _cls is not None and _cls.reason == FailoverReason.content_policy_blocked:
             _stub._content_filter_terminated = True
         return _stub

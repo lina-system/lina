@@ -202,7 +202,7 @@ def load_fixtures() -> list[tuple[Path, dict[str, Any]]]:
 
 MODE_MODULES = {
     api_mode: f"tests.agent.transports._provider_wire_{api_mode}"
-    for api_mode in ("chat_completions", "anthropic_messages")
+    for api_mode in ("chat_completions",)
 }
 
 

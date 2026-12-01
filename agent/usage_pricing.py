@@ -318,16 +318,6 @@ _OFFICIAL_DOCS_PRICING[("google", "gemini-2.5-pro")] = _snap(
     tier_threshold_tokens=200_000, input_cost_per_million_above=Decimal("2.50"),
     output_cost_per_million_above=Decimal("15.00"),
 )
-# Anthropic fast mode (``speed: "fast"``): a premium on the whole context window, with the
-# prompt-caching multipliers applied on top. Selected per response by ``usage.speed``.
-_ANTHROPIC_FAST_MODE_PRICING: dict[str, PricingEntry] = {
-    _model: _snap(*_rates, version="anthropic-fast-mode-2026-09", url=f"{_ANTHROPIC_URL}#fast-mode-pricing")
-    for _models, _rates in (
-        (("claude-opus-4-8", "claude-opus-5"), ("10.00", "50.00", "1.00", "12.50")),
-        (("claude-opus-5-5",), ("8.00", "40.00", "0.40", "10.00")),
-    )
-    for _model in _models
-}
 del _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5
 
 # GPT-5.6 / GPT-6 tier "-pro" high-effort variants bill at the base tier's per-token
@@ -458,17 +448,6 @@ def _served_openai_tier(usage: CanonicalUsage) -> Optional[str]:
     return usage.raw_usage.get("service_tier") if isinstance(usage.raw_usage, dict) else None
 
 
-def _served_fast(usage: CanonicalUsage) -> bool:
-    """Anthropic names the speed that served a fast-mode request in ``usage.speed``."""
-    return isinstance(usage.raw_usage, dict) and usage.raw_usage.get("speed") == "fast"
-
-
-def _anthropic_fast_mode_entry(model: str) -> Optional[PricingEntry]:
-    name = model.lower()
-    return _ANTHROPIC_FAST_MODE_PRICING.get(name) or _ANTHROPIC_FAST_MODE_PRICING.get(
-        _normalize_anthropic_model_name(name))
-
-
 def _openrouter_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     return _pricing_entry_from_metadata(
         fetch_model_metadata(), route.model,
@@ -552,11 +531,8 @@ def get_pricing_entry(
     return _models_dev_pricing_entry(route)
 
 
-# Usage-field candidate paths per API shape: (input/prompt total, output, cache
-# read, cache write); the first non-zero path wins.
-_ANTHROPIC_USAGE_SHAPE = (
-    (("input_tokens",),), (("output_tokens",),), (("cache_read_input_tokens",),), (("cache_creation_input_tokens",),)
-)
+# Usage-field candidate paths: (input/prompt total, output, cache read, cache
+# write); the first non-zero path wins.
 # OpenAI-style names first, then Anthropic-style: local OpenAI-compatible
 # servers (e.g. mlx_vlm.server) emit input_tokens/output_tokens and the OpenAI
 # client preserves them as extra attributes. Cache reads: nested OpenAI shape,
@@ -576,27 +552,18 @@ _CHAT_USAGE_SHAPE = (
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
-    """Normalize raw API response usage into canonical token buckets (Anthropic or
-    OpenAI Chat Completions shape)."""
+    """Normalize raw API response usage into canonical token buckets (OpenAI Chat
+    Completions shape). ``provider``/``api_mode`` are accepted for every caller's route facts;
+    the chat shape is the only wire left."""
     if not response_usage:
         return CanonicalUsage()
 
-    provider_name = (provider or "").strip().lower()
-    mode = (api_mode or "").strip().lower()
     u = response_usage
-
-    if mode == "anthropic_messages" or provider_name == "anthropic":
-        shape = _ANTHROPIC_USAGE_SHAPE
-    else:
-        shape = _CHAT_USAGE_SHAPE
     prompt_total, output_tokens, cache_read_tokens, cache_write_tokens = (
-        _first_nonzero(u, *paths) for paths in shape
+        _first_nonzero(u, *paths) for paths in _CHAT_USAGE_SHAPE
     )
-    # Anthropic reports uncached input directly; Chat totals INCLUDE
-    # cached tokens, so the cache buckets are subtracted back out.
-    input_tokens = prompt_total if shape is _ANTHROPIC_USAGE_SHAPE else max(
-        0, prompt_total - cache_read_tokens - cache_write_tokens
-    )
+    # Chat totals INCLUDE cached tokens, so the cache buckets are subtracted back out.
+    input_tokens = max(0, prompt_total - cache_read_tokens - cache_write_tokens)
 
     # Responses API: output_tokens_details.reasoning_tokens. Chat Completions
     # (OpenAI, OpenRouter, DeepSeek, ...): completion_tokens_details.reasoning_tokens.
@@ -604,21 +571,6 @@ def normalize_usage(
     reasoning_tokens = _first_nonzero(
         u, ("output_tokens_details", "reasoning_tokens"), ("completion_tokens_details", "reasoning_tokens")
     )
-
-    # On MiniMax-M3's Anthropic wire, cache_read_input_tokens carries a constant
-    # +128 floor and cache_creation is always 0, so cache_read is not a reliable
-    # hit signal; the input_tokens drop between consecutive calls is.
-    # Docs: https://platform.minimax.io/docs/api-reference/text-prompt-caching
-    if provider_name in {"minimax", "minimax-cn"} and mode == "anthropic_messages":
-        logger.debug(
-            "cache_observability provider=%s mode=%s input_tokens=%s "
-            "output_tokens=%s cache_read_tokens=%s cache_write_tokens=%s "
-            "(note: on MiniMax-M3 cache_read carries a +128 constant "
-            "floor and is not a reliable hit signal — track input_tokens "
-            "drops across calls instead)",
-            provider_name, mode, input_tokens, output_tokens,
-            cache_read_tokens, cache_write_tokens,
-        )
 
     return CanonicalUsage(
         input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens,
@@ -642,10 +594,6 @@ def estimate_usage_cost(
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
-    if route.provider == "anthropic" and _served_fast(usage):
-        entry = _anthropic_fast_mode_entry(route.model)
-        if not entry:
-            return _unknown_cost("official_docs_snapshot", "fast-mode pricing unavailable for model")
     if route.provider == "openai" and _served_openai_tier(usage) == "ultrafast":
         entry = _OPENAI_ULTRAFAST_PRICING.get(route.model)
         if not entry:

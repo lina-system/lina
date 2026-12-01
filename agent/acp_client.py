@@ -276,8 +276,7 @@ class ACPClient:
     """
 
     # Declared for agent/auxiliary_client.py: this shim drives an ACP subprocess over stdio, so it is
-    # already a complete client (never re-dispatch through a wire adapter) and async-safe as-is.
-    HERMES_SKIP_TRANSPORT_WRAP = True
+    # already async-safe as-is.
     HERMES_SKIP_ASYNC_WRAP = True
 
     #: Binary and argv tail used when the caller passes no command/args; env vars win, in order.

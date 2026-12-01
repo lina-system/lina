@@ -194,8 +194,8 @@ def _run_turn(server: _FakeEndpoint, api_mode: str) -> dict:
     [
         ("chat_completions", "content", _CYCLE_125650, ""),
         ("chat_completions", _LOOP_BEHIND_DETAILS, _CYCLE_125650, ""),
-        ("anthropic_messages", "content", _STATUS_LINE_78551, ""),
-        ("anthropic_messages", "reasoning", _CYCLE_125650, ""),
+        ("plugin_dialect", "content", _STATUS_LINE_78551, ""),
+        ("plugin_dialect", "reasoning", _CYCLE_125650, ""),
         ("chat_completions", "content", _CYCLE_125650, _LONG_PREFIX),
     ],
     ids=["chat-content", "chat-reasoning-behind-details", "anthropic-text", "anthropic-thinking",

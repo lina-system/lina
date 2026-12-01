@@ -1,11 +1,9 @@
 """Send-path image eviction policy shared by both stateless outbound passes.
 
-Two passes retire old tool-result images from the per-request copy of the conversation:
-``agent.context_compressor.evict_stale_outbound_tool_images`` on the OpenAI-shaped list and
-``agent.anthropic_message_convert._evict_old_screenshots`` on the Anthropic wire list. Both run
-from scratch on a fresh clone every request, so they must agree on one policy or the second
-pass re-evicts on a different frontier than the first (#113517). This module is stdlib-only so
-the wire converter, a leaf, can import it without dragging in the compaction stack.
+``agent.context_compressor.evict_stale_outbound_tool_images`` retires old tool-result images
+from the per-request copy of the conversation. It runs from scratch on a fresh clone every
+request (#113517). This module is stdlib-only so a leaf can import it without dragging in the
+compaction stack.
 
 Why the trigger is a provider limit, not a keep-newest count: retiring an image edits a message
 the provider has already cached, and Anthropic matches its prompt cache on an exact byte prefix.

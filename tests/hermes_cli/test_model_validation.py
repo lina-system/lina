@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from hermes_cli.models import curated_models_for_provider, fetch_api_models, normalize_provider, opencode_model_api_mode, parse_model_input, probe_api_models, provider_model_ids
+from hermes_cli.models import curated_models_for_provider, fetch_api_models, normalize_provider, parse_model_input, probe_api_models
 from hermes_cli.models_local import fetch_lmstudio_models
 from hermes_cli.models_validate import validate_requested_model
 
@@ -88,62 +88,6 @@ class TestNormalizeProvider:
 
 # -- provider_model_ids ------------------------------------------------------
 
-class TestProviderModelIds:
-
-
-    def test_anthropic_provider_uses_configured_base_url_for_live_catalog(self):
-        class _Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self):
-                return b'{"data": [{"id": "enterprise-claude"}]}'
-
-        with patch(
-            "hermes_cli.config.load_config",
-            return_value={
-                "model": {
-                    "provider": "anthropic",
-                    "base_url": "http://localhost:6655/anthropic/v1",
-                    "api_key": "proxy-key",
-                }
-            },
-        ), patch(
-            "hermes_cli.models._urlopen_model_catalog_request",
-            return_value=_Resp(),
-        ) as mock_urlopen:
-            assert provider_model_ids("anthropic") == ["enterprise-claude"]
-
-        req = mock_urlopen.call_args[0][0]
-        assert req.full_url == "http://localhost:6655/anthropic/v1/models?limit=1000"
-        assert req.get_header("X-api-key") == "proxy-key"
-
-    def test_custom_provider_passes_anthropic_mode_for_versioned_proxy_catalog(self):
-        with patch(
-            "hermes_cli.config.load_config",
-            return_value={
-                "model": {
-                    "provider": "custom",
-                    "base_url": "http://localhost:6655/anthropic/v1",
-                    "api_key": "proxy-key",
-                }
-            },
-        ), patch(
-            "hermes_cli.models.fetch_api_models",
-            return_value=["enterprise-claude"],
-        ) as mock_fetch:
-            assert provider_model_ids("custom") == ["enterprise-claude"]
-
-        mock_fetch.assert_called_once_with(
-            "proxy-key",
-            "http://localhost:6655/anthropic/v1",
-            api_mode="anthropic_messages",
-        )
-
-
 # -- fetch_api_models --------------------------------------------------------
 
 class TestFetchApiModels:
@@ -189,60 +133,6 @@ class TestFetchApiModels:
         assert probe["used_fallback"] is True
 
 
-class TestModelApiModeNormalization:
-
-    def test_opencode_go_api_modes_match_docs(self):
-        assert opencode_model_api_mode("opencode-go", "glm-5.1") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/glm-5.1") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/glm-5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "kimi-k2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/kimi-k2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "qwen3.7-max") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/qwen3.7-max") == "anthropic_messages"
-        # claude-haiku-5-5 400s ModelProtocolUnsupported on chat/completions and responses (#134844).
-        assert opencode_model_api_mode("opencode-go", "claude-haiku-5-5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/claude-haiku-5-5") == "anthropic_messages"
-        # All Qwen models on Go route via /v1/messages (Go endpoint table).
-        assert opencode_model_api_mode("opencode-go", "qwen3.7-plus") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "qwen3.6-plus") == "anthropic_messages"
-        # DeepSeek / MiMo on Go are OpenAI-compatible chat completions.
-        assert opencode_model_api_mode("opencode-go", "deepseek-v4-pro") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "deepseek-v4-flash") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "mimo-v2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "kimi-k2.7-code") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5.2") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "minimax-m3") == "anthropic_messages"
-        # Union Alpha is exposed through /v1/messages on both relays.
-        assert opencode_model_api_mode("opencode-go", "union-alpha") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-zen", "opencode-zen/union-alpha") == "anthropic_messages"
-        # Ox Alpha (x-preview-f-free) on Zen is OpenAI-compatible
-        # chat/completions per the Zen endpoint table.
-        assert opencode_model_api_mode("opencode-zen", "x-preview-f-free") == "chat_completions"
-        assert opencode_model_api_mode("opencode-zen", "opencode-zen/x-preview-f-free") == "chat_completions"
-        # Other free-tier Zen models are chat/completions too.
-        assert opencode_model_api_mode("opencode-zen", "mimo-v2.5-free") == "chat_completions"
-        assert opencode_model_api_mode("opencode-zen", "nemotron-3.5-lightning-free") == "chat_completions"
-        # Hy3 on Go is chat/completions (Go endpoint table).
-        assert opencode_model_api_mode("opencode-go", "hy3") == "chat_completions"
-        # New Go models keep their family routing: GLM chat/completions,
-        # Qwen anthropic_messages.
-        assert opencode_model_api_mode("opencode-go", "glm-5.3") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5.3-flash") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "qwen3.8-max") == "anthropic_messages"
-        # Custom opencode-go-* providers route according to opencode-go rules
-        # (family-prefix providers, issue #85589).
-        assert opencode_model_api_mode("opencode-go-bridge", "minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go-bridge", "deepseek-v4-flash") == "chat_completions"
-        # Case-insensitive provider ID handling (e.g. OpenCode-Go-Bridge).
-        assert opencode_model_api_mode("OpenCode-Go-Bridge", "minimax-m2.5") == "anthropic_messages"
-        # Custom opencode-zen-* providers route according to opencode-zen rules.
-        assert opencode_model_api_mode("opencode-zen-custom", "claude-3-5-sonnet") == "anthropic_messages"
-        assert opencode_model_api_mode("OpenCode-Zen-Custom", "claude-3-7-sonnet") == "anthropic_messages"
-
-
 class TestNormalizeOpencodeBaseUrl:
     """Symmetric /v1 normalization for OpenCode Zen / Go base URLs.
 
@@ -252,16 +142,6 @@ class TestNormalizeOpencodeBaseUrl:
     (glm, deepseek, kimi) then POSTed to https://opencode.ai/zen/go/chat/completions
     — a 404 (the marketing site).  The normalizer must heal a stripped URL.
     """
-
-    def test_strips_v1_for_anthropic_messages(self):
-        from hermes_cli.models import normalize_opencode_base_url
-        assert normalize_opencode_base_url(
-            "opencode-go", "anthropic_messages", "https://opencode.ai/zen/go/v1"
-        ) == "https://opencode.ai/zen/go"
-        assert normalize_opencode_base_url(
-            "opencode-zen", "anthropic_messages", "https://opencode.ai/zen/v1/"
-        ) == "https://opencode.ai/zen"
-
 
     def test_non_opencode_provider_untouched(self):
         from hermes_cli.models import normalize_opencode_base_url
@@ -278,9 +158,6 @@ class TestNormalizeOpencodeBaseUrlFamilyPath:
     @pytest.mark.parametrize("provider, api_mode, url, expected", [
         ("opencode-go", "chat_completions", "https://opencode.ai/zen/v1", "https://opencode.ai/zen/go/v1"),
         ("opencode-zen", "chat_completions", "https://opencode.ai/zen/go/v1", "https://opencode.ai/zen/v1"),
-        # Family healed first, then the /v1 strip for the Anthropic SDK — both apply.
-        ("opencode-go", "anthropic_messages", "https://opencode.ai/zen/v1", "https://opencode.ai/zen/go"),
-        ("opencode-zen", "anthropic_messages", "https://opencode.ai/zen/go", "https://opencode.ai/zen"),
         # A self-hosted OPENCODE_*_BASE_URL proxy has no family path to rewrite.
         ("opencode-go", "chat_completions", "https://gateway.internal.example/zen/v1", "https://gateway.internal.example/zen/v1"),
         # Non-/zen paths on the real host keep the pre-existing /v1 behaviour.
@@ -291,7 +168,6 @@ class TestNormalizeOpencodeBaseUrlFamilyPath:
         ("opencode-go-bridge", "chat_completions", "https://opencode.ai/zen/go", "https://opencode.ai/zen/go/v1"),
         # The host check is on the hostname, so a port does not defeat the heal; query survives.
         ("opencode-go", "chat_completions", "https://opencode.ai:443/zen/v1", "https://opencode.ai:443/zen/go/v1"),
-        ("opencode-go", "anthropic_messages", "https://opencode.ai/zen/v1?x=1", "https://opencode.ai/zen/go?x=1"),
     ])
     def test_family_path_follows_the_resolved_provider(self, provider, api_mode, url, expected):
         from hermes_cli.models import normalize_opencode_base_url
@@ -671,7 +547,7 @@ class TestValidateCustomUnreachableFallback:
             return validate_requested_model(model, provider, api_key="k", base_url="http://localhost:8000/v1", **kw)
 
     @pytest.mark.parametrize("provider", ["custom", "custom:myproxy"])
-    @pytest.mark.parametrize("api_mode", ["chat_completions", "anthropic_messages"])
+    @pytest.mark.parametrize("api_mode", ["chat_completions"])
     def test_unreachable_catalog_persists_unverified_for_chat_modes(self, provider, api_mode):
         result = self._validate("my-proxy-model", provider, models=None, api_mode=api_mode)
         assert (result["accepted"], result["persist"], result["recognized"]) == (True, True, False)
@@ -683,17 +559,6 @@ class TestValidateCustomUnreachableFallback:
         assert "was not saved" in result["message"]
         # A reachable catalog keeps authoritative validation regardless of mode.
         assert self._validate("my-model", "custom", models=["my-model"], api_mode="chat_completions")["recognized"] is True
-
-    def test_anthropic_messages_reachable_listing_without_slug_is_not_called_unimplemented(self):
-        """A listing that answered 200 but lacks the slug must not be described as a proxy that
-        'does not implement GET /v1/models'; it names the alias candidates instead (#111436)."""
-        result = self._validate("kimi-k3", "kimi-coding", models=["k3", "k3-turbo"], api_mode="anthropic_messages")
-        assert (result["accepted"], result["persist"], result["recognized"]) == (True, True, False)
-        assert "do not implement" not in result["message"]
-        assert "`k3`" in result["message"]
-        # Case-only spelling differences are a match, not a warning.
-        assert self._validate("K3", "kimi-coding", models=["k3"], api_mode="anthropic_messages")["recognized"] is True
-
 
 # -- validate — profile-owned catalog is authoritative (#116667) ----------------
 

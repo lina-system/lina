@@ -22,7 +22,6 @@ class TestSwitchModelReasoningOverride:
         agent.api_key = "test-key"
         agent._client_kwargs = {"api_key": "test-key", "base_url": "https://api.openai.com/v1"}
         agent._use_prompt_caching = False
-        agent._use_native_cache_layout = False
         agent.reasoning_config = {"enabled": True, "effort": "medium"}
         agent._fallback_activated = False
         agent._fallback_index = 0
@@ -32,9 +31,6 @@ class TestSwitchModelReasoningOverride:
         agent._transport_cache = {}
         agent.context_compressor = None
         agent._cached_system_prompt = None
-        agent._anthropic_api_key = ""
-        agent._anthropic_base_url = None
-        agent._is_anthropic_oauth = False
         agent._anthropic_prompt_cache_policy = MagicMock(
             return_value=(False, False)
         )
@@ -54,11 +50,10 @@ class TestSwitchModelReasoningOverride:
             "model": "claude-opus-4.5",
             "provider": "anthropic",
             "base_url": "https://api.anthropic.com",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
             "api_key": "key",
             "client_kwargs": {},
             "use_prompt_caching": True,
-            "use_native_cache_layout": False,
             "reasoning_config": {"enabled": True, "effort": "xhigh"},
             "compressor_model": "claude-opus-4.5",
             "compressor_base_url": "",

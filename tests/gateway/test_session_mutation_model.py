@@ -609,12 +609,12 @@ async def test_committed_model_selection_is_the_next_resolved_runtime(tmp_path, 
                                                            {'model': 'b'}, prepared))['policy'])
             return switched, _resolve_policy_agent_runtime(runner, switched)[1]
 
-        moved, runtime = await switch(new_url, 'anthropic_messages')
+        moved, runtime = await switch(new_url, 'chat_completions')
         committed = moved.config()['model']
-        assert (committed['base_url'], committed['api_mode']) == (new_url, 'anthropic_messages')
+        assert (committed['base_url'], committed['api_mode']) == (new_url, 'chat_completions')
         assert 'context_length' not in committed and 'key_env' not in committed
         assert moved.credential_ref is None, "endpoint A's launch key crossed to another origin"
-        assert (runtime['base_url'].rstrip('/'), runtime['api_mode']) == (new_url, 'anthropic_messages')
+        assert (runtime['base_url'].rstrip('/'), runtime['api_mode']) == (new_url, 'chat_completions')
         assert runtime['api_key'] != 'sk-endpoint-a'
         same, runtime = await switch(old_url, 'chat_completions')
         assert same.credential_ref is not None and same.config()['model']['key_env'] == 'ENDPOINT_A_KEY'

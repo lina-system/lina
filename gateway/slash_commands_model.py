@@ -339,7 +339,7 @@ class GatewayModelCommandsMixin:
         openrouter_claude = (
             base_url_host_matches(result.base_url or "", "openrouter.ai") and "claude" in result.new_model.lower()
         )
-        if not picker and (openrouter_claude or result.api_mode == "anthropic_messages"):
+        if not picker and openrouter_claude:
             lines.append(t("gateway.model.prompt_caching_enabled"))
         if result.warning_message:
             lines.append(t("gateway.model.warning_prefix", warning=result.warning_message))

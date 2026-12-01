@@ -1,4 +1,4 @@
-"""Tests for agent/prompt_caching.py — Anthropic cache control injection."""
+"""Tests for agent/prompt_caching.py — Anthropic-style cache control injection."""
 
 import copy
 
@@ -18,22 +18,7 @@ from agent.prompt_caching import (
 MARKER = {"type": "ephemeral"}
 
 
-def _native_marker_indexes(messages):
-    return {
-        index
-        for index, message in enumerate(messages)
-        if isinstance(message, dict)
-        and (
-            "cache_control" in message
-            or any(
-                isinstance(part, dict) and "cache_control" in part
-                for part in (message.get("content") if isinstance(message.get("content"), list) else [])
-            )
-        )
-    }
-
-
-def _tool_heavy_native_history():
+def _tool_heavy_history():
     return [
         {"role": "system", "content": "stable prefix\nvolatile suffix"},
         {"role": "user", "content": "first request"},
@@ -45,7 +30,7 @@ def _tool_heavy_native_history():
     ]
 
 
-def _tool_heavy_native_tools():
+def _tool_heavy_tools():
     return [
         {
             "type": "function",
@@ -59,66 +44,11 @@ def _tool_heavy_native_tools():
     ]
 
 
-def test_t20880_tool_heavy_native_loop_reproduction():
-    """A 28-tool native loop needs a tool marker and a retained transaction endpoint."""
-    tools = _tool_heavy_native_tools()
-    before_exchange = build_prompt_cache_plan(
-        _tool_heavy_native_history(),
-        tools,
-        native_anthropic=True,
-        static_system_prefix="stable prefix",
-        direct_native_tool_cache=True,
-    )
-    after_exchange = build_prompt_cache_plan(
-        _tool_heavy_native_history() + [
-            {"role": "user", "content": "third request"},
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "third", "function": {"name": "tool_02", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "third", "content": "third result"},
-        ],
-        tools,
-        native_anthropic=True,
-        static_system_prefix="stable prefix",
-        direct_native_tool_cache=True,
-    )
-
-    before_markers = _native_marker_indexes(before_exchange.messages)
-    after_markers = _native_marker_indexes(after_exchange.messages)
-    final_tool_marked = "cache_control" in after_exchange.tools[-1]
-    shared_transaction_endpoint = bool((before_markers - {0}) & (after_markers - {0}))
-
-    assert final_tool_marked
-    assert shared_transaction_endpoint
-    assert _count_cache_markers(after_exchange.messages, after_exchange.tools) <= 4
-
-
 class TestPromptCachePlan:
-    def test_copies_sections_and_keeps_canonical_tools_plain(self):
-        import copy
-
-        messages = _tool_heavy_native_history()
-        tools = _tool_heavy_native_tools()
-        original_messages = copy.deepcopy(messages)
-        original_tools = copy.deepcopy(tools)
-
-        plan = build_prompt_cache_plan(
-            messages,
-            tools,
-            native_anthropic=True,
-            static_system_prefix="stable prefix",
-            direct_native_tool_cache=True,
-        )
-
-        assert messages == original_messages
-        assert tools == original_tools
-        assert plan.messages is not messages
-        assert plan.tools is not tools
-        assert "cache_control" not in tools[-1]
-        assert plan.tools[-1]["cache_control"] == MARKER
-        assert _count_cache_markers(plan.messages, plan.tools) == 4
 
     def test_shares_only_unmodified_history_rows(self):
         """Request-local planning copies marker carriers, not the entire transcript."""
-        messages = _tool_heavy_native_history() + [
+        messages = _tool_heavy_history() + [
             {"role": "user", "content": "third request"},
             {
                 "role": "assistant", "content": "",
@@ -129,27 +59,20 @@ class TestPromptCachePlan:
             },
             {"role": "tool", "tool_call_id": "third", "content": "third result"},
         ]
-        tools = _tool_heavy_native_tools()
+        tools = _tool_heavy_tools()
 
-        for direct_tool_cache in (False, True):
-            original = copy.deepcopy(messages)
-            plan = build_prompt_cache_plan(
-                messages,
-                tools,
-                native_anthropic=True,
-                static_system_prefix="stable prefix",
-                direct_native_tool_cache=direct_tool_cache,
-            )
+        original = copy.deepcopy(messages)
+        plan = build_prompt_cache_plan(messages, tools, static_system_prefix="stable prefix")
 
-            assert messages == original
-            assert plan.messages is not messages
-            assert plan.messages[1] is messages[1]
-            assert plan.messages[0] is not messages[0]
-            assert plan.messages[-1] is not messages[-1]
+        assert messages == original
+        assert plan.messages is not messages
+        assert plan.messages[1] is messages[1]
+        assert plan.messages[0] is not messages[0]
+        assert plan.messages[-1] is not messages[-1]
 
     def test_unmarked_text_parts_keep_string_equivalent_cache_plan(self):
         """Planner cleanup preserves plain-text canonicalization without stale markers."""
-        plain = _tool_heavy_native_history()
+        plain = _tool_heavy_history()
         part_form = copy.deepcopy(plain)
         part_form[0]["content"] = [
             {"type": "text", "text": "stable prefix"},
@@ -157,34 +80,10 @@ class TestPromptCachePlan:
         ]
         part_form[1]["content"] = [{"type": "text", "text": plain[1]["content"]}]
         original = copy.deepcopy(part_form)
-        for native in (False, True):
-            for direct in (False, True):
-                actual = build_prompt_cache_plan(
-                    part_form, _tool_heavy_native_tools(), native_anthropic=native,
-                    direct_native_tool_cache=direct, static_system_prefix="stable prefix",
-                )
-                expected = build_prompt_cache_plan(
-                    plain, _tool_heavy_native_tools(), native_anthropic=native,
-                    direct_native_tool_cache=direct, static_system_prefix="stable prefix",
-                )
-                assert actual == expected
-                assert part_form == original
-
-    def test_unmarkable_endpoint_does_not_consume_a_slot(self):
-        messages = [
-            {"role": "system", "content": "stable prefix\nvolatile"},
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "pending", "function": {"name": "tool_00", "arguments": "{}"}}]},
-        ]
-        plan = build_prompt_cache_plan(
-            messages,
-            _tool_heavy_native_tools(),
-            native_anthropic=True,
-            static_system_prefix="stable prefix",
-            direct_native_tool_cache=True,
-        )
-
-        assert _count_cache_markers(plan.messages, plan.tools) == 2
-        assert "cache_control" not in plan.messages[-1]
+        actual = build_prompt_cache_plan(part_form, _tool_heavy_tools(), static_system_prefix="stable prefix")
+        expected = build_prompt_cache_plan(plain, _tool_heavy_tools(), static_system_prefix="stable prefix")
+        assert actual == expected
+        assert part_form == original
 
     def test_static_prefix_equal_to_whole_prompt_emits_no_empty_block(self):
         """Empty volatile suffix must not produce an empty text block.
@@ -198,23 +97,16 @@ class TestPromptCachePlan:
             {"role": "system", "content": "stable prefix"},
             {"role": "user", "content": "lookup"},
         ]
-        plan = build_prompt_cache_plan(
-            messages,
-            _tool_heavy_native_tools(),
-            native_anthropic=True,
-            static_system_prefix="stable prefix",
-            direct_native_tool_cache=True,
-        )
+        plan = build_prompt_cache_plan(messages, _tool_heavy_tools(), static_system_prefix="stable prefix")
 
         system_content = plan.messages[0]["content"]
         assert isinstance(system_content, list)
         for part in system_content:
             assert part.get("text"), "no empty text blocks on the wire"
         assert any("cache_control" in part for part in system_content)
-        assert plan.tools[-1]["cache_control"] == MARKER
 
     def test_tool_strip_is_request_local(self):
-        tools = _tool_heavy_native_tools()
+        tools = _tool_heavy_tools()
         tools[-1]["cache_control"] = MARKER
 
         stripped = strip_anthropic_tool_cache_control(tools)
@@ -222,37 +114,12 @@ class TestPromptCachePlan:
         assert "cache_control" in tools[-1]
         assert "cache_control" not in stripped[-1]
 
-    def test_direct_tool_cache_with_no_tools_falls_back_safely(self):
-        """direct_native_tool_cache=True with an empty tools list must fall
-        back to the message-only layout: exactly one marker per message here
-        (system + user + assistant), none on tools.
-        """
-        messages = [
-            {"role": "system", "content": "System prompt"},
-            {"role": "user", "content": "Question"},
-            {"role": "assistant", "content": "Answer"},
-        ]
-        plan = build_prompt_cache_plan(
-            messages,
-            [],
-            native_anthropic=True,
-            direct_native_tool_cache=True,
-        )
-        assert _count_cache_markers(plan.messages, plan.tools) == 3
-        assert len(plan.tools) == 0
-
-
 class TestApplyCacheMarker:
-    def test_tool_message_gets_top_level_marker_on_native_anthropic(self):
-        """Native Anthropic path: cache_control injected top-level (adapter moves it inside tool_result)."""
-        msg = {"role": "tool", "content": "result"}
-        _apply_cache_marker(msg, MARKER, native_anthropic=True)
-        assert msg["cache_control"] == MARKER
 
     def test_tool_message_skips_marker_on_openrouter(self):
         """OpenRouter path: top-level cache_control on role:tool is invalid and causes silent hang."""
         msg = {"role": "tool", "content": "result"}
-        _apply_cache_marker(msg, MARKER, native_anthropic=False)
+        _apply_cache_marker(msg, MARKER)
         assert "cache_control" not in msg
 
 
@@ -270,16 +137,10 @@ class TestCanCarryMarker:
 
 
     def test_openrouter_empty_or_none_does_not_carry_marker(self):
-        assert _can_carry_marker({"role": "assistant", "content": ""}, native_anthropic=False) is False
-        assert _can_carry_marker({"role": "assistant", "content": None}, native_anthropic=False) is False
-        assert _can_carry_marker({"role": "tool", "content": "result"}, native_anthropic=False) is True
-        assert _can_carry_marker({"role": "tool", "content": ""}, native_anthropic=False) is False
-
-    def test_native_anthropic_empty_assistant_still_carries_marker(self):
-        """Native envelope can attach a top-level marker even to an empty
-        assistant turn; only the OpenRouter-style layout must skip it.
-        """
-        assert _can_carry_marker({"role": "assistant", "content": None}, native_anthropic=True) is True
+        assert _can_carry_marker({"role": "assistant", "content": ""}) is False
+        assert _can_carry_marker({"role": "assistant", "content": None}) is False
+        assert _can_carry_marker({"role": "tool", "content": "result"}) is True
+        assert _can_carry_marker({"role": "tool", "content": ""}) is False
 
     def test_openrouter_list_carrier_requires_last_part_dict(self):
         """Carrier predicate must agree with _apply_cache_marker, which only marks
@@ -288,17 +149,15 @@ class TestCanCarryMarker:
         # Last part is a dict -> carrier.
         assert _can_carry_marker(
             {"role": "user", "content": [{"type": "text", "text": "a"}]},
-            native_anthropic=False,
         ) is True
         # Last part is a non-dict (stray raw string) -> NOT a carrier, even though
         # an earlier part is a dict. Previously this passed the gate but got no
         # marker, wasting a breakpoint.
         assert _can_carry_marker(
             {"role": "user", "content": [{"type": "text", "text": "a"}, "trailing raw"]},
-            native_anthropic=False,
         ) is False
         # Empty list -> not a carrier.
-        assert _can_carry_marker({"role": "user", "content": []}, native_anthropic=False) is False
+        assert _can_carry_marker({"role": "user", "content": []}) is False
 
 
 class TestApplyAnthropicCacheControl:
@@ -350,10 +209,10 @@ class TestApplyAnthropicCacheControl:
     def test_output_equivalent_to_full_deepcopy_impl(self):
         """Byte-equivalence: shallow-copy output structurally matches what a
         naive full-deepcopy implementation would produce (same breakpoints,
-        same TTL, same positions) for both native_anthropic modes."""
+        same TTL, same positions)."""
         import copy
 
-        def _reference_full_deepcopy(api_messages, cache_ttl, native_anthropic):
+        def _reference_full_deepcopy(api_messages, cache_ttl):
             # Mirror of the pre-optimization implementation: deepcopy the whole
             # list, then apply markers to system + last (4 - used) non-system.
             messages = copy.deepcopy(api_messages)
@@ -362,12 +221,12 @@ class TestApplyAnthropicCacheControl:
             marker = _build_marker(cache_ttl)
             used = 0
             if messages[0].get("role") == "system":
-                _apply_cache_marker(messages[0], marker, native_anthropic=native_anthropic)
+                _apply_cache_marker(messages[0], marker)
                 used += 1
             remaining = 4 - used
             non_sys = [i for i in range(len(messages)) if messages[i].get("role") != "system"]
             for idx in non_sys[-remaining:]:
-                _apply_cache_marker(messages[idx], marker, native_anthropic=native_anthropic)
+                _apply_cache_marker(messages[idx], marker)
             return messages
 
         base = [
@@ -378,15 +237,10 @@ class TestApplyAnthropicCacheControl:
             {"role": "assistant", "content": "a2"},
             {"role": "user", "content": "u3"},
         ]
-        for native in (True, False):
-            for ttl in ("5m", "1h"):
-                got = apply_anthropic_cache_control(
-                    copy.deepcopy(base), cache_ttl=ttl, native_anthropic=native
-                )
-                want = _reference_full_deepcopy(
-                    copy.deepcopy(base), cache_ttl=ttl, native_anthropic=native
-                )
-                assert got == want, f"structural mismatch native={native} ttl={ttl}"
+        for ttl in ("5m", "1h"):
+            got = apply_anthropic_cache_control(copy.deepcopy(base), cache_ttl=ttl)
+            want = _reference_full_deepcopy(copy.deepcopy(base), cache_ttl=ttl)
+            assert got == want, f"structural mismatch ttl={ttl}"
 
 
     def test_static_system_prefix_gets_its_own_marker(self):
@@ -443,7 +297,7 @@ class TestNormalizationOrdering:
     def test_marking_a_string_hides_it_from_string_normalization(self):
         """The mechanism: marking changes content out of ``str`` shape."""
         msgs = [{"role": "user", "content": "hello  \n"}]
-        marked = apply_anthropic_cache_control(msgs, native_anthropic=False)
+        marked = apply_anthropic_cache_control(msgs)
         assert not isinstance(marked[0]["content"], str)
         # Raw whitespace survives, now unreachable by an isinstance(str) pass.
         assert marked[0]["content"][0]["text"] == "hello  \n"
@@ -459,7 +313,6 @@ class TestNormalizationOrdering:
         # Turn N, message is in the window: normalized first, then marked.
         marked = apply_anthropic_cache_control(
             [{"role": "tool", "content": raw.strip(), "tool_call_id": "t1"}],
-            native_anthropic=False,
         )
         in_window = marked[0]["content"][0]["text"]
 
@@ -476,7 +329,6 @@ class TestStripAnthropicCacheControl:
                 {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": "yo"},
             ],
-            native_anthropic=True,
         )
         assert any(
             "cache_control" in (m if isinstance(m.get("content"), str) else {})
@@ -721,7 +573,7 @@ class TestOpenCodeGoOneHourPrecedence:
         # Built-in route: keep the catalog/config fallback out of the test.
         stub._custom_providers = []
 
-        should_cache, native_layout = anthropic_prompt_cache_policy(
+        should_cache = anthropic_prompt_cache_policy(
             stub,
             provider="opencode-go",
             base_url="",
@@ -729,7 +581,6 @@ class TestOpenCodeGoOneHourPrecedence:
             model=self.DEPLOYED_MODEL,
         )
         assert should_cache is True, "opencode-go/qwen lost prompt-cache eligibility"
-        assert native_layout is False, "opencode-go takes the envelope layout"
         assert effective_cache_ttl(
             "1h", provider="opencode-go", model=self.DEPLOYED_MODEL
         ) == "1h"

@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "Bainistigh iarracht agus taispeáint na réasúnaíochta"
   fast:
-    description: "Mód tapa — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "Mód tapa — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Taispeáin nó athraigh craiceann/téama na taispeána"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "Stíl an táscaire gnóthach"
       note: "Glacfaidh an TUI leis an stíl nua ar an chéad rindreáil eile."
     fast:
-      not_supported: "(._.) Níl /fast ar fáil ach do shamhlacha a thacaíonn le mód tapa (OpenAI Priority Processing nó Anthropic Fast Mode)."
-      feature_generic: "Mód tapa"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) Níl /fast ar fáil ach do shamhlacha a thacaíonn le mód tapa (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) Níl Ultrafast ar fáil do {model} ar an gcuntas nó ar an mbealach seo."

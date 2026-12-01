@@ -190,7 +190,7 @@ def test_dead_or_stale_marker_is_abandoned_at_the_next_start_and_live_waits(mark
     directory.mkdir(parents=True)
     now = time.time()
     (directory / "cli_setup-1-1.json").write_text(json.dumps(
-        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "anthropic"}))
+        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "deepseek"}))
     parent = os.getppid()
     live = directory / f"tui-{parent}-2.json"
     live.write_text(json.dumps({"pid": parent, "start_time": get_process_start_time(parent), "started_at": now,
@@ -203,7 +203,7 @@ def test_dead_or_stale_marker_is_abandoned_at_the_next_start_and_live_waits(mark
     setup_metrics.report_abandoned_setups(marks.home)
     rows = _setup_rows(marks.rows)
     assert sorted(r for r in rows if r[2] == "abandoned") == [
-        ("cli_setup", "anthropic", "abandoned", "none"), ("dashboard", "xai", "abandoned", "none")]
+        ("cli_setup", "deepseek", "abandoned", "none"), ("dashboard", "xai", "abandoned", "none")]
     assert live.exists() and flow.marker.exists()
 
 
@@ -216,9 +216,9 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
     assert marks.rows == []
 
     with setup_metrics.provider_setup_surface("cli_setup"):
-        with setup_metrics.cli_provider_setup("anthropic"):
+        with setup_metrics.cli_provider_setup("deepseek"):
             setup_metrics.note_provider_setup_saved()
-        with setup_metrics.cli_provider_setup("anthropic"):
+        with setup_metrics.cli_provider_setup("deepseek"):
             pass  # returned without saving: backed out
         with setup_metrics.cli_provider_setup("nous"):
             setup_metrics.note_provider_setup_failure("no_models")
@@ -234,7 +234,7 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
             pass
     ends = [r for r in _setup_rows(marks.rows) if r[2] != "started"]
     assert ends == [
-        ("cli_setup", "anthropic", "completed", "none"), ("cli_setup", "anthropic", "abandoned", "none"),
+        ("cli_setup", "deepseek", "completed", "none"), ("cli_setup", "deepseek", "abandoned", "none"),
         ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "gemini", "completed", "none"),
         ("cli_setup", "xai", "abandoned", "none"), ("cli_setup", "xai", "failed", "network"),
     ]
@@ -256,8 +256,8 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         with pytest.raises(_SetupCancelled):
             attempt("xai", _SetupCancelled())  # Esc
         with pytest.raises(_SetupGoBack):
-            attempt("anthropic", _SetupGoBack(1))  # Back to the provider menu, then the same provider
-        attempt("anthropic")
+            attempt("deepseek", _SetupGoBack(1))  # Back to the provider menu, then the same provider
+        attempt("deepseek")
         with pytest.raises(_SetupGoBack):
             attempt("nous", _SetupGoBack(1))  # Back, then another provider
         attempt("gemini")
@@ -268,7 +268,7 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         pass  # ...and leaving the entry point without resuming it ends it
     assert _setup_rows(marks.rows) == [
         ("cli_model", "xai", "started", "none"), ("cli_model", "xai", "abandoned", "none"),
-        ("cli_model", "anthropic", "started", "none"), ("cli_model", "anthropic", "completed", "none"),
+        ("cli_model", "deepseek", "started", "none"), ("cli_model", "deepseek", "completed", "none"),
         ("cli_model", "nous", "started", "none"), ("cli_model", "nous", "abandoned", "none"),
         ("cli_model", "gemini", "started", "none"), ("cli_model", "gemini", "completed", "none"),
         ("cli_setup", "xai", "started", "none"), ("cli_setup", "xai", "abandoned", "none"),

@@ -44,9 +44,6 @@ _API_MODE_ALIASES = {
     "openai-chat": "chat_completions",
     "chat-completions": "chat_completions",
     "chatcompletions": "chat_completions",
-    "anthropic": "anthropic_messages",
-    "anthropic-messages": "anthropic_messages",
-    "messages": "anthropic_messages",
 }
 
 _FALSE_WORDS = frozenset({"false", "0", "no", "off"})

@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "추론 강도와 표시 관리"
   fast:
-    description: "빠른 모드 — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
+    description: "빠른 모드 — OpenAI Priority Processing (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "화면 스킨/테마 표시 또는 변경"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "작업 중 표시기 스타일"
       note: "TUI는 다음 렌더링부터 새 스타일을 적용해요."
     fast:
-      not_supported: "(._.) /fast는 빠른 모드를 지원하는 모델에서만 사용할 수 있어요 (OpenAI Priority Processing 또는 Anthropic Fast Mode)."
-      feature_generic: "빠른 모드"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast는 빠른 모드를 지원하는 모델에서만 사용할 수 있어요 (OpenAI Priority Processing)."
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) 이 계정 또는 경로에서는 {model}에 Ultrafast를 사용할 수 없습니다."

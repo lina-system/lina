@@ -417,7 +417,7 @@ def _config_api_key_is_env_ref(endpoint_id: str) -> bool:
     return bool(isinstance(raw_key, str) and re.search(r"\$\{[^}]+\}", raw_key))
 
 
-_DESKTOP_API_MODES = {"chat_completions", "anthropic_messages"}
+_DESKTOP_API_MODES = {"chat_completions"}
 
 
 def _endpoint_api_mode(entry: dict[str, Any]) -> str:
@@ -935,8 +935,8 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     return resolved, resp
 
 
-_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions", "anthropic_messages": "/messages"}
-_TRANSPORT_LABELS = {"chat_completions": "Chat Completions", "anthropic_messages": "Anthropic Messages"}
+_TRANSPORT_ROUTES = {"chat_completions": "/chat/completions"}
+_TRANSPORT_LABELS = {"chat_completions": "Chat Completions"}
 
 
 def _auto_api_mode(base_url: str) -> str:
@@ -954,12 +954,7 @@ async def _probe_transport_route(client, base_url: str, mode: str, model: str, h
     route = _TRANSPORT_ROUTES.get(mode)
     if route is None:
         return ""
-    if mode == "anthropic_messages":
-        payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
-        token = headers.get("Authorization", "").removeprefix("Bearer ")
-        headers = {**headers, "anthropic-version": "2023-06-01", **({"x-api-key": token} if token else {})}
-    else:
-        payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+    payload = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
     try:
         resp = await client.post(base_url + route, json=payload, headers=headers)
     except Exception:

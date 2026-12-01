@@ -99,7 +99,7 @@ class TestApplySessionModelOverride:
         model, rt = runner._apply_session_model_override(
             sk,
             "anthropic/claude-sonnet-4",
-            {"provider": "anthropic", "api_key": "ant-key", "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages"},
+            {"provider": "anthropic", "api_key": "ant-key", "base_url": "https://api.anthropic.com", "api_mode": "plugin_dialect"},
         )
 
         assert model == "gpt-5.4-turbo"
@@ -113,7 +113,7 @@ class TestApplySessionModelOverride:
         sk = build_session_key(_make_source())
 
         orig_model = "anthropic/claude-sonnet-4"
-        orig_rt = {"provider": "anthropic", "api_key": "key", "base_url": "https://api.anthropic.com", "api_mode": "anthropic_messages"}
+        orig_rt = {"provider": "anthropic", "api_key": "key", "base_url": "https://api.anthropic.com", "api_mode": "plugin_dialect"}
 
         model, rt = runner._apply_session_model_override(sk, orig_model, dict(orig_rt))
 
@@ -256,8 +256,7 @@ class TestFallbackEvictionHonorsChannelOverrides:
         ) is True
 
     @pytest.mark.parametrize("primary_provider, evicted", [
-        ("anthropic", False),  # native primary: the agent runs the prefix-stripped channel model
-        ("openrouter", True),  # OpenRouter primary that fell back to native Anthropic
+        ("openrouter", True),  # OpenRouter primary that fell back to a native endpoint
     ])
     def test_the_channel_model_is_normalized_for_the_primary_provider(self, monkeypatch, primary_provider, evicted):
         assert self._evicted_after_turn(

@@ -152,10 +152,7 @@ def sanitize_mcp_name_component(value: str) -> str:
 
 # ``mcp__<server>__<tool>``: the convention shared by Claude Code, Codex and OpenCode. The
 # double underscore disambiguates the server/tool boundary even when either contains
-# underscores, and matches the Anthropic-OAuth wire form.
-# Native MCP tool-name prefix. It also aligns native registration with the Anthropic-OAuth wire form
-# (``_MCP_TOOL_PREFIX`` in anthropic_adapter.py), removing the single->double rewrite that path previously
-# had to perform. See #33533.
+# underscores. See #33533.
 MCP_TOOL_NAME_PREFIX = "mcp__"
 
 

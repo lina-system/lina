@@ -8,7 +8,7 @@ straight into the user's terminal mid-response.
 
 Every Hermes serialization helper that dumps arbitrary SDK models must pass
 ``warnings=False`` (with a TypeError fallback for duck-typed models). These
-tests pin that contract for all four helpers.
+tests pin that contract for each helper.
 """
 
 import warnings
@@ -62,8 +62,6 @@ def _pydantic_warnings(recorded):
     return [w for w in recorded if "Pydantic serializer warnings" in str(w.message)]
 
 
-
-
 def test_relay_llm_jsonable_no_warning_leak():
     from agent.relay_llm import _jsonable
 
@@ -86,17 +84,6 @@ def test_relay_tools_jsonable_no_warning_leak():
     assert payload["message"]["content"][0]["text"] == "hello"
 
 
-def test_anthropic_to_plain_data_no_warning_leak():
-    from agent.anthropic_message_convert import _to_plain_data
-
-    _, snapshot = _accumulated_stop_event()
-    with warnings.catch_warnings(record=True) as recorded:
-        warnings.simplefilter("always")
-        payload = _to_plain_data(snapshot)
-    assert not _pydantic_warnings(recorded)
-    assert payload["content"][0]["text"] == "hello"
-
-
 def test_hook_jsonable_no_warning_leak():
     from run_agent import AIAgent
 
@@ -112,7 +99,6 @@ def test_duck_typed_model_dump_fallback():
     """Non-pydantic objects with a bare model_dump() must still serialize."""
     from agent.relay_llm import _jsonable as rl_jsonable
     from agent.relay_tools import _jsonable as rt_jsonable
-    from agent.anthropic_message_convert import _to_plain_data
 
     class Duck:
         def model_dump(self):  # no mode/warnings kwargs
@@ -120,4 +106,3 @@ def test_duck_typed_model_dump_fallback():
 
     assert rl_jsonable(Duck()) == {"quack": True}
     assert rt_jsonable(Duck()) == {"quack": True}
-    assert _to_plain_data(Duck()) == {"quack": True}

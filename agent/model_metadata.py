@@ -21,7 +21,7 @@ from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache
 from agent.model_metadata_llamacpp import llamacpp_context
 
-from utils import atomic_json_write, base_url_host_matches, base_url_hostname
+from utils import atomic_json_write, base_url_host_matches
 
 from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
@@ -387,21 +387,6 @@ def is_grok_46_family(model: str) -> bool:
     return name == "grok-4.6" or name.startswith("grok-4.6-")
 
 
-# Claude models that accept ``speed: "fast"`` (https://platform.claude.com/docs/en/build-with-claude/fast-mode).
-# Exact ids, not a family prefix: Opus 4.7 answers the parameter with an error, Opus 4.6 silently
-# runs and bills at standard speed, and a future Opus is unsupported until the docs list it.
-_ANTHROPIC_FAST_MODE_MODELS = frozenset({"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"})
-
-
-def is_anthropic_fast_mode_model(model: Optional[str]) -> bool:
-    """Whether *model* accepts Anthropic fast mode. Accepts vendor-prefixed, dotted, variant and
-    dated spellings (``anthropic/claude-opus-5.5``, ``claude-opus-4-8-20260601``). Dedicated
-    ``...-fast`` ids select fast inference through the model field and are not in the list."""
-    name = str(model or "").strip().lower().split(":", 1)[0].rsplit("/", 1)[-1]
-    name = re.sub(r"(\d)\.(\d)", r"\1-\2", name)
-    return re.sub(r"-\d{8}$", "", name) in _ANTHROPIC_FAST_MODE_MODELS
-
-
 _CONTEXT_LENGTH_KEYS = (
     "context_length", "context_window", "context_size", "max_context_length", "max_position_embeddings",
     "max_model_len", "max_input_tokens", "max_sequence_length", "max_seq_len", "n_ctx_train", "n_ctx", "ctx_size",
@@ -430,7 +415,7 @@ def _is_custom_endpoint(base_url: str) -> bool:
 # Host substring -> provider. Profiles claim further hosts through ``hostnames`` /
 # ``metadata_hostnames`` (``providers.profile_for_host``), resolved per home at lookup time.
 _URL_TO_PROVIDER: dict[str, str] = {
-    "api.openai.com": "openai", "api.anthropic.com": "anthropic",
+    "api.openai.com": "openai",
     "api.z.ai": "zai", "open.bigmodel.cn": "zai",
     "api.moonshot.ai": "kimi-coding", "api.moonshot.cn": "kimi-coding-cn", "api.kimi.com": "kimi-coding",
     "api.stepfun.ai": "stepfun", "api.stepfun.com": "stepfun", "api.arcee.ai": "arcee", "api.minimax": "minimax",
@@ -1576,29 +1561,6 @@ def _normalize_model_version(model: str) -> str:
     return model.replace(".", "-")
 
 
-def _query_anthropic_context_length(model: str, base_url: str, api_key: Any) -> Optional[int]:
-    """Anthropic /v1/models max_input_tokens; OAuth tokens (sk-ant-oat*) 401 and are skipped.
-
-    ``api_key`` may be a ``key_cmd`` callable token source; the metadata probe never mints — a
-    callable is not a Console key, so the lookup is skipped like an OAuth token (#114967).
-    """
-    if not api_key or not isinstance(api_key, str) or api_key.startswith("sk-ant-oat"):
-        return None
-    try:
-        base = base_url.rstrip("/").removesuffix("/v1")
-        headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-        resp = model_metadata_http.get(f"{base}/v1/models?limit=1000", headers=headers, timeout=(5, 10), verify=model_metadata_http.resolve_verify(base_url))
-        if resp.status_code != 200:
-            return None
-        for m in resp.json().get("data", []):
-            ctx = m.get("max_input_tokens") if m.get("id") == model else None
-            if isinstance(ctx, int) and ctx > 0:
-                return ctx
-    except Exception as e:
-        logger.debug("Anthropic /v1/models query failed: %s", e)
-    return None
-
-
 def _resolve_nous_context_length(model: str, base_url: str = "", api_key: str = "") -> tuple[Optional[int], str]:
     """``(context_length, source)`` for a Nous Portal model: portal /v1/models is authoritative
     ("portal"). Fallback matches OR's prefixed ids against the bare Nous id with dot/dash
@@ -1871,11 +1833,6 @@ def get_model_context_length(
     # report a provider-imposed limit (e.g. 128k) rather than the window.
     if _is_custom_endpoint(base_url) and not _is_known_provider_base_url(base_url):
         return _resolve_custom_endpoint_context_length(model, base_url, api_key, provider)
-    # 4. Anthropic /v1/models API (only for regular API keys, not OAuth)
-    if provider == "anthropic" or (base_url and base_url_hostname(base_url) == "api.anthropic.com"):
-        ctx = _query_anthropic_context_length(model, base_url or "https://api.anthropic.com", api_key)
-        if ctx:
-            return ctx
     # 5. Provider-aware lookups — before the generic OR cache, since the same model has
     # different limits per provider. Generic providers are inferred from the URL.
     effective_provider = provider
@@ -1962,29 +1919,6 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
     return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
-
-
-def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
-    """Estimate native Anthropic messages with replayed readable thinking charged exactly once."""
-    from agent.message_sanitization import native_anthropic_accounting_projection
-
-    projected, replayed_thinking = native_anthropic_accounting_projection(messages)
-    return estimate_messages_tokens_rough(projected) + sum(
-        estimate_tokens_rough(text) for text in replayed_thinking
-    )
-
-
-def estimate_native_anthropic_request_tokens_rough(
-    messages: list[dict[str, Any]], *, system_prompt: str = "",
-    tools: Optional[list[dict[str, Any]]] = None,
-) -> int:
-    """Request estimate for native Anthropic; opaque replay bytes never enter text accounting."""
-    from agent.message_sanitization import native_anthropic_accounting_projection
-
-    projected, replayed_thinking = native_anthropic_accounting_projection(messages)
-    return estimate_request_tokens_rough(
-        projected, system_prompt=system_prompt, tools=tools
-    ) + sum(estimate_tokens_rough(text) for text in replayed_thinking)
 
 
 # Thinking-text keys replayed for at most the newest assistant turn on non-echo routes — must stay

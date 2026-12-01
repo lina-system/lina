@@ -50,7 +50,7 @@ REPRO_ACK = "I will start by running a health check command on the server to see
 
 
 def test_true_is_all_api_modes():
-    for am in ("chat_completions", "anthropic_messages"):
+    for am in ("chat_completions", "plugin_dialect"):
         assert intent_ack_continuation_mode(_agent(True, am)) == "all"
     for s in ("true", "always", "yes", "on", "ON"):
         assert intent_ack_continuation_mode(_agent(s, "chat_completions")) == "all"

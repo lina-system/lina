@@ -1,10 +1,9 @@
 """Arithmetic contract of the shared send-path image-eviction policy (#113517).
 
-Both outbound passes (``context_compressor.evict_stale_outbound_tool_images`` and
-``anthropic_message_convert._evict_old_screenshots``) translate their message shapes into
-``(carrier blocks newest-first, reserved)`` and call this one function; the shape tests in
-``test_outbound_stale_vision.py`` / ``test_computer_use.py`` cover the translation, this file
-covers the numbers once.
+The outbound pass (``context_compressor.evict_stale_outbound_tool_images``) translates its message
+shape into ``(carrier blocks newest-first, reserved)`` and calls this one function; the shape tests in
+``test_outbound_stale_vision.py`` / ``test_computer_use.py`` cover the translation, this file covers
+the numbers once.
 """
 
 from __future__ import annotations
@@ -13,11 +12,8 @@ import base64
 
 import pytest
 
-from agent.anthropic_message_convert import _evict_old_screenshots
-from agent.context_compressor import evict_stale_outbound_tool_images
 from agent.image_eviction_policy import (
     IMAGE_EVICTION_BATCH,
-    OUTBOUND_IMAGE_BUDGET_BYTES,
     OUTBOUND_IMAGE_FLOOR,
     OUTBOUND_IMAGE_LIMIT,
     outbound_image_retire_count,
@@ -132,97 +128,8 @@ def test_retire_count(blocks, reserved, sizes, reserved_bytes, expected):
     )
 
 
-@pytest.mark.parametrize("n", [OUTBOUND_IMAGE_LIMIT + 1, 30])
-def test_pre_shrunk_screenshots_do_not_trip_the_many_image_trigger(n):
-    """Invariant 1 (#133999): a request whose images are all within the many-image per-side cap
-    crosses no Anthropic constraint at image #21, so no prefix may be rewritten.
-
-    Hermes embeds its own tool images at 1568 px (vision_analyze / browser) and 1456 px
-    (computer_use), i.e. comfortably under the 2000 px cap the >20 rule would tighten. Retiring a
-    batch here buys nothing and costs a full prompt-cache rewrite per batch -- plus the cache
-    invalidation of every later thinking block on the preserved-thinking models. Red on base:
-    8 rewrites at n=21, 16 at n=30.
-    """
-    shrunk = _png_data_url(1568, 882)
-    assert evict_stale_outbound_tool_images(_screenshot_tool_messages(n, shrunk)) == 0
-
-    # The wire pass reaches aux/MoA requests without the compressor's pass, so it must hold
-    # the same invariant alone.
-    wire = _wire_tool_results(n, shrunk)
-    _evict_old_screenshots(wire)
-    assert _wire_image_blocks(wire) == n
-
-
 _UNREADABLE = "data:image/png;base64," + base64.b64encode(b"not an image header at all").decode("ascii")
 _REMOTE = "https://example.com/shot.png"
-
-
-@pytest.mark.parametrize("odd", ["oversized", "unreadable", "remote"])
-def test_one_oversized_image_keeps_the_strict_trigger(odd):
-    """Invariant 2 (#133999): the stricter cap is per request, so a single image over the cap --
-    here a native-size user upload -- must keep the strict 20-block trigger for the whole request,
-    byte-identical to the pre-#133999 behaviour. The ceiling relaxes only on dimensions the pass
-    can read: an unreadable payload or a remote URL fails closed the same way."""
-    shrunk = _png_data_url(1568, 882)
-    url = {"oversized": _png_data_url(MANY_IMAGE_CAP_PX + 1, 8), "unreadable": _UNREADABLE, "remote": _REMOTE}[odd]
-
-    upload = {
-        "role": "user",
-        "content": [
-            {"type": "text", "text": "look at this"},
-            {"type": "image_url", "image_url": {"url": url}},
-        ],
-    }
-    outbound = [upload, *_screenshot_tool_messages(OUTBOUND_IMAGE_LIMIT, shrunk)]
-    assert evict_stale_outbound_tool_images(outbound) == IMAGE_EVICTION_BATCH
-    # The upload itself is reserved and never rewritten.
-    assert upload["content"][1]["image_url"]["url"] == url
-
-    # Same request on the wire shape: 20 pre-shrunk carriers plus the odd reserved upload.
-    wire = _wire_tool_results(OUTBOUND_IMAGE_LIMIT, shrunk)
-    source = ({"type": "url", "url": url} if odd == "remote"
-              else {"type": "base64", "media_type": "image/png", "data": url.split(",", 1)[1]})
-    wire[0]["content"].append({"type": "image", "source": source})
-    _evict_old_screenshots(wire)
-    assert _wire_image_blocks(wire) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH + 1
-
-
-def test_wire_pass_enforces_the_byte_budget_below_the_block_ceiling():
-    """The aux/MoA Anthropic path reaches the wire pass alone, and that pass used to have no
-    request-size guard: 10 image blocks is half the block ceiling, but 30 MB of base64 is over
-    Anthropic's 32 MB Messages limit once text and JSON framing are added. Byte pressure must
-    retire carriers even while the block count is comfortably fine."""
-    big = "Q" * (3 * MB)  # ~2.2 MB decoded per image, unreadable header -> strict trigger
-    result: list[dict] = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": big}}
-            ],
-        }
-    ]
-    for i in range(9):
-        result.append({"role": "assistant", "content": [{"type": "text", "text": "s"}]})
-        result.append(
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": f"t{i}",
-                        "content": [
-                            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": big}}
-                        ],
-                    }
-                ],
-            }
-        )
-    blocks_before = _wire_image_blocks(result)
-    assert 10 * len(big) > OUTBOUND_IMAGE_BUDGET_BYTES and blocks_before < OUTBOUND_IMAGE_LIMIT
-    _evict_old_screenshots(result)
-    assert _wire_image_blocks(result) < blocks_before, (
-        "the wire pass ignored byte pressure while under the block ceiling"
-    )
 
 
 def test_quantum_shrinks_to_the_fit_window_for_heavy_carriers():
@@ -283,61 +190,3 @@ def _mixed_tool_history(sizes: list[int], uploads: int) -> list[dict]:
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "Q" * size}}]})
     return rows
 
-
-def test_a_small_new_screenshot_never_restores_retired_ones():
-    """#133999 review: appending a small screenshot after large ones widened the byte-derived
-    quantum, so the retire count fell (8 -> 5) and three retired screenshots came back inside
-    already-sent history. Retirement must only grow as the conversation does, on both passes."""
-    from agent.anthropic_adapter import build_anthropic_kwargs
-
-    def retired(sizes: list[int]) -> tuple[set[str], set[str]]:
-        rows = _mixed_tool_history(sizes, uploads=OUTBOUND_IMAGE_LIMIT + 1)
-        outbound = [dict(m) for m in rows]
-        evict_stale_outbound_tool_images(outbound)
-        kept = {m["tool_call_id"] for m in outbound if m["role"] == "tool"
-                and any(p.get("type") == "image_url" for p in m["content"])}
-        wire = build_anthropic_kwargs(model="claude-sonnet-4-5", messages=rows, tools=None,
-                                      max_tokens=None, reasoning_config=None)["messages"]
-        wire_kept = {b["tool_use_id"] for m in wire if isinstance(m["content"], list) for b in m["content"]
-                     if b.get("type") == "tool_result" and isinstance(b.get("content"), list)
-                     and any(x.get("type") == "image" for x in b["content"])}
-        ids = {f"c{i}" for i in range(len(sizes))}
-        return ids - kept, ids - wire_kept
-
-    previous = (set(), set())
-    for extra in range(4):
-        now = retired([2_900_000] * 11 + [100_000] * extra)
-        assert now[0] >= previous[0] and now[1] >= previous[1], (extra, previous, now)
-        previous = now
-    assert len(previous[0]) >= IMAGE_EVICTION_BATCH
-
-
-def test_retirement_is_latched_when_an_upload_leaves_the_request(tmp_path, monkeypatch):
-    """#133999 x #136216 review: once the replay window drops an oversized upload, the request
-    relaxes to the 100-image ceiling and a from-scratch decision restored all eight retired
-    screenshots into already-sent history. Driven through the agent's request builder."""
-    from agent.chat_completion_helpers import _iteration_summary_api_messages
-    from run_agent import AIAgent
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    agent = AIAgent(api_key="k", base_url="https://api.anthropic.com", provider="anthropic",
-                    model="claude-sonnet-4-5", quiet_mode=True, skip_context_files=True, skip_memory=True)
-    agent._cached_system_prompt = "SYS"
-    shrunk, oversized = _png_data_url(1568, 882), _png_data_url(MANY_IMAGE_CAP_PX + 400, 8)
-    tools = [m for i in range(OUTBOUND_IMAGE_LIMIT) for m in (
-        {"role": "assistant", "content": "shot", "tool_calls": [
-            {"id": f"c{i}", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": f"c{i}", "content": [
-            {"type": "text", "text": f"shot {i}"}, {"type": "image_url", "image_url": {"url": shrunk}}]})]
-
-    def kept(upload_url: str | None) -> list[str]:
-        upload = [{"type": "text", "text": "photo"}]
-        if upload_url:
-            upload.append({"type": "image_url", "image_url": {"url": upload_url}})
-        history = [{"role": "user", "content": upload}, *tools, {"role": "user", "content": "next"}]
-        return [m["tool_call_id"] for m in _iteration_summary_api_messages(agent, history)
-                if m.get("role") == "tool" and any(p.get("type") == "image_url" for p in m["content"])]
-
-    before = kept(oversized)
-    assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH
-    assert kept(None) == before

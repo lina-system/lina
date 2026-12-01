@@ -35,7 +35,6 @@ from agent.message_metadata import (
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
-    estimate_native_anthropic_request_tokens_rough,
     estimate_request_tokens_rough,
 )
 from agent.image_token_cost import bind_image_token_cost
@@ -67,30 +66,9 @@ def _preflight_request_tokens(
     if anchored is not None:
         return anchored
     tools = getattr(agent, "tools", None) or None
-    charge_stale_thinking = _agent_stale_thinking_on_wire(agent)
-    estimate_messages = messages
-    if charge_stale_thinking and getattr(agent, "api_mode", "") == "anthropic_messages":
-        from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
-
-        if native_anthropic_preserves_prior_thinking(
-            getattr(agent, "base_url", ""), getattr(agent, "model", "")
-        ):
-            from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-
-            # Preflight runs on canonical history, while the eventual request is a
-            # filtered copy. Mirror suppression onto shallow message copies before
-            # pricing the exact native replay carriers.
-            estimate_messages = [
-                dict(message) if isinstance(message, dict) else message
-                for message in messages
-            ]
-            apply_rejected_thinking_suppression(agent, estimate_messages)
-            return estimate_native_anthropic_request_tokens_rough(
-                estimate_messages, system_prompt=system_prompt or "", tools=tools
-            )
     return estimate_request_tokens_rough(
-        estimate_messages, system_prompt=system_prompt or "", tools=tools,
-        charge_stale_thinking=charge_stale_thinking,
+        messages, system_prompt=system_prompt or "", tools=tools,
+        charge_stale_thinking=_agent_stale_thinking_on_wire(agent),
     )
 
 
@@ -661,14 +639,13 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     agent._current_turn_timestamp = time.time()
 
     # Pre-turn connection health check: clean up dead TCP connections.
-    if agent.api_mode != "anthropic_messages":
-        with suppress(Exception):
-            if agent._cleanup_dead_connections():
-                agent._emit_diagnostic_status(
-                    "🔌 Detected stale connections from a previous provider "
-                    "issue — cleaned up automatically. Proceeding with fresh "
-                    "connection."
-                )
+    with suppress(Exception):
+        if agent._cleanup_dead_connections():
+            agent._emit_diagnostic_status(
+                "🔌 Detected stale connections from a previous provider "
+                "issue — cleaned up automatically. Proceeding with fresh "
+                "connection."
+            )
     # A stale streak against a local server that has since recovered must not fail this turn on arrival.
     with suppress(Exception):
         from agent.chat_completion_local import retry_recovered_local_server
@@ -1450,19 +1427,13 @@ def build_api_messages(
             api_msg, model=_sanitize_model_for(agent, moa_config),
             base_url=agent.base_url, provider=agent.provider,
         )
-        # 'reasoning_details' is shaped by the replay policy above on chat_completions and
-        # left intact for the native adapters (anthropic rebuilds signed blocks from it).
+        # 'reasoning_details' is shaped by the replay policy above.
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).
     from agent.image_replay import replay_for_agent
     replay_for_agent(agent, api_messages)
-
-    # A provider-rejected Anthropic signature is suppressed outside canonical history and
-    # survives fresh request construction / process resume via session model_config.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    apply_rejected_thinking_suppression(agent, api_messages)
 
     # Final system message = cached prompt + ephemeral additions (API-time only).
     # Plugin/recall context goes into the user message, never the system prompt: the

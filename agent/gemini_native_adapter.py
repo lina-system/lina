@@ -866,9 +866,8 @@ def gemini_http_error(
 class GeminiNativeClient:
     """Minimal OpenAI-SDK-compatible facade (``client.chat.completions.create(**kwargs)``) over Gemini's native REST API."""
 
-    # For agent/auxiliary_client.py: a complete client, never re-dispatched through a wire adapter.
-    # (No HERMES_SKIP_ASYNC_WRAP — the async path has a real conversion, AsyncGeminiNativeClient.)
-    HERMES_SKIP_TRANSPORT_WRAP = True
+    # No HERMES_SKIP_ASYNC_WRAP for agent/auxiliary_client.py: the async path has a real
+    # conversion, AsyncGeminiNativeClient.
     # Seams for a subclass that speaks the same wire under another credential (an OAuth bearer on the
     # per-user-quota methods): RPC method names, the missing-credential text, and ``_auth_headers``.
     GENERATE_METHOD, STREAM_METHOD = "generateContent", "streamGenerateContent"

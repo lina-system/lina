@@ -132,25 +132,6 @@ def test_protected_silent_provider_is_isolated_and_raises_frozen_explicit_cancel
     stream.close()  # release the bounded daemon provider worker
 
 
-def test_anthropic_silent_stream_is_isolated_without_closing_shared_client() -> None:
-    started = threading.Event()
-    stream = _BlockingStream(started)
-    real_client = _AnthropicRealClient(stream)
-    client = aux.AnthropicAuxiliaryClient(
-        real_client,
-        "claude-test",
-        "test-key",
-        "https://api.anthropic.test",
-    )
-
-    exc, elapsed = _cancel_silent_request(client, started, _invoke_generic)
-
-    assert isinstance(exc, aux.AuxiliaryExplicitCancellation)
-    assert not real_client.closed.is_set()
-    assert elapsed < 0.75
-    stream.close()
-
-
 def test_cancelled_attempt_does_not_close_or_fail_concurrent_shared_client_call(
     monkeypatch,
 ) -> None:

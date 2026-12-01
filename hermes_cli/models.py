@@ -906,40 +906,6 @@ def _get_model_config_dict() -> dict[str, Any]:
     return {}
 
 
-def _base_url_looks_like_anthropic_messages(base_url: str) -> bool:
-    normalized = str(base_url or "").strip().lower().rstrip("/")
-    if not normalized:
-        return False
-    return urllib.parse.urlparse(normalized).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1"))
-
-
-def _anthropic_models_url(base_url: Optional[str] = None, *, after_id: Optional[str] = None) -> str:
-    """Anthropic ``/v1/models`` page URL. The endpoint is cursor-paginated with a default page of
-    20 (smaller than the live catalog), so every request asks for the maximum page size and
-    ``after_id`` continues from a previous page's ``last_id``."""
-    endpoint = str(base_url or "https://api.anthropic.com").strip().rstrip("/")
-    url = endpoint + ("/models" if endpoint.endswith("/v1") else "/v1/models")
-    params = {"limit": "1000"}
-    if after_id:
-        params["after_id"] = after_id
-    return url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
-
-
-_ANTHROPIC_MODELS_MAX_PAGES = 20
-
-
-def _anthropic_next_cursor(page: Any, seen_cursors: set[str]) -> Optional[str]:
-    """``last_id`` to continue from, or None when the page is final or the server repeats a
-    cursor (which would otherwise loop forever)."""
-    if not isinstance(page, dict) or page.get("has_more") is not True:
-        return None
-    last_id = page.get("last_id")
-    if not isinstance(last_id, str) or not last_id or last_id in seen_cursors:
-        return None
-    seen_cursors.add(last_id)
-    return last_id
-
-
 def curated_models_for_provider(
     provider: Optional[str],
     *,
@@ -1229,18 +1195,7 @@ def model_supports_fast_mode(model_id: Optional[str]) -> bool:
     """Return whether Hermes should expose the /fast toggle for this model."""
     from agent.model_metadata import is_grok_46_family
 
-    return (
-        _is_anthropic_fast_model(model_id)
-        or _is_openai_fast_model(model_id)
-        or is_grok_46_family(str(model_id or "")))
-
-
-def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
-    """Accepts the Anthropic Fast Mode ``speed`` param (Opus 4.8 / Opus 5 / Opus 5.5 only) —
-    deliberately NOT a general "fast model" check. The list lives in ``agent.model_metadata``."""
-    from agent.model_metadata import is_anthropic_fast_mode_model
-
-    return is_anthropic_fast_mode_model(model_id)
+    return _is_openai_fast_model(model_id) or is_grok_46_family(str(model_id or ""))
 
 
 def _fast_mode_route_supported(
@@ -1250,9 +1205,7 @@ def _fast_mode_route_supported(
 
     from agent.model_metadata import is_grok_46_family
 
-    if _is_anthropic_fast_model(model_id):
-        allowed = {"anthropic": "api.anthropic.com"}
-    elif is_grok_46_family(str(model_id or "")):
+    if is_grok_46_family(str(model_id or "")):
         allowed = {"xai": "api.x.ai"}
     else:
         allowed = {
@@ -1275,8 +1228,8 @@ def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
     tier: Optional[str] = None,
 ) -> dict[str, Any] | None:
-    """Fast/priority request_overrides — ``{"speed": "fast"}`` (Anthropic Fast Mode) or
-    ``{"service_tier": "priority"}`` (OpenAI / xAI Priority Processing) — or None if unsupported.
+    """Fast/priority request_overrides — ``{"service_tier": "priority"}`` (OpenAI / xAI Priority
+    Processing) — or None if unsupported.
     ``tier="ultrafast"`` asks for OpenAI Ultrafast instead: ``{"service_tier": "ultrafast"}`` on an
     Ultrafast model, None elsewhere (never a silent downgrade to a different paid tier).
     With ``provider``/``base_url`` the route is gated too (``_fast_mode_route_supported``) so proxies
@@ -1287,7 +1240,7 @@ def resolve_fast_mode_overrides(
         return None
     if tier == "ultrafast":
         return {"service_tier": "ultrafast"} if model_supports_ultrafast(model_id) else None
-    return {"speed": "fast"} if _is_anthropic_fast_model(model_id) else {"service_tier": "priority"}
+    return {"service_tier": "priority"}
 
 
 def _model_dedup_key(model_id: str) -> str:
@@ -1373,7 +1326,7 @@ def _api_key_provider_live(normalized: str, force_refresh: bool) -> Optional[lis
 
 
 def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
-    """Step Plan live list merged with the curated catalog (the ``_anthropic_catalog`` pattern).
+    """Step Plan live list merged with the curated catalog.
 
     The StepFun inference endpoint is the Step Plan API, whose ``/models`` returns a subset of
     the full catalog: it omits models served by the Standard API (e.g. ``step-3.7-flash``),
@@ -1387,23 +1340,6 @@ def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
         return live
     curated = list(static_catalog(normalized))
     return _merge_unique(live, curated, key=_model_dedup_key) if curated else live
-
-
-def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    model_cfg = _get_model_config_dict()
-    cfg_base_url = cfg_api_key = ""
-    if normalize_provider(str(model_cfg.get("provider", "") or "")) == "anthropic":
-        cfg_base_url = str(model_cfg.get("base_url", "") or "").strip()
-        cfg_api_key = str(model_cfg.get("api_key", "") or "").strip()
-    live = _fetch_anthropic_models(base_url=cfg_base_url or None, api_key=cfg_api_key or None)
-    curated = list(_PROVIDER_MODELS.get("anthropic", []))
-    if not live:
-        # A placeholder for the outage, not this account/proxy's catalog: the disk cache must
-        # never pin it over a same-credentials live row (#107391).
-        return CuratedFallbackModels(curated)
-    # The live /v1/models dump lags newly-routed curated aliases (reachable before enumerated):
-    # curated first, then live-only extras, so a fresh curated model never disappears.
-    return live if cfg_base_url else _merge_unique(curated, live)
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1452,8 +1388,7 @@ def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
         or os.getenv("CUSTOM_API_KEY", "")
         or os.getenv("OPENAI_API_KEY", "")
         or os.getenv("OPENROUTER_API_KEY", ""))
-    api_mode = "anthropic_messages" if _base_url_looks_like_anthropic_messages(base_url) else None
-    return fetch_api_models(api_key, base_url, api_mode=api_mode) or None
+    return fetch_api_models(api_key, base_url) or None
 
 
 # Per-provider catalog sources tried before the generic profile fetch (a profile's ``picker_catalog``
@@ -1464,7 +1399,6 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "nous": _nous_catalog,
     "stepfun": _stepfun_catalog,
     "gmi": _api_key_provider_live,
-    "anthropic": _anthropic_catalog,
     "ai-gateway": lambda normalized, force_refresh: _fetch_ai_gateway_models() or None,
     # DeepInfra's generic /models mixes chat, image, video, speech and embedding models; the tagged
     # catalog helper is the only safe source for the chat picker, including its empty/failure result.
@@ -1634,13 +1568,13 @@ def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
 
 
 # Canonical fetchers that already resolve `model.base_url` themselves for the configured
-# provider AND degrade to their curated list when that relay fails — `_anthropic_catalog`,
-# `_custom_catalog`, `_openai_catalog` (via `_openai_discovery_base_url`) and the simple
+# provider AND degrade to their curated list when that relay fails — `_custom_catalog`,
+# `_openai_catalog` (via `_openai_discovery_base_url`) and the simple
 # api-key fetchers (via `resolve_api_key_provider_credentials`). They already satisfy the
 # "no vendor egress when a relay is configured" invariant, so intercepting them would only
 # override correct, better-merged behaviour. Everything else is vendor-pinned (#121387).
 _RELAY_AWARE_CATALOG_FETCHERS = frozenset(
-    {"anthropic", "custom", "openai", "openai-api", "stepfun", "gmi"}
+    {"custom", "openai", "openai-api", "stepfun", "gmi"}
 )
 
 
@@ -2022,88 +1956,6 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
         pass
 
 
-def _resolve_anthropic_pool_catalog_credentials() -> tuple[str, str]:
-    """Read-only API-key pool credential for model discovery (``resolve_anthropic_token()`` ignores
-    ``api_key`` pool entries — its runtime contract is OAuth-oriented)."""
-    try:
-        from agent.credential_pool import AUTH_TYPE_API_KEY
-        from hermes_cli.auth import read_credential_pool
-
-        for entry in read_credential_pool("anthropic"):
-            if not isinstance(entry, dict) or entry.get("auth_type") != AUTH_TYPE_API_KEY:
-                continue
-            token = str(entry.get("access_token") or "").strip()
-            if token:
-                return token, str(entry.get("base_url") or entry.get("inference_base_url") or "").strip()
-    except Exception:
-        pass
-    return "", ""
-
-
-def _fetch_anthropic_models(
-    timeout: float = 5.0, *, base_url: Optional[str] = None, api_key: Optional[str] = None
-) -> Optional[list[str]]:
-    """Sorted model ids from the Anthropic /v1/models endpoint, or None. Credentials: explicit
-    ``api_key``, else ``resolve_anthropic_token()`` (env / OAuth / Claude Code), else a read-only
-    API-key credential_pool entry."""
-    try:
-        from agent.anthropic_credentials import resolve_anthropic_token, _is_oauth_token
-    except ImportError:
-        return None
-
-    resolved_base_url = base_url
-    token = (api_key or "").strip() or resolve_anthropic_token()
-    if not token:
-        # A pool credential and its endpoint are one security boundary — never pair the pool key
-        # with a caller-provided endpoint.
-        token, resolved_base_url = _resolve_anthropic_pool_catalog_credentials()
-    if not token:
-        return None
-
-    headers: dict[str, str] = {"anthropic-version": "2023-06-01"}
-    is_oauth = _is_oauth_token(token)
-    if is_oauth:
-        headers["Authorization"] = f"Bearer {token}"
-        from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
-        headers["anthropic-beta"] = ",".join(_COMMON_BETAS + _OAUTH_ONLY_BETAS)
-    else:
-        headers["x-api-key"] = token
-
-    url = _anthropic_models_url(resolved_base_url)
-    try:
-        try:
-            data = _get_json(url, timeout=timeout, headers=headers)
-        except urllib.error.HTTPError as http_err:
-            # OAuth subscriptions that 400 the 1M context beta ("long context beta is not yet
-            # available for this subscription"): retry once without it; re-raise anything else.
-            if not (is_oauth and http_err.code == 400):
-                raise
-            try:
-                body_text = http_err.read().decode(errors="ignore").lower()
-            except Exception:
-                body_text = ""
-            if not ("long context beta" in body_text and "not yet available" in body_text):
-                raise
-            headers["anthropic-beta"] = ",".join(
-                [b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS)
-            )
-            data = _get_json(url, timeout=timeout, headers=headers)
-        models = [m["id"] for m in data.get("data", []) if m.get("id")]
-        seen_cursors: set[str] = set()
-        for _page in range(_ANTHROPIC_MODELS_MAX_PAGES):
-            cursor = _anthropic_next_cursor(data, seen_cursors)
-            if cursor is None:
-                break
-            data = _get_json(_anthropic_models_url(resolved_base_url, after_id=cursor), timeout=timeout, headers=headers)
-            models.extend(m["id"] for m in data.get("data", []) if m.get("id"))
-        models = list(dict.fromkeys(models))
-        # opus, then sonnet, then haiku; alphabetical within tier.
-        return sorted(models, key=lambda m: ("opus" not in m, "sonnet" not in m, "haiku" not in m, m))
-    except Exception as e:
-        logger.debug("Failed to fetch Anthropic models: %s", e)
-        return None
-
-
 _OPENCODE_FAMILIES = ("opencode-go", "opencode-zen")
 
 
@@ -2137,22 +1989,9 @@ def normalize_opencode_model_id(provider_id: Optional[str], model_id: Optional[s
     return current
 
 
-# Per-family (model-id prefix → api_mode) routing from OpenCode's published Zen/Go endpoint
-# tables, checked in order. Claude, MiniMax (Go), Union Alpha, and Qwen use /v1/messages;
-# everything else falls through to /v1/chat/completions.
-_OPENCODE_API_MODE_PREFIXES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
-    "opencode-go": ((("claude-", "minimax-", "qwen", "union-alpha"), "anthropic_messages"),),
-    "opencode-zen": ((("claude-", "union-alpha", "qwen"), "anthropic_messages"),)}
-
-
 def opencode_model_api_mode(provider_id: Optional[str], model_id: Optional[str]) -> str:
-    """Determine the API mode for an OpenCode Zen / Go model (see ``_OPENCODE_API_MODE_PREFIXES``)."""
-    family = opencode_provider_family(provider_id)
-    normalized = normalize_opencode_model_id(provider_id, model_id).lower()
-    if normalized:
-        for prefixes, mode in _OPENCODE_API_MODE_PREFIXES.get(family or "", ()):
-            if normalized.startswith(prefixes):
-                return mode
+    """API mode for an OpenCode Zen / Go model: every model Hermes still routes there is served
+    on /v1/chat/completions."""
     return "chat_completions"
 
 
@@ -2162,9 +2001,8 @@ _OPENCODE_FAMILY_PATHS = {"opencode-zen": "/zen", "opencode-go": "/zen/go"}
 
 def normalize_opencode_base_url(
     provider_id: Optional[str], api_mode: Optional[str], base_url: Optional[str]) -> str:
-    """Normalize an OpenCode Zen / Go base URL for the API mode. Must be SYMMETRIC: the anthropic-
-    stripped URL gets persisted to ``model.base_url`` after switching into an anthropic-routed model,
-    and chat mode heals it by re-adding ``/v1`` — but only on opencode.ai hosts, so custom
+    """Normalize an OpenCode Zen / Go base URL for the API mode. Chat mode heals a ``/v1``-stripped
+    URL persisted by an older build by re-adding ``/v1`` — but only on opencode.ai hosts, so custom
     ``OPENCODE_*_BASE_URL`` proxies are left alone. On those hosts the relay path segment follows
     the resolved family too (``/zen`` vs ``/zen/go``): the two relays serve different model sets,
     so a ``model.base_url`` carried over from the other family 401s ("Model ... is not supported").
@@ -2181,9 +2019,7 @@ def normalize_opencode_base_url(
     path = parsed.path.rstrip("/")
     if official and normalize_provider(provider_id) in _OPENCODE_FAMILIES and re.fullmatch(r"/zen(/go)?(/v1)?", path):
         path = _OPENCODE_FAMILY_PATHS[family] + ("/v1" if path.endswith("/v1") else "")
-    if api_mode == "anthropic_messages":
-        path = re.sub(r"/v1$", "", path)
-    elif official and not path.endswith("/v1"):
+    if official and not path.endswith("/v1"):
         path += "/v1"
     return urllib.parse.urlunparse(parsed._replace(path=path))
 
@@ -2224,8 +2060,7 @@ def probe_api_models(
     api_mode: Optional[str] = None, request_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Probe a ``/models`` endpoint with light URL heuristics (``base`` then ``base±/v1``).
-    ``anthropic_messages`` mode sends ``x-api-key`` + ``anthropic-version`` instead of a bearer; the
-    ``data[].id`` response shape is identical. ``models`` is None when no candidate answered."""
+    ``models`` is None when no candidate answered."""
     normalized = (base_url or "").strip().rstrip("/")
     if not normalized:
         return _probe_result(None, None, "")
@@ -2252,10 +2087,7 @@ def probe_api_models(
     headers: dict[str, str] = {"User-Agent": hermes_user_agent()}
     if urllib.parse.urlparse(normalized).hostname == "generativelanguage.googleapis.com":
         headers["X-Goog-Api-Client"] = hermes_user_agent("hermes-agent")
-    if api_key and api_mode == "anthropic_messages":
-        headers["x-api-key"] = api_key
-        headers["anthropic-version"] = "2023-06-01"
-    elif api_key:
+    if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     if isinstance(request_headers, dict):
         # Per-provider custom headers can contain secrets: merge last so endpoint config wins; never log.

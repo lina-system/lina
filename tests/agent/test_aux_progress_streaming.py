@@ -10,18 +10,16 @@ liveness. Without a hook, behavior is byte-for-byte the old non-streaming call.
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from agent.auxiliary_client import (
-    _AnthropicCompletionsAdapter,
     _ChatStreamAccumulator,
     _acreate_with_progress,
     _acreate_with_stream,
     _aggregate_chat_stream,
     _aggregate_chat_stream_async,
-    _anthropic_event_has_content,
     _aux_dispatch,
     _aux_thread_local_hook,
     _create_with_progress,
@@ -95,7 +93,6 @@ class TestAuxProgressHook:
             _notify_aux_progress()
         _notify_aux_progress()  # outside — must not tick
         assert ticks == [1]
-
 
 
     def test_hook_is_thread_local(self):
@@ -219,8 +216,6 @@ class TestCreateWithProgress:
             )
         assert dispatches == [1]  # dispatch telemetry preserved
         assert fence.progress_observed is False
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -428,43 +423,12 @@ class TestAggregateChatStream:
         assert outcome["b"].choices[0].message.content == "partial"
 
 
-
 # ---------------------------------------------------------------------------
 # Content-bearing progress classification
 # ---------------------------------------------------------------------------
 
 
 class TestContentBearingProgress:
-    @pytest.mark.parametrize(
-        ("delta", "expected"),
-        [
-            (SimpleNamespace(type="text_delta", text="", thinking=None), False),
-            (SimpleNamespace(type="text_delta", text="token", thinking=None), True),
-            (SimpleNamespace(type="thinking_delta", text=None, thinking="thought"), True),
-            (SimpleNamespace(type="input_json_delta", partial_json=""), False),
-            (SimpleNamespace(type="input_json_delta", partial_json='{"x"'), True),
-            # Signed-thinking / citation payloads the transport emits
-            # (relay_llm.py signature_delta + citations_delta).
-            (SimpleNamespace(type="signature_delta", signature="sig-1"), True),
-            (SimpleNamespace(type="signature_delta", signature=""), False),
-            (SimpleNamespace(type="citations_delta", citation={"cited": 1}), True),
-        ],
-    )
-    def test_anthropic_requires_nonempty_delta_payload(self, delta, expected):
-        event = SimpleNamespace(type="content_block_delta", delta=delta)
-        assert _anthropic_event_has_content(event) is expected
-
-    @pytest.mark.parametrize(
-        ("block", "expected"),
-        [
-            (SimpleNamespace(type="text"), False),
-            (SimpleNamespace(type="tool_use", id=None, name=None), False),
-            (SimpleNamespace(type="tool_use", id="toolu_1", name="lookup"), True),
-        ],
-    )
-    def test_anthropic_tool_start_requires_identity(self, block, expected):
-        event = SimpleNamespace(type="content_block_start", content_block=block)
-        assert _anthropic_event_has_content(event) is expected
 
     def test_chat_stream_empty_tool_scaffolding_is_not_progress(self):
         ticks = []
@@ -533,55 +497,6 @@ class TestContentBearingProgress:
 
         assert ticks == []
 
-    def test_anthropic_adapter_updates_fence_only_for_substantive_events(self):
-        events = [
-            SimpleNamespace(type="ping"),
-            SimpleNamespace(
-                type="content_block_delta",
-                delta=SimpleNamespace(type="text_delta", text=""),
-            ),
-            SimpleNamespace(
-                type="content_block_delta",
-                delta=SimpleNamespace(type="input_json_delta", partial_json='{"q"'),
-            ),
-            SimpleNamespace(
-                type="content_block_start",
-                content_block=SimpleNamespace(
-                    type="tool_use", id="toolu_1", name="lookup"
-                ),
-            ),
-        ]
-        adapter = _AnthropicCompletionsAdapter(
-            MagicMock(), "claude-sonnet-4-6", is_oauth=False
-        )
-        fence = CompressionCommitFence()
-        touches = []
-
-        def _touch():
-            touches.append(1)
-            fence.touch_progress()
-
-        def _create_message(*_args, **kwargs):
-            for event in events:
-                kwargs["on_stream_event"](event)
-            raise RuntimeError("stop after callback verification")
-
-        with (
-            patch(
-                "agent.anthropic_adapter.build_anthropic_kwargs",
-                return_value={"model": "claude-sonnet-4-6", "messages": []},
-            ),
-            patch(
-                "agent.anthropic_adapter.create_anthropic_message",
-                side_effect=_create_message,
-            ),
-            aux_progress_hook(_touch),
-            pytest.raises(RuntimeError, match="stop after callback verification"),
-        ):
-            adapter.create(messages=[{"role": "user", "content": "summarize"}])
-
-        assert touches == [1, 1]
-
     def test_keepalive_chunks_do_not_reset_the_compression_fence(self, monkeypatch):
         """End-to-end bug pin (#96707): content-free frames must not refresh
         CompressionCommitFence._last_progress.
@@ -632,17 +547,14 @@ class TestContentBearingProgress:
         assert responses, "content-free first frame must still record TTFP"
 
 
-
 # ---------------------------------------------------------------------------
 # Ceiling arithmetic
 # ---------------------------------------------------------------------------
 
 
-
 # ---------------------------------------------------------------------------
 # CompressionCommitFence progress surface
 # ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -669,7 +581,6 @@ class TestProviderRequiresStream:
             assert _provider_requires_stream(
                 "custom", "https://other.example.com/v1"
             ) is False
-
 
 
 class TestForceStream:

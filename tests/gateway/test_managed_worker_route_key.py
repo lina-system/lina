@@ -1,5 +1,5 @@
 """A managed worker without a launch key (every Kanban run) resolves its route's credential the
-way the in-process runner does (``_resolve_policy_agent_runtime``), so an ``anthropic_messages``
+way the in-process runner does (``_resolve_policy_agent_runtime``), so an ``plugin_dialect``
 provider other than Anthropic gets its own key instead of ``Bearer `` (#139155). The key comes from
 the worker's own profile home, never the default one, and a bound launch key still wins."""
 import json
@@ -19,9 +19,9 @@ def _minimax_frame(tmp_path, monkeypatch, api_key=None):
     frame, _ = assignment(tmp_path, monkeypatch)
     config = json.loads(frame['policy']['config_json'])
     config['model'] = {'default': 'MiniMax-M2.7', 'provider': 'custom:minimax', 'base_url': BASE_URL,
-                       'api_mode': 'anthropic_messages'}
+                       'api_mode': 'chat_completions'}
     config['custom_providers'] = [{'name': 'minimax', 'base_url': BASE_URL, 'key_env': KEY_ENV,
-                                   'api_mode': 'anthropic_messages'}]
+                                   'api_mode': 'chat_completions'}]
     request = {k: v for k, v in json.loads(frame['policy']['request_json']).items() if k not in ('provider', 'base_url')}
     policy = {**frame['policy'], 'model': 'MiniMax-M2.7', 'config_json': json.dumps(config),
               'request_json': json.dumps(request)}
@@ -258,26 +258,3 @@ def test_primary_auth_failure_with_an_unusable_turn_chain_keeps_the_kanban_start
     assert built == {}
     assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
 
-
-def test_keyless_worker_on_a_fallback_never_sends_its_key_to_the_primary_endpoint(tmp_path, monkeypatch):
-    """Resolution landing on a configured fallback: the real agent's primary (MiniMax, Anthropic
-    protocol) client is built without the fallback provider's key. Asserted where the HTTP client
-    is constructed; this does not drive a turn through the fallback."""
-    fallback_key = 'fake-fallback-' + secrets.token_hex(8)
-    monkeypatch.delenv(KEY_ENV, raising=False)
-    monkeypatch.setattr('hermes_cli.runtime_provider_custom._resolve_named_custom_runtime', lambda **kw: None)
-    monkeypatch.setattr('hermes_cli.runtime_provider.resolve_runtime_with_fallback', lambda config, **kw: (
-        {'provider': 'openrouter', 'api_key': fallback_key, 'base_url': 'https://openrouter.ai/api/v1'},
-        {'provider': 'openrouter', 'model': 'fallback-model'}))
-    clients = []
-
-    def build_anthropic_client(api_key, base_url=None, timeout=None, **kwargs):
-        clients.append((api_key, base_url))
-        return SimpleNamespace()
-    monkeypatch.setattr('agent.anthropic_adapter.build_anthropic_client', build_anthropic_client)
-    from run_agent import AIAgent
-    built = _execute(_minimax_frame(tmp_path, monkeypatch), monkeypatch, base=AIAgent)
-    primary = [key for key, base_url in clients if base_url == BASE_URL]
-    assert primary and fallback_key not in primary
-    assert all(fallback_key != key for key, _ in clients)
-    assert built['api_key'] is None

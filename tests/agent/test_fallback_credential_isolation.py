@@ -56,7 +56,6 @@ def _make_agent(provider="openrouter", model="openai/gpt-5.5",
             "base_url": base_url,
         },
         "use_prompt_caching": False,
-        "use_native_cache_layout": False,
         "anthropic_api_key": "",
         "anthropic_base_url": "",
     }

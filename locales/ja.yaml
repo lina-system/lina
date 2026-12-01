@@ -1610,7 +1610,7 @@ slash:
   reasoning:
     description: "推論の強度と表示を管理"
   fast:
-    description: "高速モード — OpenAI Priority Processing / Anthropic Fast Mode（normal/fast/auto/cold）"
+    description: "高速モード — OpenAI Priority Processing（normal/fast/auto/cold）"
   skin:
     description: "表示スキン/テーマを表示または変更"
   indicator:
@@ -2700,9 +2700,7 @@ cli:
       label: "処理中インジケーターのスタイル"
       note: "TUI は次の描画時に新しいスタイルを反映します。"
     fast:
-      not_supported: "(._.) /fast は高速モードに対応したモデル（OpenAI Priority Processing または Anthropic Fast Mode）でのみ利用できます。"
-      feature_generic: "高速モード"
-      feature_anthropic: "Anthropic Fast Mode"
+      not_supported: "(._.) /fast は高速モードに対応したモデル（OpenAI Priority Processing）でのみ利用できます。"
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
       ultrafast_not_supported: "(._.) このアカウントまたはルートでは {model} の Ultrafast は利用できません。"

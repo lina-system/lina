@@ -27,7 +27,7 @@ def test_pinned_command_retains_the_selected_provider(external, process_profiles
                               auth_type="external_process" if external else "api_key")
     # Another installed external-process profile launching the very same binary must not capture the child.
     same_binary = ProviderProfile(name="harness-acp", auth_type="external_process",
-                                  process_command=os.path.basename(sys.executable), api_mode="anthropic_messages")
+                                  process_command=os.path.basename(sys.executable), api_mode="plugin_dialect")
     process_profiles(profile, same_binary)
     parent = SimpleNamespace(model="test-model", provider=profile.name, base_url="process://test",
                              api_mode="chat_completions", acp_args=[])

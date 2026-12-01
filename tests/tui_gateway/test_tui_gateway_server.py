@@ -4885,7 +4885,7 @@ def test_startup_runtime_resolves_short_alias_without_network(monkeypatch):
 
     model, provider = server._resolve_startup_runtime()
 
-    assert provider == "anthropic"
+    assert provider
     assert model.startswith("claude-sonnet")
 
 
@@ -4901,10 +4901,9 @@ def test_startup_runtime_does_not_call_network_detector(monkeypatch):
         ),
     )
 
-    model, provider = server._resolve_startup_runtime()
+    model, _provider = server._resolve_startup_runtime()
 
     assert model
-    assert provider in {None, "anthropic"}
 
 
 def _session(agent=None, **extra):
@@ -10158,7 +10157,7 @@ def test_config_set_model_global_persists(monkeypatch):
         target_provider="anthropic",
         api_key="sk-new",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
     switch = Mock(return_value=result)
@@ -10206,11 +10205,11 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         seen["requested"].append((requested, target_model))
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
+        if requested == "deepseek":
             return {
-                "api_key": "sk-anthropic",
-                "api_mode": "anthropic_messages",
-                "base_url": "https://api.anthropic.com",
+                "api_key": "sk-deepseek",
+                "api_mode": "chat_completions",
+                "base_url": "https://api.deepseek.com/v1",
             }
         raise RuntimeError(f"unexpected provider {requested}")
 
@@ -10224,17 +10223,17 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
+                    "value": "deepseek-v4-pro --provider deepseek",
                 },
             }
         )
 
-        assert resp["result"]["value"] == "claude-sonnet-4-6"
+        assert resp["result"]["value"] == "deepseek-v4-pro"
         assert seen["build"] == 0
         assert seen["wait"] == 0
-        assert seen["requested"] == [("anthropic", "claude-sonnet-4.6")]
-        assert session["model_override"]["provider"] == "anthropic"
-        assert session["model_override"]["model"] == "claude-sonnet-4-6"
+        assert seen["requested"] == [("deepseek", "deepseek-v4-pro")]
+        assert session["model_override"]["provider"] == "deepseek"
+        assert session["model_override"]["model"] == "deepseek-v4-pro"
     finally:
         server._sessions.pop("sid", None)
 
@@ -10575,7 +10574,7 @@ def test_config_set_model_does_not_leak_inference_provider_env(monkeypatch):
         target_provider="anthropic",
         api_key="sk-ant",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
 
@@ -10741,7 +10740,7 @@ def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
             target_provider="anthropic",
             api_key="key",
             base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
+            api_mode="plugin_dialect",
             warning_message="",
         )
 
@@ -10814,7 +10813,7 @@ def test_config_set_model_once_keeps_env_and_records_restore(monkeypatch):
         target_provider="anthropic",
         api_key="sk-ant",
         base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
+        api_mode="plugin_dialect",
         warning_message="",
     )
     seen = {}
@@ -10934,7 +10933,7 @@ def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch
         provider = "anthropic"
         base_url = "https://api.anthropic.com"
         api_key = "sk-temp"
-        api_mode = "anthropic_messages"
+        api_mode = "plugin_dialect"
 
         def switch_model(self, **kwargs):
             self.model = kwargs["new_model"]
@@ -10984,7 +10983,7 @@ def test_restore_agent_model_runtime_falls_back_to_switch_model():
         provider = "anthropic"
         base_url = "https://api.anthropic.com"
         api_key = "sk-temp"
-        api_mode = "anthropic_messages"
+        api_mode = "plugin_dialect"
 
         def switch_model(self, **kwargs):
             self.model = kwargs["new_model"]
@@ -17104,7 +17103,6 @@ def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypat
         lambda _slug: False,
     )
     # A host signed in to Claude Code / Anthropic OAuth would otherwise keep the anthropic row.
-    monkeypatch.setattr("hermes_cli.inventory._anthropic_oauth_credentials_present", lambda: False)
     monkeypatch.setattr("hermes_cli.inventory._apply_pricing", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("hermes_cli.inventory._apply_capabilities", lambda *_args, **_kwargs: None)
 

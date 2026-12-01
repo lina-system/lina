@@ -139,11 +139,6 @@ class TestSessionInfoFastFollowsTheRoute:
         info = self._info(model="gpt-5.4", provider="openai", base_url="https://api.openai.com/v1")
         assert (info["service_tier"], info["fast"]) == ("priority", True)
 
-    def test_anthropic_route_reads_the_anthropic_base_url(self) -> None:
-        info = self._info(model="claude-opus-5", provider="anthropic", api_mode="anthropic_messages",
-                          base_url="", _anthropic_base_url="https://api.anthropic.com")
-        assert info["fast"] is True
-
     def test_local_model_keeps_the_tier_but_reports_no_fast(self) -> None:
         info = self._info(model="Qwen3.8-27B-UD-Q4_K_M", provider="llamacpp", base_url="http://127.0.0.1:18434/v1")
         assert (info["service_tier"], info["fast"]) == ("priority", False)
@@ -160,5 +155,5 @@ class TestSessionInfoFastFollowsTheRoute:
         session = {"session_key": "k8", "agent": agent, "pending_model_switch": {
             "display_model": "Qwen3.8-27B-UD-Q4_K_M", "display_provider": "llamacpp"}}
         assert server._session_info(agent, session)["fast"] is False
-        session["pending_model_switch"] = {"display_model": "claude-opus-5", "display_provider": "anthropic"}
+        session["pending_model_switch"] = {"display_model": "gpt-5.4", "display_provider": "openai"}
         assert server._session_info(agent, session)["fast"] is True

@@ -28,10 +28,7 @@ class _NonStreamRequest:
     def _make_client(self, reason: str, kind: str = "openai"):
         # Per-request clients are registered with the abort machinery so the watchdogs
         # force-close the worker's connection, never the shared client (#67142).
-        if kind == "anthropic_messages":
-            client = self.agent._create_request_anthropic_client(reason=reason)
-        else:
-            client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
+        client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
         return self.clients.set_client(client, kind=kind)
 
     def _call(self):

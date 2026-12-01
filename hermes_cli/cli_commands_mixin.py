@@ -2063,16 +2063,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         _persist_display_choice("display.tui_status_indicator", arg, _t("indicator.label"), _t("indicator.note"))
 
     def _handle_fast_command(self, cmd: str):
-        """Handle /fast — toggle fast mode (OpenAI Priority Processing / Anthropic Fast Mode).
+        """Handle /fast — toggle fast mode (OpenAI / xAI Priority Processing).
         Session-scoped by default; ``--global`` persists agent.service_tier to config.yaml
         (parity with /model and /reasoning)."""
         if not self._fast_command_available():
             return _cp(f"  {_t('fast.not_supported')}")
-        # Determine the branding for the current model
         model = getattr(getattr(self, "agent", None), "model", None) or getattr(self, "model", None)
-        anthropic = _probe("hermes_cli.models", "_is_anthropic_fast_model", None, model)
-        feature_name = _t("fast.feature_generic" if anthropic is None
-                          else "fast.feature_anthropic" if anthropic else "fast.feature_openai")
+        feature_name = _t("fast.feature_openai")
         raw = _command_arg(cmd)
         usage = _dim_line(_t("fast.usage"))
         if not raw or raw.lower() == "status":

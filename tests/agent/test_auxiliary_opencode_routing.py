@@ -34,7 +34,7 @@ def _isolated_home(tmp_path, monkeypatch):
 
 
 _WIRE_BY_MODEL = [
-    ("minimax-m2.5", aux.AnthropicAuxiliaryClient),
+    ("minimax-m2.5", OpenAI),
     ("glm-5", OpenAI),
 ]
 
@@ -53,10 +53,7 @@ def test_named_custom_opencode_family_entry_follows_the_model(model, expected):
     client, resolved = aux.resolve_provider_client("custom:opencode-go-bridge", model=model)
     assert resolved == model
     assert type(client) is expected
-    if expected is aux.AnthropicAuxiliaryClient:
-        assert str(client._real_client.base_url).rstrip("/") == "https://opencode.ai/zen/go"
-    else:
-        assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/go/v1"
+    assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/go/v1"
 
 
 def test_named_custom_opencode_family_entry_with_declared_api_mode_is_honoured():
