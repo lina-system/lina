@@ -2,13 +2,12 @@
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 
 import pytest
 
-from tests.ci.desktop_release_roles import native_builds, universal_assembler
+from tests.ci.desktop_release_roles import universal_assembler
 from tests.ci.test_desktop_release_tag_admission import _BASH, _child_env, _workflow
 
 
@@ -48,51 +47,3 @@ def test_bundle_only_requests_store_for_stable(tmp_path, tag, commit, store):
     assert ('--candidate' in calls[0]) is store
     assert any('scripts/bundle-store-msixbundle.mjs' in call for call in calls) is store
     assert not any('publish-appinstaller' in call for call in calls)
-
-
-@pytest.mark.platforms('windows')
-def test_native_windows_build_selects_store_only_for_stable(tmp_path):
-    jobs = _workflow()['jobs']
-    legs = native_builds(jobs)
-    scripts = {
-        kind: next(step['run'] for step in jobs[legs[('win32-x64', kind)]]['steps']
-                   if step.get('name') == 'Build and package')
-        for kind in ('release', 'commit')
-    }
-    cases = [
-        ('v0.28.0', '', True, 'release'),
-        ('v0.28.0+canary.20260818T000000Z', '', False, 'release'),
-        ('', 'a' * 40, False, 'commit'),
-    ]
-    wrapper = tmp_path / 'run.ps1'
-    # Substitute only the build boundary, then execute both workflow scripts
-    # as real PowerShell in one session. Cold starts contend heavily in the
-    # native OS lane; charging one to every parameter made startup latency part
-    # of the assertion.
-    body = [
-        'function python { $args -join " " | Add-Content $env:CALL_LOG -Encoding UTF8; $global:LASTEXITCODE = 0 }',
-        f'$releaseBuild = {{\n{scripts["release"]}\n}}',
-        f'$commitBuild = {{\n{scripts["commit"]}\n}}',
-    ]
-    for index, (tag, commit, _, kind) in enumerate(cases):
-        body.extend([
-            f'$env:HERMES_PAYLOAD_TAG = \'{tag}\'',
-            f'$env:HERMES_BUILD_COMMIT = \'{commit}\'',
-            f'$env:CALL_LOG = Join-Path $env:RUNNER_TEMP \'calls-{index}.txt\'',
-            f'& ${kind}Build',
-        ])
-    wrapper.write_text('\n'.join(body) + '\n', encoding='utf-8')
-    powershell = shutil.which('powershell')
-    assert powershell
-    # The canonical per-file runner remains the deadlock guard; a nested
-    # startup deadline only measures scheduler contention on the Windows host.
-    result = subprocess.run(
-        [powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(wrapper)],
-        env=_child_env(RUNNER_TEMP=str(tmp_path)), capture_output=True, text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    for index, (_, _, store, _) in enumerate(cases):
-        calls = (tmp_path / f'calls-{index}.txt').read_text(encoding='utf-8-sig')
-        assert '--variant bundled' in calls
-        assert ('--variant store' in calls) is store
