@@ -22,6 +22,9 @@ pub enum Reply {
     Cut,
     /// Each chunk streamed as its own delta, then the reply stays open with no end.
     Hold(Vec<String>),
+    /// Each call `(id, name, arguments)` streamed as chat-completions `tool_calls` deltas: its id
+    /// and name, then its arguments in two fragments; then a `tool_calls` finish and `[DONE]`.
+    Calls(Vec<(String, String, Value)>),
 }
 
 #[derive(Clone, Debug)]
@@ -152,12 +155,33 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
                 .collect();
             events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}));
             events.extend(usage.map(|usage| json!({"choices": [], "usage": usage})));
-            let mut parts: Vec<String> = events
-                .iter()
-                .map(|event| format!("data: {event}\n\n"))
-                .collect();
-            parts.push("data: [DONE]\n\n".into());
-            (200, "text/event-stream", parts)
+            (200, "text/event-stream", stream(events))
+        }
+        Reply::Calls(calls) => {
+            let mut events = Vec::new();
+            for (index, (id, name, arguments)) in calls.into_iter().enumerate() {
+                let opening = json!({"index": index, "id": id, "type": "function",
+                    "function": {"name": name, "arguments": ""}});
+                events.push(json!({"choices": [{"index": 0, "delta": {"tool_calls": [opening]}}]}));
+                // Split mid-text, so the client has to join the fragments.
+                let arguments = arguments.to_string();
+                let half = arguments.chars().count() / 2;
+                let at = arguments
+                    .char_indices()
+                    .nth(half)
+                    .map_or(arguments.len(), |(at, _)| at);
+                let (first, second) = arguments.split_at(at);
+                for fragment in [first, second] {
+                    let fragment = json!({"index": index, "function": {"arguments": fragment}});
+                    events.push(
+                        json!({"choices": [{"index": 0, "delta": {"tool_calls": [fragment]}}]}),
+                    );
+                }
+            }
+            events.push(
+                json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+            );
+            (200, "text/event-stream", stream(events))
         }
     };
     let length: usize = parts.iter().map(String::len).sum();
@@ -170,4 +194,14 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         socket.flush()?;
     }
     Ok(None)
+}
+
+/// The events as server-sent events, then `[DONE]`.
+fn stream(events: Vec<Value>) -> Vec<String> {
+    let mut parts: Vec<String> = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    parts.push("data: [DONE]\n\n".into());
+    parts
 }
