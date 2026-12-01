@@ -48,7 +48,6 @@ def _bootstrap(path: Path) -> None:
         bootstrap.ensure_entity_tables(conn)
         bootstrap.ensure_temporal_rollup_tables(conn)
         bootstrap.ensure_temporal_rollup_invalidation_triggers(conn)
-        _lcm("teams.catalog").ensure_teams_catalog(conn)
         _lcm("fork_summary_quarantine")._ensure_table(conn)
         _lcm("command")._ensure_inflight_table(conn)
         conn.commit()

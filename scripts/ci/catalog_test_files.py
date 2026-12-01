@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the test files the ``catalog`` CI lane runs (catalog-tests.yml).
 
-Every ``tests/**/test_*.py`` outside ``tests/e2e/`` whose source names the
+Every ``tests/**/test_*.py`` whose source names the
 plugin catalog or the contributor email maps. Discovery instead of a list, so a
 new test that reads ``plugin-catalog/`` joins the lane without anyone editing
 CI. Over-selection only costs seconds; a missed file is a test a catalog-only
@@ -24,8 +24,6 @@ def catalog_test_files(repo: Path = REPO) -> list[str]:
     out = []
     for path in sorted((repo / "tests").rglob("test_*.py")):
         rel = path.relative_to(repo).as_posix()
-        if rel.startswith("tests/e2e/"):
-            continue
         if PATTERN.search(path.read_text(encoding="utf-8-sig", errors="replace")):
             out.append(rel)
     return out

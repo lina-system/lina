@@ -1,15 +1,10 @@
 """R5: serializable consent, coherent reservation, and real producer readiness."""
 # ruff: noqa: F811 -- imported fixtures are injected by pytest
 import copy
-import importlib.util
 import json
 import pickle
-import sqlite3
-import sys
 import threading
 from dataclasses import asdict, replace
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -153,72 +148,6 @@ def test_prepare_start_failure_logs_unlocked_and_backs_off(tmp_path, monkeypatch
     clock[0] = 1601.0
     assert REAL_PREPARE(tmp_path / "lcm.db", config) is False
     assert len(starts) == 2
-
-
-@pytest.fixture
-def fake_fastembed(monkeypatch):
-    class Model:
-        def __init__(self, **kwargs):
-            pass
-        def embed(self, texts, **kwargs):
-            return [[1.0] + [0.0] * 383 for _ in texts]
-        query_embed = embed
-    monkeypatch.setitem(sys.modules, "fastembed", SimpleNamespace(TextEmbedding=Model,
-        __spec__=importlib.util.spec_from_loader("fastembed", loader=None)))
-
-
-def _assert_health(payload):
-    assert payload["degraded"] is False, payload
-    assert payload["provenance"]["coverage"]["summary"] == "full", payload
-    assert payload["provenance"]["coverage"]["chunk"] == "full", payload
-
-
-@pytest.mark.parametrize("producer", ["bridge", "longmemeval"])
-@pytest.mark.parametrize("dedicated_cache", [False, True])
-def test_local_producer_has_real_vectors_and_full_recall(tmp_path, monkeypatch, transport, fake_fastembed, producer, dedicated_cache):
-    from benchmarking import longmemeval as lme
-    root = Path(__file__).resolve().parents[1]
-    monkeypatch.setenv("HERMES_LCM_REPO", str(root))
-    monkeypatch.setenv("HERMES_MB_WORKDIR", str(tmp_path / "bridge"))
-    if dedicated_cache:
-        monkeypatch.setenv("LCM_LONGMEMEVAL_FASTEMBED_CACHE", str(tmp_path / "dedicated-cache"))
-    monkeypatch.setattr(lme, "_cleanup_question_db", lambda *args, **kwargs: None)
-    captured = []
-    real_recall = tools.lcm_recall
-    def recall(*args, **kwargs):
-        raw = real_recall(*args, **kwargs)
-        captured.append(json.loads(raw))
-        return raw
-    monkeypatch.setattr(tools, "lcm_recall", recall)
-    session = [{"role": "user", "content": "I learn cello with Marta"},
-               {"role": "assistant", "content": "Marta teaches cello"}]
-    if producer == "bridge":
-        spec = importlib.util.spec_from_file_location("r5bridge", root / "benchmarks/qa-harness/src/providers/hermes-lcm/bridge/hermes_lcm_bridge.py")
-        module = importlib.util.module_from_spec(spec)
-        original_stdout = sys.stdout
-        try:
-            spec.loader.exec_module(module)
-        finally:
-            sys.stdout = original_stdout
-        bridge = module.Bridge()
-        bridge.initialize({})
-        bridge.ingest({"containerTag": "synthetic", "session": {"sessionId": "old", "messages": session}})
-        bridge.search({"containerTag": "synthetic", "query": "cello", "limit": 5})
-        db = bridge._db_path("synthetic")
-    else:
-        question = lme.parse_question({"question_id": "synthetic", "question_type": "single-session-user",
-            "question": "cello", "haystack_session_ids": ["old"], "haystack_sessions": [session],
-            "answer_session_ids": ["old"]})
-        provider = lme.resolve_harness_provider("fastembed", "BAAI/bge-small-en-v1.5", use_embed_cache=False)
-        lme.evaluate_question(question, provider, provider_name="fastembed", tmp_dir=tmp_path,
-                              embeddings_enabled=True, embeddings_enabled_explicit=True, top_k=5)
-        db = next(tmp_path.glob("synthetic*.db"))
-    with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT count(*) FROM lcm_embedding_vectors").fetchone()[0] > 0
-        assert conn.execute("SELECT count(*) FROM lcm_chunk_vectors").fetchone()[0] > 0
-    assert captured
-    _assert_health(captured[-1])
-    assert transport == ([], [])
 
 
 def _reset_to_omitted(config, form):

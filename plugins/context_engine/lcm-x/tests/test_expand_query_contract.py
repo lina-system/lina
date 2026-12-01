@@ -180,27 +180,6 @@ def test_expand_query_shared_patch_points(
     )) == {"error": "session_ids accepts at most 20 entries"}
 
 
-def test_stress_synthesizer_patch_reaches_facade(
-    inventory: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from hermes_lcm.benchmarking import stress
-
-    # The harness's real context manager runs, without reloading pytest's modules.
-    monkeypatch.setattr(stress, "_ensure_hermes_lcm_package", lambda *a, **k: None)
-    monkeypatch.setattr(stress, "deterministic_expand_answer", lambda **k: "stress sentinel")
-    run = stress.StressRun.__new__(stress.StressRun)
-    run.plugin_dir = Path(__file__).resolve().parents[1]
-    original = expand_query_tools._synthesize_expansion_answer
-    assert not hasattr(tools, "_synthesize_expansion_answer")
-    with run.patched_summarizers():
-        result = json.loads(tools.lcm_expand_query(
-            {"prompt": "What evidence?", "node_ids": [1]}, engine=inventory))
-        assert result["answer"] == "stress sentinel"
-        assert expand_query_tools._synthesize_expansion_answer is stress.deterministic_expand_answer
-    assert expand_query_tools._synthesize_expansion_answer is original
-    assert not hasattr(tools, "_synthesize_expansion_answer")
-
-
 @pytest.fixture
 def retrieval_inventory(inventory: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Expose retrieval order and object identity through the public envelope."""

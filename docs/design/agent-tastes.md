@@ -301,7 +301,7 @@ Expected net effect: within ±0.04 pp of the baseline, below #17's per-day noise
   the prompt through `custom_instructions` (`escalation.py:924`, `:1217-1219`; `config.py:1130`).
 - **"A summary is never memory."** This wording is not in `docs/lcm-x.md` or anywhere in the repository at this
   commit. The closest existing text is LCM-X's own: a derived memory is "a view of the record, never a replacement
-  for it" (`plugins/context_engine/lcm-x/VISION.md:26`, `:47`). The rule is written down here and goes into
+  for it" (upstream LCM-X `VISION.md`, which LINA does not vendor). The rule is written down here and goes into
   `docs/memory-pipeline.md` (#198).
 - **Rule.** A summary may record that the agent voiced a taste, as an event in the narrative. It may not state a
   taste as a standing trait, and the refiner never reads summaries: evidence resolves only to raw rows. LINA adds

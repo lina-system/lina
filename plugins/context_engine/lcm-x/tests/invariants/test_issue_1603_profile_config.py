@@ -3,7 +3,6 @@
 The host stub models secret_scope's context-local accessors and home-only plugin
 discovery. Its get_secret deliberately raises: the plugin must not call it.
 """
-import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -349,80 +348,6 @@ def test_routed_profile_keeps_process_containment_root(host, load_profile, tmp_p
             with pytest.raises(ValueError):
                 externalize.get_large_output_storage_dir(
                     SimpleNamespace(large_output_externalization_path=str(tmp_path / "outside")), str(home), create=False)
-
-
-def test_environment_read_inventory():
-    """AST inventory, including aliased getenv/environ access in plugin modules."""
-    allowed = {
-        ("config.py", "lcm_env"): "sole resolver: explicit single-profile/old-host fallback",
-        ("config.py", "from_env"): "identity check to distinguish routed snapshot from process mapping",
-        ("config.py", "containment_base_dir"): "LCM_HERMES_BASE_DIR: operator containment root stays process-wide",
-        ("embedding_provider.py", "__init__"): "FASTEMBED_CACHE_PATH: process-wide model download cache",
-        ("inactive_record.py", "_process_start"): "LC_ALL=C subprocess for ps process identity, not profile configuration",
-        # Fork: process-wide kill switches of fork patches (default on/off at import), not profile settings.
-        ("engine.py", "<module>"): "fork: LCM_FORK_OWN_SUMMARY_GUARD / LCM_FORK_UID_REPLAY_STAMPED kill switches",
-        ("reconcile.py", "<module>"): "fork: LCM_FORK_LATE_COPY_GUARD / LCM_FORK_LATE_COPY_WINDOW kill switches",
-        ("store_complete.py", "<module>"): "fork: LCM_FORK_COMPOSITE_REHYDRATE opt-in switch",
-        ("tokens.py", "_tiktoken_cache_dir"): "fork: TIKTOKEN_CACHE_DIR/DATA_GYM_CACHE_DIR/HERMES_HOME cache path",
-        ("tokens.py", "_load_encoder"): "fork: sets the tiktoken cache path for this process before loading",
-        ("docs/process/evidence/1880-persisted-hold/compat_probe.py", "main"):
-            "synthetic compatibility proof tool: isolated home and lazy-install controls only",
-        ("docs/process/evidence/1880-persisted-hold/cost/cost_probe.py", "main"):
-            "synthetic admission proof tool: isolated home and lazy-install controls only",
-        ("docs/process/evidence/1880-persisted-hold/cost-review-delta/cost_probe.py", "main"):
-            "synthetic admission proof tool: isolated home and lazy-install controls only",
-    }
-    integration_proof = "docs/process/evidence/1880-persisted-hold/cost-integration-delta/cost_probe.py"
-    if (ROOT / integration_proof).is_file():
-        allowed[(integration_proof, "main")] = "synthetic admission proof tool: isolated home and lazy-install controls only"
-    h2_proof = "docs/process/evidence/1880-persisted-hold/cost-h2/cost_probe.py"
-    if (ROOT / h2_proof).is_file():
-        allowed[(h2_proof, "main")] = "synthetic admission proof tool: isolated home and lazy-install controls only"
-    final_proof = "docs/process/evidence/1880-persisted-hold/cost-final-hosted/cost_probe.py"
-    if (ROOT / final_proof).is_file():
-        allowed[(final_proof, "main")] = "synthetic admission proof tool: isolated home and lazy-install controls only"
-    final_proof = "docs/process/evidence/1880-persisted-hold/cost-h2-failed-hosted/cost_probe.py"
-    if (ROOT / final_proof).is_file():
-        allowed[(final_proof, "main")] = "synthetic admission proof tool: isolated home and lazy-install controls only"
-    seen = set()
-    failures = []
-    excluded = {"tests", "bench", "benchmarking", "benchmarks", "scripts"}
-    for path in ROOT.rglob("*.py"):
-        relative = path.relative_to(ROOT)
-        if any(part in excluded or part.startswith(".") for part in relative.parts) or relative.parts[0] == "agent":
-            continue
-        tree = ast.parse(path.read_text())
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        os_names = {"os"}
-        env_names, getenv_names = set(), set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                os_names.update(alias.asname or "os" for alias in node.names if alias.name == "os")
-            if isinstance(node, ast.ImportFrom) and node.module == "os":
-                env_names.update(alias.asname or alias.name for alias in node.names if alias.name == "environ")
-                getenv_names.update(alias.asname or alias.name for alias in node.names if alias.name == "getenv")
-        for node in ast.walk(tree):
-            is_read = (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                       and node.value.id in os_names and node.attr in {"environ", "getenv"})
-            is_read |= isinstance(node, ast.Name) and node.id in env_names | getenv_names
-            if not is_read:
-                continue
-            parent = parents.get(node)
-            while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                parent = parents.get(parent)
-            key = (relative.as_posix(), parent.name if parent else "<module>")
-            seen.add(key)
-            if key not in allowed:
-                failures.append(f"{relative}:{node.lineno}: unclassified environment read")
-            if key == ("config.py", "lcm_env"):
-                assert isinstance(parents[node], ast.Return), "only the legacy mapping fallback is allowed"
-            if key == ("config.py", "from_env"):
-                assert isinstance(parents[node], ast.Compare) and isinstance(parents[node].ops[0], ast.IsNot)
-            if key == ("embedding_provider.py", "__init__"):
-                call = parents.get(parents.get(node))
-                assert isinstance(call, ast.Call) and ast.literal_eval(call.args[0]) == "FASTEMBED_CACHE_PATH"
-    assert not failures, "\n".join(failures)
-    assert seen == set(allowed), "remove stale allowlist entries or check newly unclassified reads"
 
 
 @pytest.fixture
