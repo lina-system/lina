@@ -3,7 +3,6 @@ import logging
 import asyncio
 import threading
 import time
-import types
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -26,68 +25,6 @@ class _FakeAdapter:
 class TestCredentialFingerprint:
     def test_none_without_token(self):
         assert GatewayRunner._adapter_credential_fingerprint(_FakeAdapter()) is None
-
-
-    def test_reads_photon_project_secret(self):
-        class _PhotonAdapter:
-            def __init__(self, secret):
-                self._project_secret = secret
-
-        fp1 = GatewayRunner._adapter_credential_fingerprint(
-            _PhotonAdapter("shared-project-secret")
-        )
-        fp2 = GatewayRunner._adapter_credential_fingerprint(
-            _PhotonAdapter("shared-project-secret")
-        )
-
-        assert fp1 == fp2
-        assert fp1 is not None
-        assert "shared-project-secret" not in fp1
-
-    def test_reads_feishu_app_id(self):
-        """Feishu/Lark authenticates via app_id/app_secret, not a token.
-
-        Without _app_id in the fingerprint attribute list, every Feishu
-        adapter in a multiplexed gateway returns None here and the
-        same-credential conflict check is silently skipped — N profiles
-        spawn WebSocket clients against the same app, which evict each
-        other in a 1000 bye loop until all go offline.
-        """
-        class _FeishuAdapter:
-            def __init__(self):
-                self._app_id = "cli_a1b2c3"
-                self._app_secret = "top-secret"
-
-        fp1 = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter())
-        fp2 = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter())
-
-        assert fp1 is not None
-        assert fp1 == fp2  # same app -> same fingerprint -> conflict detected
-        assert "cli_a1b2c3" not in fp1  # log-safe, never the raw credential
-
-    def test_distinct_feishu_app_ids_distinct_fp(self):
-        class _FeishuAdapter:
-            def __init__(self, app_id):
-                self._app_id = app_id
-                self._app_secret = "s"
-
-        fp_a = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-A"))
-        fp_b = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-B"))
-
-        assert fp_a is not None and fp_b is not None
-        assert fp_a != fp_b
-
-    @pytest.mark.parametrize("attr", ["_client_id", "_bot_id"])
-    def test_reads_app_style_ids_teams_wecom(self, attr):
-        """Teams (_client_id) and WeCom (_bot_id) are the same class as Feishu:
-        id/secret pairs, no token — cloned profiles must collide."""
-        a = types.SimpleNamespace(**{attr: "app-1"})
-        b = types.SimpleNamespace(**{attr: "app-1"})
-        c = types.SimpleNamespace(**{attr: "app-2"})
-        fp = GatewayRunner._adapter_credential_fingerprint
-        assert fp(a) is not None and fp(a) == fp(b)
-        assert fp(a) != fp(c)
-        assert "app-1" not in fp(a)
 
     def test_reads_config_token(self):
         """Adapters like Discord store token on `config`, not on self.
@@ -742,47 +679,6 @@ class TestSecondaryProfileConfigHandling:
     """Secondary config errors degrade only when the profile is safe to skip."""
 
 
-    @pytest.mark.asyncio
-    async def test_secondary_port_binders_run_in_shared_listener_mode(self, monkeypatch):
-        """A secondary's inbound-port platforms are NOT refused: they are built without a port and
-        served at /p/<profile>/ by the default's listener; api_server/webhook (already mirrored
-        there) are skipped, never a second instance."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner.config = GatewayConfig(multiplex_profiles=True)
-        runner._profile_adapters = {}
-        runner.adapters = {}
-
-        reviewer_cfg = GatewayConfig(multiplex_profiles=True)
-        reviewer_cfg.platforms = {
-            # connection_mode=webhook: with #52563's conditional check merged,
-            # default (websocket) Feishu does not bind a port.
-            Platform.FEISHU: PlatformConfig(enabled=True, extra={"connection_mode": "webhook"}),
-            Platform.WEBHOOK: PlatformConfig(enabled=True, extra={"port": 8644}),
-            Platform.TELEGRAM: PlatformConfig(enabled=True, token="t"),
-        }
-        monkeypatch.setattr("gateway.config.load_gateway_config", lambda: reviewer_cfg)
-        created = {}
-
-        def fake_create(platform, platform_config):
-            created[platform] = _FakeAdapter(token=platform_config.token or None)
-            created[platform].config = platform_config
-            return created[platform]
-
-        monkeypatch.setattr(runner, "_create_adapter", fake_create)
-        monkeypatch.setattr(runner, "_wire_adapter_handlers", lambda *a, **k: None)
-        monkeypatch.setattr(runner, "_bind_voice_input_callback", lambda *a, **k: None)
-        monkeypatch.setattr(runner, "_sync_voice_mode_state_to_adapter", lambda *a, **k: None)
-        monkeypatch.setattr(runner, "_connect_initial_adapter_with_timeout", AsyncMock(return_value=True))
-
-        connected = await runner._start_one_profile_adapters("reviewer", "/tmp/x", {})
-
-        assert connected == 2
-        assert set(created) == {Platform.FEISHU, Platform.TELEGRAM}  # webhook is a default-listener mirror
-        assert created[Platform.FEISHU]._shared_listener_profile == "reviewer"
-        assert getattr(created[Platform.TELEGRAM], "_shared_listener_profile", None) is None
-
     def test_configured_secondary_adapter_namespaces_runtime_status(self):
         runner = _secondary_recovery_runner()
         adapter = _SecondaryRecoveryAdapter()
@@ -836,44 +732,6 @@ class TestSecondaryProfileConfigHandling:
                 },
             )
         ]
-
-    @pytest.mark.asyncio
-    async def test_duplicate_listener_is_persisted_without_public_bind_details(
-        self, monkeypatch
-    ):
-        class _ListenerAdapter(_SecondaryRecoveryAdapter):
-            _sidecar_bind = "127.0.0.1"
-            _sidecar_port = 8789
-
-        runner = _secondary_recovery_runner()
-        platform = Platform("photon")
-        config = GatewayConfig(
-            multiplex_profiles=True,
-            platforms={platform: PlatformConfig(enabled=True)},
-        )
-        adapter = _ListenerAdapter()
-        adapter.platform = platform
-        adapter.config = config.platforms[platform]
-        writes = []
-
-        monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
-        monkeypatch.setattr(runner, "_create_adapter", lambda _p, _c: adapter)
-        monkeypatch.setattr(
-            runner,
-            "_update_platform_runtime_status",
-            lambda key, **kwargs: writes.append((key, kwargs)),
-        )
-        claim = runner._adapter_listener_claim(platform, adapter)
-
-        connected = await runner._start_one_profile_adapters(
-            "reviewer", "/tmp/reviewer", {claim: "default"}
-        )
-
-        assert connected == 0
-        assert writes[0][0] == "reviewer:photon"
-        assert writes[0][1]["error_code"] == "duplicate_listener"
-        assert "127.0.0.1" not in writes[0][1]["error_message"]
-        assert "8789" not in writes[0][1]["error_message"]
 
     @pytest.mark.asyncio
     async def test_multiplexer_skips_bad_profile_and_continues(self, monkeypatch, caplog):
@@ -980,125 +838,6 @@ class TestSecondaryProfileConfigHandling:
             await runner._start_secondary_profile_adapters()
 
 
-    @pytest.mark.asyncio
-    async def test_secondary_distinct_photon_credentials_distinct_ports_connect(
-        self, monkeypatch
-    ):
-        """Multiplexing remains supported when Photon sidecars cannot collide."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig
-
-        class _PhotonAdapter:
-            def __init__(self, secret, port):
-                self._project_secret = secret
-                self._sidecar_bind = "127.0.0.1"
-                self._sidecar_port = port
-                self.platform = Platform("photon")
-                self.connected = False
-                self.disconnected = False
-                self.config = PlatformConfig(enabled=True)
-
-            def __getattr__(self, name):
-                if name.startswith("set_"):
-                    return lambda *args, **kwargs: None
-                raise AttributeError(name)
-
-            async def disconnect(self):
-                self.disconnected = True
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner.config = GatewayConfig(multiplex_profiles=True)
-        runner._profile_adapters = {}
-        runner.session_store = None
-        runner._busy_text_mode = "queue"
-
-        photon = Platform("photon")
-        reviewer_cfg = GatewayConfig(multiplex_profiles=True)
-        reviewer_cfg.platforms = {photon: PlatformConfig(enabled=True)}
-        primary = _PhotonAdapter("primary-secret", 8789)
-        secondary = _PhotonAdapter("different-secret", 8790)
-        claimed = {
-            GatewayRunner._adapter_listener_claim(photon, primary): "default"
-        }
-
-        async def _connect(adapter, platform, **_kw):
-            adapter.connected = True
-            return True
-
-        monkeypatch.setattr("gateway.config.load_gateway_config", lambda: reviewer_cfg)
-        monkeypatch.setattr(runner, "_create_adapter", lambda p, c: secondary)
-        monkeypatch.setattr(runner, "_connect_adapter_with_timeout", _connect)
-        monkeypatch.setattr(
-            runner, "_make_adapter_auth_check", lambda p, **kwargs: None
-        )
-
-        connected = await runner._start_one_profile_adapters(
-            "reviewer", "/tmp/x", claimed
-        )
-
-        assert connected == 1
-        assert secondary.connected is True
-        assert secondary.disconnected is False
-        assert runner._profile_adapters["reviewer"][photon] is secondary
-
-    @pytest.mark.asyncio
-    async def test_failed_photon_connect_releases_listener_for_later_profile(
-        self, monkeypatch
-    ):
-        """A failed sidecar must not reserve an endpoint it never owned."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig
-
-        class _PhotonAdapter:
-            def __init__(self, secret, should_connect):
-                self._project_secret = secret
-                self._sidecar_bind = "127.0.0.1"
-                self._sidecar_port = 8789
-                self.platform = Platform("photon")
-                self.should_connect = should_connect
-                self.disconnected = False
-                self.config = PlatformConfig(enabled=True)
-
-            def __getattr__(self, name):
-                if name.startswith("set_"):
-                    return lambda *args, **kwargs: None
-                raise AttributeError(name)
-
-            async def disconnect(self):
-                self.disconnected = True
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner.config = GatewayConfig(multiplex_profiles=True)
-        runner._profile_adapters = {}
-        runner.session_store = None
-        runner._busy_text_mode = "queue"
-
-        photon = Platform("photon")
-        profile_cfg = GatewayConfig(multiplex_profiles=True)
-        profile_cfg.platforms = {photon: PlatformConfig(enabled=True)}
-        failed = _PhotonAdapter("failed-secret", False)
-        later = _PhotonAdapter("later-secret", True)
-        adapters = iter((failed, later))
-        claimed = {}
-
-        async def _connect(adapter, platform, **_kw):
-            return adapter.should_connect
-
-        monkeypatch.setattr("gateway.config.load_gateway_config", lambda: profile_cfg)
-        monkeypatch.setattr(runner, "_create_adapter", lambda p, c: next(adapters))
-        monkeypatch.setattr(runner, "_connect_adapter_with_timeout", _connect)
-        monkeypatch.setattr(
-            runner, "_make_adapter_auth_check", lambda p, **kwargs: None
-        )
-
-        first = await runner._start_one_profile_adapters("broken", "/tmp/x", claimed)
-        second = await runner._start_one_profile_adapters("later", "/tmp/y", claimed)
-
-        assert first == 0
-        assert failed.disconnected is True
-        assert second == 1
-        assert runner._profile_adapters["later"][photon] is later
-
-
-
 class TestSecondaryProfileHookRegistration:
     """A secondary profile's own `hooks:` block must register on ITS
     plugin manager, not just the root/default profile's (#92672).
@@ -1188,22 +927,22 @@ class TestSecondarySkipsCredentiallessPlatforms:
 
         profile_cfg = GatewayConfig(multiplex_profiles=True)
         profile_cfg.platforms = {
-            # Shared config.yaml enables Slack; profile-b's .env has no
-            # SLACK_BOT_TOKEN, so its scoped load resolves token="" but
+            # Shared config.yaml enables Telegram; profile-b's .env has no
+            # TELEGRAM_BOT_TOKEN, so its scoped load resolves token="" but
             # keeps enabled=True (#84079).
-            Platform.SLACK: PlatformConfig(enabled=True, token=""),
-            Platform.TELEGRAM: PlatformConfig(enabled=True, token="telegram-token-b"),
+            Platform.TELEGRAM: PlatformConfig(enabled=True, token=""),
+            Platform.SLACK: PlatformConfig(enabled=True, token="slack-token-b"),
         }
         runner, created = self._make_runner(monkeypatch, profile_cfg)
 
         connected = await runner._start_one_profile_adapters("profile-b", tmp_path, {})
 
-        # Only Telegram (which profile-b has its own credential for) gets an
-        # adapter; Slack is skipped instead of fanning out a turn per profile.
-        assert [p for p, _ in created] == [Platform.TELEGRAM]
+        # Only Slack (which profile-b has its own credential for) gets an
+        # adapter; Telegram is skipped instead of fanning out a turn per profile.
+        assert [p for p, _ in created] == [Platform.SLACK]
         assert connected == 1
-        assert Platform.TELEGRAM in runner._profile_adapters["profile-b"]
-        assert Platform.SLACK not in runner._profile_adapters["profile-b"]
+        assert Platform.SLACK in runner._profile_adapters["profile-b"]
+        assert Platform.TELEGRAM not in runner._profile_adapters["profile-b"]
 
     @pytest.mark.asyncio
     async def test_profile_with_own_credential_still_connects(self, monkeypatch, tmp_path):

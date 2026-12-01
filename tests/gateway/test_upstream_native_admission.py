@@ -6,7 +6,7 @@ The unified gateway's durable admission re-checks authorization inside
 relay seal / role reauthorization only. A direct adapter whose entire authorization model
 IS the upstream (A2A peers: bearer-token authenticated in ``do_POST``) has no relay seal
 and no roles, so the re-check fell to the principal allowlist and — with no
-``DISCORD_ALLOWED_USERS`` — default-denied every fresh native message that the same gateway's
+``TELEGRAM_ALLOWED_USERS`` — default-denied every fresh native message that the same gateway's
 inbound filter had just accepted.
 """
 
@@ -24,9 +24,8 @@ from hermes_state_runtime import RuntimeStoreError
 
 def _clear_authz_env(monkeypatch) -> None:
     for key in (
-        "DISCORD_ALLOWED_USERS",
-        "DISCORD_ALLOW_ALL_USERS",
-        "DISCORD_ALLOWED_USERS",
+        "TELEGRAM_ALLOWED_USERS",
+        "TELEGRAM_ALLOW_ALL_USERS",
         "GATEWAY_ALLOWED_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
     ):
@@ -45,9 +44,9 @@ def _fresh_native_event(
 async def test_upstream_authorized_adapter_admits_fresh_native_without_allowlist(
     tmp_path, monkeypatch
 ):
-    from plugins.platforms.discord.adapter import DiscordAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
-    class UpstreamAdapter(DiscordAdapter):
+    class UpstreamAdapter(TelegramAdapter):
         @property
         def authorization_is_upstream(self) -> bool:
             return True
@@ -55,7 +54,7 @@ async def test_upstream_authorized_adapter_admits_fresh_native_without_allowlist
     _clear_authz_env(monkeypatch)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     adapter = UpstreamAdapter(PlatformConfig(enabled=True))
-    runner.adapters = {Platform.DISCORD: adapter}
+    runner.adapters = {Platform.TELEGRAM: adapter}
     source = adapter.build_source(
         chat_id="ctx-1",
         chat_name="a2a:peer",
@@ -77,21 +76,21 @@ async def test_non_upstream_adapter_still_default_denies_without_allowlist(
     _clear_authz_env(monkeypatch)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     runner.adapters = {
-        Platform.DISCORD: SimpleNamespace(
+        Platform.TELEGRAM: SimpleNamespace(
             send=AsyncMock(),
             authorization_is_upstream=False,
             enforces_own_access_policy=False,
         )
     }
-    discord_source = SessionSource(
-        platform=Platform.DISCORD,
+    telegram_source = SessionSource(
+        platform=Platform.TELEGRAM,
         user_id="123",
         chat_id="456",
         user_name="someone",
         chat_type="dm",
     )
     with pytest.raises(RuntimeStoreError, match="permission_denied"):
-        snapshot_native(runner, _fresh_native_event(discord_source))
+        snapshot_native(runner, _fresh_native_event(telegram_source))
 
 
 @pytest.mark.asyncio
@@ -104,9 +103,9 @@ async def test_upstream_authorized_a2a_input_admits_durally_with_provenance(
     from gateway.session_ingress_context import native_callback, register_transport_home
     from hermes_constants import get_hermes_home
     from hermes_state_runtime import list_session_admissions
-    from plugins.platforms.discord.adapter import DiscordAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
-    class UpstreamAdapter(DiscordAdapter):
+    class UpstreamAdapter(TelegramAdapter):
         @property
         def authorization_is_upstream(self) -> bool:
             return True
@@ -115,7 +114,7 @@ async def test_upstream_authorized_a2a_input_admits_durally_with_provenance(
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     adapter = UpstreamAdapter(PlatformConfig(enabled=True))
-    runner.adapters = {Platform.DISCORD: adapter}
+    runner.adapters = {Platform.TELEGRAM: adapter}
     authority = await initialize_session_authority(
         runner, profile_id="default", instance_id="a2a-upstream"
     )
@@ -134,7 +133,7 @@ async def test_upstream_authorized_a2a_input_admits_durally_with_provenance(
         authority.db, session_id=receipt.ref.session_id, pending_only=False
     )[-1]["payload"]
     assert payload["text"] == "a2a task from a bearer-authenticated peer"
-    assert payload["native_text_v1"]["provenance"]["platform"] == "discord"
+    assert payload["native_text_v1"]["provenance"]["platform"] == "telegram"
 
 
 @pytest.mark.asyncio
@@ -148,9 +147,9 @@ async def test_same_principal_without_adapter_declaration_is_refused_by_native_a
     from gateway.session_authority import SessionAuthority, initialize_session_authority
     from gateway.session_ingress_context import native_callback, register_transport_home
     from hermes_constants import get_hermes_home
-    from plugins.platforms.discord.adapter import DiscordAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
-    class UpstreamAdapter(DiscordAdapter):
+    class UpstreamAdapter(TelegramAdapter):
         @property
         def authorization_is_upstream(self) -> bool:
             return True
@@ -164,7 +163,7 @@ async def test_same_principal_without_adapter_declaration_is_refused_by_native_a
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     adapter = UndeclaredAdapter(PlatformConfig(enabled=True))
-    runner.adapters = {Platform.DISCORD: adapter}
+    runner.adapters = {Platform.TELEGRAM: adapter}
     authority = await initialize_session_authority(
         runner, profile_id="default", instance_id="a2a-undeclared"
     )

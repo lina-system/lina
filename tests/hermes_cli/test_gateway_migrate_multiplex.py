@@ -401,10 +401,6 @@ def test_serves_profile_prefix_is_read_from_adapter_classes():
     assert APIServerAdapter.serves_profile_prefix and WebhookAdapter.serves_profile_prefix
     assert gm.platform_serves_profile_prefix("api_server") is True
     assert gm.platform_serves_profile_prefix("webhook") is True
-    # Every adapter that binds through shared_ingress.bind_listener is served at /p/<profile>/
-    # for a secondary, so migrate must report it as a notice, never a blocker.
-    for platform in ("bluebubbles", "msgraph_webhook"):
-        assert gm.platform_serves_profile_prefix(platform) is True, platform
     # An outbound-only adapter never declares it (and never needs to).
     assert gm.platform_serves_profile_prefix("telegram") is False
 

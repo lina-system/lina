@@ -48,14 +48,14 @@ def test_sync_venv_refuses_outside_frozen_extras(rooted, monkeypatch):
 
     monkeypatch.setattr(ensure_mod, "lazy_installs_allowed", lambda: False)
     with pytest.raises(InstallError) as exc:
-        ensure_mod.sync_venv(["slack"], explicit=True)
+        ensure_mod.sync_venv(["telegram"], explicit=True)
     assert "frozen" in str(exc.value) or "outside" in str(exc.value)
     from pm import receipt
     saved = receipt.latest()
     assert saved["refusal"]["code"] == "lazy-install"
     assert saved["outcome"] == "failed" and saved["exit_code"] != 0
     assert saved["steps"][-1]["ok"] is False
-    assert "slack" in saved["steps"][-1]["detail"]
+    assert "telegram" in saved["steps"][-1]["detail"]
     assert "hermes pm install" in saved["steps"][-1]["detail"]
 
 

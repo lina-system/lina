@@ -198,6 +198,16 @@ starts and stays when the turn fails, so the next request carries it. A reply sp
 holds only `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The
 core writes its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
 
+### One core for each store
+
+At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
+of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
+that connection ends, the core exits too. A core that holds the lock then calls `memory.recover_turns()` (migration
+`0036_core_recovery.sql`), which ends every turn left `queued` or `running` as `interrupted`: those turns belong to a
+core that died, and their replies died with it. An interrupted turn keeps the owner's message and has no assistant
+row, so the next request carries that message. The function runs with the rights of the role that ran `migrate`,
+which must bypass row-level security to see every agent's turns, as the store's superuser does.
+
 Two Python paths leave these rows alone. `lina store gc` (`collect_unreferenced`) never collects a row that has a
 turn, and a profile rename (`move_agent_rows`) moves the rows of the profile's transcript and leaves the rows of a
 core turn with their agent row.
@@ -548,7 +558,7 @@ are read as `external`.
 ### Gateway notes (`memory.message_parts`)
 
 A note the gateway puts in front of an inbound message (an image reading, a voice, audio, video or document note, a
-reply quote, Discord's triggering-message note, a shared room's sender label and channel context;
+reply quote, a shared room's sender label and channel context;
 `gateway/inbound_notes.py`) is a row of `memory.message_parts`, not text of the owner's message: the user row's
 `content` is the owner's words, and the model's text with the notes stays in `native.api_content`, so a replay sends
 the same bytes. The notes reach the store in the user row's display metadata (`gateway_notes`), which

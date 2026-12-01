@@ -1,6 +1,6 @@
 """Tests for config-driven platform access policies at the gateway layer.
 
-Background (#34515): WeCom, Weixin, Yuanbao, QQBot, and WhatsApp expose a
+Background (#34515): adapters such as Telegram expose a
 documented config-driven access surface (``dm_policy`` / ``group_policy`` /
 ``allow_from`` / ``group_allow_from`` in ``PlatformConfig.extra``) and enforce
 it at intake —
@@ -40,20 +40,9 @@ _OWN_POLICY_PLATFORMS = [Platform.TELEGRAM]
 
 def _clear_auth_env(monkeypatch) -> None:
     for key in (
-        "WECOM_ALLOWED_USERS",
-        "WEIXIN_ALLOWED_USERS",
-        "YUANBAO_ALLOWED_USERS",
-        "QQ_ALLOWED_USERS",
-        "QQ_GROUP_ALLOWED_USERS",
-        "WHATSAPP_ALLOWED_USERS",
         "TELEGRAM_ALLOWED_USERS",
         "GATEWAY_ALLOWED_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
-        "WECOM_ALLOW_ALL_USERS",
-        "WEIXIN_ALLOW_ALL_USERS",
-        "YUANBAO_ALLOW_ALL_USERS",
-        "QQ_ALLOW_ALL_USERS",
-        "WHATSAPP_ALLOW_ALL_USERS",
     ):
         monkeypatch.delenv(key, raising=False)
 

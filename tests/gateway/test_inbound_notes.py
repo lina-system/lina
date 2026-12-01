@@ -1,10 +1,9 @@
 """lina#324 (absorbing #310): every note the gateway adds to an inbound message is kept as a part of its own, never
 inside the owner's words, while the model still reads the same bytes in the same order.
 
-One Discord message in a shared room carries every note the gateway writes: the sender label and the room's channel
-context, an image reading, an audio and a video note, a document note, a reply quote of the agent's own message and
-the triggering-message note. The text runs through the real ``_prepare_inbound_message_text`` and the persist step
-``_hmwa_apply_message_timestamp``.
+One Telegram message in a shared room carries every note the gateway writes: the sender label and the room's channel
+context, an image reading, an audio and a video note, a document note and a reply quote of the agent's own message. The text runs through the real
+``_prepare_inbound_message_text`` and the persist step ``_hmwa_apply_message_timestamp``.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ SCREEN = "A desk with two lamps and a stack of letters"
 QUOTED = "I sorted the letters by date."
 # The text the model reads for this message, exactly as the gateway composed it before notes became parts.
 COMPOSED = (
-    "[Triggering message id: `9001` — use as `message_id` for reply/react/pin via the discord tools.]\n\n"
     "[Replying to your previous message: \"I sorted the letters by date.\"]\n\n"
     "[The user sent a document: 'brief.pdf'. It is saved at: /cache/brief.pdf. Its text is not inlined "
     "here (it's a binary format such as PDF or DOCX). To read it, extract the document's text yourself — "
@@ -53,7 +51,6 @@ def prepared(monkeypatch):
     async def vision(image_url, user_prompt):
         return json.dumps({"success": True, "analysis": SCREEN})
 
-    monkeypatch.setattr("gateway.session._discord_tools_loaded", lambda: True)
     monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", vision)
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(group_sessions_per_user=False)
@@ -61,7 +58,7 @@ def prepared(monkeypatch):
     runner._pending_native_image_paths_by_session = {}
     runner._decide_image_input_mode = lambda **_: "text"
     runner._resolve_session_agent_runtime = lambda **_: ("test-model", {})
-    source = SessionSource(platform=Platform.DISCORD, chat_id="room-1", chat_type="group", user_id="u-7",
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="room-1", chat_type="group", user_id="u-7",
                            user_name="Rin")
     event = MessageEvent(
         text=OWNER, source=source, message_id="9001", message_type=MessageType.DOCUMENT,
@@ -92,7 +89,7 @@ async def test_every_byte_the_model_reads_is_a_recorded_note_or_the_owner_words(
     assert stored["owner_text"] == OWNER
     assert [part["kind"] for part in stored["parts"]] == [
         "sender_label", "channel_context", "image_reading", "audio_note", "video_note", "document_note",
-        "reply_quote", "trigger_note"]
+        "reply_quote"]
     assert {part["kind"] for part in stored["parts"]} <= inbound_notes.KINDS
     assert not any(OWNER in part["text"] for part in stored["parts"])
     assert [(part["kind"], part["quoted_speaker"]) for part in stored["parts"] if part["quoted_speaker"]] == [
