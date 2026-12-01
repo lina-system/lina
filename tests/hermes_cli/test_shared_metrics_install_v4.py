@@ -309,10 +309,10 @@ def test_packaged_build_channel_is_its_baked_channel_not_its_branch(tmp_path, mo
 
 @pytest.mark.parametrize(("config", "used"), [
     ({"model": {"provider": "openrouter", "default": "x"}}, "no"),
-    ({"model": {"provider": "ollama"}}, "yes"),
+    ({"model": {"provider": "vllm"}}, "yes"),
     ({"model": {"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}}, "yes"),
     ({"model": {"provider": "custom", "base_url": "https://api.example.com/v1"}}, "no"),
-    ({"model": {"provider": "openrouter"}, "auxiliary": {"vision": {"provider": "lmstudio"}}}, "yes"),
+    ({"model": {"provider": "openrouter"}, "auxiliary": {"vision": {"provider": "local"}}}, "yes"),
     ({"model": {"provider": "openrouter"}, "auxiliary": {"compression": {"provider": "auto", "base_url": "http://localhost:1"}}}, "no"),
     ({}, "no"),
 ])

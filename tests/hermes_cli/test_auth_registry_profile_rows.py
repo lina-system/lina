@@ -68,14 +68,14 @@ def test_profile_declares_its_registry_row_shape_and_place(plugin, monkeypatch, 
     plugin(ProviderProfile(
         name="acme", display_name="Acme Cloud", aliases=("acme-alias",), env_vars=("ACME_TOKEN", "ACME_KEY"),
         base_url="https://acme.example/v1", auth_type="acme_flow", registry_auth_type="api_key",
-        base_url_env_var="ACME_ENDPOINT", registry_after="lmstudio"))
+        base_url_env_var="ACME_ENDPOINT", registry_after="deepseek"))
 
     row = auth.PROVIDER_REGISTRY["acme"]
     assert (row.id, row.name, row.auth_type, row.inference_base_url) == (
         "acme", "Acme Cloud", "api_key", "https://acme.example/v1")
     assert (row.api_key_env_vars, row.base_url_env_var) == (("ACME_TOKEN", "ACME_KEY"), "ACME_ENDPOINT")
     ids = list(auth.PROVIDER_REGISTRY)
-    assert ids[ids.index("lmstudio") + 1] == "acme"
+    assert ids[ids.index("deepseek") + 1] == "acme"
 
     auth_add_command(SimpleNamespace(provider="acme-alias", api_key="sk-acme-1234567890", label="work",
                                      auth_type="", priority=None))

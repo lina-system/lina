@@ -30,25 +30,6 @@ def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
         rp.resolve_runtime_provider()
 
 
-def test_noauth_lmstudio_still_resolves(monkeypatch):
-    """The fail-closed key guard preserves LM Studio's no-auth contract."""
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
-    monkeypatch.setattr(
-        "hermes_cli.auth.resolve_api_key_provider_credentials",
-        lambda _provider: {
-            "provider": "lmstudio",
-            "api_key": "lmstudio-noauth",
-            "base_url": "http://localhost:1234/v1",
-            "source": "default",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_key"]
-
-
 def _fake_invoke_jwt(ttl_seconds=3600):
     header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
     payload = base64.urlsafe_b64encode(
@@ -246,117 +227,6 @@ def test_resolve_runtime_provider_ai_gateway(monkeypatch):
     assert resolved["base_url"] == "https://ai-gateway.vercel.sh/v1"
     assert resolved["api_key"] == "test-ai-gw-key"
     assert resolved["requested_provider"] == "ai-gateway"
-
-
-def test_resolve_runtime_provider_lmstudio_uses_token_when_present(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "default": "publisher/model-a",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-    monkeypatch.setattr(
-        rp,
-        "resolve_api_key_provider_credentials",
-        lambda provider: {
-            "provider": "lmstudio",
-            "api_key": "lm-token",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "source": "LM_API_KEY",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_key"] == "lm-token"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["base_url"] == "http://127.0.0.1:1234/v1"
-
-
-def test_resolve_runtime_provider_lmstudio_honors_saved_base_url(monkeypatch):
-    """Pre-existing configs with `provider: lmstudio` + custom base_url must keep working.
-
-    Before this PR, `lmstudio` aliased to `custom`, so a user with a remote
-    LM Studio (e.g. lab box) could write `provider: "lmstudio"` plus
-    `base_url: "http://192.168.1.10:1234/v1"` and the custom path honored it.
-    Now that `lmstudio` is first-class with `inference_base_url=127.0.0.1`,
-    the saved `base_url` from `model_cfg` must still win — otherwise this
-    PR is a silent breaking change for those users.
-    """
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://192.168.1.10:1234/v1",
-            "default": "qwen/qwen3-coder-30b",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-    # Don't mock resolve_api_key_provider_credentials — exercise the real
-    # function so we test the end-to-end precedence between model_cfg and
-    # the pconfig default.
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_mode"] == "chat_completions"
-    # The saved base_url must NOT be shadowed by the 127.0.0.1 default.
-    assert resolved["base_url"] == "http://192.168.1.10:1234/v1"
-    # No-auth LM Studio: missing LM_API_KEY substitutes the placeholder.
-    assert resolved["api_key"] == "dummy-lm-api-key"
-
-
-def test_resolve_runtime_provider_lmstudio_saved_base_url_wins_over_env(monkeypatch):
-    """Saved model.base_url takes precedence over LM_BASE_URL env var.
-
-    This matches the established contract for all api_key providers: the
-    explicit config value (model.base_url) wins over the env-derived
-    default.  Users who saved a remote LM Studio URL must not have it
-    silently overridden by a stale shell variable.
-    """
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-    monkeypatch.setenv("LM_BASE_URL", "http://override.local:9999/v1")
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://192.168.1.10:1234/v1",
-            "default": "qwen/qwen3-coder-30b",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_mode"] == "chat_completions"
-    # Saved config base_url wins over env var (standard contract).
-    assert resolved["base_url"] == "http://192.168.1.10:1234/v1"
-    assert resolved["api_key"] == "dummy-lm-api-key"
 
 
 def test_resolve_runtime_provider_ai_gateway_explicit_override_skips_pool(monkeypatch):
@@ -933,9 +803,9 @@ def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypa
     assert error.value.provider == "custom"
     assert error.value.code == "missing_api_key"
 
-    with pytest.raises(rp.AuthError, match="provider 'ollama' has no endpoint") as alias_error:
-        rp.resolve_runtime_provider(requested="ollama")
-    assert alias_error.value.provider == "ollama"
+    with pytest.raises(rp.AuthError, match="provider 'vllm' has no endpoint") as alias_error:
+        rp.resolve_runtime_provider(requested="vllm")
+    assert alias_error.value.provider == "vllm"
     assert alias_error.value.code == "missing_base_url"
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-usable-key")
@@ -944,7 +814,7 @@ def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypa
     assert resolved["api_key"] == "sk-or-v1-usable-key"
 
 
-@pytest.mark.parametrize("alias", ("ollama", "vllm"))
+@pytest.mark.parametrize("alias", ("vllm",))
 def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, alias):
     """#113703: a local alias with no endpoint configured anywhere must raise a typed AuthError
     naming the alias instead of walking the ladder to the OpenRouter fallback with a cloud key.
@@ -970,20 +840,20 @@ def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, 
 
 @pytest.mark.parametrize("configured", ("providers", "model", "explicit"))
 def test_local_alias_with_an_endpoint_anywhere_still_resolves_to_it(monkeypatch, configured):
-    """#113703 control: every place an ollama endpoint can be configured keeps resolving to that
+    """#113703 control: every place a vllm endpoint can be configured keeps resolving to that
     URL with the local placeholder key — the guard keys on the absence of an endpoint, not on the
     alias name (the name-keyed version broke ``/model <direct-alias>``; see a9fabe43c4)."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-cloud-key")
-    url = "http://192.168.1.5:11434/v1"
+    url = "http://192.168.1.5:8000/v1"
     config = {
-        "providers": {"providers": {"ollama": {"base_url": url}}},
-        "model": {"model": {"provider": "ollama", "base_url": url}},
-        "explicit": {"model": {"provider": "ollama"}},
+        "providers": {"providers": {"vllm": {"base_url": url}}},
+        "model": {"model": {"provider": "vllm", "base_url": url}},
+        "explicit": {"model": {"provider": "vllm"}},
     }[configured]
     monkeypatch.setattr(rp, "load_config", lambda: config)
     monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
 
-    resolved = rp.resolve_runtime_provider(requested="ollama", explicit_base_url=url if configured == "explicit" else None)
+    resolved = rp.resolve_runtime_provider(requested="vllm", explicit_base_url=url if configured == "explicit" else None)
 
     assert (resolved["provider"], resolved["base_url"], resolved["api_key"]) == ("custom", url, "no-key-required")
 
@@ -1455,14 +1325,6 @@ class TestProviderEntryApiKeyEnvAlias:
 # =============================================================================
 # Tencent TokenHub — API-key provider runtime resolution
 # =============================================================================
-
-
-# ----------------------------------------------------------------------
-# GitHub #27132 — provider aliases (ollama/vllm/llamacpp/llama-cpp) must
-# follow the same base_url trust + routing rules as bare `provider: custom`.
-# Without this, a YAML `provider: ollama` with a LAN/WireGuard `base_url`
-# silently falls through to OpenRouter (HTTP 401).
-# ----------------------------------------------------------------------
 
 
 def test_openai_key_only_sent_to_openai_host(monkeypatch):
