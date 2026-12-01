@@ -37,8 +37,8 @@ _HELPER_TOOLS = (
      {"mac": _MAC}, ["mac"],
      lambda args, kw: actions.mac_use(args, _session(kw))),
     ("mac_status",
-     "LINA Helper on a Mac: version, permission grants, policy profile, cua-driver state and who holds the input "
-     "lease. Also reports this session's desktop-control target.",
+     "LINA Helper status on a Mac: version, permissions, policy and cua-driver state. Also reports who holds the "
+     "input lease and this session's desktop-control target.",
      {"mac": _OPTIONAL_MAC}, [],
      lambda args, kw: actions.mac_status(args, _session(kw))),
     ("mac_screenshot",
@@ -60,23 +60,21 @@ _UNLOCK_TOOLS = (
 )
 
 
-def _register_helper(name, description, properties, required, handler):
+def _call(run):
+    return lambda args, **kw: actions.call(lambda a: run(a, kw), args,
+                                           mac_label=args.get("mac") if isinstance(args, dict) else None)
+
+
+def _unlock(operation):
+    return lambda a, kw: actions.mac_unlock(operation, a)
+
+
+# Discovery imports a module only when its body or a module-level ``for`` calls ``registry.register`` itself.
+for _name, _description, _properties, _required, _run in _HELPER_TOOLS:
     registry.register(
-        name=name, toolset=TOOLSET, schema=_schema(name, description, properties, required),
-        handler=lambda args, **kw: actions.call(lambda a: handler(a, kw), args,
-                                                mac_label=args.get("mac") if isinstance(args, dict) else None),
-        check_fn=helper_available, requires_env=[])
-
-
-def _register_unlock(name, operation, description):
+        name=_name, toolset=TOOLSET, schema=_schema(_name, _description, _properties, _required),
+        handler=_call(_run), check_fn=helper_available, requires_env=[])
+for _name, _operation, _description in _UNLOCK_TOOLS:
     registry.register(
-        name=name, toolset=TOOLSET, schema=_schema(name, description, {"mac": _MAC}, ["mac"]),
-        handler=lambda args, **kw: actions.call(lambda a: actions.mac_unlock(operation, a), args,
-                                                mac_label=args.get("mac") if isinstance(args, dict) else None),
-        check_fn=unlock_available, requires_env=[])
-
-
-for _spec in _HELPER_TOOLS:
-    _register_helper(*_spec)
-for _spec in _UNLOCK_TOOLS:
-    _register_unlock(*_spec)
+        name=_name, toolset=TOOLSET, schema=_schema(_name, _description, {"mac": _MAC}, ["mac"]),
+        handler=_call(_unlock(_operation)), check_fn=unlock_available, requires_env=[])
