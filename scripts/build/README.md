@@ -72,7 +72,6 @@ dependencies, and optional dependencies. It checks Node/npm against the root
 
 The prepared source needs these inputs:
 
-- Root `package.json` and `package-lock.json`.
 - Selected workspace manifests and their required `file:` dependency sources.
 - Source files and configuration for the selected product.
 - Resolved dependencies in workspace-local or root `node_modules`.
