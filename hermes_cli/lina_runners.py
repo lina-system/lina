@@ -78,6 +78,7 @@ class RunnerPin:
     version: str
     bin: str
     sign_in: str | dict
+    min_version: str = ""
     package: str = ""
     integrity: str = ""
     entry: str = ""
@@ -215,15 +216,21 @@ def version_in(text: str) -> str | None:
     return found.group(0) if found else None
 
 
-def ask_version(argv: list[str], env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
-                timeout: float = PROBE_TIMEOUT_S) -> str | None:
-    """The version ``<argv> --version`` prints, else None (missing, failing or silent within *timeout*)."""
+def _version_text(argv: list[str], env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
+                  timeout: float) -> str | None:
+    """What a successful ``<argv> --version`` printed, else None (missing, failing or silent)."""
     try:
         done = run([*argv, "--version"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                    encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return version_in(done.stdout or done.stderr) if done.returncode == 0 else None
+    return (done.stdout or done.stderr or "") if done.returncode == 0 else None
+
+
+def ask_version(argv: list[str], env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
+                timeout: float = PROBE_TIMEOUT_S) -> str | None:
+    """The version ``<argv> --version`` prints, else None (missing, failing or silent within *timeout*)."""
+    return version_in(_version_text(argv, env, run, timeout) or "")
 
 
 def reported_version(root: Path, runner: RunnerPin, version: str,
@@ -513,7 +520,14 @@ def active_version(root: Path, runner: RunnerPin,
     if not entry.exists():
         return None, f"{entry} is missing"
     if runner.installer != "npm":
-        version = ask_version([str(entry)], run_env(root, runner), run)
+        text = _version_text([str(entry)], run_env(root, runner), run, PROBE_TIMEOUT_S)
+        if text is None:
+            return None, f"{entry} --version gave no version"
+        # A Cursor CLI that updated itself into the Grok CLI still answers --version, with a grok banner.
+        line = next((item.strip() for item in text.splitlines() if item.strip()), "")
+        if runner.name == "cursor-agent" and line.startswith("grok "):
+            return None, f"found {line}, not a Cursor CLI version"
+        version = version_in(text)
         return (version, None) if version else (None, f"{entry} --version gave no version")
     manifest = vendor_dir(root, runner) / "current" / "node_modules" / runner.package / "package.json"
     try:
@@ -523,12 +537,18 @@ def active_version(root: Path, runner: RunnerPin,
     return (version, None) if version else (None, f"{manifest} has no version")
 
 
-def _why(runner: RunnerPin, installed: str | None, sign_in: str) -> str | None:
+def _why(runner: RunnerPin, installed: str | None, sign_in: str, *, detail: str | None = None) -> str | None:
     """The one reason this runner cannot take work, or None. A sign-in the node cannot check at all (``unknown``:
     no read-only check is known for the runner) is not a failure, so the row stays ready and shows the unknown
     sign-in with its reason instead (lina#452)."""
     if installed is None:
+        if runner.name == "cursor-agent" and detail and detail.startswith("found "):
+            return detail
         return "prepare"
+    if runner.min_version:
+        from hermes_cli.lina_runner_sync_state import compare
+        if compare(installed, runner.min_version) < 0:
+            return f"installed {installed} is below the {runner.min_version} floor"
     if installed != runner.version:
         return "update"
     if sign_in in SIGN_IN_OK or sign_in_kind(runner) == "unknown":
@@ -540,7 +560,7 @@ def row(root: Path, runner: RunnerPin, *, run: Callable[..., subprocess.Complete
         path: str | None = None) -> dict:
     installed, installed_why = active_version(root, runner, run)
     sign_in, sign_in_why = read_sign_in(root, runner)
-    why = _why(runner, installed, sign_in)
+    why = _why(runner, installed, sign_in, detail=installed_why)
     from hermes_cli import lina_runner_probe
     from hermes_cli import lina_runner_sync_state as sync_state
     probed = lina_runner_probe.verdict(root, runner, installed)
