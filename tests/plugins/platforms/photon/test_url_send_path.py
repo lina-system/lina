@@ -21,6 +21,8 @@ from typing import Dict, Tuple
 
 import pytest
 
+pytestmark = pytest.mark.needs("node")
+
 _MODULE = Path("plugins/platforms/photon/sidecar/send-format.mjs").resolve()
 
 _CASES: dict[str, tuple[str, str, str]] = {

@@ -23,7 +23,7 @@ MISSING = "x" * 21
 
 
 @pytest.fixture
-def legacy_archive(_memory_store, tmp_path):
+def legacy_archive(_memory_store, tmp_path, honcho_runtime):
     """Build a real DDL-only, undrained archive, not a post-reconciler fixture."""
     admin = _memory_store.superuser_dsn()
     with database(admin) as source, database(admin, "lina") as target:
@@ -59,6 +59,7 @@ def archive_reference(legacy_archive, field, source_id):
     return {**options, "copied_dump": dump}
 
 
+@pytest.mark.needs("docker")
 @pytest.mark.parametrize("field", FIELDS)
 def test_legacy_archive_closes_excluded_ancestors_when_raw_reference_exists(legacy_archive, field):
     # Given: no normalized links, and a raw reference to an excluded collection.
@@ -80,6 +81,7 @@ def test_legacy_archive_closes_excluded_ancestors_when_raw_reference_exists(lega
     assert migrate_honcho(**options)["inserted"] == 0
 
 
+@pytest.mark.needs("docker")
 @pytest.mark.parametrize("field", FIELDS)
 def test_legacy_archive_refuses_atomically_when_raw_target_is_missing(legacy_archive, field):
     # Given: a valid machine identity with no source document or message.
@@ -109,6 +111,7 @@ def test_source_verification_refuses_when_raw_target_is_missing(field):
         source_links(data)
 
 
+@pytest.mark.needs("docker")
 def test_all_raw_arrays_close_ancestors_when_precedence_hides_other_locations(legacy_archive):
     # Given: all three arrays coexist; even lower-precedence raw IDs must resolve.
     source, options = legacy_archive
@@ -190,6 +193,7 @@ def cycle_archive(legacy_archive, kind):
     return {**options, "copied_dump": dump}
 
 
+@pytest.mark.needs("docker")
 @pytest.mark.parametrize("kind", ("normalized", *FIELDS, "mixed", "self"))
 def test_document_cycle_refuses_archive_without_publication(legacy_archive, kind):
     # Given: every endpoint exists, but selected and dependency rows form a cycle.
@@ -203,6 +207,7 @@ def test_document_cycle_refuses_archive_without_publication(legacy_archive, kind
         assert conn.execute("SELECT count(*) FROM memory.identity_keys WHERE key LIKE 'legacy-copy%'").fetchone() == (0,)
 
 
+@pytest.mark.needs("docker")
 def test_document_diamond_preserves_shared_ancestors(legacy_archive):
     # Given: duplicate representations and converging paths, not a backedge.
     options = cycle_archive(legacy_archive, "diamond")

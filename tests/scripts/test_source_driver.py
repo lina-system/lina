@@ -137,6 +137,7 @@ def test_observer_preserves_no_desktop_and_refuses_incomplete_app(tmp_path):
     assert (release / "hermes").read_bytes() == b"incomplete fixture"
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("fault,error", [
     ("uv-lock", "dependency generation is not current"),

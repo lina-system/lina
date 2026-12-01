@@ -11,6 +11,7 @@ every platform's shape is exercised from any host.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -301,6 +302,14 @@ class TestCmdGuiOnABundle:
         checkout = tmp_path / "hermes-agent"
         (checkout / "apps" / "desktop").mkdir(parents=True)
         (checkout / "apps" / "desktop" / "package.json").write_text("{}\n")
+        # The real source_build_env puts PM's npm on PATH and _run stubs it out, so the
+        # build finds this npm (npm.cmd on Windows) instead of needing one on the machine.
+        node_bin = tmp_path / "node-bin"
+        node_bin.mkdir()
+        for name in ("npm", "npm.cmd"):
+            (node_bin / name).write_text("")
+            (node_bin / name).chmod(0o755)
+        monkeypatch.setenv("PATH", f"{node_bin}{os.pathsep}{os.environ['PATH']}")
         _code, builds, launches = self._run(monkeypatch, checkout, self._args())
 
         assert launches == []

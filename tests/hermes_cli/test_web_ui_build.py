@@ -36,6 +36,7 @@ def _make_web_dir(tmp_path: Path) -> tuple[Path, Path]:
 
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_web_build_prepares_once_and_skips_a_current_product(source_products):
     root, acquired = source_products
@@ -48,6 +49,7 @@ def test_web_build_prepares_once_and_skips_a_current_product(source_products):
     assert len(_events(root)) == 2
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("fatal", [False, True])
 def test_web_failure_is_not_success_even_with_an_old_dist(source_products, fatal):
@@ -63,6 +65,7 @@ def test_web_failure_is_not_success_even_with_an_old_dist(source_products, fatal
     assert not (root / "hermes_cli/web_dist/hermes-build.json").exists()
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_failed_preparation_never_runs_web_compilation(source_products):
     root, acquired = source_products
@@ -73,6 +76,7 @@ def test_failed_preparation_never_runs_web_compilation(source_products):
     assert not (root / "hermes_cli/web_dist/hermes-build.json").exists()
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 def test_web_rebuild_reuses_the_existing_desktop_union(source_products):
     from hermes_cli.source_build import build_update_products
@@ -87,6 +91,7 @@ def test_web_rebuild_reuses_the_existing_desktop_union(source_products):
     assert (root / "node_modules/apps-desktop").exists()
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize('existing', [False, True])
 def test_contended_build_waits_and_rechecks_winner(tmp_path, monkeypatch, existing):
@@ -125,6 +130,7 @@ def test_contended_build_waits_and_rechecks_winner(tmp_path, monkeypatch, existi
     assert not worker.is_alive()
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_lock_open_failure_does_not_start_an_unprotected_build(source_products):
     root, acquired = source_products

@@ -11,6 +11,7 @@ import pytest
 from hermes_cli import config as config_api
 from hermes_cli import gateway
 from hermes_cli import gateway_setup_service as setup_service
+from hermes_platform.host import runtime as host_runtime
 
 
 @pytest.fixture
@@ -57,6 +58,8 @@ def supervisor(tmp_path, monkeypatch):
         peer.write_bytes((bin_dir / "systemctl").read_bytes())
         peer.chmod(0o700)
         monkeypatch.setattr(gateway, "_systemctl_cmd", lambda system=False: [str(peer)])
+        # A host with a user service manager: inside a container setup refuses to install one.
+        monkeypatch.setattr(host_runtime, "_container_detected", False)
         yield profile, calls
 
 

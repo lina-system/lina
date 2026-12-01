@@ -13,9 +13,11 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import honcho_runtime
 
 __all__ = ["honcho_runtime"]
 
+pytestmark = pytest.mark.needs("docker")
+
 
 @pytest.mark.parametrize("mode", ["unified", "directional"])
-def test_selected_ai_scope_maps_participants_but_not_other_recall(_memory_store, tmp_path, mode):
+def test_selected_ai_scope_maps_participants_but_not_other_recall(_memory_store, tmp_path, mode, honcho_runtime):
     python = honcho_python()
     admin = _memory_store.superuser_dsn()
     with database(admin, "lina") as target:

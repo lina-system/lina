@@ -291,6 +291,7 @@ def test_incremental_copy_drops_removed_source_without_deleting_provider_files(t
     assert sentinel.read_text() == "retain"
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_payload_smoke_uses_relocated_manifest_commands(tmp_path):
     out, data = inputs_fixture(tmp_path)

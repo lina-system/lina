@@ -218,6 +218,7 @@ def test_private_home_and_source_cannot_be_children_of_cached_roots(tmp_path, mo
         describe_cache(nested, cache, "test")
 
 
+@pytest.mark.needs("node")
 def test_restored_npm_cache_installs_offline_and_excludes_job_secrets(tmp_path):
     """node_modules is not transported; npm's content cache alone must let a fresh
     checkout install offline, and job-local secrets never ride along."""

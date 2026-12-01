@@ -4,6 +4,7 @@ import json
 import subprocess
 
 import psycopg
+import pytest
 
 from hermes_cli.migrate_memory_honcho import migrate_honcho
 from tests.hermes_cli._migrate_memory_honcho_fixture import (
@@ -12,8 +13,10 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import (
 
 __all__ = ["honcho_runtime"]
 
+pytestmark = pytest.mark.needs("docker")
 
-def test_shared_workspace_imports_two_agents_without_cross_references(_memory_store, tmp_path):
+
+def test_shared_workspace_imports_two_agents_without_cross_references(_memory_store, tmp_path, honcho_runtime):
     # Given: both legacy profiles recall from the same physical workspace and share a session.
     admin = _memory_store.superuser_dsn()
     dump = tmp_path / "shared.dump"

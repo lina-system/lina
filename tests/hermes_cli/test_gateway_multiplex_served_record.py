@@ -18,6 +18,8 @@ import os
 
 import pytest
 
+from hermes_platform.host import runtime as host_runtime
+
 
 @pytest.fixture
 def served_root(tmp_path, monkeypatch):
@@ -113,6 +115,8 @@ def test_setup_gateway_service_step_skips_install_for_served_profile(served_root
     calls: list[str] = []
     # The orchestrator reads every service primitive through ``hermes_cli.gateway``; patch that binding.
     monkeypatch.setattr(gw, "supports_systemd_services", lambda: True)
+    # Outside a container: inside one, setup leaves supervision to the container runtime.
+    monkeypatch.setattr(host_runtime, "_container_detected", False)
     monkeypatch.setattr(gw, "_is_service_running", lambda: False)
     monkeypatch.setattr(gw, "_is_service_installed", lambda: "install" in calls)
     monkeypatch.setattr(gw, "has_conflicting_systemd_units", lambda: False)
@@ -164,6 +168,8 @@ def test_service_verbs_do_not_start_a_second_gateway(served_root, monkeypatch, v
     monkeypatch.setattr(gw, "_installed_service_kind_for", lambda *a, **k: "systemd")
     monkeypatch.setattr(gw, "is_managed", lambda: False)
     monkeypatch.setattr(gw, "is_termux", lambda: False)
+    # Outside a container: inside one, `install --force` refuses a user-scope unit.
+    monkeypatch.setattr(host_runtime, "_container_detected", False)
     fn = getattr(gw, f"_cmd_{verb}")
     ns = argparse.Namespace(system=False, all=False, force=False, run_as_user=None)
     if verb == "restart":

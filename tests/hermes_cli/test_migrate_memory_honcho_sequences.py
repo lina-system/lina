@@ -17,9 +17,11 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import (
 
 __all__ = ["honcho_runtime"]
 
+pytestmark = pytest.mark.needs("docker")
+
 
 @pytest.fixture
-def sequence_archive(_memory_store, tmp_path):
+def sequence_archive(_memory_store, tmp_path, honcho_runtime):
     admin = _memory_store.superuser_dsn()
     with database(admin) as source, database(admin, "lina") as target:
         upgrade(source, "public", "c4d8e2f6a1b3", honcho_python(), tmp_path)

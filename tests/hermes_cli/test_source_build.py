@@ -77,6 +77,7 @@ def test_automatic_build_preserves_pm_admission_intent(monkeypatch):
     assert intent == [False]
 
 
+@pytest.mark.needs("node")
 def test_installed_npm_does_not_authorize_missing_workspace_dependencies(source_checkout, monkeypatch):
     from hermes_cli.source_build import prepare_source_dependencies, source_build_env
 
@@ -94,8 +95,9 @@ def test_installed_npm_does_not_authorize_missing_workspace_dependencies(source_
 
 @pytest.fixture
 def source_checkout(tmp_path, monkeypatch):
+    # A fixture cannot carry a marker: every test that uses it declares needs("node").
     node, npm = shutil.which("node"), shutil.which("npm")
-    assert node and npm, "source-build integration requires node and npm"
+    assert node and npm, 'source-build integration requires node and npm: mark the test needs("node")'
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -208,6 +210,7 @@ def _events(root):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
 def test_preparation_reuses_only_the_exact_completed_workspace_union(source_checkout):
     from hermes_cli.source_build import prepare_source_dependencies, source_build_env
@@ -252,6 +255,7 @@ def test_preparation_reuses_only_the_exact_completed_workspace_union(source_chec
     assert len(_events(root)) == 2
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("desktop", [False, True])
 def test_update_builds_selected_products_after_one_union_preparation(source_products, desktop):
@@ -275,6 +279,7 @@ def test_update_builds_selected_products_after_one_union_preparation(source_prod
     assert not list((root / "apps/desktop").glob(".staging-*"))
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 def test_update_recompiles_only_products_whose_inputs_changed(source_products):
     from hermes_cli.source_build import build_update_products
@@ -296,6 +301,7 @@ def test_update_recompiles_only_products_whose_inputs_changed(source_products):
     assert products() == ["web"]
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("step", ["tui", "web", "desktop"])
 def test_update_failure_raises_without_retries_or_replacing_live_app(source_products, step):
@@ -321,6 +327,7 @@ def test_update_failure_raises_without_retries_or_replacing_live_app(source_prod
         assert not (Path(os.environ["HERMES_HOME"]) / "desktop-build-stamp.json").exists()
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("failure", ["npm-unavailable", "desktop-after-long-feature-failure"])
 def test_unbuilt_desktop_is_named_on_one_whole_line(source_products, monkeypatch, capsys, failure):
@@ -350,6 +357,7 @@ def test_unbuilt_desktop_is_named_on_one_whole_line(source_products, monkeypatch
     assert [line for line in lines if line.startswith("Desktop app build owed:")] == [expected]
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 def test_desktop_dependency_failure_still_builds_the_tui_and_web_ui(source_products, capsys):
     # A host whose compiler rejects a Desktop-only native addon (node-pty on g++ 9) used to lose
@@ -369,6 +377,7 @@ def test_desktop_dependency_failure_still_builds_the_tui_and_web_ui(source_produ
     assert "hermes uninstall --gui" in out
 
 
+@pytest.mark.needs("node")
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("desktop", [False, True])
 def test_module_cli_builds_the_requested_products(source_products, desktop, monkeypatch):

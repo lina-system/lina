@@ -7,6 +7,13 @@ import pytest
 from hermes_cli import config
 
 
+@pytest.fixture(autouse=True)
+def _host_policy(monkeypatch):
+    # In a container ensure_hermes_home chmods nothing, so neither the 0o700 home nor the
+    # preserved operator links below would be exercised; these tests pin the host policy.
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: False)
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("subdir", (".", *config._HERMES_HOME_SUBDIRS))
 def test_unavailable_directory_links_are_diagnosed_without_creating_targets(tmp_path, monkeypatch, subdir):

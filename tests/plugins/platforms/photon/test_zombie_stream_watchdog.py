@@ -61,6 +61,7 @@ def _run_staleness_harness(script: str) -> dict[str, Any]:
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 
+@pytest.mark.needs("node")
 def test_probe_message_id_is_guid_shaped_and_unique() -> None:
     out = _run_staleness_harness(
         """
@@ -74,6 +75,7 @@ def test_probe_message_id_is_guid_shaped_and_unique() -> None:
     assert re.fullmatch(guid_re, out["second"])
     assert out["first"] != out["second"]
 
+@pytest.mark.needs("node")
 def test_probe_rejection_classification_is_strict() -> None:
     """Only not-found-shaped rejections prove liveness; everything else is
     inconclusive — a rejected probe is NEVER treated as alive (#45580's
@@ -101,6 +103,7 @@ def test_probe_rejection_classification_is_strict() -> None:
         assert out[name]["alive"] is False, name
         assert out[name]["inconclusive"] is True, name
 
+@pytest.mark.needs("node")
 def test_should_probe_requires_silence_past_threshold_and_cooldown() -> None:
     out = _run_staleness_harness(
         """
@@ -121,6 +124,7 @@ def test_should_probe_requires_silence_past_threshold_and_cooldown() -> None:
     assert out["watchdogDisabled"] is False
     assert out["watchdogDisabledNegative"] is False
 
+@pytest.mark.needs("node")
 def test_zombie_requires_probe_proven_connectivity_never_silence_alone() -> None:
     """The core conservatism rule: shared lines can be quiet for hours, so a
     zombie is declared only when the stream is silent past threshold AND a

@@ -162,7 +162,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("shell", ["bash", "node"])
+@pytest.mark.parametrize("shell", ["bash", pytest.param("node", marks=pytest.mark.needs("node"))])
 def test_posix_build_children_stamp_old_and_new_without_changing_parent(tmp_path, shell):
     _stamp_probe(tmp_path, shell)
 

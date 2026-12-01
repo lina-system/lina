@@ -1,5 +1,7 @@
 """The shipped migration report enumerates the references checked on this run."""
 
+import pytest
+
 from hermes_cli.migrate_memory_honcho import migrate_honcho
 from hermes_cli.migrate_memory_honcho_graph import TABLES, renamed
 from hermes_cli.migrate_memory_honcho_ids import namespace
@@ -11,6 +13,7 @@ from tests.hermes_cli._migrate_memory_honcho_fixture import honcho_runtime
 __all__ = ["honcho_runtime", "sequence_archive"]
 
 
+@pytest.mark.needs("docker")
 def test_migration_report_exposes_counted_reference_inventory(sequence_archive):
     # Given / When: a real archive with relational and JSON references is imported.
     report = migrate_honcho(**sequence_archive)

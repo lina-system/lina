@@ -10,7 +10,9 @@ import pytest
 from hermes_cli.migrate_memory_honcho_stage import upgrade
 
 
-def test_default_upgrade_uses_installed_image(tmp_path):
+def test_default_upgrade_uses_installed_image(tmp_path, monkeypatch):
+    # The docker run is mocked below, so a docker CLI on this machine is not needed.
+    monkeypatch.setattr("hermes_platform.resolver.locate_command", lambda name: SimpleNamespace(command=[name]))
     with patch("hermes_cli.migrate_memory_honcho_stage.subprocess.run",
                return_value=subprocess.CompletedProcess([], 0)) as run:
         upgrade("host=127.0.0.1 dbname=copied", "public", "l13_message_split", None, tmp_path)

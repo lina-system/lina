@@ -18,6 +18,13 @@ import pytest
 pytestmark = pytest.mark.platforms("posix")
 
 
+def _assume_host(case: unittest.TestCase) -> None:
+    """A container relaxes these modes; the owner-only host policy is what is under test."""
+    patcher = patch("hermes_constants._detect_container", return_value=False)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 class TestCronFilePermissions(unittest.TestCase):
     """Verify cron files get secure permissions."""
 
@@ -25,6 +32,7 @@ class TestCronFilePermissions(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         self.cron_dir = Path(self.tmpdir) / "cron"
         self.output_dir = self.cron_dir / "output"
+        _assume_host(self)
 
     def tearDown(self):
         import shutil
@@ -89,6 +97,7 @@ class TestConfigFilePermissions(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp()
+        _assume_host(self)
 
     def tearDown(self):
         import shutil

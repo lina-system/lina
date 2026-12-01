@@ -35,11 +35,13 @@ def bundle(tmp_path, monkeypatch):
     return tmp_path, archive, dist
 
 
+@pytest.mark.needs("node")
 def test_readable_packaged_entry_passes(bundle):
     root, _, _ = bundle
     verify.verify_windows_desktop_update(root)
 
 
+@pytest.mark.needs("node")
 @pytest.mark.parametrize('damage', ['archive', 'truncated', 'entry', 'empty-index', 'unreadable-index', 'no-module'])
 def test_current_stamp_does_not_hide_damaged_output(bundle, damage):
     root, archive, dist = bundle
@@ -79,6 +81,7 @@ def _app_only_under(root):
     return lookup
 
 
+@pytest.mark.needs("node")
 def test_caller_root_without_a_packaged_app_falls_back_to_the_checkout(bundle, tmp_path, monkeypatch):
     # A hand-off script read before the pull still passes HERMES_HOME, which never
     # holds a packaged app. The healthy checkout it just wrote must be verified instead.
@@ -88,6 +91,7 @@ def test_caller_root_without_a_packaged_app_falls_back_to_the_checkout(bundle, t
     verify.verify_windows_desktop_update(tmp_path / 'hermes_home')
 
 
+@pytest.mark.needs("node")
 def test_caller_root_that_has_a_packaged_app_is_verified_as_given(bundle, tmp_path, monkeypatch):
     # Fail-closed: the fallback is for a root with nothing to read, never a way to
     # launder a damaged build past the receipt by switching to a healthy tree.

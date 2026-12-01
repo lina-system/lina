@@ -317,6 +317,8 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     monkeypatch.delenv("VERCEL_PROJECT_ID", raising=False)
     monkeypatch.setenv("VERCEL_TEAM_ID", "team")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
+    # Inside a container the doctor reports the local backend instead, so pin the host answer.
+    monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
@@ -1116,6 +1118,8 @@ class TestGitHubTokenCheck:
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"Logged in to github.com")
 
         monkeypatch.setattr(subprocess, "run", gh_2_98)
+        # gh's output is faked, so its presence is too: the check looks gh up before running it.
+        monkeypatch.setattr(doctor_tools, "_safe_which", lambda name: f"/opt/fake/bin/{name}")
         assert doctor_state._gh_authenticated() is True
 
 

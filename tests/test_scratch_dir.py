@@ -212,6 +212,8 @@ class TestScratchDirPermissionPolicy:
         for var in ("HERMES_HOME_MODE", "HERMES_MANAGED", "HERMES_CONTAINER",
                     "HERMES_SKIP_CHMOD", "HERMES_UID", "HERMES_GID"):
             monkeypatch.delenv(var, raising=False)
+        # A container relaxes the policy; the host answer is the default under test here.
+        monkeypatch.setattr("hermes_constants._detect_container", lambda: False)
 
     def test_default_is_owner_only(self, tmp_path, monkeypatch):
         self._isolate_env(monkeypatch, tmp_path)

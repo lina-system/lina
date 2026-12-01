@@ -21,9 +21,13 @@ from tests._fixtures.memory_store import IMAGE
 HONCHO_TEST_IMAGE = "lina-honcho-test:" + uuid.uuid4().hex
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def honcho_runtime():
-    """Own one image for this test process and remove it after all databases close."""
+    """Own one image for this test process and remove it after all databases close.
+
+    Requested only by tests and fixtures that reach the image (they are marked
+    ``needs("docker")``), so a module's pure tests run without Docker.
+    """
     from hermes_cli import store
 
     previous = store.HONCHO_IMAGE

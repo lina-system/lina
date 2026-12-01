@@ -5,9 +5,12 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
+
 from scripts.bundles.desktop import npm_command
 
 
+@pytest.mark.needs("node")
 def test_bundle_npm_runs_workspace_from_unrelated_directory(tmp_path):
     node = shutil.which("node")
     assert node, "the build acceptance lane must provide Node/npm"
