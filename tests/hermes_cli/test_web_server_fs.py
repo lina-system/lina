@@ -354,43 +354,6 @@ def test_fs_download_rejects_sensitive_files(client, tmp_path):
     assert response.status_code == 403
 
 
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("endpoint", ["/api/fs/download", "/api/fs/read-data-url"])
-@pytest.mark.parametrize("prefix", ["/", "/cygdrive/", "/mnt/"])
-def test_fs_media_shell_paths_deliver_files_and_preserve_access_checks(client, tmp_path, endpoint, prefix):
-    """MEDIA may reuse the path a successful Git Bash command used."""
-    target = tmp_path / "checklist with spaces #1.txt"
-    target.write_bytes(b"Weekend checklist\n[ ] Take a walk\n")
-    sensitive = tmp_path / ".env"
-    sensitive.write_bytes(b"SECRET=must-not-be-delivered")
-
-    def shell_path(path):
-        native = path.as_posix()
-        return f"{prefix}{native[0].lower()}{native[2:]}"
-
-    for path in (shell_path(target), str(target), target.as_uri()):
-        response = client.get(endpoint, params={"path": path})
-        assert response.status_code == 200, response.text
-        data = (base64.b64decode(response.json()["dataUrl"].split(",", 1)[1])
-                if endpoint.endswith("read-data-url") else response.content)
-        assert data == target.read_bytes()
-
-    for path, expected in ((sensitive, 403), (tmp_path / "missing.txt", 404)):
-        response = client.get(endpoint, params={"path": shell_path(path)})
-        assert response.status_code == expected, response.text
-        assert "must-not-be-delivered" not in response.text
-
-    from hermes_constants import get_hermes_home
-    from hermes_state import SessionDB
-    SessionDB(db_path=get_hermes_home() / "state.db").close()  # read-only lookups need an initialized store
-    invalid_session = client.get(endpoint, params={
-        "path": shell_path(target), "profile": "default", "session_id": "missing-session",
-    })
-    assert invalid_session.status_code == 404, invalid_session.text
-    client.headers.pop(web_server._SESSION_HEADER_NAME)
-    assert client.get(endpoint, params={"path": shell_path(target)}).status_code == 401
-
-
 @pytest.mark.platforms("posix")
 def test_fs_media_posix_paths_are_not_interpreted_as_windows_drives():
     from hermes_cli.web_server_files import _fs_path
@@ -1171,53 +1134,6 @@ def test_fs_download_cwd_mount_wins_then_falls_back_to_workspace_sandbox(
     )
     assert sandbox_hit.status_code == 200
     assert sandbox_hit.content == b"sandbox-file"
-
-
-@pytest.mark.platforms("windows")
-def test_agent_fs_path_translates_before_host_normalization(monkeypatch, tmp_path):
-    """On a Windows gateway ``_fs_path("/workspace/x")`` anchors to the current
-    drive (``D:\\workspace\\x``) and could serve an unrelated host file; the
-    container path must reach the translator verbatim, before normalization."""
-    from hermes_cli import web_server_files
-
-    mapped = tmp_path / "x.txt"
-    seen = []
-
-    def translate(candidate, session_key="", workspace_key="", *, quiet=False, workspace_cwd=""):
-        seen.append(candidate.as_posix())
-        return mapped
-
-    monkeypatch.setenv("TERMINAL_ENV", "docker")
-    monkeypatch.setattr("gateway.platforms.base._translate_docker_container_media_path", translate)
-
-    def boom(*_a, **_k):
-        raise AssertionError("_fs_path must not run when translation succeeds")
-
-    monkeypatch.setattr(web_server_files, "_fs_path", boom)
-
-    assert web_server_files._agent_fs_path("/workspace/x.txt") == mapped
-    assert seen == ["/workspace/x.txt"]
-
-
-@pytest.mark.platforms("windows")
-def test_agent_fs_path_unmapped_container_path_404s_on_windows(monkeypatch):
-    """A container path that misses translation must not fall back to the drive."""
-    from fastapi import HTTPException
-
-    from hermes_cli import web_server_files
-
-    monkeypatch.setenv("TERMINAL_ENV", "docker")
-    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
-    monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
-
-    def boom(*_a, **_k):
-        raise AssertionError("an unmapped container path must not reach _fs_path")
-
-    monkeypatch.setattr(web_server_files, "_fs_path", boom)
-    with pytest.raises(HTTPException) as exc:
-        web_server_files._agent_fs_path("/workspace/x.txt")
-    assert exc.value.status_code == 404
-    assert "agent sandbox" in exc.value.detail
 
 
 @pytest.mark.platforms("posix")

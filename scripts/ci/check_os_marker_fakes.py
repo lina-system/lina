@@ -18,9 +18,6 @@ Flags, per ``tests/**/test_*.py`` without a whole-word ``platforms("macos")``:
 
 Opt out of one line with ``# os-marker: ok — <why>`` on that line (a pure
 function taking the platform as data is host-independent and stays unmarked).
-``_BASELINE`` lists the files that already faked macOS when this check landed;
-they are a burn-down list, not a policy — split the macOS arm out, mark it,
-and drop the entry (a stale entry fails the check).
 
 Run: python scripts/ci/check_os_marker_fakes.py [tests_root]
 """
@@ -45,13 +42,6 @@ _FAKES = (
     re.compile(r"""\.platform\s*=\s*["']darwin["']"""),
     re.compile(r"""\bplatform\.system\b.*(?:lambda[^:]*:|return_value\s*=)\s*["']Darwin["']"""),
 )
-
-# Files that faked macOS before this check existed (#111866). Burn down, never extend.
-_BASELINE = frozenset(
-    {
-    }
-)
-
 
 def _code_lines(text: str) -> list[tuple[int, str, str]]:
     """Yield ``(lineno, code, raw)`` with the ``#`` comment stripped from *code*.
@@ -100,22 +90,18 @@ def main(argv: list[str]) -> int:
         print(f"error: no such directory: {root}", file=sys.stderr)
         return 2
     hits = find_unmarked_fakes(root, repo_root)
-    new = {rel: lines for rel, lines in hits.items() if rel not in _BASELINE}
-    stale = sorted(_BASELINE - set(hits))
-    for rel, lines in sorted(new.items()):
+    for rel, lines in sorted(hits.items()):
         for n, line in lines:
             print(f"{rel}:{n}: fakes macOS without @pytest.mark.{MARKER}: {line}")
-    if new:
+    if hits:
         print(
-            f"\n{len(new)} test file(s) make the interpreter believe it is on macOS but carry no "
+            f"\n{len(hits)} test file(s) make the interpreter believe it is on macOS but carry no "
             f"`{MARKER}` marker, so the macOS lane never imports them (tests/AGENTS.md § Don't fake the "
             f"host OS). Split the macOS arm into its own `@pytest.mark.{MARKER}` test that runs the "
             f"real branch, or mark `# {OPT_OUT} — <why>` on a host-independent line.",
             file=sys.stderr,
         )
-    for rel in stale:
-        print(f"{rel}: listed in _BASELINE but no longer fakes macOS — remove the entry")
-    return 1 if new or stale else 0
+    return 1 if hits else 0
 
 
 if __name__ == "__main__":

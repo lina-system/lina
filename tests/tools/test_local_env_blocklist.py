@@ -697,27 +697,6 @@ class TestNativeEnvironmentContracts:
     def _no_bin_injection(self, monkeypatch):
         monkeypatch.setattr(local, "_HERMES_BIN_DIR", None)
 
-    @pytest.mark.platforms("windows")
-    def test_windows_hermes_owned_paths_stripped(self):
-        """On Windows, a Hermes venv site-packages entry written with
-        backslashes is stripped by the same Hermes-owned check, while a
-        user Windows path is preserved.  Windows-only: POSIX ``Path`` does
-        not split on backslashes, so this cannot be meaningfully simulated
-        on a POSIX host."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
-
-        venv_sp = str(_running_site())
-        # Windows form: C:\...\venv\Lib\site-packages (backslashes)
-        hermes_win = venv_sp
-        user_win = "D:\\\\user\\\\lib"
-        env = {
-            "PYTHONPATH": ";".join([hermes_win, user_win]),
-        }
-        _strip_hermes_owned_pythonpath(env)
-        entries = env["PYTHONPATH"].split(";")
-        assert hermes_win not in entries
-        assert user_win in entries
-
     def test_empty_pythonpath_unchanged(self):
         """An empty PYTHONPATH is a no-op (falsy -> early return)."""
         from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
@@ -755,42 +734,6 @@ class TestNativeEnvironmentContracts:
 
         assert env["PYTHONPATH"] == user_pp
 
-
-    @pytest.mark.platforms("windows")
-    def test_base_python_sanitizer_uses_validated_separate_runtime_venv(self, tmp_path, monkeypatch):
-        """A base interpreter strips the exact Windows runtime site-packages.
-
-        This deliberately uses a synthetic Hermes venv separate from the test
-        runner: sys.prefix represents base Python, while validated VIRTUAL_ENV
-        identifies ``<repo>/venv`` as the Hermes runtime producer contract.
-        """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
-
-        repo_root = tmp_path / "hermes-agent"
-        runtime_venv = repo_root / "venv"
-        runtime_sp = runtime_venv / "Lib" / "site-packages"
-        runtime_sp.mkdir(parents=True)
-        (runtime_venv / "pyvenv.cfg").write_text("version = 3.11\n", encoding="utf-8")
-        base_prefix = tmp_path / "base-python"
-        unrelated = "/custom/lib/python3.13/site-packages"
-
-        monkeypatch.setattr(local, "_hermes_repo_root_aliases", (repo_root,))
-        monkeypatch.setattr(local, "_in_venv", False)
-        monkeypatch.setattr(local, "_hermes_site_packages", None)
-        monkeypatch.setattr(local.sys, "prefix", str(base_prefix))
-        monkeypatch.setattr(local.sys, "base_prefix", str(base_prefix))
-
-        env = {
-            "VIRTUAL_ENV": str(runtime_venv),
-            "PYTHONPATH": os.pathsep.join([str(runtime_sp), unrelated]),
-        }
-        result = local._sanitize_subprocess_env(env)
-
-        assert Path(local.sys.prefix) == base_prefix
-        assert runtime_venv != Path(local.sys.prefix)
-        assert result["PYTHONPATH"] == unrelated
-        assert "VIRTUAL_ENV" not in result
 
     def test_unrelated_virtual_env_is_not_runtime_provenance(self, tmp_path, monkeypatch):
         """An arbitrary inherited VIRTUAL_ENV cannot claim PYTHONPATH ownership."""
@@ -1190,49 +1133,6 @@ class TestNativeEnvironmentContracts:
         local_pythonpath._strip_hermes_owned_pythonpath(env)
         assert env["PYTHONPATH"].split(os.pathsep) == ["/home/user/my-lib"]
 
-    @pytest.mark.platforms("windows")
-    def test_validated_runtime_venv_lexical_after_repo_recovery(self, tmp_path, monkeypatch):
-        """uv-base gateway: once the lexical repo alias is recovered, a lexical
-        VIRTUAL_ENV (<lexical repo>/venv) validates and its site-packages is
-        stripped together with the repo root, while user entries survive.
-        """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
-
-        physical_root = _physical_repo_root(tmp_path)
-        venv_dir = physical_root / "venv"
-        venv_dir.mkdir(parents=True)
-        (venv_dir / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
-        configured_home = tmp_path / "configured-home"
-        configured_home.mkdir()
-        try:
-            _make_directory_link(configured_home / "hermes-agent", physical_root)
-        except OSError as exc:
-            pytest.skip(f"directory link unavailable on this host: {exc}")
-
-        lexical_root = configured_home / "hermes-agent"
-        aliases = local_pythonpath._build_hermes_repo_root_aliases(
-            physical_root.resolve(),
-            physical_root,
-            configured_home,
-        )
-        assert any(local_pythonpath._same_path(a, lexical_root) for a in aliases)
-        monkeypatch.setattr(local, "_hermes_repo_root_aliases", aliases)
-
-        lexical_venv = lexical_root / "venv"
-        validated = local_pythonpath._validated_runtime_venv({"VIRTUAL_ENV": str(lexical_venv)})
-        assert validated is not None
-        assert local_pythonpath._same_path(validated, lexical_venv)
-
-        local._hermes_site_packages = None
-        env = {"PYTHONPATH": os.pathsep.join([
-            str(lexical_root),
-            str(lexical_venv / "Lib" / "site-packages"),
-            "/home/user/my-lib",
-        ]), "VIRTUAL_ENV": str(lexical_venv)}
-        local_pythonpath._strip_hermes_owned_pythonpath(env)
-        assert env["PYTHONPATH"].split(os.pathsep) == ["/home/user/my-lib"]
-
 
 
 
@@ -1536,25 +1436,3 @@ class TestSanePathIncludesHomebrew:
         assert "/opt/homebrew/sbin" in path_entries
         # Original entries keep their leading precedence.
         assert path_entries[:4] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-
-
-    @pytest.mark.platforms("windows")
-    def test_make_run_env_preserves_windows_mixed_case_path_key(self, monkeypatch):
-        """Windows-only: ``_path_env_key`` looks for a case-insensitive PATH
-        key only on Windows, so the mixed-case ``Path`` preservation this
-        asserts is a genuinely Windows-native behaviour.
-
-        The Git Bash dir prepend is neutralised so the assertion is about the
-        key casing alone (a real Windows box has those dirs).
-        """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _make_run_env
-        # Keep the real home vars: the adapter-secret lookup resolves the profile home.
-        windows_env = {"Path": r"C:\Windows\System32;C:\Program Files\Git\bin",
-                       **{k: os.environ[k] for k in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HERMES_HOME")
-                          if k in os.environ}}
-        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
-        with patch.object(local_mod.os, "environ", windows_env):
-            result = _make_run_env({})
-        assert result["Path"] == windows_env["Path"]
-        assert "PATH" not in result

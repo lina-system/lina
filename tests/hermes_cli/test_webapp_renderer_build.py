@@ -124,11 +124,6 @@ def test_webapp_build_lock_excludes_a_second_open(tmp_path: Path):
     _assert_build_lock_excludes_second_open(tmp_path)
 
 
-@pytest.mark.platforms("windows")
-def test_webapp_build_lock_excludes_a_second_open_on_windows(tmp_path: Path):
-    _assert_build_lock_excludes_second_open(tmp_path)
-
-
 def test_launch_rebuilds_only_stale_or_forced_renderers(tmp_path: Path, monkeypatch):
     from hermes_cli import source_build
 

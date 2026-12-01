@@ -81,19 +81,13 @@ def test_posix_signal_path(): ...
 ```
 
 Other single-marker forms (each is a complete marker on its own):
-`platforms("windows")` (native Windows only), `platforms("not macos")`
-(anywhere except macOS), `platforms("windows", arch="arm64")` (native Windows
-on arm64), `platforms("posix")` (Linux or macOS).
+`platforms("not macos")` (anywhere except macOS), `platforms("linux",
+arch="arm64")` (Linux on arm64), `platforms("posix")` (Linux or macOS). No CI
+lane runs Windows, so do not add `platforms("windows")` tests.
 
 Specs: `linux`, `macos`, `windows`, `posix`, `any`, and `not <spec>`.
 The historic `linux_only` / `macos_only` / `windows_only` markers have been
 fully replaced — `platforms` is the only host-gating marker in the tree.
-
-**Live Windows process tests.** Claims about real Windows process behavior that
-mocks cannot reproduce (venv-holder scans, process-tree parentage, launcher/worker
-chains, detach semantics) live in the ``*_windows_live.py`` modules and run on a
-real Windows host. Assert against the gateway ancestor found by argv, not the
-direct parent (the venv shim makes every spawn a launcher/worker chain).
 
 **Use the marker, never a bare `skipif`.** `scripts/ci/list_os_marked_tests.py`
 decides which files an OS lane imports by resolving the quoted specs inside

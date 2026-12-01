@@ -12,13 +12,16 @@ Every probe result lands in the device's ``runner-probes.json``, which readiness
 Before all of it, a block the hub's settings declare (``worker.runners.<name>.install``) that the hub has no copy of
 yet is installed at its pin (``install_declared``): adding a tool is one block of settings, and the daily run installs,
 moves, probes and lists it. A built-in block the hub lacks stays ``hub prepare needed`` (#238): nobody asked for it.
+
+The hub's own copy of a block with seats gets its seat files put back here, each node's in ``runner-probe``
+(``lina_runner_seats``, lina#1017).
 """
 
 from __future__ import annotations
 
 import json
 
-from hermes_cli import lina_runner_probe, lina_runner_routes, lina_runners
+from hermes_cli import lina_runner_probe, lina_runner_routes, lina_runner_seats, lina_runners
 from hermes_cli import lina_runner_sync_state as state
 
 NODE_TIMEOUT_S = 900
@@ -101,6 +104,8 @@ def tend(run, name: str, pin: lina_runners.RunnerPin, rec: dict) -> None:
     """Steps 1-2 for one runner; nothing on a plan, and nothing for a runner the hub has no copy of."""
     if run.plan or lina_runners.current_version(run.root, pin) is None:
         return
+    if written := lina_runner_seats.put_back(pin):
+        rec["seats"] = {"put_back": written}
     asks = {}
     hub_probe, apply_route = route(run, name, pin, rec)
     if state.held(run.root, name, "hub"):
