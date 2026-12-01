@@ -56,13 +56,29 @@ def spec_for(worker: dict, name: str, hub_spec: dict | None = None) -> dict | No
     """The spec a node builds runner *name* from, for a run and for its probe alike: the node's own entry of that name
     (its local paths), else the hub's *hub_spec*, else the built-in; None when neither side defines it. The model
     is always the hub's (lina#257): a node entry without ``model_args`` takes the hub's, so the job's model reaches
-    the CLI."""
+    the CLI. So is the seat (lina#1017): the hub's ``seat`` adds that seat's settings to both argvs."""
     configured = worker.get("runners") if isinstance(worker.get("runners"), dict) else {}
     hub_spec = hub_spec or {}
     spec = configured.get(name) or hub_spec or specs(worker).get(name)
     if spec and spec is not hub_spec and not spec.get("model_args") and hub_spec.get("model_args"):
         spec = {**spec, "model_args": hub_spec["model_args"]}
+    if spec and hub_spec.get("seat"):
+        spec = seated(name, spec, hub_spec["seat"])
     return spec or None
+
+
+def seated(name: str, spec: dict, seat: str) -> dict:
+    """*spec* started on *seat* of the pin that serves runner *name*."""
+    from hermes_cli import lina_runner_seats
+    pin = lina_runner_seats.pin_for(name, spec)
+    try:
+        if pin is None:
+            raise lina_runner_seats.SeatError(f"runner {name} has no seats")
+        extra = lina_runner_seats.args(pin, seat)
+    except lina_runner_seats.SeatError as exc:
+        raise RunnerError(str(exc)) from exc
+    argv = list(spec.get("argv") or [])
+    return {**spec, "argv": [*argv, *extra], "follow_up_argv": [*(spec.get("follow_up_argv") or argv), *extra]}
 
 
 def default_name(worker: dict) -> str:

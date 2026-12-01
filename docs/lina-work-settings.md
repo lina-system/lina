@@ -11,11 +11,11 @@ and the magpie model list. A change applies from the next submit.
 devices:
   workers:
     build-a: {host: build-a, role: work, cap: 2, named_cap: 2, last: 0, fast: true, no_repo: false}
-    nas:     {host: nas, kind: file, role: files, omo: omo, deny: ["#recycle"], volumes: [/volume1],
+    nas:     {host: nas, kind: file, role: files, deny: ["#recycle"], volumes: [/volume1],
               root: lina-file-node, model_check: "http://127.0.0.1:3425/v1/models", scan_s: 300}
     laptop:  {host: laptop-ssh, role: person}  # status only: never a node
 worker:
-  default_runner: omo
+  default_runner: claude
   access: {files-agent: full, reader: read-only, builder: workspace-write}
   runners:
     codex: {type: command, argv: [codex, exec, "-"], on: true, model: "codex/impl-model:high",
@@ -34,9 +34,9 @@ worker:
 it is distinct from a runner's `access`. It participates in revisions, rollback and outside-edit tracking.
 A model is an alias or `<provider>/<id>[:<effort>]` in magpie's catalog form.
 
-Device `kind` is `lina` (default) or `file`. Only `kind: file` accepts `omo`, `deny`, `volumes`, `root`,
+Device `kind` is `lina` (default) or `file`. Only `kind: file` accepts `deny`, `volumes`, `root`,
 `model_check` and `scan_s`; its role defaults to `files`, and cannot be `work` or `person`.
-Omitted file fields use the worker reader's defaults: `omo: omo`, empty `deny`/`volumes`, `root: lina-file-node`,
+Omitted file fields use the worker reader's defaults: empty `deny`/`volumes`, `root: lina-file-node`,
 `model_check: http://127.0.0.1:3425/v1/models`, `scan_s: 300`. See [file-node configuration](file-node.md#configuration).
 
 The owner's personal laptops are never nodes. They are listed only as `role: person` devices, which carry status
@@ -49,6 +49,9 @@ validation refuses node fields on them. A personal laptop is never added with `r
 
 - the runner: `--runner`, else the first `routing` rule that holds for `--labels a,b` and `--size S|M|L` (a card
   session passes the issue's runner label and size), else `default_runner`. A runner with `on: false` is refused.
+- the seat, for a runner whose block has seats (Claude Code, lina#1017): `--seat`, else the block's
+  `default_seat` (`opus`). A seat the block lacks, or `--seat` for a runner without seats, is refused
+  ([seats](lina-runners.md#claude-code-seats-lina1017)).
 - the model: `--model`, else the runner's `model`, else the mode default (`models.defaults`), else the runner's own.
   When magpie has it `off`, `out_of_quota` or `no_account` and the fallback (the runner's `fallback_model`, else
   `models.fallback`) is usable, the run starts on the fallback and gets one `model_fallback` receipt
@@ -73,7 +76,7 @@ validation refuses node fields on them. A personal laptop is never added with `r
 Validation (nothing is written on a refusal, the reply names each path): unknown keys; unknown runners in
 `default_runner` and `routing`; an off default runner; node fields on a `person` device (only `host`, `role` and
 `kind: lina` are accepted); any device without a non-empty `host`; a kind other than `lina` or `file`;
-file-only fields on another kind; a file device with `role: work|person`; empty/non-text `omo` or `root`;
+file-only fields on another kind; a file device with `role: work|person`; empty/non-text `root`;
 `deny`/`volumes` other than lists of non-blank texts (empty lists are allowed); `model_check` other than an
 http/https URL with a host; `scan_s` other than a positive integer (booleans are refused);
 `worker.access` other than a mapping of agent names (letters, digits, `-`, `_`, up to 41 characters) to
@@ -85,9 +88,9 @@ revision; at most 128 devices, 64 runners and 64 rules.
 
 The owner's rules for picking a worker; the settings above carry them out.
 
-- **Default worker:** `omo` (`default_runner`), for every kind of goal unless an exception below applies.
+- **Default worker:** the Claude Code runner (`claude`, `default_runner`), for every kind of goal unless an exception below applies (owner decision, 12-01).
 - **Exceptions:**
-  - web research goes to the computer-use agent; research that reads a repository stays with `omo`;
+  - web research goes to the computer-use agent; research that reads a repository stays with the default runner (`claude`);
   - the prose of a report is written by the `agy` runner from the situation and the raw material, and its facts are
     checked afterwards;
   - creative work has no worker by default: the creative agent does it and the owner picks;

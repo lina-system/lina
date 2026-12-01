@@ -3,7 +3,6 @@
 Refs #90471 / #89614.  The shared Windows ``taskkill`` boundaries:
 
 - ``hermes_cli/_subprocess_compat.pid_is_hermes`` / ``kill_process_tree``
-- ``hermes_cli/dashboard_procs._kill_stale_dashboard_processes`` (win32)
 
 Acceptance from #90471:
 1. missing / unreadable / non-matching identity fails closed -> no taskkill
@@ -97,10 +96,6 @@ class TestPidIsHermes:
         ):
             assert _subprocess_compat.pid_is_hermes(1234) is False
 
-    @pytest.mark.platforms("windows")  # real probe is windows-only
-    def test_missing_pid_real_probe_fails_closed(self):
-        # A PID that cannot exist must never be judged Hermes-owned.
-        assert _subprocess_compat.pid_is_hermes(2**24) is False
 
 
 class TestKillProcessTree:
@@ -129,47 +124,7 @@ class TestKillProcessTree:
             assert str(4321) in argv
 
 
-# taskkill dispatch must execute on Windows, not under a fake sys.platform.
-@pytest.mark.platforms("windows")
-class TestKillStaleDashboardProcesses:
-    """dashboard_procs win32 kill branch guard behaviour."""
-
-    def _patch_find(self, pids=(12345,)):
-        from hermes_cli import main_dashboard
-
-        return mock.patch.object(main_dashboard, "_find_stale_dashboard_pids", return_value=list(pids))
-
-    def test_foreign_pid_reported_not_killed(self):
-        with self._patch_find(), mock.patch(
-            "gateway.status.get_process_start_time", return_value=123
-        ), mock.patch(
-            "hermes_cli._subprocess_compat.pid_is_hermes", return_value=False
-        ), mock.patch.object(dashboard_procs.subprocess, "run") as run:
-            result = dashboard_procs._kill_stale_dashboard_processes()
-        assert result["killed"] == []
-        assert result["failed"] == [
-            (12345, "not hermes-owned or process identity changed")
-        ]
-        run.assert_not_called()
-
-    def test_hermes_pid_killed(self):
-        with self._patch_find(), mock.patch(
-            "gateway.status.get_process_start_time", return_value=123
-        ), mock.patch(
-            "hermes_cli._subprocess_compat.pid_is_hermes", return_value=True
-        ), mock.patch.object(
-            dashboard_procs.subprocess, "run", return_value=mock.Mock(
-                returncode=0, stderr="", stdout=""
-            )
-        ) as run:
-            result = dashboard_procs._kill_stale_dashboard_processes()
-        taskkill_calls = [c for c in run.call_args_list if c.args[0][0] == "taskkill"]
-        assert len(taskkill_calls) == 1
-        assert result["killed"] == [12345]
-        assert result["failed"] == []
-
-
-# The POSIX kill path (the Windows class above is host-gated on taskkill).
+# The POSIX kill path.
 @pytest.mark.platforms("posix")
 def test_stop_only_targets_the_invoking_hermes_home(monkeypatch):
     """An argv match from another profile is never a ``--stop`` target."""

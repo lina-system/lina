@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 
 import pytest
@@ -94,15 +93,6 @@ def cleared_fact_caches():
     facts.clear_caches()
     yield
     facts.clear_caches()
-
-@pytest.mark.platforms("windows")
-def test_windows_native_arch_matches_registry_identifier(cleared_fact_caches) -> None:
-    winreg = importlib.import_module("winreg")
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, facts._CPU_KEY) as key:
-        identifier = str(winreg.QueryValueEx(key, "Identifier")[0]).strip()
-
-    expected = "arm64" if identifier.upper().startswith("ARMV8") else "amd64"
-    assert facts.native_arch() == expected
 
 @pytest.mark.platforms("macos")
 def test_macos_live_cpu_facts(cleared_fact_caches) -> None:

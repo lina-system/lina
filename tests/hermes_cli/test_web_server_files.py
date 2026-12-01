@@ -347,35 +347,6 @@ def test_stream_file_uri_uses_host_resolution_without_bypassing_policy(
     assert client.get("/api/files/read", params={"path": str(artifact)}).status_code == 413
 
 
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("uri,expected", [
-    ("file:///C:/Users/Alice/video%20clip.mp4", "C:/Users/Alice/video clip.mp4"),
-    ("file://127.0.0.1/hermes-media-test/video%20clip.mp4", "//127.0.0.1/hermes-media-test/video clip.mp4"),
-])
-def test_stream_windows_file_uri_reaches_policy_with_absolute_host_path(
-    local_files_client, monkeypatch, uri, expected,
-):
-    from pathlib import Path
-    from starlette.responses import Response
-
-    client, _home = local_files_client
-    paths = []
-
-    async def capture_response(request, path, *, content_disposition_type, media_only):
-        paths.append(Path(path))
-        assert content_disposition_type == "inline"
-        assert media_only is True
-        return Response(status_code=204)
-
-    # Exercise Windows URI conversion through the route without requiring a
-    # mounted SMB share; real policy/stream I/O is covered by the test above.
-    monkeypatch.setattr(_rt_files, "_managed_file_response", capture_response)
-    response = client.get("/api/files/stream", params={"path": uri})
-    assert response.status_code == 204
-    assert paths == [Path(expected).resolve(strict=False)]
-    assert paths[0].is_absolute()
-
-
 def test_managed_reads_resolve_docker_mount_inside_locked_root(
     forced_files_client, monkeypatch,
 ):

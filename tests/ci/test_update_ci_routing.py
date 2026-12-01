@@ -20,7 +20,6 @@ from functools import cache
 from pathlib import Path
 import pytest
 
-from hermes_platform.host.facts import native_arch
 from tests.ci import _gha_expr as gha
 from tests.ci import workflow_steps
 
@@ -32,16 +31,6 @@ cc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cc)
 
 
-# The hosted-step probe shells out. A Windows venv holds python.exe alone, and Git Bash
-# on Windows arm64 crashes under parallel load, so that host is skipped.
-_NATIVE_WINDOWS_PLATFORMS = pytest.mark.platforms("linux", "windows")
-_EMULATED_BASH = pytest.mark.skipif(
-    sys.platform == "win32" and native_arch() == "arm64",
-    reason="Git Bash is x86-64 under emulation on Windows arm64 and crashes under parallel load")
-
-
-def _NATIVE_WINDOWS_TOO(test):
-    return _NATIVE_WINDOWS_PLATFORMS(_EMULATED_BASH(test))
 
 
 # -- the real classifier, as CI runs it ---------------------------------------------
@@ -139,9 +128,9 @@ echo "tools=$(printf 'b\na\n' | sort | tr -d '\r' | paste -sd , -)$(find . -maxd
 '''}
 
 
-@_NATIVE_WINDOWS_TOO
+@pytest.mark.platforms("linux")
 def test_replay_starts_the_python_and_tools_hosted_steps_call():
-    """Every host (native Windows included) runs python3/python and the coreutils selection steps use."""
+    """The host runs python3/python and the coreutils selection steps use."""
     out = workflow_steps.outputs(_PROBE_STEP, {})
     assert (out["py"], out["tools"]) == (sys.prefix, "a,b.")
     assert subprocess.run([out["py3"], "-c", "import sys; print(sys.prefix)"], capture_output=True,

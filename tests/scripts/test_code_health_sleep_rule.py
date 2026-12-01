@@ -152,7 +152,7 @@ def test_exit_belongs_to_the_loop_and_the_interval_to_its_body(src, flagged):
     ("tests/conftest.py", True),
     ("plugins/foo/tests/test_z.py", True),
     ("gateway/run.py", False),  # production sleeps are not this rule's business
-    ("scripts/release.py", False),
+    ("scripts/write_install_stamp.py", False),
 ])
 def test_scope_is_tests_only(path, applies):
     assert rule_applies(RULES_BY_ID["HX013"], path) is applies
