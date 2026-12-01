@@ -77,8 +77,8 @@ speaks for a lost node.
   hub's models without a call through that link, and the real-call probe
   (#531) stays the proof. The probe reports `model_path: ok` / `down` with
   `model_path_why`. Only a runner that reaches its model through the node's
-  magpie is asked for: the omo runner, or a pinned runner whose sign-in is
-  `magpie` (claude, codex and their ACP adapters; `device.needs_model_path`).
+  magpie is asked for: a pinned runner whose sign-in is `magpie` (claude,
+  codex and their ACP adapters; `device.needs_model_path`).
   A command runner carrying its own credentials (grok, agy, cursor-agent) and
   a pin whose sign-in is unknown (dsh) needs no model path; its probe and
   hello then carry no `model_path` field at all and the node bids as usual,
@@ -184,7 +184,7 @@ A command runner declares `access_args`, a mapping from modes to argv lists
 appended on starts, follow-ups and answers. Without that mapping, its fixed
 `access` is its only supported mode; with neither declaration it cannot start.
 The ACP examples in `lina-worker.example.yaml` use protocol permission answers instead of CLI bypass flags.
-The omo runner sets a session preset only for `read-only`. Both hub and
+The built-in `claude` command runner declares `access_args` for `read-only` and `workspace-write` (`full` requires an explicit runner config). Both hub and
 device refuse unsupported modes with a reason.
 
 ## ACP runners
@@ -236,35 +236,8 @@ The wire format follows the [public ACP schema](https://agentclientprotocol.com/
 Real-node runs of these agents, each ending on its work card, are checked when they move onto the nodes (#236).
 
 workspace-write is enforced by the task boundary, not by a shell grammar; the runner keeps edits inside the worktree and refuses commands whose cwd is outside it.
-As with omo, the LINA task boundary supplies the worktree, blocked push, read-only input copies and Linux
+The LINA task boundary supplies the worktree, blocked push, read-only input copies and Linux
 transient unit. The runner does not claim an OS sandbox or inspect shell command contents.
-
-omo: workspace-write is enforced by the task boundary (worktree, blocked push, read-only inputs), not by an omo preset, because the engine's workspace preset asks on every codemode eval
-
-`workspace-write` and `full` both omit `permissionPreset`, matching omo's
-own default (`full-access` without project/global overrides). Their session
-settings are identical; their distinction is the hub ceiling and recorded mode.
-The task brief requires work inside the worktree, inputs are read-only copies,
-push is blocked, and Linux workers run in transient units. This is the task
-boundary, not an omo filesystem sandbox; the shared daemon is not reconfigured.
-
-Omo permission dialogs are machine decisions, not human questions. The runner
-answers `Deny` for read-only writes, external workspace targets and requests it
-cannot classify; allowed in-workspace file edits receive `Allow once`. Decisions
-are recorded as `permission_denied` or `permission_allowed` with tool, target and
-mode. Hub, device and runner answer paths reject permission-dialog replies, even
-if the text is `Allow once`. A larger grant requires a new task.
-
-Installed omo-ai 5.1.77 engine sources (`@code-yeongyu/senpi` 2026.11.18) under
-`dist/core/extensions/builtin/permission-system/`: `config.js:4,8` defines the
-full-access default; `config.js:9-17` makes workspace ask by default and permits
-read/list/grep/edit/bash, but not eval. `parsers.js:180-196` always adds a separate
-eval permission even when a cell's tools request narrower permissions.
-Read-only retains its preset and automatically denies write/eval requests.
-If project/global rules cause a dialog in workspace/full, the machine policy
-still answers it, never a person: allowed targets receive Allow once and
-forbidden or unknown requests receive Deny. The narrow literal eval bridge is
-only a fallback for such dialogs, not a restriction on ordinary no-preset eval.
 
 `send --access` can retain or lower access for subsequent work, never raise it.
 Omitting the option preserves the recorded mode; answers preserve the current
