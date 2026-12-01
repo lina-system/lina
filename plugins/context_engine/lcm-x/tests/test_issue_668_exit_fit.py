@@ -277,3 +277,17 @@ def test_t13_exit_fit_keeps_the_fresh_tail(engine, caplog, room):
         assert any("LCM exit fit skipped" in r.getMessage() for r in caplog.records)
 
 
+def test_t14_exit_over_the_window_budget_is_a_plain_fit_that_warns(engine, caplog):
+    """A list the window budget no longer holds is a session at risk: the plain fit, its reason, the user warning."""
+    view = _stored_turns(engine, 20, 600)
+    measure = engine._survival_measure(view)
+    observed = measure + 30_000  # host overhead 20,000 (half the window): window budget 34,000 - 20,000
+    assert measure > engine._survival_fit_budget(view, observed)
+    with caplog.at_level(logging.WARNING, logger="hermes_lcm"):
+        result = engine._survival_fit(view, view, observed, "exit_fit:compressed",
+                                      request_cap=int(engine.threshold_tokens * 0.95))
+    assert len(result) < len(view)
+    assert engine._last_survival_fit["reason"] == "compressed"
+    assert engine._survival_fit_pending_warning is not None
+    applied = [r.getMessage() for r in caplog.records if "LCM survival fit applied" in r.getMessage()]
+    assert len(applied) == 1 and "reason=compressed" in applied[0]
