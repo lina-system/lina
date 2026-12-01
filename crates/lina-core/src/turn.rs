@@ -1,6 +1,6 @@
 //! One turn: admit, call, then commit or fail, each step one scoped transaction, none open while the model answers or
-//! a tool runs. A reply that asks for tools is a round: its call row is stored, the tools run, their results are
-//! stored, and the model is called again. The turn row holds the turn's state; this module keeps none of its own.
+//! a tool runs. A reply that asks for tools is a round (crate::round), and the model is called again. The turn row
+//! holds the turn's state; this module keeps none of its own.
 
 use std::error::Error as _;
 use std::iter;
@@ -15,9 +15,10 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::events;
-use crate::frames::{Frame, ToolCall};
+use crate::frames::Frame;
 use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::prompt;
+use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::Tools;
@@ -82,11 +83,6 @@ const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent
             $6)
     ON CONFLICT (uid) DO NOTHING";
 
-const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
-                                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
-    VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
-            $6, $7)";
-
 /// Also from `queued`: a turn whose start failed never became `running`.
 const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
@@ -120,9 +116,9 @@ struct Said {
 }
 
 /// One reply of the model: the messages it said, the tool calls it ended with, and its usage.
-struct Reply {
+pub struct Reply {
     messages: Vec<Said>,
-    calls: Vec<Call>,
+    pub calls: Vec<Call>,
     usage: Option<Value>,
 }
 
@@ -156,12 +152,12 @@ struct Entry {
     timestamp: f64,
 }
 
-fn uid(agent: &AgentId) -> String {
+pub fn uid(agent: &AgentId) -> String {
     format!("agent:{}:{}", agent.as_str(), Uuid::new_v4().simple())
 }
 
 /// A client that left does not stop its turn, so a closed response is not an error.
-fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
+pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
     let _ = frames.send(frame);
 }
 
@@ -273,7 +269,8 @@ pub async fn run(
     send(&frames, Frame::Done);
 }
 
-/// Calls the model, a round for each reply that asks for tools, until a reply without calls is committed.
+/// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
+/// round, is committed.
 async fn answer(
     store: &Store,
     model: &impl Model,
@@ -294,31 +291,46 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut tools = Tools::new(context.workdir.clone(), home.to_owned());
+    let mut round = Round::new(Tools::new(context.workdir.clone(), home.to_owned()));
     let mut said = Vec::new();
     loop {
-        let reply = call(store, model, &context, turn, frames).await?;
-        if reply.calls.is_empty() {
-            let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
-            return match commit(store, turn, &reply).await {
-                Ok(true) => {
-                    said.extend(reply.messages);
-                    Ok(Answer {
-                        said,
-                        last,
-                        usage: reply.usage,
-                    })
-                }
-                Ok(false) => Err(LOST.to_owned()),
-                Err(error) => Err(stored(error)),
+        let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;
+        if !reply.calls.is_empty() {
+            let halt = match round.take(store, turn, &mut reply, frames).await? {
+                Outcome::Dropped => continue,
+                Outcome::Stored => None,
+                Outcome::Halted(text) => Some(text),
+            };
+            said.extend(reply.messages);
+            let Some(text) = halt else { continue };
+            // The halt's reply is the turn's final answer, streamed as one message.
+            let mut messages = Vec::new();
+            for piece in [Piece::Start, Piece::Text(text)] {
+                take(&mut messages, piece, &turn.agent, frames);
+            }
+            reply = Reply {
+                messages,
+                calls: Vec::new(),
+                usage: reply.usage,
             };
         }
-        round(store, &mut tools, turn, &reply, frames).await?;
-        said.extend(reply.messages);
+        let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
+        return match commit(store, turn, &reply).await {
+            Ok(true) => {
+                said.extend(reply.messages);
+                Ok(Answer {
+                    said,
+                    last,
+                    usage: reply.usage,
+                })
+            }
+            Ok(false) => Err(LOST.to_owned()),
+            Err(error) => Err(stored(error)),
+        };
     }
 }
 
-fn stored(error: StoreError) -> String {
+pub fn stored(error: StoreError) -> String {
     report(&error);
     STORE_FAILED.to_owned()
 }
@@ -328,6 +340,7 @@ async fn call(
     store: &Store,
     model: &impl Model,
     context: &Context,
+    tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<Reply, String> {
@@ -349,7 +362,7 @@ async fn call(
         conversation: &conversation,
         system: &context.system,
         messages: &messages,
-        tools: &Tools::definitions(),
+        tools: &tools.definitions(),
     };
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();
@@ -375,7 +388,7 @@ async fn call(
         }
     });
     let completion = completion?;
-    for piece in splitter.finish() {
+    for piece in splitter.finish(!completion.calls.is_empty()) {
         take(&mut said, piece, &turn.agent, frames);
     }
     Ok(Reply {
@@ -402,66 +415,9 @@ fn message(row: &Row) -> Message {
     }
 }
 
-/// One round: the call row is stored before any tool runs, then each call runs in order, then the results are stored.
-async fn round(
-    store: &Store,
-    tools: &mut Tools,
-    turn: &Turn,
-    reply: &Reply,
-    frames: &UnboundedSender<Frame>,
-) -> Result<(), String> {
-    store
-        .scoped(&turn.agent, async |transaction| {
-            insert_reply(transaction, turn, reply).await
-        })
-        .await
-        .map_err(stored)?;
-    let mut results = Vec::new();
-    for call in &reply.calls {
-        let named = ToolCall {
-            call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            preview: Tools::preview(&call.name, &call.arguments),
-        };
-        send(frames, Frame::ToolStarted(named.clone()));
-        let result = tools.run(&call.name, &call.arguments).await;
-        send(
-            frames,
-            Frame::ToolEnded {
-                call: named,
-                failed: result.get("error").is_some(),
-            },
-        );
-        results.push(result.to_string());
-    }
-    store
-        .scoped(&turn.agent, async |transaction| {
-            let conversation = turn.conversation.to_string();
-            for (call, result) in reply.calls.iter().zip(&results) {
-                transaction
-                    .execute(
-                        TOOL_MESSAGE,
-                        &[
-                            &uid(&turn.agent),
-                            &turn.agent.as_str(),
-                            &conversation,
-                            &turn.id,
-                            result,
-                            &call.id,
-                            &call.name,
-                        ],
-                    )
-                    .await?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(stored)
-}
-
 /// Stores the reply's messages as assistant rows; its calls ride on the last, and a reply with calls that said nothing
 /// gets one empty row to carry them.
-async fn insert_reply(
+pub async fn insert_reply(
     transaction: &Transaction<'_>,
     turn: &Turn,
     reply: &Reply,
@@ -557,6 +513,7 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
 async fn fail(store: &Store, turn: &Turn, message: &str) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
+            transaction.execute(round::UNKNOWN, &[&turn.id]).await?;
             // A turn that already ended gets no second event.
             if transaction.execute(FAIL, &[&turn.id, &message]).await? == 1 {
                 events::append(transaction, &turn.agent).await?;
