@@ -153,8 +153,8 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 ## Agents, conversations and turns (`lina-core`)
 
 `crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`,
-`0038_agent_workdir.sql` and `0040_core_tool_calls.sql` add what the core stores. No Python code reads or writes these columns and tables, except
-that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
+`0038_agent_workdir.sql` and `0040_core_tool_calls.sql` add what the core stores. No Python code reads or writes
+these columns and tables, except that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
