@@ -531,7 +531,9 @@ def test_picker_words_follow_the_display_language(monkeypatch):
     assert spent.limit_line().startswith("Daily limit reached · resets ")
     monkeypatch.setenv("HERMES_LANGUAGE", "ko")
     assert mpu.usage_level_label("top_tier") == "대형"
-    assert not spent.limit_line().startswith("Daily limit reached")
+    ko_line = spent.limit_line()
+    assert ko_line and "limit_reached" not in ko_line and not ko_line.startswith("Daily limit reached")
+    assert mpu.compact_duration(FAR) in ko_line
     assert not spent.blocks("example/model-a")
     # Surfaces whose own text is English (setup picker, ACP) ask for English explicitly.
     assert spent.limit_line(lang="en").startswith("Daily limit reached")

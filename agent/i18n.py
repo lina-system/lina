@@ -186,7 +186,7 @@ def _config_language_cached(hermes_home: str) -> str | None:
             return None
         resolved = resolve_language_id(lang, hermes_home)
         if resolved is None:
-            logger.warning("display.language %r is not available; using English", lang)
+            logger.warning("display.language names a language that is not available; using English")
         return resolved or DEFAULT_LANGUAGE
     except Exception as exc:
         logger.debug("Could not read display.language from config: %s", exc)
