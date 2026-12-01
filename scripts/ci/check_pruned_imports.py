@@ -36,11 +36,7 @@ from pathlib import Path
 
 DEFAULT_UPSTREAM = "origin/upstream"
 
-EXCEPTIONS: dict[str, str] = {
-    "plugins/context_engine/lcm-x/bench/instruments/reliability/probe.py":
-        "LCM-X subtree bench file kept as upstream ships it; its acp_adapter imports are lazy, "
-        "inside functions LINA code and CI never call (CI runs only the subtree's tests/).",
-}
+EXCEPTIONS: dict[str, str] = {}
 
 _IMPORT_FUNCS = frozenset({"import_module", "__import__"})
 
