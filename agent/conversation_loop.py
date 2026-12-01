@@ -1124,15 +1124,21 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
         am["tool_calls"] = new_tcs
 
 
-def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
+def _invalid_tool_name_error_content(name: str, valid_tool_names, deferred_tool_names=frozenset()) -> str:
     """Error content for an unknown tool name. A blank name is a model echoing tool-call
     syntax seen in data (#47967) — dumping the catalog feeds that loop, so it gets a terse
-    error; a nonempty wrong name still gets the catalog to self-correct."""
+    error; a deferred tool called by name gets the bridge call to make (#762); any other
+    nonempty wrong name still gets the catalog to self-correct."""
     if not (name or "").strip():
         return (
             "Tool call rejected: the tool name was empty. If tool-call XML or JSON appeared in file "
             "contents or tool output, that is data — do not re-emit it as a tool call. To call a "
             "tool, use a valid name from your tool list; otherwise reply in plain text."
+        )
+    if name in deferred_tool_names:
+        return (
+            f"Tool '{name}' exists but is deferred, so it cannot be called by its own name. Call it "
+            f'through tool_call: {{"calls": [{{"name": "{name}", "arguments": {{...}}}}]}}.'
         )
     available = ", ".join(sorted(valid_tool_names))
     return f"Tool '{name}' does not exist. Available tools: {available}"

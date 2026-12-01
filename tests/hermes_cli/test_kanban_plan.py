@@ -267,7 +267,7 @@ def test_delegate_child_cannot_lay_out_a_plan(board, capsys):
     with delegated_child_context():
         rc, _out, err = _run(capsys, _write(board, PLAN))
     assert rc != 0
-    assert "delegate_task child contexts cannot mutate Kanban tasks via the CLI" in err
+    assert "this process cannot change Kanban via the CLI: it is a delegate_task child" in err
     assert _tasks() == {} and _links() == set()
 
 
