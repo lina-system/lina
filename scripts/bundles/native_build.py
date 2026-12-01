@@ -98,7 +98,7 @@ def main() -> int:
             if not all((args.source, args.work, args.cache, args.out)):
                 parser.error("preparation requires --source, --work, --cache and --out")
             if args.commit:
-                from scripts.releases.commit_build import require_commit
+                from scripts.bundles.commit_build import require_commit
                 require_commit(args.commit)
             prepared = prepare(args.source, args.work, args.cache, args.out, args.commit or args.ref or "HEAD")
             if args.prepare_only:
