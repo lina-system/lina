@@ -38,7 +38,7 @@ def apply_session_runtime(agent, cfg: dict) -> None:
     verbosity = str(section.get("text_verbosity") or "").strip().lower()
     if verbosity and verbosity not in {"low", "medium", "high"}:
         logger.warning(
-            "Unknown agent.text_verbosity %r; expected low, medium or high — ignoring", verbosity)
+            "Unknown agent.text_verbosity; expected low, medium or high — ignoring")
         verbosity = ""
     agent.text_verbosity = verbosity or None
     for key in _AGENT_FLAGS:
