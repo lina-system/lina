@@ -83,6 +83,25 @@ def test_the_run_s_record_names_the_seat_it_ran_on(lane):
     assert record.record(lane["root"], job["id"], time.time())["seat"] == "fable"
 
 
+def test_a_node_whose_hello_does_not_take_seats_gets_no_seated_run(lane, monkeypatch):
+    """A node from before seats would ignore ``runner_spec.seat`` and start the CLI without the seat's settings."""
+    from hermes_cli.worker import protocol
+    real = protocol.hello
+
+    def old_hello(worker_root):
+        found = real(worker_root)
+        found["capabilities"].pop(protocol.SEATS)
+        return found
+
+    monkeypatch.setattr(protocol, "hello", old_hello)
+    lane["hub"].submit({"briefs": [fakes.brief(lane["tmp"], "SCENARIO:done one")], "mode": "ulw", "topic": "seat",
+                        "bot": "tester", "runner": "claude", "wait": None, "host": None, "seat": "fable"})
+    serve.serve_once(lane["root"])
+
+    (job,) = lane["hub"].store.all()
+    assert (job["state"], job["host"]) == ("queued", None) and _ran(lane) == 0
+
+
 def test_a_seat_the_runner_does_not_have_is_refused_at_submit(lane):
     with pytest.raises(HubError, match=r"^runner claude has no seat 'large' \(seats: opus, fable\)$"):
         _submit(lane, seat="large")

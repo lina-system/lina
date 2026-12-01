@@ -86,7 +86,8 @@ def test_publish_and_resume_carry_recorded_access(lane, monkeypatch):
     job = hub.make_job(brief, {**opts, "access": "read-only"}, None)
     published = {}
     transport = SimpleNamespace(call=lambda *args, **kw: Reply(0, b'{}', ""), reason="",
-                                descriptor={"capabilities": {"access_modes": ["read-only", "workspace-write", "full"]}})
+                                descriptor={"capabilities": {"access_modes": ["read-only", "workspace-write", "full"],
+                                                             "runner_seats": True}})
     monkeypatch.setattr(hub_mod, "for_device", lambda *args: transport)
     monkeypatch.setattr(hub_mod, "put", lambda tr, tid, name, data: published.update({name: data}))
     # When placement resumes after a hub restart.

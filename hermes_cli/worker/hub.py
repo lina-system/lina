@@ -288,7 +288,8 @@ class Hub:
             transport.refresh(timeout=90)
         if transport.reason:  # the hello failed: the node's modes are not known, it is not shown to be old
             raise HubError(transport.reason)
-        if why := bidding.missing_access(transport.descriptor, job.get("access")):
+        if why := bidding.missing_access(transport.descriptor, job.get("access")) or \
+                bidding.missing_seat(transport.descriptor, job.get("runner_spec")):
             raise HubError(f"{dev.name} {why}")
         device_job = {key: job.get(key) for key in ("id", "mode", "access", "runner", "runner_spec", "model", "repo", "branch",
                                                      "next_notes_rule", "base_branch")}
