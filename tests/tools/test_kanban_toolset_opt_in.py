@@ -1,6 +1,7 @@
 """Saved tool opt-ins must reach the real schema without leaking across platforms."""
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,6 +19,66 @@ def _names(selection, disabled=None):
         )
         if row["function"]["name"].startswith("kanban_")
     }
+
+
+@pytest.mark.parametrize("surface", ["cli", "rpc"])
+def test_saved_opt_in_roundtrip_reaches_schema_and_board(surface, tmp_path, monkeypatch):
+    """Exercise the real config writer, availability gate, skills gate and handler."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.tools_config import _apply_toolset_change, _get_platform_tools
+    from tools.registry import registry
+
+    save_config({"platform_toolsets": {"cli": ["file"], "telegram": ["file"]}})
+
+    def selected(platform="cli"):
+        return sorted(_get_platform_tools(load_config(), platform, include_default_mcp_servers=False))
+
+    before = _names(selected())  # Warm both cache layers before enabling.
+    assert not before
+
+    def toggle(enabled):
+        action = "enable" if enabled else "disable"
+        if surface == "rpc":
+            from tui_gateway.server import _methods
+
+            response = _methods["tools.configure"]("kanban-opt-in", {"action": action, "names": ["kanban"]})
+            assert "error" not in response, response
+            assert "kanban" in response["result"]["changed"]
+        else:
+            _apply_toolset_change(load_config(), "cli", ["kanban"], action)
+
+    toggle(True)
+    enabled_names = _names(selected())
+    assert {"kanban_list", "kanban_create", "kanban_complete"} <= enabled_names
+    assert not _names(selected("telegram")), "CLI opt-in leaked to Telegram"
+    assert "file" in selected()
+    # A second profile in the same process must not borrow this grant or
+    # poison the first profile's cached schema on return.
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    other_home = tmp_path / "profiles" / "observer"
+    token = set_hermes_home_override(other_home)
+    try:
+        save_config({"platform_toolsets": {"cli": ["file"]}})
+        assert not _names(selected())
+    finally:
+        reset_hermes_home_override(token)
+    assert _names(selected()) == enabled_names
+    from agent.skill_utils import _detect_kanban
+    assert _detect_kanban(), "Saved opt-in still hides the Kanban playbook"
+    result = json.loads(registry.dispatch("kanban_create", {"title": "opt-in roundtrip", "assignee": "default"}))
+    assert result.get("ok"), result
+    from hermes_cli.kanban_db_connect import connect_closing
+    from hermes_cli.kanban_db import get_task
+    with connect_closing() as conn:
+        assert get_task(conn, result["task_id"]).title == "opt-in roundtrip"
+    toggle(False)
+    assert not _names(selected())
+    assert not _detect_kanban()
+    assert "file" in selected()
+    assert enabled_names, "Changing config must not mutate an already-built schema"
 
 
 @pytest.mark.parametrize("legacy", [False, True])
