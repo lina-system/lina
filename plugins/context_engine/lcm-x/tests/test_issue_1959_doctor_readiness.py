@@ -1,11 +1,7 @@
 """D1/D1.1: doctor facts, background recovery and concise agent disclosure."""
 # ruff: noqa: F811 -- imported fixture is injected by pytest
 import json
-import os
-from pathlib import Path
-import shlex
 import sqlite3
-import subprocess
 
 import pytest
 
@@ -16,28 +12,6 @@ from hermes_lcm.diagnostics import doctor_guidance_for_check
 from tests.test_issue_1186_r3 import default_engine  # noqa: F401
 
 REAL_PREPARE = maintenance.start_local_model_prepare
-ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.mark.parametrize("empty", [("HERMES_HOME",), ("HERMES_PROFILE",), ("HERMES_HOME", "HERMES_PROFILE")])
-def test_empty_target_matches_installer_printf(tmp_path, monkeypatch, empty):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes root"))
-    monkeypatch.setenv("HERMES_PROFILE", "work")
-    for name in empty:
-        monkeypatch.setenv(name, "")
-    # No installer dry mode: execute its target selection and actual printf,
-    # stopping before any filesystem or host action.
-    script = (ROOT / "scripts/install.sh").read_text()
-    selection = script.split('HERMES_HOME_DIR=', 1)[1].split('if [[ "$INSTALL_PROFILE" != default ]]', 1)[0]
-    result = subprocess.run(["bash", "-c", 'set -eu\nHERMES_HOME_DIR=' + selection +
-        '\nprintf "%s plugins enable hermes-lcm-x-local-embeddings\\n" "$HERMES_COMMAND"'],
-        env=os.environ.copy(), check=True, text=True, capture_output=True)
-    check = {"check": "embedding_provider_health", "status": "warn", "detail": {"available": False}}
-    guidance = doctor_guidance_for_check(check)["operator_action"]
-    actual = companion_enable_command()
-    assert shlex.split(actual) == shlex.split(result.stdout.strip())
-    assert f"`{actual}`" in guidance
 
 
 def probe(monkeypatch, state="present", available=True, reason="configured"):

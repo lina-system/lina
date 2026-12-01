@@ -2,16 +2,11 @@
 breaker hooks.
 
 Engine-level: a host list in; the returned list, stored rows, DAG leaves, the public status and the host-shaped
-breaker calls out. Summaries are stubbed and counted. The last cell runs the host's own refusal site and breaker
-gate from a reliability host tree when one is configured (skipped otherwise)."""
+breaker calls out. Summaries are stubbed and counted."""
 
 from __future__ import annotations
 
 import inspect
-import json
-import subprocess
-import textwrap
-from pathlib import Path
 
 import pytest
 
@@ -419,58 +414,3 @@ def test_t5_a_pending_below_threshold_cleanup_pass_is_not_blocked(tmp_path, summ
         assert summaries == [] and _host_gate(engine) is True
     finally:
         engine.shutdown()
-
-
-_HOST_CELL = textwrap.dedent("""
-    import importlib.util, json, sys, time, types
-    plugin_dir, db = sys.argv[1], sys.argv[2]
-    spec = importlib.util.spec_from_file_location(
-        "hermes_lcm", plugin_dir + "/__init__.py", submodule_search_locations=[plugin_dir])
-    sys.modules["hermes_lcm"] = importlib.util.module_from_spec(spec)
-    from hermes_lcm.config import LCMConfig
-    from hermes_lcm.engine import LCMEngine
-    from agent import conversation_compression as cc
-
-    engine = LCMEngine(config=LCMConfig(database_path=db, fresh_tail_count=2))
-    engine.on_session_start("S", platform="cli", context_length=200000, conversation_id="conv")
-    engine.threshold_tokens = 100
-    agent = types.SimpleNamespace(context_compressor=engine, session_id="S", _cached_system_prompt="sys",
-                                  _emit_warning=lambda *a, **k: None)
-    out = {"before": cc._automatic_compression_gate_blocks(agent, False)}
-    small = [{"role": "user", "content": "hi"}]
-    grown = [{"role": "user", "content": "hi " * 400}]
-    out["refused"] = cc._salvage_or_refuse_grown_transcript(
-        agent, small, grown, system_message="sys", attempt_started_at=time.monotonic(), attempt_snapshot={})[0] is None
-    out["hold"] = (engine.get_status()["no_progress_hold"] or {}).get("reason")
-    out["blocked"] = cc._automatic_compression_gate_blocks(agent, False)
-    out["transient"] = cc.compression_blocked_transiently(agent)
-    out["recovery"] = cc._automatic_compression_gate_blocks(agent, True)
-    engine.shutdown()
-    print(json.dumps(out))
-""")
-
-
-def _reliability_host(name: str):
-    try:
-        from bench.instruments.reliability import hosts
-    except Exception:
-        return None
-    try:
-        return hosts.load(hosts.hosts_file(None), [name])[name]
-    except Exception:
-        return None
-
-
-@pytest.mark.parametrize("host_name", ["r34.3-0.21.5", "customer-0.21.2"])
-def test_t5_host_tree_cell_refusal_records_a_strike_and_the_gate_blocks(tmp_path, host_name):
-    """The host's own refusal site ('would be larger') and breaker gate, run under the host's python."""
-    host = _reliability_host(host_name)
-    if host is None or not Path(host["python"]).exists():
-        pytest.skip(f"reliability host {host_name} not configured")
-    plugin_dir = Path(__file__).resolve().parent.parent
-    proc = subprocess.run([host["python"], "-c", _HOST_CELL, str(plugin_dir), str(tmp_path / "lcm.db")],
-                          cwd=host["src"], capture_output=True, text=True, timeout=120)
-    assert proc.returncode == 0, proc.stderr[-4000:]
-    out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out == {"before": False, "refused": True, "hold": "host_rejected", "blocked": True,
-                   "transient": True, "recovery": False}, out

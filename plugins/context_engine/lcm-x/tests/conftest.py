@@ -62,14 +62,6 @@ if pkg_name not in sys.modules:
                 delattr(mod, py_file.stem)
 
 
-def load_cli():
-    script = Path(__file__).resolve().parents[1] / "scripts" / "lcm_longmemeval.py"
-    spec = importlib.util.spec_from_file_location("lcm_longmemeval_test_cli", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 import pytest  # noqa: E402
 
 

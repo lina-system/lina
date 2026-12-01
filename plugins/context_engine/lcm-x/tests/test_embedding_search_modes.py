@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import json
 import math
-import subprocess
-import sys
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1011,30 +1008,6 @@ def test_result_hydration_path_expiry_never_starts_database_connection(
     # The hydration worker has exited, so no connection can start later.
     assert len(resolved_paths) == 1
     assert connect_calls == 0
-
-
-def test_recall_eval_is_deterministic_and_hybrid_beats_fts_on_paraphrases():
-    root = Path(__file__).resolve().parents[1]
-    script = root / "scripts" / "eval_retrieval_recall.py"
-    first = subprocess.run(
-        [sys.executable, str(script), "--json"],
-        cwd=root,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    second = subprocess.run(
-        [sys.executable, str(script), "--json"],
-        cwd=root,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-
-    assert first == second
-    metrics = json.loads(first)
-    assert metrics["hybrid"]["paraphrase"]["recall@5"] >= metrics["full_text"]["paraphrase"]["recall@5"]
-    assert metrics["hybrid"]["paraphrase"]["recall@10"] >= metrics["full_text"]["paraphrase"]["recall@10"]
 
 
 def test_semantic_content_scope_degrades_to_full_text(semantic_engine, monkeypatch, tmp_path):

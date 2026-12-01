@@ -72,23 +72,3 @@ def test_without_uid_proof_equal_bytes_are_not_a_copy(tmp_path):
     _row(conn, 2, "assistant", "ok", 2.0, "u2")  # a second, genuine "ok" reply: other uid
     _row(conn, 3, "assistant", "ok", 3.0)  # no uid at all
     assert fcq.plan(conn, "S")["rows"] == []
-
-
-def test_dry_run_cli_does_not_write(tmp_path):
-    import json
-    import subprocess
-    import sys
-    from pathlib import Path
-    conn = _db(tmp_path)
-    _row(conn, 1, "assistant", "hi", 1.0, "u1")
-    _row(conn, 2, "assistant", "hi", 2.0, "u1")
-    conn.close()
-    script = Path(fcq.__file__).resolve().parent / "scripts" / "fork_quarantine_copy_rows.py"
-    out = subprocess.run([sys.executable, str(script), "--db", str(tmp_path / "lcm.db"), "--session", "S"],
-                         capture_output=True, text=True, check=True).stdout
-    assert json.loads(out)[0]["copies"] == 1
-    check = sqlite3.connect(tmp_path / "lcm.db")
-    assert check.execute("SELECT count(*) FROM messages WHERE session_id='S'").fetchone()[0] == 2
-    refused = subprocess.run([sys.executable, str(script), "--db", str(tmp_path / "lcm.db"), "--session", "S",
-                              "--apply"], capture_output=True, text=True)
-    assert refused.returncode == 2

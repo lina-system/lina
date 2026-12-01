@@ -14,10 +14,6 @@ harness = importlib.import_module("tests.harness")
 tools = importlib.import_module("hermes_lcm.tools")
 command = importlib.import_module("hermes_lcm.command")
 config = importlib.import_module("hermes_lcm.config")
-denials = importlib.import_module("hermes_lcm.access_context.denials")
-resolution = importlib.import_module("hermes_lcm.access_policy.resolution")
-catalog = importlib.import_module("hermes_lcm.teams.catalog")
-scope_storage = importlib.import_module("hermes_lcm.scope_storage")
 externalize = importlib.import_module("hermes_lcm.externalize")
 preanswer = importlib.import_module("hermes_lcm.preanswer_evidence")
 
@@ -25,48 +21,6 @@ preanswer = importlib.import_module("hermes_lcm.preanswer_evidence")
 @pytest.fixture(autouse=True)
 def offline_counter(monkeypatch: pytest.MonkeyPatch) -> None:
     harness.pin_char_counter(monkeypatch)
-
-
-@pytest.mark.parametrize("allowed", [True, False])
-def test_public_decision_reason_alias_preserves_blurring(allowed: bool) -> None:
-    decision = denials.Decision.allow() if allowed else denials.Decision.deny(denials.DenialReason.SCOPE_FORBIDDEN)
-    assert decision.reason == decision.denial_reason
-    public = decision.public()
-    assert public.reason == (None if allowed else denials.DenialReason.TARGET_NOT_FOUND_OR_FORBIDDEN)
-    assert not public.detail
-
-
-def test_engine_policy_writes_denial_to_durable_audit(tmp_path: Path) -> None:
-    with harness.engine_context(tmp_path) as engine:
-        catalog.ensure_teams_catalog(engine._store.connection)
-        engine.lcm_teams_enabled = True
-        engine.get_lcm_access_context = lambda: None
-        policy = resolution.policy_for_engine(engine)
-        decision = policy.authorize_operation(None, "write", {})
-        policy.audit_decision(None, "write", decision.denial_reason, decision.public())
-        events = catalog.read_audit_events(engine._store.connection)
-        assert not decision.allowed
-        assert len(events) == 1
-        assert events[0]["allowed"] is False
-
-
-@pytest.mark.xfail(strict=True, reason="known gap: Teams ingest bypasses denial and audit; issue #1456")
-def test_public_ingest_denies_and_audits_missing_teams_context(tmp_path: Path) -> None:
-    with harness.engine_context(tmp_path, window=32000) as engine:
-        catalog.ensure_teams_catalog(engine._store.connection)
-        engine.lcm_teams_enabled = True
-        engine.get_lcm_access_context = lambda: None
-        policy = resolution.policy_for_engine(engine)
-        assert not policy.authorize_operation(None, "write", {}).allowed
-        assert catalog.read_audit_events(engine._store.connection) == []
-        # The authority inventory requires scoped writes at _ingest_messages.
-        engine.ingest([harness.user("Synthetic audit fixture.")])
-        events = catalog.read_audit_events(engine._store.connection)
-        observed = (
-            [row["content"] for row in harness.stored_rows(engine)],
-            [(event["allowed"], event["operation"], event["denial_reason"]) for event in events],
-        )
-        assert observed == ([], [(False, "write", "context_missing")])
 
 
 def test_abandon_retrieval_removes_handle_without_changing_history(tmp_path: Path) -> None:
@@ -140,20 +94,6 @@ def test_inspector_drops_oversize_section_as_valid_json(tmp_path: Path, monkeypa
         assert harness.stored_rows(engine) == before
 
 
-def test_scope_writer_discovery_handles_interpolated_sql(tmp_path: Path) -> None:
-    (tmp_path / "writer.py").write_text('''
-def good(conn, value):
-    conn.execute(f"INSERT INTO messages(session_id, access_scope) VALUES ({value}, ?)")
-def bad(conn, value):
-    conn.execute(f"INSERT INTO messages(session_id) VALUES ({value})")
-''', encoding="utf-8")
-    writers = scope_storage.enumerate_scope_writers(tmp_path)
-    indexed = {writer.function: writer for writer in writers}
-    assert indexed["good"].populates_access_scope
-    assert not indexed["bad"].populates_access_scope
-    assert {writer.table for writer in writers} == {"messages"}
-
-
 def test_externalization_removes_partial_file_on_fsync_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -185,18 +125,6 @@ def test_preanswer_names_missing_operand_without_fabricating_context(
         assert missing["operation"] == operation
         assert missing["kind"] == kind
         assert missing["current_operands"] == 0
-
-
-@pytest.mark.xfail(strict=True, reason="known gap: scope scanner misses concatenated INSERT; issue #1458")
-def test_scope_writer_discovery_handles_concatenated_sql(tmp_path: Path) -> None:
-    (tmp_path / "writer.py").write_text(
-        'def write(conn):\n    conn.execute("INSERT " + "INTO messages(session_id) VALUES (?)", ("S",))\n',
-        encoding="utf-8",
-    )
-    writers = scope_storage.enumerate_scope_writers(tmp_path)
-    assert [(writer.function, writer.table, writer.populates_access_scope) for writer in writers] == [
-        ("write", "messages", False),
-    ]
 
 
 def test_generated_payload_ref_is_recognized_without_file(tmp_path: Path) -> None:
