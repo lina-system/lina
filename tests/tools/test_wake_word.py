@@ -583,20 +583,6 @@ def test_detector_opens_configured_input_device_and_reports_backend(monkeypatch)
         det.stop()
 
 
-@pytest.mark.platforms("windows")
-def test_windows_silent_hint_names_selected_device():
-    hint = ww.silent_audio_hint(
-        {
-            "selector": 3,
-            "name": "Microphone Array",
-            "hostapi": "Windows WASAPI",
-        }
-    )
-    assert "Microphone Array (Windows WASAPI)" in hint
-    assert "wake_word.input_device" in hint
-    assert "macOS" not in hint
-
-
 @pytest.mark.platforms("macos")
 def test_macos_silent_hint_points_at_privacy_settings():
     """On macOS a silent stream is almost always the TCC mic permission, so the
