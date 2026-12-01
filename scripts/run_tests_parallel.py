@@ -1345,92 +1345,6 @@ def choose_worker_count(
     return line(count, ", ".join(bits))
 
 
-def _affinity_cpus() -> int:
-    """CPUs the scheduler will run this process on."""
-    try:
-        return len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        return os.cpu_count() or 1
-
-
-def _system_load() -> float:
-    """One-minute load average. Hosts without one count as idle."""
-    try:
-        return os.getloadavg()[0]
-    except (AttributeError, OSError):
-        return 0.0
-
-
-def _cgroup_ancestors(cg_path: str) -> list[str]:
-    """``cg_path`` and each parent, ending at the cgroup root (``""``)."""
-    cur = cg_path.strip("/")
-    paths: list[str] = []
-    while True:
-        paths.append(cur)
-        if not cur:
-            break
-        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
-    return paths
-
-
-def _v2_cpu_quotas(cg_path: str) -> list[float]:
-    """Finite ``cpu.max`` quotas. ``max`` and a missing file are unlimited."""
-    found: list[float] = []
-    for rel in _cgroup_ancestors(cg_path):
-        cpu_max = Path("/sys/fs/cgroup/cpu.max") if not rel else Path("/sys/fs/cgroup") / rel / "cpu.max"
-        try:
-            quota_s, period_s = cpu_max.read_text(encoding="utf-8-sig").split()
-            period = int(period_s)
-        except (OSError, ValueError):
-            continue
-        if quota_s != "max" and period > 0:
-            found.append(int(quota_s) / period)
-    return found
-
-
-def _v1_cpu_quotas(controllers: str, cg_path: str) -> list[float]:
-    """Finite CFS quotas. A non-positive quota is unlimited."""
-    bases = [Path("/sys/fs/cgroup") / controllers]
-    cpu_base = Path("/sys/fs/cgroup/cpu")
-    if cpu_base not in bases:
-        bases.append(cpu_base)
-    found: list[float] = []
-    for base in bases:
-        for rel in _cgroup_ancestors(cg_path):
-            root = base if not rel else base / rel
-            try:
-                quota = int((root / "cpu.cfs_quota_us").read_text(encoding="utf-8-sig"))
-                period = int((root / "cpu.cfs_period_us").read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                continue
-            if quota > 0 and period > 0:
-                found.append(quota / period)
-    return found
-
-
-def _cgroup_cpu_limit() -> float | None:
-    """Tightest CPU quota on this process's cgroup and its parents.
-
-    A parent quota binds the child even when the child's own file says
-    ``max`` or is absent. None means no finite quota.
-    """
-    try:
-        lines = Path("/proc/self/cgroup").read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return None
-    found: list[float] = []
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        hier, controllers, cg_path = parts
-        if hier == "0" and controllers == "":
-            found.extend(_v2_cpu_quotas(cg_path))
-        elif "cpu" in controllers.split(","):
-            found.extend(_v1_cpu_quotas(controllers, cg_path))
-    return min(found) if found else None
-
-
 def main() -> int:
     _make_stdio_glyph_safe()
     parser = argparse.ArgumentParser(
@@ -1676,13 +1590,15 @@ def main() -> int:
     slice_index, slice_count = _parse_slice(args.slice or os.environ.get("HERMES_TEST_SLICE"))
 
     if args.generate_slices is None:
+        from hermes_platform.host.facts import affinity_cpus, cgroup_cpu_limit, system_load
+
         env = os.environ.get("HERMES_TEST_WORKERS") or None
         choice = choose_worker_count(
             jobs=args.jobs,
             env=env,
-            affinity=_affinity_cpus(),
-            cpu_limit=_cgroup_cpu_limit(),
-            load=_system_load(),
+            affinity=affinity_cpus(),
+            cpu_limit=cgroup_cpu_limit(),
+            load=system_load(),
         )
         args.jobs = choice.count
         print(choice.line, flush=True)

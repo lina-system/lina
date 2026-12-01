@@ -422,8 +422,113 @@ def interactive_session() -> bool:
     return True
 
 
+def _cgroup_ancestors(cg_path: str) -> list[str]:
+    """``cg_path`` and each parent, ending at the cgroup root (``""``)."""
+    cur = cg_path.strip("/")
+    paths: list[str] = []
+    while True:
+        paths.append(cur)
+        if not cur:
+            break
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+    return paths
+
+
+def _finite_cpu_max(text: str) -> float | None:
+    """A ``cpu.max`` quota in CPUs. ``max`` and a missing file are unlimited."""
+    parts = text.split()
+    if len(parts) != 2 or parts[0] == "max":
+        return None
+    try:
+        quota, period = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if period <= 0:
+        return None
+    return quota / period
+
+
+def _finite_cfs(quota_text: str, period_text: str) -> float | None:
+    """A CFS quota in CPUs. A non-positive quota is unlimited."""
+    try:
+        quota, period = int(quota_text), int(period_text)
+    except ValueError:
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return quota / period
+
+
+def _v2_cpu_quotas(cg_path: str) -> list[float]:
+    found: list[float] = []
+    for rel in _cgroup_ancestors(cg_path):
+        path = "/sys/fs/cgroup/cpu.max" if not rel else f"/sys/fs/cgroup/{rel}/cpu.max"
+        quota = _finite_cpu_max(_read_text(path, 64))
+        if quota is not None:
+            found.append(quota)
+    return found
+
+
+def _v1_cpu_quotas(controllers: str, cg_path: str) -> list[float]:
+    bases = [f"/sys/fs/cgroup/{controllers}"]
+    cpu_base = "/sys/fs/cgroup/cpu"
+    if cpu_base not in bases:
+        bases.append(cpu_base)
+    found: list[float] = []
+    for base in bases:
+        for rel in _cgroup_ancestors(cg_path):
+            root = base if not rel else f"{base}/{rel}"
+            quota = _finite_cfs(
+                _read_text(f"{root}/cpu.cfs_quota_us", 64),
+                _read_text(f"{root}/cpu.cfs_period_us", 64),
+            )
+            if quota is not None:
+                found.append(quota)
+    return found
+
+
+@functools.cache
+def affinity_cpus() -> int:
+    """CPUs the scheduler will run this process on."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+@functools.cache
+def system_load() -> float:
+    """One-minute load average at first read. Hosts without one count as idle."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return 0.0
+
+
+@functools.cache
+def cgroup_cpu_limit() -> float | None:
+    """Tightest CPU quota on this process's cgroup and its parents.
+
+    A parent quota binds the child even when the child's own file says
+    ``max`` or is absent. None means no finite quota.
+    """
+    found: list[float] = []
+    for line in _read_text("/proc/self/cgroup").splitlines():
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        hier, controllers, cg_path = parts
+        if hier == "0" and controllers == "":
+            found.extend(_v2_cpu_quotas(cg_path))
+        elif "cpu" in controllers.split(","):
+            found.extend(_v1_cpu_quotas(controllers, cg_path))
+    return min(found) if found else None
+
+
 def clear_caches() -> None:
     """Clear every cached host fact."""
-    for fact in (os_family, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
-                 nvidia_gpus, _windows_display_adapters):
+    for fact in (
+        os_family, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
+        nvidia_gpus, _windows_display_adapters, affinity_cpus, system_load, cgroup_cpu_limit,
+    ):
         fact.cache_clear()
