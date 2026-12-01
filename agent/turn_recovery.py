@@ -1355,7 +1355,8 @@ def _response_error_fields(response: Any) -> dict[str, Any]:
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
     """Validate the raw provider response via the transport; ``(response_invalid,
     error_details)``."""
-    if agent._get_transport().validate_response(response):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    if ChatCompletionsTransport().validate_response(response):
         return False, []
     if response is None:
         return True, ["response is None"]

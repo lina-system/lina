@@ -592,7 +592,7 @@ def test_references_run_in_parallel(monkeypatch):
     from agent import moa_loop
 
     # Force _extract_text down its fallback path (no transport normalize).
-    monkeypatch.setattr(moa_loop, "get_transport", lambda *_a, **_k: None)
+    monkeypatch.setattr(moa_loop, "ChatCompletionsTransport", lambda *_a, **_k: None)
 
     both_in_flight = threading.Barrier(2, timeout=10)
 
@@ -636,7 +636,7 @@ def test_references_parallel_interrupt_aborts_wait(monkeypatch):
 
     from agent import moa_loop
 
-    monkeypatch.setattr(moa_loop, "get_transport", lambda *_a, **_k: None)
+    monkeypatch.setattr(moa_loop, "ChatCompletionsTransport", lambda *_a, **_k: None)
     monkeypatch.setattr(moa_loop, "_REFERENCE_POLL_INTERVAL_S", 0.05)
 
     fake_agent = SimpleNamespace(_interrupt_requested=False)
@@ -1026,7 +1026,7 @@ def test_interrupted_but_completed_reference_keeps_real_accounting(monkeypatch):
 
     from agent import moa_loop
 
-    monkeypatch.setattr(moa_loop, "get_transport", lambda *_a, **_k: None)
+    monkeypatch.setattr(moa_loop, "ChatCompletionsTransport", lambda *_a, **_k: None)
     monkeypatch.setattr(moa_loop, "_REFERENCE_POLL_INTERVAL_S", 0.05)
 
     fake_agent = SimpleNamespace(_interrupt_requested=True)
@@ -1071,7 +1071,7 @@ def test_late_completing_interrupted_reference_feeds_accounting_sink(monkeypatch
 
     from agent import moa_loop
 
-    monkeypatch.setattr(moa_loop, "get_transport", lambda *_a, **_k: None)
+    monkeypatch.setattr(moa_loop, "ChatCompletionsTransport", lambda *_a, **_k: None)
     monkeypatch.setattr(moa_loop, "_REFERENCE_POLL_INTERVAL_S", 0.05)
 
     fake_agent = SimpleNamespace(_interrupt_requested=False)

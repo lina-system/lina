@@ -66,8 +66,6 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     agent._fallback_activated = True
 
     _rebind_fallback_credential_pool(agent, provider, model)

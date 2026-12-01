@@ -174,17 +174,6 @@ class VisionMessagePrepMixin:
             return f"{prefix}\n\n{suffix}"
         return prefix or suffix or "[A multimodal message was converted to text for Anthropic compatibility.]"
 
-    def _get_transport(self, api_mode: str | None = None):
-        """Return the cached transport for the given (or current) api_mode (lazy; None if unregistered)."""
-        mode = api_mode or self.api_mode
-        cache = getattr(self, "_transport_cache", None)
-        if cache is None:
-            cache = self._transport_cache = {}
-        if cache.get(mode) is None:
-            from agent.transports import get_transport
-            cache[mode] = get_transport(mode)
-        return cache[mode]
-
     def _prepare_messages_for_non_vision_model(self, api_messages: list) -> list:
         """Replace native image parts with cached vision_analyze text when the active model lacks vision;
         vision-capable models pass through unchanged (the provider adapter handles image parts natively)."""

@@ -6,13 +6,12 @@ not response handling.
 
 import pytest
 
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions
-    return get_transport("chat_completions")
+    return ChatCompletionsTransport()
 
 
 class TestProfileHookKeywordCompat:

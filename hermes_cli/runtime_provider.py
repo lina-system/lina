@@ -120,13 +120,11 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
 def _parse_api_mode(raw: Any) -> Optional[str]:
     """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
     …) are canonicalized first so old configs keep their transport
-    instead of silently falling through to hostname-based detection. A mode with a registered
-    transport (a provider plugin's own dialect) is valid too."""
+    instead of silently falling through to hostname-based detection."""
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
     if not normalized:
         return None
-    from agent.transports import registered_api_modes
-    return normalized if normalized in _VALID_API_MODES or normalized in registered_api_modes() else None
+    return normalized if normalized in _VALID_API_MODES else None
 
 
 def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:

@@ -14,12 +14,11 @@ sibling sites fixed in the same sweep:
   dropped to high — asked for the least, got the most.
 """
 
-from agent.transports import get_transport
-import agent.transports.chat_completions
+from agent.transports.chat_completions import ChatCompletionsTransport
 
 
 def _cc():
-    return get_transport("chat_completions")
+    return ChatCompletionsTransport()
 
 
 def _kimi_kwargs(model, reasoning_config):

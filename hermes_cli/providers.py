@@ -393,9 +393,6 @@ def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> st
     if pdef is not None:
         if pdef.transport in TRANSPORT_TO_API_MODE:
             return TRANSPORT_TO_API_MODE[pdef.transport]
-        # A plugin profile's transport IS its api_mode when a plugin registered that dialect.
-        from agent.transports import registered_api_modes
-        return pdef.transport if pdef.transport in registered_api_modes() else "chat_completions"
     return "chat_completions"
 
 

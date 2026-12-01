@@ -255,12 +255,9 @@ _EXPLICIT_API_MODES = {"chat_completions"}
 def _resolve_api_mode(agent, api_mode, base_url):
     """Set ``agent.api_mode`` (and provider rewrites) — ordered ladder, first match wins."""
     from hermes_cli.providers import is_actual_route
-    from agent.transports import registered_api_modes
     if is_actual_route(agent.provider, base_url):
         agent.api_mode = "chat_completions"
-    elif api_mode in _EXPLICIT_API_MODES or (api_mode and api_mode in registered_api_modes()):
-        # A provider plugin's own dialect (``register_transport(api_mode, cls)``) is as explicit
-        # as the in-tree modes; rewriting it to chat_completions silently dropped its transport.
+    elif api_mode in _EXPLICIT_API_MODES:
         agent.api_mode = api_mode
     else:
         # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
@@ -284,10 +281,6 @@ def _finalize_routing(agent, api_mode, credential_pool):
                 agent._credential_pool = None
         except Exception:
             agent._credential_pool = None
-
-    # Warm the transport cache so import errors surface at init (non-fatal: some modes lack one).
-    with suppress(Exception):
-        agent._get_transport()
 
     # The Nous agent key lives ~1 h. Without the proactive refresher every agent in the process
     # discovers expiry reactively, on its own next request, all in the same minute: with 200
@@ -740,8 +733,6 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
-        if hasattr(agent, "_transport_cache"):
-            agent._transport_cache.clear()
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
     agent.api_key = client_kwargs.get("api_key", "")

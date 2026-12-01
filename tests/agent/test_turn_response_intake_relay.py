@@ -20,11 +20,6 @@ from agent.agent_runtime_helpers import extract_reasoning
 from agent.turn_response_intake import normalize_model_response
 
 
-class _Transport:
-    def normalize_response(self, response, strip_tool_prefix=False):
-        return response
-
-
 class _Agent:
     """Minimal stand-in exposing exactly what the intake path touches."""
 
@@ -43,9 +38,6 @@ class _Agent:
         self.tool_progress_callback: Any = lambda *args: self.calls.append(args)
         self._extract_reasoning = lambda msg: extract_reasoning(self, msg)
 
-    def _get_transport(self):
-        return _Transport()
-
     def _vprint(self, *args, **kwargs):
         pass
 
@@ -55,8 +47,9 @@ def _run(agent, *, content, tool_calls=None, reasoning=None, reasoning_content=N
         content=content, finish_reason="stop", tool_calls=tool_calls, reasoning=reasoning,
         reasoning_content=reasoning_content, reasoning_details=None,
     )
+    response = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
     normalize_model_response(
-        agent, response=message, messages=[], api_messages=[], conversation_history={},
+        agent, response=response, messages=[], api_messages=[], conversation_history={},
         api_call_count=1, api_duration=0.0, api_start_time=0.0, api_request_id="r1",
         effective_task_id="t1", turn_id="t1",
     )

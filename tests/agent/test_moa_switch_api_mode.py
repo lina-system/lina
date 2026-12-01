@@ -32,7 +32,6 @@ def _make_fake_agent():
     agent.client = object()
     agent._client_kwargs = {"base_url": "https://old.example/v1"}
     agent._config_context_length = 123456
-    agent._transport_cache = {}
     agent.quiet_mode = True
     # switch_model re-reads reasoning_echo for the incoming model as part of the
     # core field swap, before the moa branch runs. On a real AIAgent this is a

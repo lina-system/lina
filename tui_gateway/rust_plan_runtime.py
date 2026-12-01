@@ -29,7 +29,6 @@ class RustPlanState(RustPlanPrompt, RustPlanAccounting):
     _resolved_api_call_timeout = AIAgent._resolved_api_call_timeout
     _apply_user_default_headers = ClientLifecycleMixin._apply_user_default_headers
     _has_stream_consumers = StreamDeliveryMixin._has_stream_consumers
-    _get_transport = VisionMessagePrepMixin._get_transport
     _is_qwen_portal = VisionMessagePrepMixin._is_qwen_portal
     _supports_reasoning_extra_body = ReasoningParamsMixin._supports_reasoning_extra_body
     _reasoning_endpoint_profile = ReasoningParamsMixin._reasoning_endpoint_profile

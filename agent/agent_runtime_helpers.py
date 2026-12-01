@@ -1110,8 +1110,6 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent.base_url = rt["base_url"]           # setter updates _base_url_lower
     from hermes_cli.providers import is_actual_route
     agent.api_mode = "chat_completions" if is_actual_route(agent.provider, agent.base_url) else rt["api_mode"]
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
@@ -2041,9 +2039,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
-    # New api_mode may need a different transport.
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     if api_key:
         agent.api_key = api_key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes

@@ -373,10 +373,8 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     from hermes_cli.runtime_provider import _detect_api_mode_for_url
     provider = "custom"
     api_mode = _detect_api_mode_for_url(v["base_url"]) or "chat_completions"
-    # Explicit delegation.api_mode always wins over the URL heuristic; a provider plugin's
-    # registered dialect counts as explicit.
-    from agent.transports import registered_api_modes
-    if v["api_mode"] in _EXPLICIT_API_MODES or (v["api_mode"] and v["api_mode"] in registered_api_modes()):
+    # Explicit delegation.api_mode always wins over the URL heuristic.
+    if v["api_mode"] in _EXPLICIT_API_MODES:
         api_mode = v["api_mode"]
 
     # Preserve the configured provider's request personality on an explicit endpoint.

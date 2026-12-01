@@ -156,8 +156,9 @@ def _prompt_filled_window(agent: Any, response: Any) -> Optional[tuple[int, int]
 
 
 def normalize_response_for_agent(agent: Any, response: Any) -> Any:
-    """One OpenAI-style message from the active transport."""
-    return agent._get_transport().normalize_response(response)
+    """One OpenAI-style message from the chat-completions transport."""
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    return ChatCompletionsTransport().normalize_response(response)
 
 
 def partial_result(
