@@ -1,3 +1,4 @@
+mod events;
 mod frames;
 pub mod model;
 mod prompt;

@@ -157,7 +157,7 @@ def test_a_korean_query_returns_the_hits_and_order_sqlite_does(store_home, tmp_p
     assert on_store == on_sqlite
 
 
-def test_a_korean_query_reads_the_trigram_index(store_home):
+def test_a_korean_query_reads_the_trigram_index(store_home, memory_store_sql):
     """Under row-level security Postgres uses no index for ILIKE, so the LIKE path read every message (lina#711)."""
     rows = 1500
     db = store_home / "lcm.db"
@@ -167,6 +167,9 @@ def test_a_korean_query_reads_the_trigram_index(store_home):
     try:
         store.append_batch("s1", [{"role": "user", "content": f"filler row {n} about nothing much"} for n in range(rows)]
                            + [{"role": "user", "content": "회의록을 정리했다"}] * 3)
+        # Statistics, as autovacuum keeps them on a real store: without them Postgres 18 guesses ~1% of the table
+        # and a sequential scan wins, which says nothing about whether the index is reachable.
+        memory_store_sql("ANALYZE memory.messages")
         assert [r["content"] for r in store.search("회의록을", limit=5)] == ["회의록을 정리했다"] * 3
         template = lcm_x_store.translate(
             "SELECT store_id, content FROM messages WHERE content IS NOT NULL AND "

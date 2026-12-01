@@ -145,6 +145,8 @@ class TestSnapshotRealProfile:
         src = self._make_profile(tmp_path / "real")
         home = tmp_path / "hermes-home"
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
+        # A container leaves snapshot modes alone; the owner-only host policy is under test.
+        monkeypatch.setattr("hermes_constants._detect_container", lambda: False)
         old_umask = os.umask(0o022)  # the common default that produced 0644
         try:
             dst, err = bc.snapshot_real_profile("chrome", src=str(src))
@@ -171,6 +173,7 @@ class TestSnapshotRealProfile:
         src = self._make_profile(tmp_path / "real")
         home = tmp_path / "hermes-home"
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
+        monkeypatch.setattr("hermes_constants._detect_container", lambda: False)  # host policy, as above
         dst, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert err is None and dst
         cookies = os.path.join(dst, "Default", "Cookies")
