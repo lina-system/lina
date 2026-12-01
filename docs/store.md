@@ -147,6 +147,28 @@ Honcho migrates `ltm` itself. Schemas `memory`, `ctx` and `vec` belong to LINA: 
 pending ones before Honcho's job (`hermes_cli/store_migrations.py`); running them again changes nothing. A new
 migration is a new file with the next number; a file that has run is never edited.
 
+`lina-core migrate` applies the same files against the same ledger. The files are compiled into the binary, and
+the command connects with the store owner's connection string in `LINA_STORE_OWNER_DSN`.
+
+## Agents, conversations and turns (`lina-core`)
+
+`crates/lina-core` is the Rust core. Migration `0034_core_turns.sql` adds what the core stores. No Python code
+reads or writes these columns and tables.
+
+| Table | What it holds |
+| --- | --- |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona` and `timezone` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
+| `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app`, the owner's one app conversation with the agent |
+| `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
+| `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
+
+`lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]`
+writes or updates one agent row with the owner's connection string. A flag that is not given keeps the stored
+value. A time zone that `pg_timezone_names` does not list is refused.
+
+Rust code reaches an agent's rows only through `Store::scoped` (`crates/lina-core/src/store.rs`): one transaction
+on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
+
 ## Work repositories
 
 A repository belongs to a work area and can hold the results of many goals. Git owns the files and
@@ -918,6 +940,11 @@ database copied from that template, and every test empty tables. Without any Pos
 skip with one reason; under `CI=true` they fail. The macOS CI job has no Docker: it installs Homebrew `postgresql@18` and `pgvector`
 and puts their `bin` on PATH, so the fixture's `initdb` path runs there (the store SQL uses nothing newer than
 Postgres 15, which the store image runs).
+
+The `lina-core` tests (`cargo test -p lina-core`) need Docker and use no Postgres of the machine. Each test binary
+starts one container from the image that `services/store/compose.yaml` names, with `services/store/initdb` mounted
+as a real install mounts it, and then runs `lina-core migrate`. Each test gets its own database copied from that
+template. The container is removed when the test process ends.
 
 ## Reports (`reports`)
 
