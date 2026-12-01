@@ -903,12 +903,12 @@ def _auth_json_path():
 
 # Hosts exposing BOTH ``…/anthropic`` and a sibling OpenAI ``…/v1``. Matched on the URL *host*
 # only: unconditional rewrites break Anthropic-only gateways.
-_DUAL_SURFACE_ANTHROPIC_HOST_SUFFIXES = ("minimax.io", "minimax.chat", "minimaxi.com")
+_DUAL_SURFACE_ANTHROPIC_HOST_SUFFIXES = ("minimax.io", "minimax.chat", "minimaxi.com", "api.deepseek.com")
 _DUAL_SURFACE_ANTHROPIC_HOST_PREFIXES = ("api.minimax.",)
 
 
 def _is_dual_surface_anthropic_host(url: str) -> bool:
-    """True when the URL's host is a known dual-surface (MiniMax-family) host."""
+    """True when the URL's host is a known dual-surface host (MiniMax family, DeepSeek)."""
     try:
         host = (urlparse(url).hostname or "").lower()
     except ValueError:
@@ -921,7 +921,7 @@ def _is_dual_surface_anthropic_host(url: str) -> bool:
 def _to_openai_base_url(base_url: str) -> str:
     """Normalize dual-surface Anthropic URLs to their OpenAI-compatible sibling.
 
-    MiniMax-family: ``/anthropic`` → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
+    MiniMax-family and DeepSeek: ``/anthropic`` → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
     endpoint bills separately); Kimi Code ``/coding`` → ``/coding/v1`` (the OpenAI SDK path 404s
     without it). Anthropic-only gateways keep their path. Google AI Studio's native ``/v1beta`` (the
     registry default and saved native-route configs) → ``/v1beta/openai``, its chat-completions surface.

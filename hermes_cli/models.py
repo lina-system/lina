@@ -1481,13 +1481,24 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
     return _drop_delisted_opencode_models(normalized, rows)
 
 
+# Zen/Go serve these families only on their Messages or Responses routes, which Hermes no longer
+# speaks; on /v1/chat/completions they fail, so the pickers do not offer them.
+_OPENCODE_NON_CHAT_PREFIXES = {
+    "opencode-zen": ("claude-", "union-alpha", "gpt-", "grok-", "muse-spark", "qwen"),
+    "opencode-go": ("gpt-", "grok-", "muse-spark", "claude-", "minimax-", "qwen", "union-alpha"),
+}
+
+
 def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
     """The relay still LISTS delisted ids it no longer serves, and the curated floor (merged back in
     as the secondary half, or served alone when there is no key) carries retired ids too. Filter the
     FINAL rows for the live-first Zen/Go pickers so no path can offer a slug that 401s (#111749,
-    #115496)."""
+    #115496), nor one served only off chat completions."""
     if rows and normalized in _LIVE_FIRST_PICKER_PROVIDERS:
-        return type(rows)(m for m in rows if str(m).lower() not in _OPENCODE_FREE_EXCLUDED_MODELS)
+        non_chat = _OPENCODE_NON_CHAT_PREFIXES.get(normalized, ())
+        return type(rows)(
+            m for m in rows
+            if str(m).lower() not in _OPENCODE_FREE_EXCLUDED_MODELS and not str(m).lower().startswith(non_chat))
     return rows
 
 

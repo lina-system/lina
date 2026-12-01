@@ -611,8 +611,8 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     ``models._profile_live_catalog``; generic /models probe for unregistered providers).
     Providers in ``_SPECIAL_MODEL_LISTS`` have their own resolution."""
     from hermes_cli.config import get_env_value
-    from hermes_cli.models import fetch_api_models, probe_profile_catalog, static_catalog
-    curated = static_catalog(provider_id)
+    from hermes_cli.models import _drop_delisted_opencode_models, fetch_api_models, probe_profile_catalog, static_catalog
+    curated = _drop_delisted_opencode_models(provider_id, static_catalog(provider_id))
     api_key_for_probe = existing_key or (get_env_value(key_env) if key_env else "")
 
     special = _SPECIAL_MODEL_LISTS.get(provider_id)
@@ -620,7 +620,7 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
         return special(pconfig, curated, api_key_for_probe, effective_base)
     # models.dev first (tool-capable, noise-filtered), merged with curated so newly added
     # models still appear.
-    model_list = _models_dev_merged(provider_id, curated)
+    model_list = _drop_delisted_opencode_models(provider_id, _models_dev_merged(provider_id, curated))
     if model_list:
         _report_live_models(model_list, "models.dev registry")
         return model_list
