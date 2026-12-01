@@ -114,6 +114,18 @@ def _profile(name: str, *, heart: str = ""):
     (home / ".env").write_text(f"API_SERVER_KEY={_token(name)}\n")
 
 
+def test_listener_port_uses_the_port_bound_by_the_gateway():
+    from hermes_cli import cron_ops
+    root = get_default_hermes_root()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    extra:\n      port: 9000\n", encoding="utf-8")
+    (root / ".env").write_text(
+        "API_SERVER_PORT=9100\nAPI_SERVER_KEY=default-profile-gateway-token\n", encoding="utf-8")
+
+    assert cron_ops._listener_port() == 9100
+
+
 @pytest.fixture
 def gateway(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")

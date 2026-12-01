@@ -237,7 +237,7 @@ def write(plan: Plan, ids: dict[str, str], *, board: str, runner: str) -> Record
                 if _told(board, ids[card.key], card.assignee):
                     continue
                 line = _notice_line(ids[card.key], card.title, out.todos[card.key])
-                tell(card.assignee, line)
-                _mark_told(board, ids[card.key], card.assignee, line)
-            out.notices.append(Notice(card.assignee, card.key, line))
+                if tell(card.assignee, line):
+                    _mark_told(board, ids[card.key], card.assignee, line)
+                    out.notices.append(Notice(card.assignee, card.key, line))
     return out
