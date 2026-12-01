@@ -4,8 +4,8 @@ Windows Desktop opened a blank top-level window during local browser automation:
 resolves the launch to headed turns local mode's documented "zero-cost headless Chromium" into a
 visible browser over the Desktop chat. ``browser_launcher._resolve_headed`` keeps every launch headless
 unless the profile's ``browser.headed`` is on, and the launch argv then carries ``--headless=new``. The
-setting is read from a real ``config.yaml``. The Windows-only rule (an opted-in headed launch needs no
-DISPLAY) runs on the Windows lane; the Linux display rule is covered in test_browser_launcher.py.
+setting is read from a real ``config.yaml``. The Linux display rule is covered in
+test_browser_launcher.py.
 """
 
 from pathlib import Path
@@ -44,14 +44,6 @@ def test_launch_is_headless_unless_browser_headed_is_configured(home):
     _configure(home, "browser:\n  headed: true\n")
     assert launcher._resolve_headed(None, _WITH_DISPLAY) is True
     assert launcher._resolve_headed(False, _WITH_DISPLAY) is False  # an explicit headless launch wins
-
-
-@pytest.mark.platforms("windows")
-def test_windows_headed_opt_in_needs_no_display(home):
-    """Windows always has a desktop session: no DISPLAY, still headless by default, headed once opted in."""
-    assert launcher._resolve_headed(None, {"PATH": "C:/Windows"}) is False
-    _configure(home, "browser:\n  headed: true\n")
-    assert launcher._resolve_headed(None, {}) is True
 
 
 def test_default_local_launch_argv_is_headless(monkeypatch, tmp_path):

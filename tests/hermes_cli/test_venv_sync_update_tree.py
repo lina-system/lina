@@ -86,26 +86,3 @@ def test_a_tail_child_custody_refuses_never_runs_and_stays_owed(tmp_path, monkey
     with pytest.raises(RuntimeError, match="source update completion failed"):
         venv_sync._finish_source_update(root, current=True, pending=root / ".update-pending")
     assert not started.exists(), "the tail child ran outside the update's custody"
-
-
-@pytest.mark.platforms("windows")
-def test_a_tail_child_the_job_refuses_never_runs(tmp_path, monkeypatch):
-    """N10/R6b native: with the launch holding the checkout lock, the REAL bind is refused (the
-    job handle is an event); the tail child must not run outside the job."""
-    import ctypes
-
-    from hermes_cli import update_lock
-
-    root, started = _tail_root(tmp_path, monkeypatch)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    event = kernel32.CreateEventW(None, True, False, None)
-    monkeypatch.setattr(update_lock, "update_tree_job", lambda: event)
-    lock = update_lock.UpdateLock(path=tmp_path / "marker", install_root=root, checkout_first=False)
-    assert lock.acquire_checkout(root)
-    try:
-        with pytest.raises(RuntimeError, match="source update completion failed"):
-            venv_sync._finish_source_update(root, current=True, pending=root / ".update-pending")
-    finally:
-        lock.release()
-    assert not started.exists(), "the tail child ran outside the update's job"

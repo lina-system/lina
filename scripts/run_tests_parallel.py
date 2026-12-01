@@ -209,8 +209,7 @@ def _apply_pytest_ignores(
     Each file is handed to its own pytest as an explicit argument, and pytest
     applies ``--ignore``/``--ignore-glob`` only while recursing directories,
     never to an explicit file argument. Forwarded as-is, the flags are no-ops:
-    the CI lane's ``--ignore-glob='*test_desktop_update_windows_*.py'`` gate
-    ran every one of those files on PRs it was meant to spare. Apply them here
+    a CI lane's ``--ignore-glob`` gate ran every file it was meant to spare. Apply them here
     with pytest's own matching (``fnmatch`` on the absolute path, relative
     patterns anchored at the invocation directory, the repo root here).
     """
@@ -315,7 +314,7 @@ _HOST_LANE = {"linux": "linux", "darwin": "macos", "win32": "windows"}
 _LANES = {
     "linux": "the main Linux CI lane",
     "macos": "the macOS Python-tests lane",
-    "windows": "the Windows Python-tests lane",
+    "windows": "the Windows host (no CI lane runs it)",
 }
 
 
@@ -1693,7 +1692,7 @@ def main() -> int:
 
     # Host-OS gating note: tests marked for another OS were skipped by the
     # conftest hook, not run. Say so explicitly — a green local run on Linux
-    # proves nothing about the platforms("windows") tests, and the reader
+    # proves nothing about the platforms("macos") tests, and the reader
     # should know where they DO run rather than misreading skips as coverage.
     off_host = _off_host_marker_files(files)
     if off_host:

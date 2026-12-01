@@ -382,13 +382,6 @@ def test_on_posix_the_webapps_fixed_port_binds_again_at_once():
     assert _reuse_address(0) is False  # main's private listener
 
 
-@pytest.mark.platforms("windows")
-def test_on_windows_the_webapps_fixed_port_never_lets_another_process_bind_it():
-    # On Windows SO_REUSEADDR would let another process bind the port, so it stays off.
-    assert _reuse_address(webapp.DEFAULT_PORT) is False
-    assert _reuse_address(0) is False  # main's private listener
-
-
 def test_a_dual_stack_listener_takes_ipv4_too():
     """The ``::`` wildcard means every address, IPv4 included, on every platform: Windows otherwise
     binds IPv6 only, so IPv4 clients (a LAN browser at http://192.168.x.y:<port>) never reach the

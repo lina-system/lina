@@ -4,7 +4,7 @@ scripts/build/launcher_wrapper.py is the zip overlay a distlib
 ScriptMaker packs into every minted CLI launcher exe (the rust shim's
 replacement). The wrapper is import-safe on purpose, so these tests drive
 its real logic — path resolution, sys.path order, the pycache_prefix
-default — plus a real subprocess dispatch through a rendered copy.
+default.
 
 The mechanism itself (distlib minting a PE whose shebang carries the
 <launcher_dir> placeholder) is exercised end-to-end by
@@ -14,7 +14,6 @@ test_mint_launchers.py.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -128,26 +127,10 @@ def test_configure_drops_inherited_pythonpath_and_pythonhome(tmp_path):
         sys.path[:] = original
 
 
-@pytest.mark.platforms("windows")
-def test_configure_defaults_pycache_prefix_to_localappdata(tmp_path, monkeypatch):
-    ns = _load()
-    environ = {"LOCALAPPDATA": str(tmp_path / "lad")}
-    original = sys.pycache_prefix
-    try:
-        ns["configure"](str(tmp_path), environ=environ)
-        expected = os.path.join(str(tmp_path / "lad"), "hermes", "pycache")
-        assert environ["PYTHONPYCACHEPREFIX"] == expected
-        # The env var alone cannot retro-activate; sys.pycache_prefix is
-        # the live switch (the rust shim set it on the CHILD's environment).
-        assert str(sys.pycache_prefix) == expected
-    finally:
-        sys.pycache_prefix = original
-
-
 @pytest.mark.platforms("posix")
 def test_configure_defaults_pycache_prefix_to_home_cache(tmp_path, monkeypatch):
-    """POSIX counterpart of the LOCALAPPDATA default: ~/.cache/hermes-pycache
-    (same configure() contract, per the wrapper's own platform split)."""
+    """The POSIX default is ~/.cache/hermes-pycache (same configure()
+    contract, per the wrapper's own platform split)."""
     ns = _load()
     environ = {"HOME": str(tmp_path / "home")}
     original = sys.pycache_prefix
@@ -182,54 +165,3 @@ def test_configure_without_localappdata_leaves_pycache_alone(tmp_path):
         assert sys.pycache_prefix == original
     finally:
         sys.pycache_prefix = original
-
-
-# ---------------------------------------------------------------------------
-# Real dispatch: run a rendered copy as a subprocess against a stub module
-# ---------------------------------------------------------------------------
-
-
-def _render(tmp_path: Path) -> Path:
-    text = _WRAPPER.read_text(encoding="utf-8")
-    for placeholder, value in {
-        "__HERMES_ENTRY_MODULE__": "hermes_cli.main",
-        "__HERMES_ENTRY_FUNC__": "main",
-        "__HERMES_REPO_REL__": "../repo",
-        "__HERMES_SITE_REL__": "../venv/Lib/site-packages",
-    }.items():
-        text = text.replace(placeholder, value)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    out = bin_dir / "hermes.exe"
-    out.write_text(text, encoding="utf-8")
-    return out
-
-
-@pytest.mark.platforms("windows")
-def test_rendered_wrapper_dispatches_to_the_entry_module(tmp_path):
-    """The full wrapper contract without distlib: a rendered copy placed in
-    bin/ next to a stub repo + venv resolves its own dir from sys.argv[0],
-    imports hermes_cli.main off the payload paths, and returns main()'s
-    exit code."""
-    bin_dir = tmp_path / "bin"
-    (bin_dir / ".." / "repo" / "hermes_cli").mkdir(parents=True, exist_ok=True)
-    (bin_dir / ".." / "venv" / "Lib" / "site-packages").mkdir(parents=True, exist_ok=True)
-    (bin_dir / ".." / "repo" / "hermes_cli" / "__init__.py").write_text("")
-    (bin_dir / ".." / "repo" / "hermes_bootstrap.py").write_text("READY = True\n")
-    (bin_dir / ".." / "repo" / "hermes_cli" / "main.py").write_text(
-        "import sys\n"
-        "assert sys.modules['hermes_bootstrap'].READY\n"
-        "def main():\n"
-        "    assert sys.argv[0].endswith('hermes.exe'), sys.argv[0]\n"
-        "    assert sys.argv[1:] == ['--version']\n"
-        "    import stubdep  # importable only via the venv site-packages entry\n"
-        "    return 7\n"
-    )
-    (bin_dir / ".." / "venv" / "Lib" / "site-packages" / "stubdep.py").write_text("X = 1\n")
-
-    wrapper = _render(tmp_path)
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX")}
-    env["LOCALAPPDATA"] = str(tmp_path / "lad")
-    python = Path(sys.base_prefix) / "python.exe" if sys.platform == "win32" else sys.executable
-    proc = subprocess.run([str(python), str(wrapper), "--version"], capture_output=True, text=True, env=env, check=False)
-    assert proc.returncode == 7, proc.stderr

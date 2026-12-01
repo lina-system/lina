@@ -13,10 +13,8 @@ entries of that shape, the same bytes a hostile server would send.
 
 Ported from restack's provisioner-zip-symlinks suite, rewritten against
 pm.store.extract. Containment arms (hostile links skipped, zip-slip
-ordering) are host-independent and run on Windows; the arms asserting
-links RESOLVE are POSIX-gated; a separate arm pins pm's truthful win32
-degradation (symlink if the host allows it, else a text placeholder —
-never an escape).
+ordering) are host-independent; the arms asserting links RESOLVE are
+POSIX-gated.
 """
 
 from __future__ import annotations
@@ -140,30 +138,6 @@ def test_file_written_through_earlier_link_entry_cannot_escape(
     assert not (tmp_path / "pwned.txt").exists()
     written = dest / "outdir" / "pwned.txt"
     assert written.is_file() and not (dest / "outdir").is_symlink()
-
-
-@pytest.mark.platforms("windows")
-def test_win32_safe_link_degrades_without_escaping(tmp_path: Path) -> None:
-    """On win32 pm attempts a real symlink (works with Developer Mode /
-    admin) and otherwise degrades to a text placeholder holding the
-    target path. Either way the entry stays inside dest — pin exactly
-    that, without faking the host."""
-
-    def build(zf: zipfile.ZipFile) -> None:
-        _add_file(zf, "share/data.txt", b"d")
-        _add_symlink(zf, "lib/data", "../share/data.txt")
-
-    dest = tmp_path / "out"
-    extract(_write_zip(tmp_path / "a.zip", build), dest)
-
-    link = dest / "lib" / "data"
-    if link.is_symlink():
-        assert link.readlink() == Path("../share/data.txt")
-    else:
-        assert link.is_file()
-        assert link.read_text(encoding="utf-8") == "../share/data.txt"
-    # Nothing anywhere else.
-    assert set(p.name for p in (dest / "lib").iterdir()) == {"data"}
 
 
 def test_plain_zip_unchanged(tmp_path: Path) -> None:

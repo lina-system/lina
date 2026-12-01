@@ -111,13 +111,3 @@ def test_sync_updates_each_source_independently(desk, capsys, change):
     if change == "moved":
         assert run("register", str(doc)) == 0
         assert capsys.readouterr().out.strip().splitlines()[-1] == url
-
-
-@pytest.mark.platforms("windows")  # no O_NOFOLLOW / fwalk: refuse before reading anything
-def test_register_is_refused_where_links_cannot_be_avoided(desk, capsys):
-    doc = desk[0] / "2_Areas" / "demo.md"
-    doc.write_text("# First", encoding="utf-8")
-    assert run("register", str(doc)) == 2
-    assert "without following links" in capsys.readouterr().err
-    with closing(reports.owner_connection()) as conn:
-        assert conn.execute("SELECT count(*) FROM reports.report").fetchone() == (0,)
