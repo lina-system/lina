@@ -817,13 +817,14 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     assert_eq!(record.events(cursor).await.0, [event("run", run.0)]);
     assert_eq!(record.task_state(dropped).await, "dropped");
 
-    // Closing a wait releases the task parked on it.
+    // Closing a wait releases the task parked on it. The wait belongs to its task's goal, also when another is named.
+    let other = record.goal("other").await;
     let opened = record
         .shared(async |transaction| {
             work::wait_open(
                 transaction,
                 &record.owner,
-                wait(None, Some(parked), "which colour"),
+                wait(Some(other), Some(parked), "which colour"),
             )
             .await
         })

@@ -5,10 +5,11 @@ use uuid::Uuid;
 use super::{GoalId, Kind, TaskId, WaitId, event, lock, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// A wait on a task belongs to the task's goal; the conflict on waits_once refuses a second open wait with its key.
+/// A wait on a task belongs to the task's goal, whatever goal the caller named; the conflict on waits_once refuses a
+/// second open wait with its key.
 const OPEN: &str = "INSERT INTO work.waits (wait_id, keeper, goal_id, task_id, what, why, recommend, material,
                                            awaited, once_key)
-    VALUES ($1, $2, coalesce($3, (SELECT goal_id FROM work.tasks WHERE task_id = $4)), $4, $5, $6, $7, $8, $9, $10)
+    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
