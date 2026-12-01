@@ -773,6 +773,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         plain:
           $ref: "#/components/schemas/PlainLines"
     RunModel:
@@ -804,6 +806,12 @@ components:
       type: string
       nullable: true
       description: The work-settings revision (r<n>) the run was submitted under; null for a run from before lina#257.
+    RunSeat:
+      type: string
+      nullable: true
+      description: >
+        The runner seat the run ran on (lina#1017; Claude Code: opus or fable); null for a runner without seats or a
+        run from before.
     RecordRow:
       type: object
       additionalProperties: false
@@ -885,6 +893,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         rounds:
           type: array
           description: Newest round first.
