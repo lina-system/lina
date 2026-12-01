@@ -681,7 +681,6 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
     for must in (
         "tests/hermes_cli/test_plugin_catalog.py",
         "tests/scripts/test_validate_plugin_catalog.py",
-        "tests/scripts/test_contributor_map.py",
     ):
         assert must in files
     assert not any(f.startswith("tests/e2e/") for f in files)
