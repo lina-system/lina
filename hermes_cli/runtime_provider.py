@@ -32,6 +32,7 @@ from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.providers import determine_api_mode, is_actual_route
+from hermes_cli.removed_routes import raise_if_removed
 from utils import base_url_host_matches, base_url_hostname, env_int
 
 
@@ -125,6 +126,7 @@ def _parse_api_mode(raw: Any) -> Optional[str]:
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
     if not normalized:
         return None
+    raise_if_removed(api_mode=normalized)
     from agent.transports import registered_api_modes
     return normalized if normalized in _VALID_API_MODES or normalized in registered_api_modes() else None
 
@@ -759,6 +761,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
                              explicit_base_url: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
     rung returns or raises, else falls to the next):
+      0. a removed provider, api_mode or ``model.*`` key raises (:mod:`hermes_cli.removed_routes`)
       1. disabled-provider guard (``providers.<name>.enabled: false``)
       2. requested-name shortcuts: moa
       3. named custom provider / bare-custom direct alias
@@ -771,6 +774,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
     requested_provider = resolve_requested_provider(requested)
+    raise_if_removed(provider=requested_provider, model_cfg=_get_model_config())
     from hermes_cli.left_core_migration import recover_for_provider
     recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
     _raise_if_provider_disabled(requested_provider)
