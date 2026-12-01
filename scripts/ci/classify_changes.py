@@ -196,7 +196,6 @@ _SHARED_FIXTURE_CONSUMERS: dict[str, tuple[str, ...]] = {
     "tests/fixtures/update_marker_corpus.json": (
         "tests/hermes_cli/test_update_marker_corpus.py",  # Python: update_lock
         "tests/scripts/desktop_update/test_desktop_update_posix_marker_corpus.py",  # marker.sh
-        "tests/scripts/desktop_update/test_desktop_update_windows_marker_corpus.py",  # marker.ps1
     ),
     # Which halves a plugin folder ships: the gateway's and native Desktop's inspectors.
     "tests/fixtures/plugin_component_detection.json": (
@@ -440,7 +439,6 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         *_PY_TEST_HARNESS,
         *_DEP_MANIFESTS,
         "tests/e2e/core/upgrade/",
-        "tests/e2e/core/windows_update/",
         "tests/compat/",
         "pm/",
         "scripts/install.",
@@ -538,7 +536,7 @@ for _lane in ("e2e_upgrade", "e2e_desktop_update"):
 # The upgrade journeys are their own lane; editing one does not start ``e2e``.
 # The update suite shares apps/desktop/e2e/ with the core suite but not its specs.
 _E2E_LANE_EXCLUDES = {
-    "e2e": ("tests/e2e/core/upgrade/", "tests/e2e/core/windows_update/"),
+    "e2e": ("tests/e2e/core/upgrade/",),
     "e2e_desktop_core": ("apps/desktop/e2e/update/",),
 }
 # The image builds the Webapp (webapp_build stage), so its manifests and build
