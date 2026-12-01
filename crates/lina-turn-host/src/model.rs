@@ -13,6 +13,9 @@ use crate::protocol::TurnPlan;
 
 pub(crate) const CONTENT_FILTER: &str = "content_filter";
 const MAX_ERROR_BYTES: usize = 16 * 1024;
+const DEFAULT_STREAM_READ: Duration = Duration::from_secs(120);
+const IMAGE_PART_TYPES: [&str; 3] = ["image_url", "input_image", "image"];
+const IMAGE_PAYLOAD_KEYS: [&str; 4] = ["image_url", "image", "source", "file_id"];
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
@@ -145,7 +148,7 @@ impl ModelClient {
         } else {
             None
         };
-        let default_read = Duration::from_secs(120);
+        let default_read = DEFAULT_STREAM_READ;
         let http = Self::http_client(proxy.as_ref(), default_read)?;
         Ok(Self {
             stream_http: Mutex::new((default_read, http.clone())),
@@ -176,9 +179,7 @@ impl ModelClient {
             .map_err(|_| ModelError::Transport)
     }
 
-    fn stream_client(&self, timeout: &Value) -> Result<Client, ModelError> {
-        let seconds = timeout.as_f64().ok_or(ModelError::InvalidTimeout)?;
-        let read = Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)?;
+    fn stream_client(&self, read: Duration) -> Result<Client, ModelError> {
         // reqwest sets read patience on the pool. Keep one configured pool across
         // rounds; outstanding requests retain their own client when policy changes.
         let mut cached = self.stream_http.lock().map_err(|_| ModelError::Transport)?;
@@ -240,7 +241,9 @@ impl ModelClient {
     ) -> Result<Response, ModelError> {
         let body = request_body(plan, messages, mode);
         let http = match (mode, plan.params.get("stream_read_timeout")) {
-            (RequestMode::Stream, Some(timeout)) => self.stream_client(timeout)?,
+            (RequestMode::Stream, Some(policy)) => {
+                self.stream_client(stream_read(policy, &body)?)?
+            }
             _ => self.http.clone(),
         };
         self.send(
@@ -620,6 +623,93 @@ fn request_body(
     body
 }
 
+/// Mirrors Python's per-request stream read limit: the step is chosen from the
+/// request's own estimated context, so it must be recomputed for every request.
+fn stream_read(policy: &Value, body: &Map<String, Value>) -> Result<Duration, ModelError> {
+    let image_tokens = policy
+        .get("image_tokens")
+        .and_then(Value::as_u64)
+        .ok_or(ModelError::InvalidTimeout)?;
+    let steps = policy
+        .get("steps")
+        .and_then(Value::as_array)
+        .filter(|steps| !steps.is_empty())
+        .ok_or(ModelError::InvalidTimeout)?;
+    let estimate = estimate_context_tokens(body, image_tokens);
+    let mut picked = None;
+    for step in steps {
+        let Some([min, seconds]) = step.as_array().map(Vec::as_slice) else {
+            return Err(ModelError::InvalidTimeout);
+        };
+        let min = min.as_u64().ok_or(ModelError::InvalidTimeout)?;
+        let seconds = seconds.as_f64().ok_or(ModelError::InvalidTimeout)?;
+        if min <= estimate {
+            picked = Some(seconds);
+        }
+    }
+    match picked {
+        Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+            Duration::try_from_secs_f64(seconds).map_err(|_| ModelError::InvalidTimeout)
+        }
+        _ => Ok(DEFAULT_STREAM_READ),
+    }
+}
+
+/// Port of agent.chat_completion_helpers.estimate_request_context_tokens for a
+/// chat body; the cross-language fixture keeps the two in step.
+fn estimate_context_tokens(body: &Map<String, Value>, image_tokens: u64) -> u64 {
+    let messages = match body.get("messages") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| payload_chars(item, image_tokens))
+            .sum(),
+        _ => 0,
+    };
+    let tools = body
+        .get("tools")
+        .map_or(0, |tools| payload_chars(tools, image_tokens));
+    (messages + tools) / 4
+}
+
+fn payload_chars(value: &Value, image_tokens: u64) -> u64 {
+    match value {
+        Value::Null => 0,
+        Value::Bool(flag) => {
+            if *flag {
+                4
+            } else {
+                5
+            }
+        }
+        Value::Number(number) => number.to_string().len() as u64,
+        Value::String(text) => text.chars().count() as u64,
+        Value::Array(items) => {
+            let inner: u64 = items
+                .iter()
+                .map(|item| payload_chars(item, image_tokens))
+                .sum();
+            inner + 2 * items.len() as u64
+        }
+        Value::Object(map) if is_image_part(map) => {
+            let text = map.get("text").and_then(Value::as_str);
+            image_tokens
+                .saturating_mul(4)
+                .saturating_add(text.map_or(0, |text| text.chars().count() as u64))
+        }
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| key.chars().count() as u64 + 6 + payload_chars(item, image_tokens))
+            .sum(),
+    }
+}
+
+fn is_image_part(map: &Map<String, Value>) -> bool {
+    map.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| IMAGE_PART_TYPES.contains(&kind))
+        && IMAGE_PAYLOAD_KEYS.iter().any(|key| map.contains_key(*key))
+}
+
 fn valid_tool_name_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
 }
@@ -940,8 +1030,41 @@ pub(crate) use streaming::{inline_reasoning, stream, visible_text};
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTENT_FILTER, Message};
-    use serde_json::json;
+    use super::{CONTENT_FILTER, Message, stream_read};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn stream_read_matches_the_cross_language_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/stream_read_limit.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let filler = "x".repeat(case["filler_chars"].as_u64().unwrap() as usize);
+            let mut messages = vec![
+                json!({"role": "system", "content": "You are terse."}),
+                json!({"role": "user", "content": filler}),
+            ];
+            let image = case["image_chars"].as_u64().unwrap() as usize;
+            if image > 0 {
+                let url = format!("data:image/png;base64,{}", "A".repeat(image));
+                messages.push(json!({"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": url}}
+                ]}));
+            }
+            let body = json!({"messages": messages, "tools": []});
+            let read = stream_read(&fixture["policy"], body.as_object().unwrap()).unwrap();
+            assert_eq!(read.as_secs_f64(), case["read"].as_f64().unwrap(), "{case}");
+        }
+    }
+
+    #[test]
+    fn non_positive_stream_read_falls_back_to_the_default() {
+        let body = json!({"messages": []});
+        for seconds in [0, -1] {
+            let policy = json!({"steps": [[0, seconds]], "image_tokens": 1500});
+            let read = stream_read(&policy, body.as_object().unwrap()).unwrap();
+            assert_eq!(read.as_secs(), 120);
+        }
+    }
 
     #[test]
     fn structured_refusal_promotes_only_without_a_live_payload() {
