@@ -14,6 +14,11 @@ pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
 static KEY_MARKER: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----").unwrap());
 
+/// A marker a read has cut after its BEGIN or END. Its label has no bound, so it may be longer
+/// than the tail.
+static KEY_MARKER_HEAD: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]*-{0,4}$").unwrap());
+
 /// How a line stands to the private key blocks of its file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyLine {
@@ -63,7 +68,14 @@ impl KeyBlocks {
                 self.line = KeyLine::Closes;
             }
         }
-        self.tail = text[text.len().saturating_sub(64)..].to_vec();
+        let keep = text.len().saturating_sub(64);
+        self.tail = match KEY_MARKER_HEAD.captures(text) {
+            // The marker's head and the end of its label match the same way the whole one would.
+            Some(head) if head.get(0).unwrap().start() < keep => {
+                [&head[0][..5 + head[1].len()], &text[keep..]].concat()
+            }
+            _ => text[keep..].to_vec(),
+        };
     }
 
     /// How the line just read stands; the next line starts inside a block that is still open.
