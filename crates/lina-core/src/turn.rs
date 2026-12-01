@@ -14,6 +14,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::events;
 use crate::frames::{Frame, ToolCall};
 use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::prompt;
@@ -540,29 +541,38 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
                     return Ok(state == "complete");
                 }
                 insert_reply(transaction, turn, reply).await?;
+                events::append(transaction, &turn.agent).await?;
                 Ok(true)
             })
             .await
     };
-    match attempt().await {
+    let landed = match attempt().await {
         Err(error) => {
             report(&error);
             attempt().await
         }
         landed => landed,
+    };
+    if matches!(landed, Ok(true)) {
+        store.appended();
     }
+    landed
 }
 
 /// Ends a running turn as failed; the owner's message stays and the next request carries it.
 async fn fail(store: &Store, turn: &Turn, message: &str) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
-            transaction.execute(FAIL, &[&turn.id, &message]).await?;
+            // A turn that already ended gets no second event.
+            if transaction.execute(FAIL, &[&turn.id, &message]).await? == 1 {
+                events::append(transaction, &turn.agent).await?;
+            }
             Ok(())
         })
         .await;
-    if let Err(error) = failed {
-        report(&error);
+    match failed {
+        Ok(()) => store.appended(),
+        Err(error) => report(&error),
     }
 }
 
