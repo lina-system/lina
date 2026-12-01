@@ -1,4 +1,5 @@
-//! read_file: a page of a file the policy granted. The page is redacted before it enters the result.
+//! read_file: a page of a file the policy granted. Every line a private key block touches is masked
+//! while the whole file is scanned, and the page is redacted before it enters the result.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::file_policy::{self, Grant, Identity};
-use crate::redact;
+use crate::redact::{self, KeyBlocks, KeyLine};
 
 const MAX_CHARS: usize = 100_000;
 const MAX_LINES: u64 = 2000;
@@ -336,16 +337,39 @@ fn notebook_text(notebook: &Value) -> Result<String, Value> {
     Ok(text)
 }
 
+/// The selected lines, consecutive from the offset.
 struct Page {
-    content: String,
+    lines: Vec<String>,
     chars: usize,
-    kept: u64,
     shortened: bool,
     full: bool,
+    /// The indexes of the page's lines inside a private key block that has not closed yet.
+    waiting: Vec<usize>,
 }
 
 impl Page {
-    fn line(&mut self, bytes: &[u8], number: u64) {
+    /// Line `number` of the file has ended: it is added when the page selects it, and once its
+    /// private key block closes, every line of the block the page holds is masked. A block's
+    /// BEGIN or END is often outside the page, so this runs for every line of the file.
+    fn end(&mut self, selected: Option<&[u8]>, number: u64, key: KeyLine) {
+        let added = selected
+            .is_some_and(|bytes| self.line(bytes, number))
+            .then(|| self.lines.len() - 1);
+        match key {
+            KeyLine::Clear => {}
+            KeyLine::Inside => self.waiting.extend(added),
+            KeyLine::Closes => {
+                for index in self.waiting.drain(..).chain(added) {
+                    let line = &mut self.lines[index];
+                    line.truncate(line.find('|').unwrap() + 1);
+                    line.push_str(redact::KEY_MASK);
+                }
+            }
+        }
+    }
+
+    /// Adds line `number` within the character budget, and says whether it did.
+    fn line(&mut self, bytes: &[u8], number: u64) -> bool {
         let decoded = String::from_utf8_lossy(bytes);
         let line = if number == 1 {
             decoded.strip_prefix('\u{feff}').unwrap_or(&decoded)
@@ -360,24 +384,21 @@ impl Page {
             formatted.push_str("... [truncated]");
         }
         if self.full {
-            return;
+            return false;
         }
-        let separator = usize::from(self.kept != 0);
+        let separator = usize::from(!self.lines.is_empty());
         let width = formatted.chars().count();
         if width.saturating_add(separator) > MAX_CHARS - self.chars {
             self.full = true;
-            if self.kept == 0 {
-                self.content.extend(formatted.chars().take(MAX_CHARS));
-                self.kept = 1;
+            if self.lines.is_empty() {
+                self.lines.push(formatted.chars().take(MAX_CHARS).collect());
+                return true;
             }
-            return;
+            return false;
         }
-        if separator != 0 {
-            self.content.push('\n');
-        }
-        self.content.push_str(&formatted);
+        self.lines.push(formatted);
         self.chars += separator + width;
-        self.kept += 1;
+        true
     }
 }
 
@@ -397,12 +418,13 @@ fn stream_page(
     let end = offset.saturating_add(limit - 1);
     let cap = MAX_LINE_LENGTH.saturating_mul(4).saturating_add(1);
     let mut page = Page {
-        content: String::new(),
+        lines: Vec::new(),
         chars: 0,
-        kept: 0,
         shortened: false,
         full: false,
+        waiting: Vec::new(),
     };
+    let mut keys = KeyBlocks::default();
     let mut line = Vec::new();
     let mut total = 0u64;
     let mut partial = false;
@@ -413,17 +435,16 @@ fn stream_page(
         }
         for segment in chunk.split_inclusive(|b| *b == b'\n') {
             let body = segment.strip_suffix(b"\n");
+            let bytes = body.unwrap_or(segment);
+            keys.read(bytes);
             let number = total + 1;
             let selected = (offset..=end).contains(&number);
             if selected {
-                let bytes = body.unwrap_or(segment);
                 line.extend_from_slice(&bytes[..bytes.len().min(cap - line.len())]);
             }
             partial = body.is_none();
             if !partial {
-                if selected {
-                    page.line(&line, number);
-                }
+                page.end(selected.then_some(&line), number, keys.end_line());
                 line.clear();
                 total = number;
             }
@@ -433,18 +454,17 @@ fn stream_page(
     }
     if partial {
         total += 1;
-        if (offset..=end).contains(&total) {
-            page.line(&line, total);
-        }
+        let selected = (offset..=end).contains(&total);
+        page.end(selected.then_some(&line), total, keys.end_line());
     }
     if matches!(format, Format::Utf16(_)) {
         total += u64::from(!partial);
-        if page.kept == 0 {
+        if page.lines.is_empty() {
             page.line(b"", offset);
         }
     }
     let mut result = blank(grant.identity.size);
-    result["content"] = json!(page.content);
+    result["content"] = json!(page.lines.join("\n"));
     result["total_lines"] = json!(total);
     if matches!(format, Format::Notebook) {
         result["extracted_document"] = json!(true);
@@ -480,20 +500,20 @@ fn stream_page(
         }
     }
     if page.full {
-        let next = offset.saturating_add(page.kept);
+        let kept = page.lines.len() as u64;
+        let next = offset.saturating_add(kept);
         result["truncated"] = json!(true);
         result["truncated_by"] = json!("bytes");
         result["next_offset"] = json!(next);
         let mut hint = format!(
             "Output truncated at the {}-char read budget after {} line(s) (showing lines {offset}-{} of {total}). Use offset={next} to continue.",
             grouped(MAX_CHARS),
-            page.kept,
+            kept,
             next.saturating_sub(1)
         );
         if page
-            .content
-            .split('\n')
-            .next()
+            .lines
+            .first()
             .is_some_and(|s| s.chars().count() >= MAX_CHARS)
         {
             result["truncated_lines"] = json!(true);
