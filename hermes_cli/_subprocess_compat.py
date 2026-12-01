@@ -822,6 +822,121 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
             pass
 
 
+class _WindowsJob:
+    """Owner-held Job Object with KILL_ON_JOB_CLOSE; close() terminates the contained tree."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        import threading
+
+        class _BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class _ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimits),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        self._ctypes = ctypes
+        self._lock = threading.Lock()
+        self._api = ctypes.WinDLL("kernel32", use_last_error=True)
+        for name, args, result in (
+            ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+            ("SetInformationJobObject", [wintypes.HANDLE, ctypes.c_int,
+                                         ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
+            ("AssignProcessToJobObject", [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+            ("CloseHandle", [wintypes.HANDLE], wintypes.BOOL),
+        ):
+            fn = getattr(self._api, name)
+            fn.argtypes = args
+            fn.restype = result
+        # NULL security attributes create a non-inheritable, unnamed owner handle.
+        self._handle = self._api.CreateJobObjectW(None, None)
+        if not self._handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            limits = _ExtendedLimits()
+            # Neither BREAKAWAY_OK nor SILENT_BREAKAWAY_OK: descendants stay contained.
+            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+            if not self._api.SetInformationJobObject(
+                    self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except BaseException:
+            self.close()
+            raise
+
+    def assign(self, proc: subprocess.Popen) -> None:
+        # Popen retains the original process handle, avoiding a PID-reuse race.
+        if not self._api.AssignProcessToJobObject(self._handle, int(proc._handle)):
+            raise self._ctypes.WinError(self._ctypes.get_last_error())
+
+    def close(self) -> None:
+        """Terminate the contained tree; repeated closes are harmless."""
+        with self._lock:
+            if self._handle is not None:
+                if not self._api.CloseHandle(self._handle):
+                    raise self._ctypes.WinError(self._ctypes.get_last_error())
+                self._handle = None
+
+
+def _spawn_contained(cmd, **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
+    """Popen *cmd*; on Windows also return the Job Object holding its whole tree.
+
+    The child starts suspended and is assigned to the job before its first instruction.
+    POSIX returns a plain Popen and ``None``: the probe's own process group does that job.
+    """
+    if not IS_WINDOWS:
+        return subprocess.Popen(cmd, **kwargs), None
+    import psutil
+
+    job = _WindowsJob()
+    proc = None
+    try:
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
+        proc = subprocess.Popen(cmd, **kwargs)
+        job.assign(proc)
+        psutil.Process(proc.pid).resume()
+        return proc, job
+    except BaseException:
+        try:
+            if proc is not None:
+                # Assignment may have failed: closing an empty job is not enough.
+                proc.kill()
+                proc.wait(timeout=10)
+        finally:
+            try:
+                job.close()
+            finally:
+                if proc is not None:
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream is not None:
+                            stream.close()
+                    proc._handle.Close()
+        raise
+
+
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
@@ -851,9 +966,7 @@ def bounded_probe_run(
         # Cygwin/MSYS `exec` lets the forked stub exit once the new image runs, so a Git Bash grandchild
         # (`sleep`, `cat`) has a dead parent and survives the tree-kill holding our pipes (#73403, proven
         # on windows-latest). KILL_ON_JOB_CLOSE reaches it regardless of ancestry.
-        from hermes_cli.local_runtime.processes import spawn_server
-
-        proc, job = spawn_server(
+        proc, job = _spawn_contained(
             list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
             text=True, encoding="utf-8", errors=errors,
