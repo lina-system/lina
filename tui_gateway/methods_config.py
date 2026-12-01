@@ -368,7 +368,7 @@ def _readiness_check(rid, params, probe, *, probe_key, wait_seconds):
     # ``profile_home=None`` is the launch profile: once this process multiplexes its probe must
     # run under its own frozen secret scope too (``_profile_runtime_scope_tokens`` binds nothing in
     # a single-profile process), or the first profile-scoped read inside the resolver
-    # (``HERMES_CODEX_BASE_URL`` for openai-codex) fails closed and the UI shows onboarding.
+    # (a provider's base-URL secret) fails closed and the UI shows onboarding.
     def run_probe():
         # Applied on the readiness pool thread: ContextVars do not cross threads, and
         # concurrent probes (different profiles) stay isolated exactly as they did when
@@ -435,7 +435,6 @@ def _(rid, params: dict) -> dict:
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         from hermes_cli.auth import has_usable_secret
-        from hermes_cli.main import _has_any_provider_configured
         requested = str(params.get("provider") or "").strip() or None
 
         def probe(profile, scoped):
@@ -445,9 +444,7 @@ def _(rid, params: dict) -> dict:
                     requested=requested, target_model=startup_model or None)
             else:
                 model, runtime = _resolve_agent_model_runtime(None, None)
-            provider_configured = bool(_has_any_provider_configured(strict_profile_scope=bool(profile)))
             provider = runtime.get("provider") or "provider"
-            source = str(runtime.get("source") or "")
             # Without an explicit ``provider`` this probe ran the startup pin and then the
             # configured fallback chain; when the chain only resolves at its tail, ``runtime``
             # stops there and the failure blames a provider the user never pinned (#124939).
@@ -460,13 +457,10 @@ def _(rid, params: dict) -> dict:
             def fail(error, src):
                 return {"ok": False, "provider": blamed, "model": model,
                         "source": src, "error": error, **scoped}
-            if (not provider_configured and provider == "bedrock"
-                    and source in {"iam-role", "aws-sdk-default-chain"}):
-                return fail("No Hermes provider is configured.", source)
             api_key = runtime.get("api_key")
             api_key_text = "" if callable(api_key) else str(api_key or "").strip()
-            if not (callable(api_key) or api_key_text in {"aws-sdk", "no-key-required"}
-                    or has_usable_secret(api_key_text) or bool(runtime.get("command"))):
+            if not (callable(api_key) or api_key_text == "no-key-required"
+                    or has_usable_secret(api_key_text)):
                 from hermes_cli.runtime_readiness import missing_credentials_suffix
                 return fail(f"No usable credentials found for {blamed}.{missing_credentials_suffix(blamed)}",
                             runtime.get("source"))

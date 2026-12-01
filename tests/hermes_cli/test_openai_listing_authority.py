@@ -6,7 +6,7 @@ the live ``/v1/models`` listing (which is access-scoped and authoritative on
 official OpenAI hosts) did not contain — manufacturing a selection that is
 guaranteed to 400 at first use.
 
-Contract: for ``openai``/``openai-api`` against an official OpenAI host
+Contract: for ``openai`` against an official OpenAI host
 (canonical or data-residency regional), a successful live listing is
 authoritative — a model absent from it is rejected, not soft-accepted from
 the curated catalog. Custom OpenAI-compatible proxies and other providers
@@ -24,7 +24,7 @@ from hermes_cli import models as models_mod
 from hermes_cli import models_validate
 
 
-def _validate(requested: str, base_url: str, live: list[str], provider: str = "openai-api"):
+def _validate(requested: str, base_url: str, live: list[str], provider: str = "openai"):
     with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
         return models_validate.validate_requested_model(
             requested,
@@ -56,6 +56,6 @@ class TestCuratedFallbackPreserved:
     def test_custom_proxy_keeps_curated_fallback(self):
         # A curated model absent from a custom proxy's (often incomplete)
         # listing keeps the #46850 soft-accept.
-        curated = models_mod._PROVIDER_MODELS["openai-api"][0]
+        curated = models_mod._PROVIDER_MODELS["openai"][0]
         result = _validate(curated, "https://proxy.corp.test/v1", live=["some-other-model"])
         assert result["accepted"] is True

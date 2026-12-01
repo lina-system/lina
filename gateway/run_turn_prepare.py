@@ -160,7 +160,7 @@ class GatewayTurnPrepareMixin:
                     override["provider"], target_model=override.get("model") or None)
             except Exception as exc:
                 # Layering the override on the default runtime sent its model to the default provider's
-                # endpoint (openai-codex on the Nous URL). Run this turn on the whole default route and say
+                # endpoint (e.g. an OpenRouter model on the Nous URL). Run this turn on the whole default route and say
                 # so; the persisted override is kept, so the next turn retries it.
                 logger.warning("Session /model override provider %s unavailable: %s", override["provider"], exc,
                                exc_info=True)
@@ -224,11 +224,10 @@ class GatewayTurnPrepareMixin:
         # Tests bind this method onto bare namespaces, so no class-level tables here.
         runtime = {
             k: runtime_kwargs.get(k) for k in (
-                "api_key", "base_url", "provider", "requested_provider", "api_mode", "command", "args",
+                "api_key", "base_url", "provider", "requested_provider", "api_mode",
                 "credential_pool", "max_tokens", "capabilities",
             )
         }
-        runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
         route = {
@@ -236,7 +235,7 @@ class GatewayTurnPrepareMixin:
             "runtime": runtime,
             "signature": (
                 model, runtime["provider"], runtime["requested_provider"], runtime["base_url"],
-                runtime["api_mode"], runtime["command"], tuple(runtime["args"]),
+                runtime["api_mode"],
             ),
         }
         if tier is _TIER_FROM_RUNNER:

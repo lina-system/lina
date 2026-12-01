@@ -154,46 +154,13 @@ class StreamDeliveryMixin:
         visible, streamed = self._interim_visible_and_streamed(content)
         return bool(visible) and visible == streamed
 
-    def _extract_codex_interim_visible_parts(self, assistant_msg: dict[str, Any]) -> list[str]:
-        """Visible Codex commentary (``phase=commentary`` items), one string per message item.
-
-        ``phase=analysis`` stays hidden (scratchpad); with ``display.show_commentary=false``
-        commentary stays on the reasoning channel.
-        """
-        items = assistant_msg.get("codex_message_items") if getattr(self, "show_commentary", True) else None
-        messages: list[str] = []
-        for item in items if isinstance(items, list) else ():
-            if not isinstance(item, dict) or item.get("type") != "message":
-                continue
-            phase, content_parts = item.get("phase"), item.get("content")
-            if not isinstance(phase, str) or phase.strip().lower() != "commentary" or not isinstance(content_parts, list):
-                continue
-            visible = "".join(
-                part["text"] for part in content_parts
-                if isinstance(part, dict) and part.get("type") == "output_text"
-                and isinstance(part.get("text"), str) and part["text"].strip()
-            ).strip()
-            visible = self._visible_commentary(visible)
-            if visible:
-                messages.append(visible)
-        return messages
-
     def _visible_commentary(self, text: str) -> str:
         """Think-stripped, redacted commentary text ("" when nothing visible remains)."""
         return visible_commentary(text, strip_thinking=self._strip_think_blocks)
 
-    def _extract_codex_interim_visible_text(self, assistant_msg: dict[str, Any]) -> str:
-        """All visible Codex commentary joined, for comparison/fallback."""
-        return "\n\n".join(self._extract_codex_interim_visible_parts(assistant_msg)).strip()
-
     def _interim_assistant_visible_text(self, assistant_msg: dict[str, Any]) -> str:
-        """Assistant text eligible for interim delivery: structured Codex commentary first — a response can
-        hold commentary AND a partial final answer while tools are pending, and treating content as
-        progress leaks the answer early — else top-level content (may be a parts list)."""
-        return (
-            self._extract_codex_interim_visible_text(assistant_msg)
-            or self._strip_think_blocks(flatten_message_text(assistant_msg.get("content"))).strip()
-        )
+        """Assistant text eligible for interim delivery: top-level content (may be a parts list)."""
+        return self._strip_think_blocks(flatten_message_text(assistant_msg.get("content"))).strip()
 
     def _interim_text_was_delivered(self, text: str) -> bool:
         normalized = self._normalize_interim_visible_text(text)
@@ -219,35 +186,18 @@ class StreamDeliveryMixin:
         except Exception:
             logger.debug("interim_assistant_callback error", exc_info=True)
 
-    def _fire_streamed_codex_commentary(self, text: str) -> None:
-        """Deliver a completed live Codex commentary message immediately."""
-        if getattr(self, "interim_assistant_callback", None) is None or not isinstance(text, str):
-            return
-        visible = self._visible_commentary(text)
-        if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
-            return
-        self._deliver_interim(visible, already_streamed=False, record=[visible])
-
     def _emit_interim_assistant_message(self, assistant_msg: dict[str, Any]) -> None:
         """Surface a real mid-turn assistant commentary message to the UI layer. Does NOT set
         ``_response_was_previewed`` ("the final response was shown") — the CLI would then suppress a
         different final summary."""
         if not isinstance(assistant_msg, dict):
             return
-        commentary_parts = self._extract_codex_interim_visible_parts(assistant_msg)
-        # Dedup within this message and against earlier deliveries, first occurrence wins.
-        pending: dict[str, str] = {}
-        for part in commentary_parts:
-            key = self._normalize_interim_visible_text(part)
-            if key and key not in pending and not self._interim_text_was_delivered(part):
-                pending[key] = part
-        undelivered_parts = list(pending.values())
-        visible = "\n\n".join(undelivered_parts).strip() if commentary_parts else self._interim_assistant_visible_text(assistant_msg)
+        visible = self._interim_assistant_visible_text(assistant_msg)
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
         already_streamed = self._interim_content_fully_streamed(visible)
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
-        self._deliver_interim(visible, already_streamed=already_streamed, record=undelivered_parts or [visible])
+        self._deliver_interim(visible, already_streamed=already_streamed, record=[visible])
 
     def _ensure_stream_writer_state(self) -> None:
         """Lazily create the single-writer guard fields (#65991).

@@ -5,17 +5,75 @@ use std::time::Duration;
 
 pub use magpie::Magpie;
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    User,
-    Assistant,
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One tool call of an assistant message, as the model sent it.
+/// Serialized in the OpenAI shape, the one the request body and `memory.messages.tool_calls` share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WireCall", into = "WireCall")]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    /// The model's JSON text, unparsed: the tool decides what it accepts.
+    pub arguments: String,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct Message {
-    pub role: Role,
-    pub content: String,
+#[derive(Serialize, Deserialize)]
+struct WireCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: Kind,
+    function: Function,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Function,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Function {
+    name: String,
+    arguments: String,
+}
+
+impl From<WireCall> for Call {
+    fn from(wire: WireCall) -> Self {
+        Self {
+            id: wire.id,
+            name: wire.function.name,
+            arguments: wire.function.arguments,
+        }
+    }
+}
+
+impl From<Call> for WireCall {
+    fn from(call: Call) -> Self {
+        Self {
+            id: call.id,
+            kind: Kind::Function,
+            function: Function {
+                name: call.name,
+                arguments: call.arguments,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    User(String),
+    Assistant {
+        content: String,
+        calls: Vec<Call>,
+    },
+    /// `call` is the id of the call this result answers.
+    Tool {
+        call: String,
+        content: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -27,13 +85,17 @@ pub struct Request<'a> {
     pub conversation: &'a str,
     pub system: &'a str,
     pub messages: &'a [Message],
+    /// The function definitions offered, each `{name, description, parameters}`.
+    pub tools: &'a [Value],
 }
 
 pub struct Completion {
     /// Everything sent on the channel, concatenated.
     pub text: String,
     /// Magpie's last `usage` object, as it sent it.
-    pub usage: Option<serde_json::Value>,
+    pub usage: Option<Value>,
+    /// The tool calls the reply ended with, in the reply's order.
+    pub calls: Vec<Call>,
 }
 
 /// Why a call failed; the message is redacted and capped, safe to store and to show.

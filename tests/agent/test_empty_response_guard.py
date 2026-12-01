@@ -303,7 +303,7 @@ class TestZeroOutputExtraction:
         assert zero is False
 
     def test_anthropic_shape_zero_output(self):
-        agent = _agent(api_mode="anthropic_messages")
+        agent = _agent(api_mode="plugin_dialect")
         usage = SimpleNamespace(
             input_tokens=25_900,
             output_tokens=0,

@@ -30,12 +30,11 @@ LOOPBACK = "http://127.0.0.1:<PORT>"
 
 # Request headers that name a credential: the value is replaced, keeping an auth scheme word.
 SECRET_HEADERS = frozenset({
-    "authorization", "x-api-key", "api-key", "cookie", "proxy-authorization", "x-amz-security-token",
+    "authorization", "x-api-key", "api-key", "cookie", "proxy-authorization",
 })
 # Request headers that depend on the client library, the host or the clock, never on the transport.
 VOLATILE_HEADERS = frozenset({
-    "host", "content-length", "connection", "accept-encoding", "user-agent", "x-amz-date",
-    "amz-sdk-invocation-id", "amz-sdk-request", "x-amz-user-agent",
+    "host", "content-length", "connection", "accept-encoding", "user-agent",
 })
 VOLATILE_HEADER_PREFIXES = ("x-stainless-",)
 _AUTH_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,30}")
@@ -203,7 +202,7 @@ def load_fixtures() -> list[tuple[Path, dict[str, Any]]]:
 
 MODE_MODULES = {
     api_mode: f"tests.agent.transports._provider_wire_{api_mode}"
-    for api_mode in ("chat_completions", "anthropic_messages", "codex_responses", "bedrock_converse")
+    for api_mode in ("chat_completions",)
 }
 
 

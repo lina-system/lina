@@ -37,7 +37,7 @@ async def test_adopted_acp_thread_keeps_its_saved_route_and_workspace(tmp_path, 
     # An older row: the workspace only in model_config (the cwd column was added later).
     authority.db.create_session('old-editor-thread', source='acp', model='saved-model', model_config={
         'cwd': str(workspace), 'provider': 'custom', 'base_url': 'http://127.0.0.1:8080/v1',
-        'api_mode': 'anthropic_messages'})
+        'api_mode': 'plugin_dialect'})
     try:
         resolve_local_target(authority, actor, 'old-editor-thread')
         policy = local_receipt(authority.db, 'old-editor-thread')['policy']
@@ -45,7 +45,7 @@ async def test_adopted_acp_thread_keeps_its_saved_route_and_workspace(tmp_path, 
         assert policy['source'] == 'acp' and policy['model'] == 'saved-model'
         assert policy['cwd'] == str(workspace)
         assert (route['provider'], route['base_url'], route['api_mode']) == (
-            'custom', 'http://127.0.0.1:8080/v1', 'anthropic_messages'), route
+            'custom', 'http://127.0.0.1:8080/v1', 'plugin_dialect'), route
     finally:
         store._db.close()
 
@@ -73,8 +73,8 @@ async def test_adopted_legacy_tui_session_keeps_saved_route_and_runtime_settings
     bind_native_transport(authority, actor, {'provider': 'local', 'profile_id': str(tmp_path),
                                              'instance_id': 'fixture'})
     authority.db.create_session('old-tui-session', source='tui', model='gpt-6.1-sol-900k', model_config={
-        'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex',
-        'api_mode': 'codex_responses', 'reasoning_config': {'enabled': True, 'effort': 'xhigh'},
+        'provider': 'deepseek', 'base_url': 'https://api.deepseek.com/v1',
+        'api_mode': 'chat_completions', 'reasoning_config': {'enabled': True, 'effort': 'xhigh'},
         'service_tier': 'priority'})
     try:
         resolve_local_target(authority, actor, 'old-tui-session')
@@ -82,8 +82,8 @@ async def test_adopted_legacy_tui_session_keeps_saved_route_and_runtime_settings
         config = json.loads(policy['config_json'])
         assert policy['source'] == 'tui' and policy['model'] == 'gpt-6.1-sol-900k'
         assert config['model'] == {
-            'default': 'profile-model', 'provider': 'openai-codex',
-            'base_url': 'https://chatgpt.com/backend-api/codex', 'api_mode': 'codex_responses'}
+            'default': 'profile-model', 'provider': 'deepseek',
+            'base_url': 'https://api.deepseek.com/v1', 'api_mode': 'chat_completions'}
         assert config['agent']['reasoning_effort'] == 'xhigh'
         assert config['agent']['service_tier'] == 'priority'
     finally:

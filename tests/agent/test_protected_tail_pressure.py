@@ -93,7 +93,7 @@ def compressor_128k():
         return_value=128_000,
     ):
         c = ContextCompressor(
-            model="openai-codex/gpt-test",
+            model="openrouter/gpt-test",
             threshold_percent=0.50,
             summary_target_ratio=0.20,
             protect_first_n=3,

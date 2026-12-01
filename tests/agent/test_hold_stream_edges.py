@@ -3,8 +3,7 @@
 Through a real ``AIAgent`` against the loopback model: the transform still runs when a plugin
 reload is mid-flight at the final; a transform that raises withholds the reply instead of passing
 the original; commentary the turn never showed live stays out of every history load while the
-model's own context keeps it byte-for-byte; a Codex turn that fails after its agentMessage
-completed is rewritten too.
+model's own context keeps it byte-for-byte.
 """
 
 import os
@@ -134,35 +133,3 @@ def test_held_commentary_stays_out_of_history_but_in_the_model_context():
         finally:
             db.close()
             plugins._reset_plugin_managers_for_tests()
-
-
-def test_codex_reply_that_failed_after_its_text_is_still_rewritten(monkeypatch):
-    from agent.transports.codex_app_server_session import CodexAppServerSession, TurnResult
-    from gateway.session_controls import display_projection
-    from hermes_cli import plugins
-    from tests.agent.test_codex_app_server_integration import _make_codex_agent
-
-    home = Path(os.environ["HERMES_HOME"])
-    redactor_home(home, "http://127.0.0.1:9/v1", hold=True)
-    plugins._reset_plugin_managers_for_tests()
-
-    def run_turn(self, user_input, **kwargs):
-        projected = [{"role": "assistant", "content": COMMENTARY}, {"role": "assistant", "content": RAW}]
-        return TurnResult(final_text=RAW, projected_messages=projected, should_retire=True,
-                          error="codex app-server subprocess exited unexpectedly",
-                          thread_id="thread-held", turn_id="turn-held")
-
-    monkeypatch.setattr(CodexAppServerSession, "run_turn", run_turn)
-    monkeypatch.setattr(CodexAppServerSession, "ensure_started", lambda self: "thread-held")
-    try:
-        agent = _make_codex_agent(enabled_toolsets=["todo"])
-        shown = []
-        agent.stream_delta_callback = shown.append
-        result = agent.run_conversation("show config")
-    finally:
-        plugins._reset_plugin_managers_for_tests()
-    assert result["final_response"] == REWRITE
-    assert result["pre_transform_response"] is None
-    assert not [text for text in shown if text]
-    displayed = display_projection(result["messages"], home)
-    assert [row["text"] for row in displayed if row["role"] == "assistant"] == [REWRITE]

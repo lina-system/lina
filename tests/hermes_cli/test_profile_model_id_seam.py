@@ -37,5 +37,4 @@ def test_profile_normalizer_wins_over_generic_rules(id_profile):
 def test_profiles_without_the_hook_keep_generic_normalization():
     from hermes_cli.model_normalize import normalize_model_for_provider
 
-    assert normalize_model_for_provider("openai/gpt-5.4", "openai-codex") == "gpt-5.4"
-    assert normalize_model_for_provider("claude-sonnet-4.6", "anthropic") == "claude-sonnet-4-6"
+    assert normalize_model_for_provider("zai/glm-5.1", "zai") == "glm-5.1"

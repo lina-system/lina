@@ -56,14 +56,14 @@ def test_alias_switch_carries_the_profiles_canonical_identity(install_profile):
     """`/model --provider <alias>` lands on the profile's own name (persisted config, credential and
     runtime lookups all key on it); a user-configured block for that name still wins over the profile."""
     install_profile("testgw", aliases=("testgw-alias",), base_url="https://gw.example.test/v1",
-                    env_var="TESTGW_API_KEY", api_mode="anthropic_messages")
+                    env_var="TESTGW_API_KEY", api_mode="chat_completions")
 
     pdef = resolve_provider_full("testgw-alias", user_providers={}, custom_providers=[])
     assert (pdef.id, pdef.source) == ("testgw", "plugin-profile")
     result = switch_model("test-model", current_provider="openrouter", current_model="m",
                           explicit_provider="testgw-alias", user_providers={}, custom_providers=[])
     assert result.success, result.error_message
-    assert (result.target_provider, result.api_mode, result.api_key) == ("testgw", "anthropic_messages", KEY)
+    assert (result.target_provider, result.api_mode, result.api_key) == ("testgw", "chat_completions", KEY)
 
     user = {"testgw": {"name": "Configured", "base_url": "https://cfg.example.test/v1", "key_env": "TESTGW_API_KEY"}}
     assert resolve_provider_full("testgw-alias", user_providers=user).source == "user-config"

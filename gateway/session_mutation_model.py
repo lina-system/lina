@@ -12,7 +12,7 @@ class _Route(NamedTuple):
     provider: str
     model: str
     base_url: str
-    api_key: object  # a callable bearer (Azure Entra) stays callable
+    api_key: object  # a callable bearer (key_cmd) stays callable
 
 
 def _current_route(authority, live, old):

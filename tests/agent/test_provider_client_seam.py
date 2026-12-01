@@ -18,7 +18,6 @@ from providers.base import ProviderProfile
 
 
 class _FakeClient:
-    HERMES_SKIP_TRANSPORT_WRAP = True
     HERMES_SKIP_ASYNC_WRAP = True
     api_key = "k"
     base_url = "acp://seam-test"
@@ -73,7 +72,7 @@ def test_an_out_of_tree_profile_supplies_the_client_through_create_openai_client
     assert isinstance(_build("seam", "acp://seam-test"), _FakeClient)
     assert isinstance(_build("", "acp://seam-test/x"), _FakeClient)
     # No hook → the standard client, untouched by the seam.
-    assert isinstance(_build("openai-api", "https://api.example/v1"), OpenAI)
+    assert isinstance(_build("deepseek", "https://api.example/v1"), OpenAI)
 
 
 def test_a_broken_plugin_falls_through_instead_of_taking_the_turn_down(registered):
@@ -84,12 +83,7 @@ def test_a_broken_plugin_falls_through_instead_of_taking_the_turn_down(registere
 
 
 def test_skip_flags_replace_the_isinstance_checks_for_in_and_out_of_tree_clients():
-    from agent.auxiliary_client import _maybe_wrap_anthropic, _to_async_client
-    from agent.gemini_native_adapter import GeminiNativeClient
-
-    assert GeminiNativeClient.HERMES_SKIP_TRANSPORT_WRAP
-    assert not getattr(GeminiNativeClient, "HERMES_SKIP_ASYNC_WRAP", False)
+    from agent.auxiliary_client import _to_async_client
 
     client = _FakeClient()  # never imported by auxiliary_client
-    assert _maybe_wrap_anthropic(client, "m", "k", "acp://seam-test") is client
     assert _to_async_client(client, "m")[0] is client

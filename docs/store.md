@@ -152,21 +152,23 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 
 ## Agents, conversations and turns (`lina-core`)
 
-`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql` and `0035_agent_roster.sql` add what the
-core stores. No Python code reads or writes these columns and tables, except that two Python paths read
-`memory.messages.turn_id` to leave the rows of a core turn alone (below).
+`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql` and
+`0038_agent_workdir.sql` add what the core stores. No Python code reads or writes these columns and tables, except
+that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name` and `specialty` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty` and `workdir` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
 | `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app`, the owner's one app conversation with the agent |
 | `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
 | `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
-[--display-name <text>] [--specialty <text>]` writes or updates one agent row with the owner's connection string.
-A flag that is not given keeps the stored value. A time zone that `pg_timezone_names` does not list is refused.
-`display_name` is the name the agent goes by (its id when empty) and `specialty` its field; both default to empty.
+[--display-name <text>] [--specialty <text>] [--workdir <absolute path>]` writes or updates one agent row with the
+owner's connection string. A flag that is not given keeps the stored value. A time zone that `pg_timezone_names`
+does not list is refused. `display_name` is the name the agent goes by (its id when empty) and `specialty` its
+field; both default to empty. `workdir` is the agent's working directory, the only base of a relative path its
+tools read; it must be absolute, and NULL, the default, means a relative path is refused.
 For example:
 
 ```sh
@@ -183,11 +185,11 @@ on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 
 `lina-core serve --listen <addr>` serves `POST` and `GET /api/lina/agents/{agent}/talk` of
 [`docs/api/talk-client.yaml`](api/talk-client.yaml) and the events socket below, nothing else. It reads
-`LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY` and `MAGPIE_BASE_URL` (default
-`http://127.0.0.1:3425/v1`); a missing or empty one of the first three stops it with a message that names the
-variable. Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is
-answered `401 unauthorized`. Every statement of a talk request runs in `Store::scoped` for the agent in the path, so
-a turn sees only that agent's rows.
+`LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
+`http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live (default `~/.lina`); a missing
+or empty one of the first three stops it with a message that names the variable. Every request to the talk paths
+carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered `401 unauthorized`. Every statement
+of a talk request runs in `Store::scoped` for the agent in the path, so a turn sees only that agent's rows.
 
 ### The events socket
 
@@ -211,11 +213,26 @@ change or remove them.
 
 The system prompt is assembled when the conversation is created and never changes after: the base text
 (`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
-prompt plus every stored message of the conversation, in order. A turn row starts `running` and ends `complete` or
-`failed`; a second message while one turn runs is answered `429 busy`. The owner's message is written when the turn
-starts and stays when the turn fails, so the next request carries it. A reply splits into messages at a line that
-holds only `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The
-core writes its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+prompt plus the stored messages of the conversation, in order: every owner's message, every row of a complete turn,
+and every row of the turn that is running. A turn row starts `running` and ends `complete` or `failed`; a second
+message while one turn runs is answered `429 busy`. The owner's message is written when the turn starts and stays
+when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
+`[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
+its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+
+Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round.
+One transaction stores its messages as assistant rows, with the calls in the last one's `tool_calls` (an empty row
+carries them when the reply said nothing); this call row is stored before any tool runs. Each call then runs in
+order, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
+result's JSON as content. The next request is read from the store again, so it carries both. The final answer, a
+reply with no calls, completes the turn as above, and the turn's usage is that of its last call. A turn that fails
+or is interrupted mid-round keeps its rows, but no later request carries them; the history shows the owner's
+messages and the assistant rows with text of complete turns, never a tool row.
+
+`read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
+with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
+(and under each of its profiles), and a device file. What it does read has secrets masked before the model sees it.
+A private key block is masked on every line it touches, whichever part of it a page holds.
 
 ### One core for each store
 

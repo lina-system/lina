@@ -35,7 +35,6 @@ from agent.message_metadata import (
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
-    estimate_native_anthropic_request_tokens_rough,
     estimate_request_tokens_rough,
 )
 from agent.image_token_cost import bind_image_token_cost
@@ -61,50 +60,15 @@ def _preflight_request_tokens(
     agent: Any, messages: list[dict[str, Any]], system_prompt: str
 ) -> int:
     """Token estimate for automatic preflight compression: a valid provider usage anchor,
-    else the checkpoint-pruned native wire payload, else the generic estimator."""
+    else the generic estimator."""
     anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
     agent._request_pressure_anchored = anchored is not None
     if anchored is not None:
         return anchored
     tools = getattr(agent, "tools", None) or None
-    try:
-        from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
-
-        native = estimate_native_responses_preflight_tokens(
-            agent, messages, system_prompt=system_prompt or "", tools=tools
-        )
-        if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
-            return native
-    except Exception:
-        logger.debug(
-            "native Responses preflight estimate unavailable; "
-            "using generic transcript estimate",
-            exc_info=True,
-        )
-    charge_stale_thinking = _agent_stale_thinking_on_wire(agent)
-    estimate_messages = messages
-    if charge_stale_thinking and getattr(agent, "api_mode", "") == "anthropic_messages":
-        from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
-
-        if native_anthropic_preserves_prior_thinking(
-            getattr(agent, "base_url", ""), getattr(agent, "model", "")
-        ):
-            from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-
-            # Preflight runs on canonical history, while the eventual request is a
-            # filtered copy. Mirror suppression onto shallow message copies before
-            # pricing the exact native replay carriers.
-            estimate_messages = [
-                dict(message) if isinstance(message, dict) else message
-                for message in messages
-            ]
-            apply_rejected_thinking_suppression(agent, estimate_messages)
-            return estimate_native_anthropic_request_tokens_rough(
-                estimate_messages, system_prompt=system_prompt or "", tools=tools
-            )
     return estimate_request_tokens_rough(
-        estimate_messages, system_prompt=system_prompt or "", tools=tools,
-        charge_stale_thinking=charge_stale_thinking,
+        messages, system_prompt=system_prompt or "", tools=tools,
+        charge_stale_thinking=_agent_stale_thinking_on_wire(agent),
     )
 
 
@@ -216,8 +180,7 @@ def recall_tool_rows(agent: Any, ext_prefetch_cache: str, at: int, *, taste_suff
 
 def _can_send_recall_tool_result(agent: Any, moa_active: bool) -> bool:
     """Only routes with the declared recall tool can carry a synthetic recall round."""
-    return RECALL_TOOL_NAME in (getattr(agent, "valid_tool_names", None) or ()) and not (
-        moa_active or getattr(agent, "api_mode", None) == "codex_app_server")
+    return RECALL_TOOL_NAME in (getattr(agent, "valid_tool_names", None) or ()) and not moa_active
 
 
 def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bool:
@@ -646,10 +609,7 @@ def _bind_turn_identity(
 # verifier). ``_turns_since_memory`` / ``_iters_since_skill`` are deliberately NOT reset.
 _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_invalid_tool_retries", 0), ("_invalid_json_retries", 0), ("_empty_content_retries", 0),
-    ("_incomplete_scratchpad_retries", 0), ("_codex_incomplete_retries", 0),
-    # Consecutive Codex reasoning-only (no answer, no tool call) responses, kept apart from
-    # the aggregate incomplete count so a visible partial resets it (#67321).
-    ("_codex_reasoning_only_streak", 0),
+    ("_incomplete_scratchpad_retries", 0),
     ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
@@ -679,14 +639,13 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     agent._current_turn_timestamp = time.time()
 
     # Pre-turn connection health check: clean up dead TCP connections.
-    if agent.api_mode != "anthropic_messages":
-        with suppress(Exception):
-            if agent._cleanup_dead_connections():
-                agent._emit_diagnostic_status(
-                    "🔌 Detected stale connections from a previous provider "
-                    "issue — cleaned up automatically. Proceeding with fresh "
-                    "connection."
-                )
+    with suppress(Exception):
+        if agent._cleanup_dead_connections():
+            agent._emit_diagnostic_status(
+                "🔌 Detected stale connections from a previous provider "
+                "issue — cleaned up automatically. Proceeding with fresh "
+                "connection."
+            )
     # A stale streak against a local server that has since recovered must not fail this turn on arrival.
     with suppress(Exception):
         from agent.chat_completion_local import retry_recovered_local_server
@@ -763,39 +722,10 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
         return
     if not agent._todo_store.has_items():
         agent._hydrate_todo_store(conversation_history)
-    # A live native checkpoint arms this latch while its response is captured.  A
-    # restarted agent must recover the same one-response deferral before turn-start
-    # compression can rewrite the restored opaque checkpoint.  Reuse the adapter's
-    # exact route/issuer/replay filtering and tolerate plugin compressors without the
-    # optional hook.
     if agent._user_turn_count == 0:
         # A fresh process has no in-memory anchor; the persisted one is honored only while the
         # restored transcript still carries the priced prefix (see agent/usage_anchor.py).
         restore_usage_anchor(agent, conversation_history)
-        note_checkpoint = getattr(
-            getattr(agent, "context_compressor", None),
-            "note_native_compaction_checkpoint",
-            None,
-        )
-        if callable(note_checkpoint):
-            try:
-                from agent.codex_responses_adapter import (
-                    has_replayable_native_compaction_checkpoint,
-                )
-
-                if has_replayable_native_compaction_checkpoint(
-                    agent, conversation_history
-                ):
-                    note_checkpoint()
-                    # Restored usage can describe the input that produced this
-                    # checkpoint rather than its compacted replay.
-                    from agent.usage_anchor import set_usage_anchor
-
-                    set_usage_anchor(agent, None)
-            except Exception:
-                logger.debug(
-                    "restored native checkpoint hydration skipped", exc_info=True
-                )
         # Hydrate per-session nudge counters from persisted history.
         prior_user_turns = sum(1 for m in conversation_history if m.get("role") == "user")
         if prior_user_turns > 0:
@@ -1356,7 +1286,7 @@ def build_turn_context(
     if not skip_inference:
         _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
-    # Sidecar skipped for codex_app_server/MoA; list content carries its context as a part in every mode.
+    # Sidecar skipped for MoA; list content carries its context as a part in every mode.
     if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
         if plugin_block_message:
             _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
@@ -1365,7 +1295,7 @@ def build_turn_context(
                 agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
                 preflight_compressed=compaction.compressed,
             )
-        elif not moa_active and getattr(agent, "api_mode", None) != "codex_app_server":
+        elif not moa_active:
             _stamp_api_content_sidecar(
                 agent, messages, current_turn_user_idx, ext_prefetch_cache,
                 plugin_user_context, preflight_compressed=compaction.compressed,
@@ -1491,26 +1421,19 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
-        # Strip Codex Responses fields (call_id, response_item_id): strict providers
-        # reject unknown fields. New dicts keep the internal list intact for Codex.
-        if agent._should_sanitize_tool_calls():
-            agent._sanitize_tool_calls_for_strict_api(
-                api_msg, model=_sanitize_model_for(agent, moa_config),
-                base_url=agent.base_url, provider=agent.provider,
-            )
-        # 'reasoning_details' is shaped by the replay policy above on chat_completions and
-        # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
+        # Strip internal tool-call fields (call_id, response_item_id): strict providers
+        # reject unknown fields. New dicts keep the internal list intact.
+        agent._sanitize_tool_calls_for_strict_api(
+            api_msg, model=_sanitize_model_for(agent, moa_config),
+            base_url=agent.base_url, provider=agent.provider,
+        )
+        # 'reasoning_details' is shaped by the replay policy above.
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).
     from agent.image_replay import replay_for_agent
     replay_for_agent(agent, api_messages)
-
-    # A provider-rejected Anthropic signature is suppressed outside canonical history and
-    # survives fresh request construction / process resume via session model_config.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    apply_rejected_thinking_suppression(agent, api_messages)
 
     # Final system message = cached prompt + ephemeral additions (API-time only).
     # Plugin/recall context goes into the user message, never the system prompt: the

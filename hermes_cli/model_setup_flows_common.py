@@ -207,27 +207,6 @@ def _run_login(login_fn, *args, **kwargs) -> bool:
     return True
 
 
-def _oauth_gate(logged_in: bool, name: str, login_fn, *login_args, fresh_name: str = "", recheck=None) -> bool:
-    """Login-or-reuse step for OAuth providers. Not logged in → start a login. Logged in →
-    use / reauthenticate (``force_new_login``; *recheck()* must then report logged in) /
-    cancel. Returns False when the flow must stop."""
-    if not logged_in:
-        _say(f"Not logged into {name}. Starting login...", "")
-        return _run_login(login_fn, *login_args)
-    _say(f"  {name} credentials: ✓", "")
-    choice = _prompt_auth_credentials_choice(f"{name} credentials:")
-    if choice == "cancel":
-        return False
-    if choice == "reauth":
-        _say(f"Starting a fresh {fresh_name or name} login...", "")
-        if not _run_login(login_fn, *login_args, force_new_login=True):
-            return False
-        if recheck is not None and not recheck():
-            print("Login failed.")
-            return False
-    return True
-
-
 def _models_dev_merged(provider_id: str, curated) -> list:
     """Curated ids first (our agentic picks lead, and models.dev lag can't hide new ones), then
     models.dev agentic models not yet listed (case-insensitive; models.dev's spelling wins since
@@ -316,20 +295,3 @@ def _print_numbered(title: str, rows: list, default_idx: int) -> None:
     for i, row in enumerate(rows, 1):
         marker = "→" if (i - 1) == default_idx else " "
         print(f"  {marker} {i}. {row}")
-
-
-def _prompt_auth_credentials_choice(title: str) -> str:
-    """Prompt for reuse / reauthenticate / cancel with the standard radio UI.
-
-    Returns one of ``"use"``, ``"reauth"``, ``"cancel"``. Falls back to a
-    numbered prompt when curses is unavailable (piped stdin, non-TTY).
-    """
-    choices = ["Use existing credentials", "Reauthenticate (new OAuth login)", "Cancel"]
-    idx = _curses_choice(title, choices, 0)
-    if idx is not None and idx >= 0:
-        print()
-        return ("use", "reauth", "cancel")[idx]
-    _print_numbered(title, choices, 0)
-    print()
-    choice = _ask("  Choice [1/2/3]: ", raw=True, cancel_msg=None, on_cancel="1")
-    return {"2": "reauth", "3": "cancel"}.get(choice, "use")

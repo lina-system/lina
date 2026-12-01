@@ -997,7 +997,7 @@ class TestRunJobConfigEnvVarExpansion:
     def test_transient_dns_fallback_switches_provider_and_model_together(self, tmp_path):
         """DNS blip during primary OAuth resolve must still walk fallback_providers.
 
-        Regression for Daily Focus Kickoff 2026-08-11: xai-oauth token refresh
+        Regression for Daily Focus Kickoff 2026-08-11: an OAuth token refresh
         raised httpx.ConnectError ([Errno 8] nodename nor servname provided)
         and the scheduler only tried fallbacks on AuthError, so the job died
         before XAI_API_KEY / Anthropic could rescue it. The job follows the
@@ -1009,7 +1009,7 @@ class TestRunJobConfigEnvVarExpansion:
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: grok-4.5\n"
-            "  provider: xai-oauth\n"
+            "  provider: nous\n"
             "fallback_providers:\n"
             "  - provider: xai\n"
             "    model: grok-4.5\n"
@@ -1027,7 +1027,7 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "xai-oauth"):
+            if kwargs.get("requested") in (None, "nous"):
                 raise httpx.ConnectError(
                     "[Errno 8] nodename nor servname provided, or not known"
                 )
@@ -1058,14 +1058,14 @@ class TestRunJobConfigEnvVarExpansion:
         assert kwargs["model"] == "grok-4.5"
 
     def test_auth_fallback_switches_provider_and_model_together(self, tmp_path):
-        """Codex auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
+        """Primary auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
         a pinned one does not walk the global chain, #100437)."""
         from hermes_cli.auth import AuthError
 
         (tmp_path / "config.yaml").write_text(
             "model:\n"
             "  default: gpt-5.6-sol\n"
-            "  provider: openai-codex\n"
+            "  provider: deepseek\n"
             "fallback_providers:\n"
             "  - provider: anthropic\n"
             "  - provider: openrouter\n"
@@ -1082,8 +1082,8 @@ class TestRunJobConfigEnvVarExpansion:
 
         def resolve_runtime(**kwargs):
             requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "openai-codex"):
-                raise AuthError("No Codex credentials stored")
+            if kwargs.get("requested") in (None, "deepseek"):
+                raise AuthError("No OpenAI credentials stored")
             assert kwargs["requested"] == "openrouter"
             assert kwargs["target_model"] == "z-ai/glm-5.2"
             return {**self._RUNTIME, "provider": "openrouter"}

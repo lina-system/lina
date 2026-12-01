@@ -46,18 +46,18 @@ def _session(db, session_id, model, provider):
 
 def test_aux_tasks_do_not_duplicate_the_model_card(db, analytics):
     """Several aux tasks on one pair fold into that pair's single row."""
-    _session(db, "s1", "gpt-5.6-terra", "openai-codex")
+    _session(db, "s1", "gpt-5.6-terra", "deepseek")
     for task in ("vision", "compression", "title_generation"):
         db.record_auxiliary_usage(
             "s1", task, model="gpt-5.6-terra",
-            billing_provider="openai-codex",
+            billing_provider="deepseek",
             input_tokens=100, output_tokens=10,
         )
 
     result = analytics()
     pairs = [(m["model"], m["provider"]) for m in result["models"]]
 
-    assert pairs == [("gpt-5.6-terra", "openai-codex")]
+    assert pairs == [("gpt-5.6-terra", "deepseek")]
     # Session counts must stay reconcilable with the totals block.
     assert sum(m["sessions"] for m in result["models"]) == result["totals"]["total_sessions"]
     # Aux tokens are still accounted for, just on the one row.
@@ -66,7 +66,7 @@ def test_aux_tasks_do_not_duplicate_the_model_card(db, analytics):
 
 def test_aux_only_model_still_gets_its_own_row(db, analytics):
     """Regression guard for #23270 — a dedicated aux model stays visible."""
-    _session(db, "s1", "gpt-5.6-terra", "openai-codex")
+    _session(db, "s1", "gpt-5.6-terra", "deepseek")
     db.record_auxiliary_usage(
         "s1", "vision", model="gemini-3-flash", billing_provider="gemini",
         input_tokens=500, output_tokens=50,
@@ -76,7 +76,7 @@ def test_aux_only_model_still_gets_its_own_row(db, analytics):
     pairs = {(m["model"], m["provider"]) for m in result["models"]}
 
     assert ("gemini-3-flash", "gemini") in pairs
-    assert ("gpt-5.6-terra", "openai-codex") in pairs
+    assert ("gpt-5.6-terra", "deepseek") in pairs
 
 
 def test_distinct_models_counts_aux_only_models(db, analytics):
@@ -86,9 +86,9 @@ def test_distinct_models_counts_aux_only_models(db, analytics):
     alone, so a model reached only through auxiliary usage drew a card the
     header never counted (#89631).
     """
-    _session(db, "s1", "gpt-5.6-terra", "openai-codex")
+    _session(db, "s1", "gpt-5.6-terra", "deepseek")
     db.record_auxiliary_usage(
-        "s1", "title_generation", model="gpt-5.4-mini", billing_provider="openai-codex",
+        "s1", "title_generation", model="gpt-5.4-mini", billing_provider="deepseek",
         input_tokens=50, output_tokens=5,
     )
 

@@ -221,9 +221,9 @@ class TestAdapterInit:
         monkeypatch.setattr(
             "gateway.run._resolve_runtime_agent_kwargs",
             lambda: {
-                "provider": "openai-codex",
+                "provider": "openrouter",
                 "base_url": "https://example.test/v1",
-                "api_mode": "codex_responses",
+                "api_mode": "chat_completions",
             },
         )
         monkeypatch.setattr("gateway.run._resolve_gateway_model", lambda: "gpt-5.5")
@@ -3011,7 +3011,7 @@ class TestCreateAgentModelRecovery:
     def test_create_agent_defaults_to_provider_catalog_model_when_empty(self, monkeypatch):
         """api_server.py had no equivalent of run.py's provider-catalog
         default when model resolves empty but a provider did resolve (e.g.
-        `hermes auth add openai-codex` without `hermes model`) —
+        `hermes auth add openrouter` without `hermes model`) —
         AIAgent(model="") 400s every call."""
         captured = {}
 
@@ -3022,13 +3022,13 @@ class TestCreateAgentModelRecovery:
         _patch_create_agent_runtime(monkeypatch, captured, FakeAgent)
         monkeypatch.setattr(
             "gateway.run._resolve_runtime_agent_kwargs",
-            lambda: {"provider": "openai-codex", "base_url": "https://example.test/v1",
-                     "api_mode": "codex_responses"},
+            lambda: {"provider": "openrouter", "base_url": "https://example.test/v1",
+                     "api_mode": "chat_completions"},
         )
         monkeypatch.setattr("gateway.run._resolve_gateway_model", lambda: "")
         monkeypatch.setattr(
             "hermes_cli.models.get_default_model_for_provider",
-            lambda provider: "gpt-5.5-codex" if provider == "openai-codex" else None,
+            lambda provider: "openai/gpt-5.5" if provider == "openrouter" else None,
         )
 
         adapter = APIServerAdapter(PlatformConfig(enabled=True))
@@ -3037,7 +3037,7 @@ class TestCreateAgentModelRecovery:
         agent = adapter._create_agent(session_id="api-session")
 
         assert isinstance(agent, FakeAgent)
-        assert captured["model"] == "gpt-5.5-codex"
+        assert captured["model"] == "openai/gpt-5.5"
 
     def test_create_agent_recovers_last_known_good_model_when_empty(self, monkeypatch):
         """Last-known-good recovery (#35314): a transient config-cache miss

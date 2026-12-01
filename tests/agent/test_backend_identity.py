@@ -47,10 +47,10 @@ class TestSameDeployment:
         assert same_deployment(a, b)
 
     def test_incident_70893_first_class_pair_same_host_is_not_same(self):
-        """xai-oauth vs xai share api.x.ai but are distinct backends."""
-        fake_registry = {"xai": object(), "xai-oauth": object()}
+        """Two first-class providers at one URL are distinct backends."""
+        fake_registry = {"xai": object(), "qwen-oauth": object()}
         with patch("hermes_cli.auth.PROVIDER_REGISTRY", fake_registry):
-            a = _id("xai-oauth", "grok-4.5", "https://api.x.ai/v1")
+            a = _id("qwen-oauth", "grok-4.5", "https://api.x.ai/v1")
             b = _id("xai", "grok-4.5", "https://api.x.ai/v1")
             assert not same_deployment(a, b)
             assert not should_skip_candidate(a, b, FailureScope.MODEL)
@@ -66,10 +66,10 @@ class TestSameCredentialSurface:
         assert should_skip_candidate(sibling, failed, FailureScope.CREDENTIAL)
 
     def test_incident_70893_distinct_first_class_providers_differ(self):
-        fake_registry = {"xai": object(), "xai-oauth": object()}
+        fake_registry = {"xai": object(), "qwen-oauth": object()}
         with patch("hermes_cli.auth.PROVIDER_REGISTRY", fake_registry):
             a = _id("xai", "grok-4.5", "https://api.x.ai/v1")
-            b = _id("xai-oauth", "grok-4.5", "https://api.x.ai/v1")
+            b = _id("qwen-oauth", "grok-4.5", "https://api.x.ai/v1")
             assert not same_credential_surface(a, b)
             assert not should_skip_candidate(a, b, FailureScope.CREDENTIAL)
 

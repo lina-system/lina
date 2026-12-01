@@ -21,25 +21,25 @@ class TestResolveRuntimeWithFallback:
 
         def fake_resolve(**kw):
             calls.append(kw)
-            if kw.get("requested") == "openai-codex":
-                raise AuthError("Codex provider quota exhausted (429); retry after 39750s.")
+            if kw.get("requested") == "nous":
+                raise AuthError("Nous provider quota exhausted (429); retry after 39750s.")
             if kw.get("requested") == "anthropic":
                 raise AuthError("anthropic key missing")
             return {"provider": kw["requested"], "api_key": "k"}
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
-        runtime, entry = resolve_runtime_with_fallback(_CFG, requested="openai-codex", target_model="gpt-5.4")
+        runtime, entry = resolve_runtime_with_fallback(_CFG, requested="nous", target_model="gpt-5.4")
         assert (runtime["provider"], entry["model"]) == ("openai", "gpt-x")
         # Chain walked in config order; the first entry got its inline api_key and its own model.
-        assert [c.get("requested") for c in calls] == ["openai-codex", "anthropic", "openai"]
+        assert [c.get("requested") for c in calls] == ["nous", "anthropic", "openai"]
         assert calls[1]["explicit_api_key"] == "fb-key" and calls[1]["target_model"] == "claude-x"
 
         def all_fail(**kw):
-            raise AuthError("primary down" if kw.get("requested") == "openai-codex" else "fallback down")
+            raise AuthError("primary down" if kw.get("requested") == "nous" else "fallback down")
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", all_fail)
         with pytest.raises(AuthError, match="primary down"):  # primary-error precedence
-            resolve_runtime_with_fallback(_CFG, requested="openai-codex")
+            resolve_runtime_with_fallback(_CFG, requested="nous")
 
     def test_misconfiguration_is_never_rerouted(self, monkeypatch, caplog):
         def typo(**kw):
@@ -53,7 +53,7 @@ class TestResolveRuntimeWithFallback:
 
         # A misconfigured *fallback* entry is skipped, but loudly: a typo must not vanish at debug level.
         def primary_down_first_entry_typo(**kw):
-            if kw.get("requested") == "openai-codex":
+            if kw.get("requested") == "nous":
                 raise AuthError("primary down")
             if kw.get("requested") == "anthropic":
                 raise ValueError("Unknown provider")
@@ -61,7 +61,7 @@ class TestResolveRuntimeWithFallback:
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", primary_down_first_entry_typo)
         with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
-            _, entry = resolve_runtime_with_fallback(_CFG, requested="openai-codex")
+            _, entry = resolve_runtime_with_fallback(_CFG, requested="nous")
         assert entry["provider"] == "openai"
         assert any(r.levelname == "WARNING" and "anthropic" in r.getMessage() for r in caplog.records)
 
@@ -87,11 +87,11 @@ def test_run_agent_falls_back_when_primary_resolution_raises_auth_error(monkeypa
 
     def fake_resolve(**kw):
         # A config-sourced model resolves with requested=None: the ladder reads model.provider itself.
-        if kw.get("requested") in (None, "openai-codex"):
-            raise AuthError("Codex provider quota exhausted (429); retry after 39750s. Credentials are still valid.")
+        if kw.get("requested") in (None, "nous"):
+            raise AuthError("Nous provider quota exhausted (429); retry after 39750s. Credentials are still valid.")
         return {"api_key": "fb", "base_url": None, "provider": kw["requested"], "api_mode": "chat", "credential_pool": None}
 
-    cfg = {"model": {"default": "gpt-5.4", "provider": "openai-codex"}, **_CFG}
+    cfg = {"model": {"default": "gpt-5.4", "provider": "nous"}, **_CFG}
     monkeypatch.setattr(oneshot_mod, "_create_session_db_for_oneshot", lambda: None)
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)

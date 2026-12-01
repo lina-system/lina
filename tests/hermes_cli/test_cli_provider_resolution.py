@@ -185,7 +185,6 @@ def test_explicit_model_wins_over_provider_default_model(monkeypatch):
     assert shell.model == "explicit-id"
 
 
-
 @pytest.mark.parametrize(
     ("explicit_base_url", "expected_base_url"),
     [
@@ -262,8 +261,6 @@ def test_provider_flag_logs_when_custom_default_model_cannot_resolve(monkeypatch
     )
 
 
-
-
 def test_runtime_resolution_failure_is_not_sticky(monkeypatch):
     cli = _import_cli()
     calls = {"count": 0}
@@ -322,8 +319,6 @@ def test_ensure_runtime_credentials_passes_cli_model_as_target_model(monkeypatch
     assert seen["target_model"] == "mimo-v2.5"
 
 
-
-
 def test_fallback_runtime_resolves_the_fallback_entry_model(monkeypatch, tmp_path):
     """The auth-fallback rung must resolve credentials for the ENTRY's model, exactly like the
     primary path does for `-m`: a `*-free` config default must not decide the api_mode/base_url
@@ -351,8 +346,8 @@ def test_fallback_runtime_resolves_the_fallback_entry_model(monkeypatch, tmp_pat
 def _quota_auth_error():
     from hermes_cli.auth import CODEX_RATE_LIMITED_CODE, AuthError
     return AuthError(
-        "Codex provider quota exhausted (429); retry after 1839s. Credentials are still valid.",
-        provider="openai-codex",
+        "Provider quota exhausted (429); retry after 1839s. Credentials are still valid.",
+        provider="nous",
         code=CODEX_RATE_LIMITED_CODE,
         relogin_required=False,
     )
@@ -361,7 +356,7 @@ def _quota_auth_error():
 @pytest.mark.parametrize(("exc_factory", "expected", "absent"), [
     (_quota_auth_error, "quota exhausted", "auth failed"),
     (lambda: __import__("hermes_cli.auth", fromlist=["AuthError"]).AuthError(
-        "no key", provider="openai-codex", code="missing_api_key"), "Primary auth failed", "quota exhausted"),
+        "no key", provider="nous", code="missing_api_key"), "Primary auth failed", "quota exhausted"),
 ])
 def test_fallback_runtime_labels_quota_outage_and_bad_credentials_distinctly(monkeypatch, tmp_path, exc_factory, expected, absent):
     """A 429 at credential resolution is quota, not bad credentials (#117482); a real
@@ -406,7 +401,7 @@ def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_pa
 
     quota_shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
     quota_shell.model = "gpt-x"
-    quota_shell.requested_provider = "openai-codex"
+    quota_shell.requested_provider = "nous"
     quota_shell._explicit_api_key = None
     quota_shell._explicit_base_url = None
     quota_shell._fallback_model = []
@@ -415,30 +410,18 @@ def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_pa
     assert quota_shell._credentials_rate_limited is True
 
     def _raise_missing(**kw):
-        raise AuthError("no key", provider="openai-codex", code="missing_api_key")
+        raise AuthError("no key", provider="nous", code="missing_api_key")
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _raise_missing)
     bad_shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
     bad_shell.model = "gpt-x"
-    bad_shell.requested_provider = "openai-codex"
+    bad_shell.requested_provider = "nous"
     bad_shell._explicit_api_key = None
     bad_shell._explicit_base_url = None
     bad_shell._fallback_model = []
     bad_shell.tool_progress_mode = "off"
     assert bad_shell._ensure_runtime_credentials() is False
     assert bad_shell._credentials_rate_limited is False
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_model_flow_nous_does_not_restore_stale_custom_api_key(tmp_path, monkeypatch):
@@ -527,7 +510,7 @@ def _seed_stale_custom_model(tmp_path, monkeypatch):
                     "base_url": "https://api.neuralwatt.com/v1",
                     "api_key": "${NEURALWATT_API_KEY}",
                     "api": "legacy-stale-key",
-                    "api_mode": "anthropic_messages",
+                    "api_mode": "plugin_dialect",
                 }
             },
             sort_keys=False,
@@ -537,13 +520,7 @@ def _seed_stale_custom_model(tmp_path, monkeypatch):
     return config_path
 
 
-
-
-
-
-
-
-def test_codex_provider_uses_config_model(monkeypatch):
+def test_provider_uses_config_model(monkeypatch):
     """Model comes from config.yaml, not LLM_MODEL env var.
     Config.yaml is the single source of truth to avoid multi-agent conflicts."""
     cli = _import_cli()
@@ -554,34 +531,28 @@ def test_codex_provider_uses_config_model(monkeypatch):
 
     # Set model via config
     monkeypatch.setitem(cli.CLI_CONFIG, "model", {
-        "default": "gpt-5.2-codex",
-        "provider": "openai-codex",
-        "base_url": "https://chatgpt.com/backend-api/codex",
+        "default": "anthropic/claude-sonnet-4.6",
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
     })
 
     def _runtime_resolve(**kwargs):
         return {
-            "provider": "openai-codex",
-            "api_mode": "codex_responses",
-            "base_url": "https://chatgpt.com/backend-api/codex",
-            "api_key": "fake-codex-token",
+            "provider": "openrouter",
+            "api_mode": "chat_completions",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "fake-openrouter-key",
             "source": "env/config",
         }
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _runtime_resolve)
     monkeypatch.setattr("hermes_cli.runtime_provider.format_runtime_provider_error", lambda exc: str(exc))
-    # Prevent live API call from overriding the config model
-    monkeypatch.setattr(
-        "hermes_cli.codex_models.get_codex_model_ids",
-        lambda access_token=None: ["gpt-5.2-codex"],
-    )
 
     shell = cli.HermesCLI(compact=True, max_turns=1)
 
     assert shell._ensure_runtime_credentials() is True
-    assert shell.provider == "openai-codex"
-    # Model from config (may be normalized by codex provider logic)
-    assert "codex" in shell.model.lower()
+    assert shell.provider == "openrouter"
+    assert shell.model == "anthropic/claude-sonnet-4.6"
     # LLM_MODEL env var is NOT used
     assert shell.model != "should-be-ignored"
 
@@ -597,15 +568,15 @@ def test_startup_fallback_re_resolves_reasoning_for_the_fallback_model(monkeypat
     ``--reasoning`` is the user's intent for this run and survives the swap."""
     cli = _import_cli()
     monkeypatch.setattr(cli, "_cprint", lambda *a, **k: None)
-    monkeypatch.setitem(cli.CLI_CONFIG, "model", {"default": "primary-model", "provider": "openai-codex"})
+    monkeypatch.setitem(cli.CLI_CONFIG, "model", {"default": "primary-model", "provider": "nous"})
     monkeypatch.setitem(cli.CLI_CONFIG, "fallback_providers", [{"provider": "zai", "model": "glm-5.3-flash"}])
     monkeypatch.setitem(cli.CLI_CONFIG, "agent", {
         **cli.CLI_CONFIG.get("agent", {}), "reasoning_effort": "medium",
         "reasoning_overrides": {"glm-5.3-flash": "high"}})
 
     def _runtime_resolve(requested=None, **kwargs):
-        if requested == "openai-codex":
-            raise AuthError("quota exhausted", provider="openai-codex", code="auth_failed")
+        if requested == "nous":
+            raise AuthError("quota exhausted", provider="nous", code="auth_failed")
         return {"provider": "zai", "api_mode": "chat_completions",
                 "base_url": "https://api.z.ai/api/coding/paas/v4", "api_key": "sk-zai", "source": "env"}
 
@@ -636,14 +607,6 @@ def test_custom_entry_model_swap_re_resolves_reasoning(monkeypatch):
     assert shell._ensure_runtime_credentials() is True
     assert shell.model == "real-model"
     assert shell.reasoning_config["effort"] == "high"
-
-
-
-
-
-
-
-
 
 
 def test_model_flow_custom_saves_verified_v1_base_url(monkeypatch):
@@ -726,8 +689,8 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
 
     answers = iter(
         [
-            "https://codex.example.com/v1",
-            "3",
+            "https://relay.example.com/v1",
+            "2",
             "chosen-model",
             "",
             "",
@@ -739,9 +702,9 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     hermes_main._model_flow_custom({"model": {"provider": "custom"}})
 
     assert saved_cfg["model"]["provider"] == "custom"
-    assert saved_cfg["model"]["base_url"] == "https://codex.example.com/v1"
-    assert saved_cfg["model"]["api_mode"] == "codex_responses"
-    assert captured_provider["api_mode"] == "codex_responses"
+    assert saved_cfg["model"]["base_url"] == "https://relay.example.com/v1"
+    assert saved_cfg["model"]["api_mode"] == "chat_completions"
+    assert captured_provider["api_mode"] == "chat_completions"
 
     # The key itself goes to .env; config.yaml only references it (#69449).
     key_env = captured_provider["key_env"]
@@ -807,11 +770,6 @@ def test_cmd_model_forwards_nous_login_tls_options(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
 def test_save_custom_provider_uses_provided_name(monkeypatch, tmp_path):
     """When a display name is passed, it should appear in the saved entry."""
     import hermes_yaml as yaml
@@ -858,8 +816,6 @@ def test_save_custom_provider_references_the_key_instead_of_inlining_it(monkeypa
     assert entry["key_env"] == "HERMES_CUSTOM_LOCALHOST_11434_API_KEY"
     assert "api_key" not in entry
     assert "sk-secret" not in yaml.safe_dump(saved)
-
-
 
 
 def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():

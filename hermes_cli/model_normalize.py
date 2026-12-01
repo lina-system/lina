@@ -32,14 +32,6 @@ _VENDOR_PREFIXES: dict[str, str] = {
 _AGGREGATOR_PROVIDERS: frozenset[str] = frozenset({
     "openrouter", "nous", "ai-gateway", "kilocode"})
 
-# Providers that want bare names with dots replaced by hyphens.
-_DOT_TO_HYPHEN_PROVIDERS: frozenset[str] = frozenset({
-    "anthropic"})
-
-# Providers that want bare names with dots preserved.
-_STRIP_VENDOR_ONLY_PROVIDERS: frozenset[str] = frozenset({
-    "openai-codex"})
-
 # Providers whose native naming is authoritative -- pass through unchanged.
 _AUTHORITATIVE_NATIVE_PROVIDERS: frozenset[str] = frozenset({
     "huggingface"})
@@ -58,7 +50,6 @@ _MATCHING_PREFIX_STRIP_PROVIDERS: frozenset[str] = frozenset({
     # See #17076.
     "kimi-coding-cn",
     "minimax",
-    "minimax-oauth",
     "minimax-cn",
     "alibaba",
     "qwen-oauth",
@@ -127,8 +118,8 @@ def _normalize_provider_alias(provider_name: str) -> str:
 def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
-    form is Hermes's own ``provider:model`` switch syntax (``-m openai-codex:gpt-5.6-sol``); left intact
-    it reaches the wire and the Codex backend rejects it with HTTP 400 (#64787). Only the FIRST separator
+    form is Hermes's own ``provider:model`` switch syntax (``-m zai:glm-5.1``); left intact it reaches
+    the wire and the backend rejects it with HTTP 400 (#64787). Only the FIRST separator
     counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
     not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
     only a literal ``custom/`` / ``custom:`` prefix is redundant there."""
@@ -223,10 +214,6 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
             return _dots_to_hyphens(name)
         return name
 
-    if provider in _DOT_TO_HYPHEN_PROVIDERS:
-        bare = _strip_matching_provider_prefix(name, provider)
-        return bare if "/" in bare else _dots_to_hyphens(bare)
-
     # A profile that owns its id space (alias table, dash-to-dot repair) answers first; a wrong
     # notation otherwise hits HTTP 400 model_not_supported. See issue #6879.
     from providers import get_provider_profile
@@ -239,12 +226,6 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
         normalized = None
     if normalized:
         return normalized
-
-    if provider in _STRIP_VENDOR_ONLY_PROVIDERS:
-        stripped = _strip_matching_provider_prefix(name, provider)
-        if stripped == name and name.startswith(("openai/", "openai:")):
-            return name[len("openai/"):]  # openai-codex maps openai/gpt-5.4 and openai:gpt-5.4 -> gpt-5.4
-        return stripped
 
     if provider == "deepseek":
         bare = _strip_matching_provider_prefix(name, provider)

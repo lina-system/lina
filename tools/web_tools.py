@@ -201,7 +201,7 @@ def _ddgs_package_importable() -> bool:
 
 
 def _xai_available() -> bool:
-    # Cheap probe only (env var OR auth.json OAuth): resolve_xai_http_credentials() may hit the network.
+    # Cheap env probe (XAI_API_KEY).
     try:
         from tools.xai_http import has_xai_credentials
         return has_xai_credentials()

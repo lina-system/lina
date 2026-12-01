@@ -1,7 +1,7 @@
 name: LCM-X
 
-# LINA CI (docs/ci.md, docs/lcm-x.md). The LCM-X context engine in plugins/context_engine/lcm-x, a squashed
-# subtree of electricsheephq/lcm-x: the subtree check and LCM-X's own test suite against the real LINA tree.
+# LINA CI (docs/ci.md, docs/lcm-x.md). The LCM-X context engine in plugins/context_engine/lcm-x is LINA's
+# own code. The workflow runs the license-and-header check and LCM-X's own test suite against the LINA tree.
 # Not a required check. No upstream organisation secrets, runners or apps. Its jobs choose their
 # runner as the Linux jobs of ci.yml do (docs/ci.md, "Runners").
 # The two test jobs are long, so on the project's runners they ask for the extra label lina-ci-heavy:
@@ -48,7 +48,7 @@ concurrency:
 
 jobs:
   subtree:
-    # The ledger, the squash commit, the lcm-x-upstream mirror, untouched LICENSE files and headers.
+    # LICENSE files and copyright or SPDX header lines, against the newest subtree squash.
     name: LCM-X subtree check
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lcm-x-subtree') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
@@ -57,11 +57,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch the lcm-x-upstream mirror
-        run: git fetch --no-tags origin +refs/heads/lcm-x-upstream:refs/remotes/origin/lcm-x-upstream
-
       - name: Check the subtree
-        run: python3 scripts/ci/check_lcm_x_subtree.py --mirror origin/lcm-x-upstream
+        run: python3 scripts/ci/check_lcm_x_subtree.py
 
   tests:
     # Upstream ci.yml "test", against LINA's own agent package and locked environment instead of the
@@ -84,15 +81,6 @@ jobs:
             echo "::error::this runner's Postgres has no vector extension (sharedir=$sharedir)"
             exit 1
           fi
-
-      - name: Fetch the old releases the rollback-reader tests archive
-        # The mirror carries the releases on upstream main; two release-branch commits and the fork's
-        # 2133610f (the base of test_fork_uid_sparse_rollback) are fetched by sha, as upstream's ci.yml does.
-        run: |
-          git fetch --no-tags origin +refs/heads/lcm-x-upstream:refs/remotes/origin/lcm-x-upstream
-          git fetch --no-tags --depth=1 https://github.com/electricsheephq/lcm-x.git \
-            f47b55e031b507b424ff5f480d8f2a80d358f1f0 6800cf45ad05280e6cf6fa9e1ad96c62b7132646
-          git fetch --no-tags --depth=1 https://github.com/thisisjun786/lcm-x.git 2133610fddba06cc92a0984012793f5c98da8fa1
 
       - name: Set up locked Python and the LINA test environment
         uses: ./.github/actions/setup-pm
@@ -166,15 +154,6 @@ jobs:
             echo "::error::this runner's Postgres has no vector extension (sharedir=$sharedir)"
             exit 1
           fi
-
-      - name: Fetch the old releases the rollback-reader tests archive
-        # The mirror carries the releases on upstream main; two release-branch commits and the fork's
-        # 2133610f (the base of test_fork_uid_sparse_rollback) are fetched by sha, as upstream's ci.yml does.
-        run: |
-          git fetch --no-tags origin +refs/heads/lcm-x-upstream:refs/remotes/origin/lcm-x-upstream
-          git fetch --no-tags --depth=1 https://github.com/electricsheephq/lcm-x.git \
-            f47b55e031b507b424ff5f480d8f2a80d358f1f0 6800cf45ad05280e6cf6fa9e1ad96c62b7132646
-          git fetch --no-tags --depth=1 https://github.com/thisisjun786/lcm-x.git 2133610fddba06cc92a0984012793f5c98da8fa1
 
       - name: Set up locked Python and the LINA test environment
         uses: ./.github/actions/setup-pm

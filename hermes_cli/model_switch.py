@@ -801,23 +801,11 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     if reverse_fallback is not None:
         return reverse_fallback
 
-    process_catalog, process_aliases = _external_process_catalog(current_provider)
-    if process_catalog:
-        # Process providers own their model IDs and aliases (models.dev knows nothing about
-        # them); a typed id or family alias that they declare must not leave the provider.
-        declared = _external_process_match(process_catalog, process_aliases, key, provider=current_provider)
-        if declared is not None:
-            return (current_provider, declared, key)
-
     identity = MODEL_ALIASES.get(key)
     if identity is None:
         return None
 
     vendor, family = identity
-
-    if process_catalog:
-        declared = _external_process_match(process_catalog, process_aliases, family, provider=current_provider)
-        return (current_provider, declared, key) if declared else None
 
     # models.dev catalog merged with static _PROVIDER_MODELS entries it may be missing.
     catalog = list_provider_models(current_provider)
@@ -840,30 +828,6 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     if len(matches) > 1:
         raise AmbiguousAliasError(key, current_provider, matches)
     return (current_provider, matches[0], key)
-
-
-def _external_process_catalog(provider: str) -> tuple[list[str], dict[str, str]]:
-    """``(declared model ids, own aliases)`` of an ``external_process`` profile, else empty."""
-    from providers import get_provider_profile
-    profile = get_provider_profile(provider)
-    if profile is None or profile.auth_type != "external_process":
-        return [], {}
-    return list(profile.fallback_models), {k.lower(): v for k, v in profile.model_aliases.items()}
-
-
-def _external_process_match(catalog: list[str], aliases: dict[str, str], typed: str, *, provider: str) -> str | None:
-    """Provider alias, exact id, else the single declared id that extends it (``claude-opus-5``
-    -> ``claude-opus-5[1m]``); several candidates raise so nothing is picked silently."""
-    wanted = typed.strip().lower()
-    if wanted in aliases:
-        return aliases[wanted]
-    exact = next((m for m in catalog if m.lower() == wanted), None)
-    if exact is not None:
-        return exact
-    matches = [m for m in catalog if m.lower().startswith(wanted)]
-    if len(matches) > 1:
-        raise AmbiguousAliasError(wanted, provider, matches)
-    return matches[0] if matches else None
 
 
 def get_authenticated_provider_slugs(
@@ -899,8 +863,7 @@ def resolve_display_context_length(
     configured_base_url: str | None = None) -> Optional[int]:
     """Context length to show in /model output.
 
-    models.dev reports per-vendor context but provider-enforced limits can be lower (Codex OAuth
-    caps gpt-5.5 at 272k), so ``agent.model_metadata.get_model_context_length`` is authoritative
+    models.dev reports per-vendor context but provider-enforced limits can be lower, so ``agent.model_metadata.get_model_context_length`` is authoritative
     (it also honors ``custom_providers[].models.<id>.context_length``); ``model_info.context_window``
     is the fallback. A ``config_context_length`` pin is dropped when the route changed.
 
@@ -946,7 +909,7 @@ def _configured_provider_matches(
     """``{provider_slug: canonical_model_id}`` for every configured provider whose declared models
     (``models``, ``model``, ``default_model`` — exact, case-insensitive, never fuzzy) contain
     ``model_name``, so a typed name routes to the provider that declares it instead of being
-    soft-accepted by the current provider (openai-codex) as an unknown hidden model.
+    soft-accepted by the current provider as an unknown hidden model.
 
     Used by :func:`switch_model` to route a *typed* model name to the provider that actually declares it in
     user/custom provider config, instead of leaving it on the current provider. See #45006.
@@ -1349,7 +1312,7 @@ def _names_known_provider(name: str, st: _Switch) -> bool:
 def _route_configured_provider(st: _Switch) -> Optional[ModelSwitchResult] | bool:
     """Step d.5: a model declared in user/custom provider config routes there BEFORE
     detect_provider_for_model() guesses from static catalogs and before a soft-accepting current
-    provider (openai-codex) can swallow it as an unknown hidden model. Returns a failure result,
+    provider can swallow it as an unknown hidden model. Returns a failure result,
     ``True`` when routed, else ``False``."""
     cfg_matches = _configured_provider_matches(st.new_model, st.user_providers, st.custom_providers)
     if not cfg_matches:
@@ -1621,12 +1584,10 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
             st.alias_endpoint_applied = True
 
     # Fills an empty mode (alias cleared it) and overrides a STALE mode carried from previous
-    # session state when the host mandates one wire protocol (e.g. gpt-5.x on api.openai.com
-    # would otherwise 400 on tools+reasoning). ``codex_app_server`` is the resolver's
-    # ``model.openai_runtime`` opt-in, not a wire protocol the host can mandate: keep it.
+    # session state when the host mandates one wire protocol (e.g. api.anthropic.com).
     from hermes_cli.providers import is_actual_route
     mandated_mode = "chat_completions" if is_actual_route(st.target_provider, st.base_url) else host_mandated_api_mode(st.base_url)
-    if mandated_mode is not None and st.api_mode != "codex_app_server":
+    if mandated_mode is not None:
         st.api_mode = mandated_mode
     st.api_mode = st.api_mode or determine_api_mode(st.target_provider, st.base_url)
     return None
@@ -1687,36 +1648,21 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
 
 
 def _opencode_api_mode(provider: str, model: str, api_key: str) -> str:
-    # Re-derive api_mode from the effective model rather than the persisted api_mode: the opencode providers
-    # serve both anthropic_messages and chat_completions models, so the previous session's mode must not
-    # leak across /model switches. Refs #16878.
-    # opencode-zen/go must always re-derive api_mode from the target model (not the stale persisted
-    # api_mode), because the same provider serves both anthropic_messages (e.g. minimax-m2.7) and
-    # chat_completions (e.g. deepseek-v4-flash) and switching models via /model would otherwise carry the
-    # previous mode forward, stripping /v1 from base_url for chat_completions models and 404'ing. Refs
-    # #16878.
+    # Re-derive api_mode from the effective model rather than the persisted api_mode, so the previous
+    # session's mode never leaks across /model switches. Refs #16878.
     from hermes_cli.models import opencode_model_api_mode
     return opencode_model_api_mode(provider, model)
-
-
-def _nous_api_mode(provider: str, model: str, api_key: str) -> str:
-    # Portal serves anthropic/* on /v1/messages and everything else on /chat/completions;
-    # re-derive from the FINAL model so alias clears / empty fallbacks cannot leave Claude on the
-    # OpenAI wire.
-    from hermes_cli.providers import nous_api_mode
-    return nous_api_mode(model)
 
 
 # Per-provider api_mode overrides applied after validation, keyed on the final target provider
 # (the key sets are disjoint, so exactly one — or none — fires).
 _PROVIDER_API_MODE_OVERRIDES: dict[str, Any] = {
-    **dict.fromkeys(("opencode-zen", "opencode-go", "opencode"), _opencode_api_mode),
-    **dict.fromkeys(("nous", "nous-portal", "nousresearch"), _nous_api_mode)}
+    **dict.fromkeys(("opencode-zen", "opencode-go", "opencode"), _opencode_api_mode)}
 
 
 def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Optional[str]:
     """api_mode re-derived from the FINAL model for providers that serve several wire formats behind one
-    endpoint (OpenCode Zen/Go and custom providers extending a family slug, Nous, and any provider profile
+    endpoint (OpenCode Zen/Go and custom providers extending a family slug, and any provider profile
     declaring ``api_mode_for_model``); None when the provider's wire is fixed by its endpoint. A persisted
     api_mode from an earlier model of such a provider is never authoritative — resume paths must call this
     instead of honoring the row (#96066)."""
@@ -1740,18 +1686,12 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     if not st.api_mode:
         st.api_mode = determine_api_mode(st.target_provider, st.base_url, model=st.new_model)
 
-    # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends
-    # its own /v1/messages: strip for anthropic_messages, re-append for
-    # chat_completions/codex_responses (mirrors resolve_runtime_provider).
+    # OpenCode base URLs end with /v1 for OpenAI-compatible models (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
     if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.native_compaction import resolve_native_compaction_capabilities
-    runtime_capabilities = resolve_native_compaction_capabilities(
-        model=st.new_model, base_url=st.base_url, provider=st.target_provider,
-        is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
     model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
 
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
@@ -1772,8 +1712,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
         usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
-        runtime_capabilities={
-            k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
+        runtime_capabilities={},
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
 
 

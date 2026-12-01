@@ -9,7 +9,6 @@ import time
 
 import pytest
 
-import agent.anthropic_credentials as anth_cred
 import agent.auxiliary_client as aux
 from hermes_cli.auth import write_credential_pool
 
@@ -30,17 +29,12 @@ def _seed(provider: str, token: str, *, model_cooldown: str | None = None) -> No
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     monkeypatch.setattr(aux, "_client_cache", {})
-    # HERMES_HOME only redirects Hermes-owned state; the borrowed Claude Code
-    # reader still consults ~/.claude/.credentials.json and the macOS Keychain,
-    # so an ambient login on the host would seed a second un-cooled-down pool
-    # entry and break the cooldown assertions below (#114424).
-    monkeypatch.setattr(anth_cred, "read_claude_code_credentials", lambda: None)
     return tmp_path / "hermes"
 
 
 
 
-@pytest.mark.parametrize("provider", ["anthropic", "openai-codex"])
+@pytest.mark.parametrize("provider", ["qwen-oauth"])
 def test_pool_token_rotation_changes_cache_key_and_hides_the_secret(isolated_home, provider):
     """Same entry id, new token -> different key; the token itself never enters the key."""
     _seed(provider, "tok-old")
@@ -57,12 +51,12 @@ def test_pool_token_rotation_changes_cache_key_and_hides_the_secret(isolated_hom
 
 def test_pool_cache_hint_follows_rotation_during_per_model_cooldown(isolated_home):
     """A per-model cooldown hides the entry from peek(); the hint must still track the token."""
-    _seed("anthropic", "tok-old", model_cooldown=MODEL)
-    before = aux._pool_cache_hint("anthropic")
-    _seed("anthropic", "tok-new", model_cooldown=MODEL)
-    after = aux._pool_cache_hint("anthropic")
+    _seed("qwen-oauth", "tok-old", model_cooldown=MODEL)
+    before = aux._pool_cache_hint("qwen-oauth")
+    _seed("qwen-oauth", "tok-new", model_cooldown=MODEL)
+    after = aux._pool_cache_hint("qwen-oauth")
 
-    assert before.startswith("anthropic::") and after.startswith("anthropic::")
+    assert before.startswith("qwen-oauth::") and after.startswith("qwen-oauth::")
     assert before != after
     assert "tok-" not in before + after
 
@@ -80,12 +74,12 @@ def _seed_two(provider: str, first_token: str, second_token: str) -> None:
 
 def test_sibling_entry_rotation_does_not_churn_selected_entry_key(isolated_home):
     """Only the peeked entry's key is digested: rotating entry-2 keeps entry-1's client cached."""
-    _seed_two("anthropic", "tok-a1", "tok-b1")
-    before = aux._pool_cache_hint("anthropic")
-    assert before.startswith("anthropic:entry-1:")
-    _seed_two("anthropic", "tok-a1", "tok-b2")  # sibling rotated, selection unchanged
-    assert aux._pool_cache_hint("anthropic") == before
-    _seed_two("anthropic", "tok-a2", "tok-b2")  # the selected entry itself rotated
-    after = aux._pool_cache_hint("anthropic")
-    assert after.startswith("anthropic:entry-1:") and after != before
+    _seed_two("qwen-oauth", "tok-a1", "tok-b1")
+    before = aux._pool_cache_hint("qwen-oauth")
+    assert before.startswith("qwen-oauth:entry-1:")
+    _seed_two("qwen-oauth", "tok-a1", "tok-b2")  # sibling rotated, selection unchanged
+    assert aux._pool_cache_hint("qwen-oauth") == before
+    _seed_two("qwen-oauth", "tok-a2", "tok-b2")  # the selected entry itself rotated
+    after = aux._pool_cache_hint("qwen-oauth")
+    assert after.startswith("qwen-oauth:entry-1:") and after != before
     assert "tok-" not in before + after

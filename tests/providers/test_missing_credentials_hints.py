@@ -1,11 +1,8 @@
-"""Missing-credential guidance seams: ``ProviderProfile.missing_credentials_hint`` on every "No usable
-credentials found" surface and ``ACPClient.auth_required_hint`` on ACP's auth-required error."""
-
-import sys
+"""Missing-credential guidance seam: ``ProviderProfile.missing_credentials_hint`` on every "No usable
+credentials found" surface."""
 
 import pytest
 
-from agent.acp_client import ACPClient
 from providers.base import ProviderProfile
 
 _HINT = "Run `fake-cli login` to sign in."
@@ -86,30 +83,3 @@ def test_a_broken_hint_keeps_the_auth_error_and_the_fallback_chain(hinted_provid
     assert (runtime["provider"], entry["provider"]) == ("openrouter", "openrouter")
     warned = [r for r in caplog.records if "missing_credentials_hint failed" in r.getMessage()]
     assert len(warned) == (1 if profile_cls is _RaisingHintProfile else 0)  # once per provider, not per call
-
-
-_AUTH_REQUIRED_AGENT = """import json, sys
-for line in sys.stdin:
-    request = json.loads(line)
-    if request.get("method") == "initialize":
-        reply = {"result": {"protocolVersion": 1, "authMethods": [{"id": "fake", "name": "Fake login"}]}}
-    else:
-        reply = {"error": {"code": -32000, "message": "Authentication required"}}
-    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}), flush=True)
-"""
-
-
-class _FakeLoginClient(ACPClient):
-    label = "Fake ACP"
-    auth_required_hint = _HINT
-
-
-@pytest.mark.parametrize("client_cls, suffix", [(_FakeLoginClient, f" {_HINT}"), (ACPClient, "")])
-def test_acp_auth_required_error_carries_the_client_hint(tmp_path, client_cls, suffix):
-    agent = tmp_path / "auth_required_agent.py"
-    agent.write_text(_AUTH_REQUIRED_AGENT, encoding="utf-8")
-    client = client_cls(command=sys.executable, args=[str(agent)], acp_cwd=str(tmp_path))
-    with pytest.raises(RuntimeError) as excinfo:
-        with client._session(30):
-            pass
-    assert str(excinfo.value) == f"{client_cls.label} session/new failed: Authentication required{suffix}"

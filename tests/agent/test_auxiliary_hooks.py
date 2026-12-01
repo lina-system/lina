@@ -42,7 +42,7 @@ def aux_client(request, monkeypatch):
 
 
 # Native adapters hand back chat-shaped usage whatever wire they speak to the provider.
-@pytest.mark.parametrize("aux_client", [None, "codex_responses", "anthropic_messages"], indirect=True)
+@pytest.mark.parametrize("aux_client", [None, "plugin_dialect"], indirect=True)
 def test_call_llm_emits_auxiliary_events_not_api_request_events(manager, aux_client):  # manager: PluginContext
     fired = []
     for name in ("pre_auxiliary_call", "post_auxiliary_call", "pre_api_request", "post_api_request"):

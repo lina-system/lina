@@ -91,7 +91,7 @@ def test_resolve_runtime_agent_kwargs_preserves_request_overrides(monkeypatch):
             "api_key": "***",
             "base_url": "https://example.test/v1",
             "provider": "custom",
-            "api_mode": "codex_responses",
+            "api_mode": "chat_completions",
             "command": None,
             "args": [],
             "credential_pool": None,
@@ -115,7 +115,7 @@ def test_turn_route_preserves_provider_request_overrides_without_fast_mode():
         "api_key": "***",
         "base_url": "https://example.test/v1",
         "provider": "custom",
-        "api_mode": "codex_responses",
+        "api_mode": "chat_completions",
         "command": None,
         "args": [],
         "credential_pool": None,
@@ -143,7 +143,7 @@ def test_turn_route_merges_fast_mode_with_provider_request_overrides():
         "api_key": "***",
         "base_url": "https://example.test/v1",
         "provider": "custom",
-        "api_mode": "codex_responses",
+        "api_mode": "chat_completions",
         "command": None,
         "args": [],
         "credential_pool": None,
@@ -178,7 +178,7 @@ async def test_run_agent_preserves_provider_request_overrides_on_gateway_path(mo
         "_resolve_runtime_agent_kwargs",
         lambda: {
             "provider": "custom",
-            "api_mode": "codex_responses",
+            "api_mode": "chat_completions",
             "base_url": "https://example.test/v1",
             "api_key": "***",
             "request_overrides": {
@@ -233,7 +233,7 @@ async def test_reused_agent_turn_merges_request_overrides_not_overwrite(monkeypa
         "_resolve_runtime_agent_kwargs",
         lambda: {
             "provider": "custom",
-            "api_mode": "codex_responses",
+            "api_mode": "chat_completions",
             "base_url": "https://example.test/v1",
             "api_key": "***",
             "request_overrides": {

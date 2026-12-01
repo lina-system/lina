@@ -16,7 +16,7 @@ def _build(monkeypatch, tmp_path, *, primary_fails: bool):
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_IGNORE_RULES", "1")
-    (tmp_path / "config.yaml").write_text("model:\n  default: gpt-5.6-sol\n  provider: openai-codex\n")
+    (tmp_path / "config.yaml").write_text("model:\n  default: gpt-5.6-sol\n  provider: deepseek\n")
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     monkeypatch.setattr(server, "_get_db", lambda: None)
     monkeypatch.setattr(server, "_load_fallback_model",
@@ -26,7 +26,7 @@ def _build(monkeypatch, tmp_path, *, primary_fails: bool):
         if primary_fails and kwargs.get("requested") != "anthropic":
             raise AuthError("expired")
         return {"api_key": "k", "base_url": "https://example.invalid/v1",
-                "provider": kwargs.get("requested") or "openai-codex", "api_mode": "chat_completions"}
+                "provider": kwargs.get("requested") or "deepseek", "api_mode": "chat_completions"}
 
     with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=_resolve), \
          patch("run_agent.AIAgent", _StubAgent):
@@ -38,12 +38,12 @@ def test_fallback_build_attaches_the_switch_notice_outside_agent_kwargs(monkeypa
     assert (agent.kwargs["provider"], agent.kwargs["model"]) == ("anthropic", "claude-sonnet-5")
     assert "_fallback_notice" not in agent.kwargs
     notice = agent._pending_fallback_notice
-    assert "openai-codex/gpt-5.6-sol" in notice and "anthropic/claude-sonnet-5" in notice
+    assert "deepseek/gpt-5.6-sol" in notice and "anthropic/claude-sonnet-5" in notice
 
 
 def test_primary_build_carries_no_notice(monkeypatch, tmp_path):
     agent = _build(monkeypatch, tmp_path, primary_fails=False)
-    assert agent.kwargs["provider"] == "openai-codex"
+    assert agent.kwargs["provider"] == "deepseek"
     assert not hasattr(agent, "_pending_fallback_notice")
 
 

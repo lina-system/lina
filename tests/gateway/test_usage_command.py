@@ -68,6 +68,13 @@ def _make_runner(session_key, agent=None, cached_agent=None):
 SK = "agent:main:telegram:private:12345"
 
 
+def _usage_event():
+    """A bare ``/usage`` event (no subcommand)."""
+    event = MagicMock()
+    event.get_command_args.return_value = ""
+    return event
+
+
 class TestUsageCachedAgent:
     """The main fix: /usage should find agents in _agent_cache between turns."""
 
@@ -75,7 +82,7 @@ class TestUsageCachedAgent:
     async def test_cached_agent_shows_detailed_usage(self):
         agent = _make_mock_agent()
         runner = _make_runner(SK, cached_agent=agent)
-        event = MagicMock()
+        event = _usage_event()
 
         with patch("agent.rate_limit_tracker.format_rate_limit_compact", return_value="RPM: 50/60"):
             result = await runner._handle_usage_command(event)
@@ -93,7 +100,7 @@ class TestUsageCachedAgent:
         running = _make_mock_agent(session_api_calls=10, session_total_tokens=80_000)
         cached = _make_mock_agent(session_api_calls=5, session_total_tokens=50_000)
         runner = _make_runner(SK, agent=running, cached_agent=cached)
-        event = MagicMock()
+        event = _usage_event()
 
         with patch("agent.rate_limit_tracker.format_rate_limit_compact", return_value="RPM: 50/60"), \
              patch("agent.usage_pricing.estimate_usage_cost") as mock_cost:
@@ -113,8 +120,8 @@ class TestUsageAccountSection:
         runner = _make_runner(SK)
         runner._session_db = AsyncSessionDB(MagicMock())
         runner._session_db._db.get_session.return_value = {
-            "billing_provider": "openai-codex",
-            "billing_base_url": "https://chatgpt.com/backend-api/codex",
+            "billing_provider": "openrouter",
+            "billing_base_url": "https://openrouter.ai/api/v1",
         }
         session_entry = MagicMock()
         session_entry.session_id = "sess-1"
@@ -142,18 +149,18 @@ class TestUsageAccountSection:
             "gateway.slash_commands_status.render_account_usage_lines",
             lambda snapshot, markdown=False: [
                 "📈 **Account limits**",
-                "Provider: openai-codex (Pro)",
+                "Provider: openrouter",
             ],
         )
         # The credits block routes through the shared nous_credits_lines() helper;
         # stub it so this account-section test stays hermetic (no portal/auth lookup).
         monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
 
-        event = MagicMock()
+        event = _usage_event()
         result = await runner._handle_usage_command(event)
 
-        account_call = next(c for c in calls if c["args"] == ("openai-codex",))
-        assert account_call["kwargs"]["base_url"] == "https://chatgpt.com/backend-api/codex"
+        account_call = next(c for c in calls if c["args"] == ("openrouter",))
+        assert account_call["kwargs"]["base_url"] == "https://openrouter.ai/api/v1"
         assert "📈 **Account limits**" in result
 
     @pytest.mark.asyncio
@@ -176,21 +183,21 @@ class TestUsageAccountSection:
             return fn(*args, **kwargs)
 
         monkeypatch.setattr("gateway.run.asyncio.to_thread", _fake_to_thread)
-        monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"model": {"provider": "openai-codex"}})
+        monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"model": {"provider": "openrouter"}})
         monkeypatch.setattr(
             "gateway.slash_commands_status.fetch_account_usage",
             lambda provider, base_url=None, api_key=None: object(),
         )
         monkeypatch.setattr(
             "gateway.slash_commands_status.render_account_usage_lines",
-            lambda snapshot, markdown=False: ["📈 **Account limits**", "Provider: openai-codex (Plus)",
+            lambda snapshot, markdown=False: ["📈 **Account limits**", "Provider: openrouter",
                                               "Weekly: 91% remaining (9% used)"],
         )
         monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
 
-        result = await runner._handle_usage_command(MagicMock())
+        result = await runner._handle_usage_command(_usage_event())
 
-        assert any(c["args"] == ("openai-codex",) for c in calls)
+        assert any(c["args"] == ("openrouter",) for c in calls)
         assert "📈 **Account limits**" in result and "Weekly: 91% remaining" in result
 
     @pytest.mark.asyncio
@@ -226,41 +233,10 @@ class TestUsageAccountSection:
         )
         monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
 
-        await runner._handle_usage_command(MagicMock())
+        await runner._handle_usage_command(_usage_event())
 
         account_call = next(c for c in calls if c["args"] == ("nvidia",))
         assert account_call["kwargs"]["base_url"] == "https://integrate.api.nvidia.com/v1/"
-
-
-class TestUsageReset:
-    """`/usage reset [--force]` — banked Codex reset redemption via the gateway."""
-
-    def _event(self, args):
-        event = MagicMock()
-        event.get_command_args.return_value = args
-        return event
-
-    @pytest.mark.asyncio
-    async def test_reset_dispatches_redeem_for_codex_agent(self, monkeypatch):
-        agent = _make_mock_agent(provider="openai-codex",
-                                 base_url="https://chatgpt.com/backend-api/codex",
-                                 api_key="tok")
-        runner = _make_runner(SK, cached_agent=agent)
-
-        seen = {}
-
-        def fake_redeem(*, base_url=None, api_key=None, force=False):
-            seen.update(base_url=base_url, api_key=api_key, force=force)
-            from agent.account_usage import CodexResetRedeemResult
-            return CodexResetRedeemResult(status="reset", message="✅ redeemed", available_count=1)
-
-        monkeypatch.setattr("agent.account_usage.redeem_codex_reset_credit", fake_redeem)
-
-        result = await runner._handle_usage_command(self._event("reset"))
-
-        assert result == "✅ redeemed"
-        assert seen["force"] is False
-        assert seen["api_key"] == "tok"
 
 
 class TestUsageContextBreakdown:
@@ -276,7 +252,7 @@ class TestUsageContextBreakdown:
         runner.session_store.load_transcript.return_value = [
             {"role": "user", "content": "hi"},
         ]
-        event = MagicMock()
+        event = _usage_event()
 
         fake_payload = {
             "categories": [

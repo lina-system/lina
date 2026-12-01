@@ -25,8 +25,8 @@ moa:
   presets:
     review:
       reference_models:
-        - provider: openai-codex
-          model: gpt-5.5
+        - provider: openrouter
+          model: openai/gpt-5.5
       aggregator:
         provider: openrouter
         model: anthropic/claude-opus-4.8
@@ -115,7 +115,7 @@ def test_build_moa_facade_ignores_fallback_model_name_when_restoring(monkeypatch
 
 def test_create_wraps_completed_aggregator_response_as_delta_chunk(monkeypatch, tmp_path):
     """When an aggregator adapter returns a completed response despite
-    stream=True (Codex Responses compatibility shape), MoA must return a
+    stream=True (a completed-response compatibility shape), MoA must return a
     one-chunk delta iterator for the outer streaming accumulator instead of
     the raw non-iterable response object (#55933).
     """

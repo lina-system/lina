@@ -5,6 +5,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 
+/// The call a tool frame names: the fields of the Python gateway's tool frames.
+#[derive(Clone)]
+pub struct ToolCall {
+    pub call_id: String,
+    pub tool_name: String,
+    pub preview: String,
+}
+
 pub enum Frame {
     TalkStarted {
         agent: String,
@@ -29,6 +37,12 @@ pub enum Frame {
         message_id: String,
         usage: Option<Value>,
     },
+    ToolStarted(ToolCall),
+    /// `failed` when the tool's result is a refusal or an error.
+    ToolEnded {
+        call: ToolCall,
+        failed: bool,
+    },
     Error {
         message: String,
     },
@@ -44,6 +58,9 @@ impl Frame {
             Self::AssistantDelta { .. } => "assistant.delta",
             Self::AssistantCompleted { .. } => "assistant.completed",
             Self::RunCompleted { .. } => "run.completed",
+            Self::ToolStarted(_) => "tool.started",
+            Self::ToolEnded { failed: false, .. } => "tool.completed",
+            Self::ToolEnded { failed: true, .. } => "tool.failed",
             Self::Error { .. } => "error",
             Self::Done => "done",
         }
@@ -75,6 +92,11 @@ impl Frame {
                 message_id,
                 usage: None,
             } => json!({"message_id": message_id}),
+            Self::ToolStarted(call) | Self::ToolEnded { call, .. } => json!({
+                "call_id": call.call_id,
+                "tool_name": call.tool_name,
+                "preview": call.preview,
+            }),
             Self::Error { message } => json!({"message": message}),
             Self::Done => json!({}),
         }

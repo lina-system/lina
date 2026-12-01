@@ -1,13 +1,11 @@
 # LCM-X intake ledger
 
-`plugins/context_engine/lcm-x/` is a `git subtree` (squashed) of [electricsheephq/lcm-x](https://github.com/electricsheephq/lcm-x)
-(MIT). The `lcm-x-upstream` branch mirrors LCM-X `main` with its full history; the procedure is in
-[docs/lcm-x.md](../../docs/lcm-x.md).
+The tree at `plugins/context_engine/lcm-x/` is LINA's own code, and no upstream is pulled.
 
 ## Intakes
 
-One row per subtree add or pull, newest last. `scripts/ci/check_lcm_x_subtree.py` reads the last row: its
-upstream commit must be the `git-subtree-split` of the newest squash under `plugins/context_engine/lcm-x`.
+One row per subtree add or pull, newest last. The rows are the history of how the tree arrived. The
+subtree check does not read them.
 
 | Date | Upstream ref | Upstream commit | Method |
 | --- | --- | --- | --- |
@@ -21,8 +19,7 @@ ordinary commit on `dev`. They are the patches of the `hermes` branch of the
 the build every agent ran before LCM-X was bundled. The first LINA commit carries the fork's 13 patches
 before its merge of v0.29.1-rc2 (`28ff276d`), as that merge resolved them; the next five are the fork's
 commits after it. The LICENSE file and the copyright and license headers of upstream files are never
-changed. When upstream fixes the same problem, prefer upstream's fix and remove ours, and its row, in the
-intake pull request. The last rows are LINA's own changes, with no fork commit.
+changed. The last rows are LINA's own changes, with no fork commit.
 
 | Path | Change | Fork commit |
 | --- | --- | --- |

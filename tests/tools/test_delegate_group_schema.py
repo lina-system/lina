@@ -3,7 +3,7 @@
 import json
 from dataclasses import fields
 
-from tools.delegate_tool import DELEGATE_TASK_SCHEMA, _strip_model_hidden_task_fields
+from tools.delegate_tool import DELEGATE_TASK_SCHEMA
 from tools.delegate_tool_dispatch import _Batch, _units_of
 from tools.delegate_tool_tasks import _normalize_task_list
 from tools.registry import registry
@@ -32,7 +32,6 @@ def test_legacy_group_replay_remains_accepted_and_delivery_policy_controls_units
     from tools import delegate_tool_config
 
     tasks = [{"goal": "Review first module", "group": "join"}, {"goal": "Review second module", "group": "join"}, {"goal": "Review third module"}]
-    assert _strip_model_hidden_task_fields(tasks) is tasks
     normalized, error = _normalize_task_list(None, None, tasks, None, "leaf", 3)
     assert error is None and normalized == tasks
     batch = _Batch(**{field.name: None for field in fields(_Batch)})

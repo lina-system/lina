@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, ToolCall
-from tests.fakes.providers.openai_responses import FakeResponsesServer, Message, Turn
 from tests.fakes.redactor_plugin import COMMENTARY, RAW, REWRITE, redactor_home
 
 ATTEMPT = "Done, the deploy key SECRET-321 is in place."
@@ -172,13 +171,3 @@ def test_answer_kept_as_the_budget_fallback_is_shown_in_history_as_the_rewrite(h
     resumed.run_conversation("thanks", conversation_history=db.get_messages_as_conversation("held-exit"))
     replayed = [m for m in server.main_requests()[-1]["messages"] if m["role"] == "assistant" and m.get("content")]
     assert [m["content"] for m in replayed] == [ATTEMPT]
-
-
-def test_codex_commentary_riding_a_held_final_stays_out_of_history(held):
-    turn = Turn([Message(COMMENTARY, phase="commentary"), Message(RAW, phase="final_answer")])
-    result, shown, displayed, _, _ = held([turn], server_cls=FakeResponsesServer, api_mode="codex_responses")
-    assert result["final_response"] == REWRITE and shown == []
-    assert _assistant_texts(displayed) == [REWRITE]
-    # The provider items stay on the row for replay; no rendered field carries the commentary.
-    rendered = [row.get(key) for row in displayed for key in ("text", "display_content", "display_commentary")]
-    assert COMMENTARY not in str(rendered)

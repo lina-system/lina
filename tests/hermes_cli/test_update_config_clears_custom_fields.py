@@ -1,7 +1,7 @@
 """Tests for hermes_cli.auth._update_config_for_provider clearing stale fields.
 
 When the user switches from a custom provider (e.g. MiniMax with
-``api_mode: anthropic_messages``, ``api_key: mxp-...``) to a built-in
+``api_mode: plugin_dialect``, ``api_key: mxp-...``) to a built-in
 provider (e.g. OpenRouter), the stale ``api_key`` and ``api_mode`` would
 otherwise override the new provider's credentials and transport choice.
 
@@ -28,7 +28,7 @@ def _read_model_cfg() -> dict:
     return model if isinstance(model, dict) else {}
 
 
-def _seed_custom_provider_config(api_mode: str = "anthropic_messages") -> None:
+def _seed_custom_provider_config(api_mode: str = "plugin_dialect") -> None:
     """Write a config.yaml mimicking a user on a MiniMax-style custom provider."""
     path = get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +55,7 @@ class TestUpdateConfigForProviderClearsStaleCustomFields:
             "default": "anthropic/claude-sonnet-4.6",
             "api_key": "sk-stale",
             "api": "sk-legacy-stale",
-            "api_mode": "anthropic_messages",
+            "api_mode": "plugin_dialect",
         }
 
         returned = clear_model_endpoint_credentials(model_cfg)
@@ -98,13 +98,13 @@ class TestUpdateConfigForProviderClearsStaleCustomFields:
             "Stale custom api_key would leak into OpenRouter requests — must be cleared"
         )
         assert "api_mode" not in model_cfg, (
-            "Stale api_mode=anthropic_messages from MiniMax would mis-route "
+            "Stale api_mode=plugin_dialect from MiniMax would mis-route "
             "OpenRouter requests to the Anthropic SDK — must be cleared"
         )
 
 
-    def test_switching_clears_codex_responses_api_mode(self):
-        """Also covers codex_responses, not just anthropic_messages."""
-        _seed_custom_provider_config(api_mode="codex_responses")
+    def test_switching_clears_chat_completions_api_mode(self):
+        """Also covers chat_completions, not just plugin_dialect."""
+        _seed_custom_provider_config(api_mode="chat_completions")
         _update_config_for_provider("openrouter", "https://openrouter.ai/api/v1")
         assert "api_mode" not in _read_model_cfg()

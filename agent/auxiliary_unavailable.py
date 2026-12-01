@@ -192,8 +192,8 @@ def missing_provider_credentials_message(provider_id: str) -> str:
     """The "Provider 'X' is set in config.yaml but …" error for an explicit provider with no credentials.
 
     The remedy comes from the registry, never from the provider id: ``f"{id.upper()}_API_KEY"``
-    invents names nothing reads (alibaba → ALIBABA_API_KEY instead of DASHSCOPE_API_KEY, and the
-    unsettable MINIMAX-OAUTH_API_KEY for OAuth ids, #114405 / #78996). OAuth providers have no key
+    invents names nothing reads (alibaba → ALIBABA_API_KEY instead of DASHSCOPE_API_KEY, and
+    unsettable ``<ID>-OAUTH_API_KEY`` names for OAuth ids, #114405 / #78996). OAuth providers have no key
     env var at all, so they are pointed at the sign-in command instead. A pool whose every
     credential is cooling down is not "missing" — that case names the cooldown (#56810).
     """

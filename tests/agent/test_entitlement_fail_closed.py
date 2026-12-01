@@ -1,4 +1,4 @@
-"""#106475: with a single credential, a Codex ChatGPT-account entitlement 400 must fail closed —
+"""#106475: with a single credential, an account model-entitlement 400 must fail closed —
 the rejected slug is skipped by the fallback walk and restore_primary_runtime must not switch back
 and announce an unverified "Primary model restored" that would oscillate forever.
 """
@@ -20,7 +20,6 @@ def _make_agent(fallback_model=None):
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.context_compressor.get_model_context_length", return_value=200_000),
-        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(
             api_key=_TEST_KEY, base_url="https://my-llm.example.com/v1", provider="custom",
@@ -38,8 +37,8 @@ def _entitlement_error(model: str) -> SimpleNamespace:
 
 
 def test_marker_fires_only_on_single_credential_entitlement_400_and_fallback_walk_skips_it():
-    agent = _make_agent(fallback_model={"provider": "openai-codex", "model": "openai/gpt-5.6-sol"})
-    agent.provider, agent.model = "openai-codex", "gpt-5.6-sol"
+    agent = _make_agent(fallback_model={"provider": "zai", "model": "zai/glm-5.2"})
+    agent.provider, agent.model = "zai", "glm-5.2"
     for err in (
         SimpleNamespace(status_code=500, message="server error"),
         SimpleNamespace(status_code=429, message="rate limited"),
@@ -51,16 +50,16 @@ def test_marker_fires_only_on_single_credential_entitlement_400_and_fallback_wal
     pool = MagicMock()
     pool.has_available.return_value = True
     agent._credential_pool = pool
-    assert _mark_entitlement_rejected_model(agent, _entitlement_error("gpt-5.6-sol")) is False
-    pool.has_available.assert_called_once_with(model="gpt-5.6-sol")
+    assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is False
+    pool.has_available.assert_called_once_with(model="glm-5.2")
     assert getattr(agent, "_entitlement_rejected_models", None) is None
     # Every pool entry is benched for the model: the fail-closed marker fires even with a pool.
     pool.has_available.return_value = False
-    assert _mark_entitlement_rejected_model(agent, _entitlement_error("gpt-5.6-sol")) is True
+    assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is True
 
     agent._credential_pool = None
-    assert _mark_entitlement_rejected_model(agent, _entitlement_error("gpt-5.6-sol")) is True
-    assert agent._entitlement_rejected_models == {("openai-codex", "gpt-5.6-sol")}
+    assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is True
+    assert agent._entitlement_rejected_models == {("zai", "glm-5.2")}
     # The fallback entry names the same slug in vendor-prefixed form: skipped, chain exhausts.
     with patch("agent.auxiliary_client.resolve_provider_client") as resolve:
         assert agent._try_activate_fallback() is False
@@ -73,8 +72,8 @@ def test_restore_primary_runtime_is_gated_on_rejected_primary_slug():
 
     def _run(rejected_slug):
         agent = _make_agent(fallback_model={"provider": "zai", "model": "glm-5.2"})
-        agent._primary_runtime["model"], agent._primary_runtime["provider"] = "gpt-5.6-sol", "openai-codex"
-        agent._entitlement_rejected_models = {("openai-codex", rejected_slug)}
+        agent._primary_runtime["model"], agent._primary_runtime["provider"] = "gpt-5.6-sol", "custom"
+        agent._entitlement_rejected_models = {("custom", rejected_slug)}
         with patch("agent.auxiliary_client.resolve_provider_client", return_value=(fb_client, None)):
             assert agent._try_activate_fallback() is True
         emitted = []
