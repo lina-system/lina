@@ -1,5 +1,6 @@
 //! The tools the core runs itself: one table from a tool's name to what the round needs of it.
 
+mod budget;
 mod file_policy;
 mod read_file;
 
@@ -31,6 +32,8 @@ pub struct Entry {
     /// The one short line for the talk frame.
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub sharing: Box<dyn Fn(&Value) -> Sharing + Send + Sync>,
+    /// The longest result in characters the model reads whole, or None for a tool that pages itself.
+    pub budget: Option<usize>,
     pub body: Body,
 }
 
@@ -45,6 +48,8 @@ pub enum Progress {
 
 /// The tools of one turn.
 pub struct Tools {
+    /// The LINA home, where a result too large to read whole is saved.
+    home: PathBuf,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,
 }
@@ -53,6 +58,7 @@ impl Tools {
     pub fn new(workdir: Option<PathBuf>, home: PathBuf) -> Self {
         let mut tools = Self {
             entries: BTreeMap::new(),
+            home: home.clone(),
         };
         tools.register("read_file", read_file::entry(workdir, home));
         tools
@@ -137,6 +143,16 @@ impl Tools {
         }
         Ok(entry)
     }
+
+    /// What the model reads of one round's results, given in reply order with their tool names: a result over its
+    /// tool's budget is saved and shortened, then the largest are until the round fits its own.
+    pub fn fit(&self, results: Vec<(&str, String)>) -> Vec<String> {
+        let budgeted = results
+            .into_iter()
+            .map(|(name, text)| (self.entries.get(name).and_then(|entry| entry.budget), text))
+            .collect();
+        budget::fit(&self.home, budgeted)
+    }
 }
 
 /// The runs of a reply, in order: the calls of a run start together, and a run starts when the one before it ended.
@@ -193,7 +209,7 @@ mod tests {
     }
 
     /// A tool that touches the path its arguments name.
-    fn entry(writes: bool, body: Body) -> Entry {
+    fn entry(writes: bool, budget: Option<usize>, body: Body) -> Entry {
         Entry {
             description: String::new(),
             parameters: json!({"type": "object"}),
@@ -202,6 +218,7 @@ mod tests {
                 paths: vec![PathBuf::from(args["path"].as_str().unwrap())],
                 writes,
             }),
+            budget,
             body,
         }
     }
@@ -217,7 +234,7 @@ mod tests {
                 args
             })
         });
-        tools.register("wait", entry(false, body));
+        tools.register("wait", entry(false, None, body));
         let (a, b) = (json!({"path": "/srv/a"}), json!({"path": "/srv/b"}));
 
         let calls = [("wait", &a), ("wait", &b)];
@@ -243,7 +260,7 @@ mod tests {
                     args
                 })
             });
-            tools.register(name, entry(writes, body));
+            tools.register(name, entry(writes, None, body));
         }
         let (dir, file) = (json!({"path": "/srv/a"}), json!({"path": "/srv/a/b.txt"}));
 
@@ -255,5 +272,58 @@ mod tests {
             *log.lock().unwrap(),
             ["start write", "end write", "start read", "end read"]
         );
+    }
+
+    fn saved(note: &str) -> String {
+        let path = note
+            .lines()
+            .find_map(|line| line.strip_prefix("Full output saved to: "))
+            .expect("the note names the saved file");
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn a_result_over_its_budget_is_saved_and_shortened() {
+        let mut tools = Tools::new(None, home());
+        let body: Body = Box::new(|args| Box::pin(future::ready(args)));
+        tools.register("big", entry(false, Some(1_000), body));
+        let text = "é line\n".repeat(300);
+
+        let fitted = tools.fit(vec![("big", text.clone())]);
+
+        assert!(
+            fitted[0].starts_with(
+                "<persisted-output>\nThis tool result was too large (2100 characters)."
+            )
+        );
+        assert!(fitted[0].contains("Use the read_file tool with offset and limit"));
+        assert!(fitted[0].chars().count() < 2_000);
+        assert_eq!(saved(&fitted[0]), text);
+    }
+
+    #[test]
+    fn a_round_over_its_total_shortens_the_largest_first() {
+        let tools = Tools::new(None, home());
+        let sizes = [60_000, 120_000, 50_000];
+        let texts: Vec<String> = sizes.iter().map(|size| "x".repeat(*size)).collect();
+
+        let fitted = tools.fit(
+            texts
+                .iter()
+                .map(|text| ("read_file", text.clone()))
+                .collect(),
+        );
+
+        assert!(
+            fitted
+                .iter()
+                .map(|text| text.chars().count())
+                .sum::<usize>()
+                < 200_000
+        );
+        assert_eq!(fitted[0], texts[0]);
+        assert!(fitted[1].starts_with("<persisted-output>"));
+        assert_eq!(saved(&fitted[1]), texts[1]);
+        assert_eq!(fitted[2], texts[2]);
     }
 }
