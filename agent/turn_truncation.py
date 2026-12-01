@@ -139,7 +139,7 @@ _WINDOW_FILLED = (
     "⚠️ **Context window full.** The prompt used {prompt:,} of this model's {ctx:,}-token "
     "context window, leaving no room to answer in. This is a context-window limit, not an "
     "output-length limit.\n\nTo fix this:\n→ Compress the conversation with `/compress` or start "
-    "a new session\n→ Or raise the model's context window (e.g. Ollama `num_ctx`)"
+    "a new session\n→ Or raise the model's context window on its server"
 )
 
 

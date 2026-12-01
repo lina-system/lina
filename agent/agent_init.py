@@ -33,7 +33,6 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import (
     MINIMUM_CONTEXT_LENGTH, fetch_model_metadata, is_local_endpoint
 )
-from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
@@ -938,15 +937,7 @@ def _apply_display_config(agent, _agent_cfg, platform):
     # Window (seconds) for the bounded /fast auto|cold modes (agent.fast_mode).
     agent.fast_auto_seconds = (_agent_cfg.get("agent") or {}).get("fast_auto_seconds", 60)
 
-    # lmstudio_load_mode: "explicit" (preload via management API) or "jit" (Auto-Evict path).
     _model_section = _cfg_dict(_agent_cfg, "model")
-    _load_mode = str(_model_section.get("lmstudio_load_mode", "explicit") or "explicit").strip().lower()
-    agent.lmstudio_load_mode = _load_mode if _load_mode in {"explicit", "jit"} else "explicit"
-    if agent.lmstudio_load_mode != _load_mode:
-        logger.warning(
-            "Invalid model.lmstudio_load_mode=%r; expected 'explicit' or 'jit'. Using explicit.",
-            _model_section.get("lmstudio_load_mode"),
-        )
 
     # model.streaming=false seeds _disable_streaming (the loop's runtime fallback) for
     # backends with broken streaming tool calls. Session-scoped; orthogonal to display.streaming.
@@ -1488,16 +1479,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
         from agent.context_pin import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
-    _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
-    if agent._lmstudio_load_was_unverified(_lmstudio_runtime_context_length):
-        _ra().logger.warning(
-            "LM Studio model activation was rejected or completed without a "
-            "verifiable active context length; falling back to configured context"
-        )
-    _effective_context_length = agent._effective_lmstudio_context_length(
-        _config_context_length, _lmstudio_runtime_context_length,
-    )
-    return _config_context_length, _custom_providers, _effective_context_length, _model_cfg
+    return _config_context_length, _custom_providers
 
 
 def _select_context_engine(_agent_cfg):
@@ -1551,14 +1533,14 @@ def _select_context_engine(_agent_cfg):
     return _selected_engine
 
 
-def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db):
+def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _config_context_length, session_db):
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
         from agent.model_metadata import get_model_context_length
         _plugin_ctx_len = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
-            config_context_length=_effective_context_length, provider=agent.provider,
+            config_context_length=_config_context_length, provider=agent.provider,
             custom_providers=_custom_providers,
         )
         # Per-model overrides BEFORE the initial update_model() so the first threshold
@@ -1576,7 +1558,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             model=agent.model, threshold_percent=cs.threshold, protect_first_n=cs.protect_first,
             protect_last_n=cs.protect_last, summary_target_ratio=cs.target_ratio,
             summary_model_override=None, quiet_mode=agent.quiet_mode, base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""), config_context_length=_effective_context_length,
+            api_key=getattr(agent, "api_key", ""), config_context_length=_config_context_length,
             provider=agent.provider, api_mode=agent.api_mode,
             abort_on_summary_failure=cs.abort_on_summary_failure,
             max_tokens=agent.max_tokens, model_thresholds=cs.model_thresholds,
@@ -1621,31 +1603,15 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
 
 
 def _enforce_minimum_context(agent):
-    # Reject windows below the 64K floor needed for reliable tool-calling; an explicit
-    # positive model.context_length on LM Studio is allowed below the floor.
+    # Reject windows below the 64K floor needed for reliable tool-calling.
     _ctx = getattr(agent.context_compressor, "context_length", 0)
-    # A local Ollama server serves num_ctx, not the GGUF's advertised window: a Modelfile or
-    # model.ollama_num_ctx at 64K+ is a usable window even when the metadata says 40K (#100437).
-    # Only a local endpoint can honour num_ctx, so a stale override never admits a hosted model.
-    if agent._ollama_num_ctx and agent.base_url and is_local_endpoint(agent.base_url):
-        _ctx = max(_ctx or 0, agent._ollama_num_ctx)
-    _allow_lmstudio_explicit_below_floor = (
-        str(agent.provider or "").strip().lower() == "lmstudio"
-        and isinstance(agent._config_context_length, int)
-        and not isinstance(agent._config_context_length, bool)
-        and agent._config_context_length > 0
-    )
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_lmstudio_explicit_below_floor:
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
         floor_k = MINIMUM_CONTEXT_LENGTH // 1000
         if agent.base_url and is_local_endpoint(agent.base_url):
-            # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
-            # server's runtime setting, not the model's; never assume Ollama here (#87075).
+            # The window is the local server's runtime setting, not the model's.
             remedy = (
                 f"Your local server is serving a {_ctx:,}-token window.  Start it with at least "
-                f"{floor_k}K context (llama.cpp: -c {MINIMUM_CONTEXT_LENGTH}; vLLM: --max-model-len; "
-                f"Ollama: OLLAMA_CONTEXT_LENGTH={MINIMUM_CONTEXT_LENGTH} or a Modelfile num_ctx), "
-                f"or set model.ollama_num_ctx in config.yaml to the window it really serves "
-                f"(at least {floor_k}K)."
+                f"{floor_k}K context."
             )
         else:
             remedy = (
@@ -1906,16 +1872,14 @@ def init_agent(
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
     _apply_agent_section(agent, _agent_cfg)
     cs = _parse_compression_config(agent, _agent_cfg)
-    _config_context_length, _custom_providers, _effective_context_length, _model_cfg = _resolve_context_length(
-        agent, _agent_cfg, base_url
-    )
-    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db)
-    _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length)
+    _config_context_length, _custom_providers = _resolve_context_length(agent, _agent_cfg, base_url)
+    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _config_context_length, session_db)
     _enforce_minimum_context(agent)
     _warn_nonagentic_hermes_model(agent)
     _inject_context_engine_tools(agent)
     _init_usage_state(agent)
-    _clamp_compressor_to_ollama_num_ctx(agent)
+    from tools.todo_tool import TodoStore
+    agent._todo_store = TodoStore()
     _emit_compression_summary(agent, cs)
     _snapshot_primary_runtime(agent)
 

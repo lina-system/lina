@@ -1,6 +1,6 @@
 """Provider reasoning-parameter policy for ``AIAgent``.
 
-When ``reasoning`` extra_body is safe to send, LM Studio / Ollama / endpoint-profile capability probes,
+When ``reasoning`` extra_body is safe to send, Ollama Cloud / endpoint-profile capability probes,
 ``reasoning_content`` echo families, and strict-API tool-call sanitising.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
@@ -56,7 +56,7 @@ def unset_reasoning_default(agent) -> dict | None:
     request time, so ``/model`` and fallback activation re-evaluate it. None keeps the field off
     the wire: a non chat-completions transport, a profile without a default (those decide inside
     ``build_api_kwargs_extras``), a model the catalog / ``model_overrides`` mark
-    ``supports_reasoning: false``, or a local Ollama model whose ``/api/show`` lacks ``thinking``.
+    ``supports_reasoning: false``.
     """
     if getattr(agent, "api_mode", None) != "chat_completions":
         return None
@@ -79,10 +79,6 @@ def unset_reasoning_default(agent) -> dict | None:
         caps = None
     if caps is not None and caps.supports_reasoning is False:
         return None
-    # ``_ollama_num_ctx`` is only ever set for a server detected as Ollama (agent_init); Ollama
-    # 400s ``reasoning_effort`` on a model pulled without the thinking capability.
-    if getattr(agent, "_ollama_num_ctx", None) and not agent._ollama_supports_thinking_cached():
-        return None
     return dict(default)
 
 
@@ -100,9 +96,6 @@ class ReasoningParamsMixin:
             from agent.provider_route_hooks import ask_profile
             return ask_profile(profile, "reasoning_payload", None, self.model, None,
                                base_url=self.base_url, scope=self) is not None
-        if (self.provider or "").strip().lower() == "lmstudio":
-            # "off-only" (or absent) means no real reasoning capability.
-            return any(opt and opt != "off" for opt in self._lmstudio_reasoning_options_cached())
         if base_url_host_matches(url, "ollama.com"):
             # Ollama Cloud: /api/show capabilities are authoritative.
             return self._ollama_supports_thinking_cached()
@@ -122,29 +115,18 @@ class ReasoningParamsMixin:
         model = (self.model or "").lower()
         return any(model.startswith(prefix) for prefix in _OPENROUTER_REASONING_PREFIXES)
 
-    def _lmstudio_reasoning_options_cached(self) -> list[str]:
-        """LM Studio's published reasoning ``allowed_options`` (gate + clamp so toggle models don't 400 on ``high``)."""
-        try:
-            from hermes_cli.models_local import lmstudio_model_reasoning_options
-        except Exception:
-            return []
-        return _cached_probe(self, "_lm_reasoning_opts_cache", lmstudio_model_reasoning_options, [], bool)
-
     def _ollama_supports_thinking_cached(self) -> bool:
-        """True only if Ollama's ``/api/show`` declares the ``thinking`` capability."""
-        try:
-            from hermes_cli.models_local import ollama_model_supports_thinking
-        except Exception:
-            return False
+        """True only if Ollama Cloud's ``/api/show`` declares the ``thinking`` capability."""
+        from hermes_cli.models_ollama_cloud import ollama_model_supports_thinking
+
         return bool(_cached_probe(self, "_ollama_thinking_cache", ollama_model_supports_thinking, None, lambda v: v is not None))
 
     def _reasoning_endpoint_profile(self):
         """The profile claiming this endpoint (``providers.profile_for_host``) that gates its reasoning, or None.
-        Endpoints core gates itself (Nous Portal, Vercel AI Gateway, LM Studio, Ollama Cloud, OpenRouter) keep
+        Endpoints core gates itself (Nous Portal, Vercel AI Gateway, Ollama Cloud, OpenRouter) keep
         core's gate even when a plugin claims their host for metadata or auxiliary routing."""
         url = self._base_url_lower
-        if ((self.provider or "").strip().lower() == "lmstudio" or self._is_openrouter_url()
-                or any(base_url_host_matches(url, host) for host in _CORE_REASONING_GATED_HOSTS)):
+        if self._is_openrouter_url() or any(base_url_host_matches(url, host) for host in _CORE_REASONING_GATED_HOSTS):
             return None
         from providers import profile_for_host
 

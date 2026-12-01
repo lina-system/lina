@@ -118,7 +118,7 @@ class PreparedSummary(_Window):
 
 class _PendingPass:
     """The one running pass allowed to publish: its planned window, completion and cancel events, and
-    the progress and prompt-reading hooks of a compaction waiting on it."""
+    the progress hook of a compaction waiting on it."""
 
     def __init__(self, window: _Window) -> None:
         self.window = window
@@ -127,7 +127,6 @@ class _PendingPass:
         self.cancelled = threading.Event()
         self.cancel_reason = "superseded"  # set by whoever cancels first; the pass records it
         self.on_progress: Optional[Callable[[], None]] = None
-        self.on_reading: Optional[Callable[[float], None]] = None
 
     def cancel(self, reason: str) -> None:
         if not self.cancelled.is_set():
@@ -138,11 +137,6 @@ class _PendingPass:
         hook = self.on_progress
         if hook is not None:
             hook()
-
-    def read(self, seconds: float) -> None:
-        hook = self.on_reading
-        if hook is not None:
-            hook(seconds)
 
 
 def _message_identity(msg: Any) -> _Identity:
@@ -333,18 +327,15 @@ class PreparedCompaction:
     def _await(self, pending: _PendingPass) -> tuple[Optional[PreparedSummary], Optional[_Miss]]:
         """Wait on the compacting thread for *pending*: what it published, or None and why (the host's
         deadline, or the compression aux timeout without one; a host cancel; a discard; a failed pass).
-        Meanwhile the pass's streamed progress and local prompt reading feed this thread's hooks, so the
-        host's idle watchdog and deadline extension see a live summary exactly as they would inline; the
-        deadline is re-read on every poll because prompt reading pushes it back."""
+        Meanwhile the pass's streamed progress feeds this thread's hook, so the host's idle watchdog sees
+        a live summary exactly as it would inline; the deadline is re-read on every poll."""
         from agent.auxiliary_client import (
             _aux_progress, _capture_aux_cancel_check, _captured_aux_cancel_requested, _current_aux_stream_deadline,
             _effective_aux_timeout,
         )
-        from agent.local_prompt_progress import current_prompt_reading_hook
 
-        # Hooks first: the pass may stream while the rest of the setup runs (the timeout loads config).
+        # Hook first: the pass may stream while the rest of the setup runs (the timeout loads config).
         pending.on_progress = getattr(_aux_progress, "hook", None)
-        pending.on_reading = current_prompt_reading_hook()
         cancel_check = _capture_aux_cancel_check()
         fallback = time.monotonic() + float(_effective_aux_timeout("compression", None))
         logger.info(
@@ -362,7 +353,7 @@ class PreparedCompaction:
                 if time.monotonic() >= (_current_aux_stream_deadline() or fallback):
                     return None, _Miss("wait_timeout", "running pass did not finish in time")
         finally:
-            pending.on_progress = pending.on_reading = None
+            pending.on_progress = None
         with self._lock:  # a discard() between the pass publishing and this wake took the entry and cancelled
             entry, self._entry = self._entry, None
             discarded = pending.cancelled.is_set()
@@ -449,7 +440,6 @@ class PreparedCompaction:
         self, worker: Any, turns: list[dict[str, Any]], focus: Optional[str], token: _PendingPass, origin: str,
     ) -> None:
         from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection, aux_progress_hook
-        from agent.local_prompt_progress import prompt_reading_hook
         from agent.thread_scoped_output import thread_scoped_silence
 
         window = token.window
@@ -463,7 +453,7 @@ class PreparedCompaction:
             )
             with (
                 thread_scoped_silence(), aux_interrupt_protection(cancel_event=token.cancelled),
-                aux_progress_hook(token.touch), prompt_reading_hook(token.read),
+                aux_progress_hook(token.touch),
             ):
                 summary = worker._generate_summary(turns, focus_topic=focus)
             if token.cancelled.is_set():

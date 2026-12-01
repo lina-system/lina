@@ -919,7 +919,7 @@ def nonretryable_client_error_result(
             "        its root certificate in the operating system trust store.",
             "      • Missing/stale system CA store? Refresh the OS certificate store.",
             "        A provider-specific CA can also be configured with ssl_ca_cert.",
-            "      • Self-signed local endpoint (llama.cpp, LM Studio, vLLM)? Use http://",
+            "      • Self-signed local endpoint (vLLM or another local server)? Use http://",
             "        for localhost, or add the server's cert to your trust store.",
         )
     logger.error("%sNon-retryable client error: %s", agent.log_prefix, api_error)

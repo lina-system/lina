@@ -103,20 +103,6 @@ def _detect_image_mime_type_from_bytes(data: bytes) -> Optional[str]:
     return None
 
 
-def _supported_media_types() -> frozenset:
-    """Formats the ACTIVE main model's server can decode. The managed llama-server decodes with
-    stb_image — no WebP — and an undecodable image part fails SILENTLY (the model confabulates),
-    so the set is narrowed there and normalization converts those formats to PNG."""
-    try:
-        from agent.auxiliary_client import _runtime_main_value as _v
-        from hermes_cli.local_runtime.capabilities import ACCEPTED_IMAGE_MIMES, is_managed_provider
-        if is_managed_provider(str(_v("provider") or ""), str(_v("base_url") or "")):
-            return ACCEPTED_IMAGE_MIMES
-    except Exception:  # best-effort narrowing only
-        pass
-    return _ANTHROPIC_SUPPORTED_MEDIA_TYPES
-
-
 def _nonempty_file(path: Path) -> bool:
     return path.exists() and path.stat().st_size > 0
 
@@ -187,7 +173,7 @@ def _normalize_to_supported_image(
     unchanged when supported; ``(new_png_path, "image/png", None)`` after conversion — a temp file
     the CALLER must clean up; ``(None, None, message)`` when impossible. SVG is rasterized; other
     Pillow-readable rasters (BMP, TIFF) re-encode to PNG."""
-    if detected_mime in _supported_media_types():
+    if detected_mime in _ANTHROPIC_SUPPORTED_MEDIA_TYPES:
         return image_path, detected_mime, None
     from tools.vision_tools import _secure_cache_dir
     out_dir = _secure_cache_dir("cache/vision", "temp_vision_images")

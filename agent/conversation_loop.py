@@ -21,7 +21,7 @@ from agent.message_content import _summarize_user_message_for_log
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
-from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
+from agent.model_metadata import _estimate_tools_tokens_rough
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
 from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
@@ -382,60 +382,6 @@ def _pressure_with_real_floor(compressor: Any, rough_tokens: int) -> int:
     ):
         return last_real
     return rough_tokens
-
-
-def _ollama_context_limit_error(agent: Any, request_tokens: int) -> Optional[str]:
-    """Return a user-facing error when Ollama is loaded with too little context."""
-    runtime_ctx = getattr(agent, "_ollama_num_ctx", None)
-    if (
-        not getattr(agent, "tools", None)
-        or not isinstance(runtime_ctx, int)
-        or not 0 < runtime_ctx < MINIMUM_CONTEXT_LENGTH
-    ):
-        return None
-
-    model = getattr(agent, "model", "") or "the selected model"
-    logger.warning(
-        "Ollama runtime context too small for Hermes tool use: model=%s provider=%s base_url=%s "
-        "runtime_context=%d minimum_context=%d estimated_request_tokens=%d tool_count=%d session=%s",
-        model, getattr(agent, "provider", "") or "unknown",
-        getattr(agent, "base_url", "") or "unknown base URL", runtime_ctx, MINIMUM_CONTEXT_LENGTH,
-        request_tokens, len(getattr(agent, "tools", None) or []),
-        getattr(agent, "session_id", None) or "none",
-    )
-    return (
-        f"Ollama loaded `{model}` with only {runtime_ctx:,} tokens of runtime context, but Hermes "
-        f"needs at least {MINIMUM_CONTEXT_LENGTH:,} tokens for reliable tool use.\n\n"
-        "Increase the Ollama context for this model and restart/reload the model before trying "
-        "again. A known-good starting point is 65,536 tokens. In Hermes config, set "
-        "`model.ollama_num_ctx: 65536` (and `model.context_length: 65536` if you also override the "
-        "displayed model context). If you manage the model through an Ollama Modelfile, set "
-        "`PARAMETER num_ctx 65536` there instead."
-    )
-
-
-def _maybe_grow_local_window(agent: Any, compressor: Any,
-                             request_tokens: int) -> Optional[int]:
-    """Grow a managed local model's context window before compressing; returns the new
-    window when the ladder granted one, else None."""
-    provider = (getattr(agent, "provider", "") or "").strip().lower()
-    base_url = getattr(agent, "base_url", "") or ""
-    if provider not in ("llamacpp", "llama.cpp", "llama-cpp", "custom") or not (
-        "127.0.0.1" in base_url or "localhost" in base_url
-    ):
-        return None
-    try:
-        from hermes_cli.local_runtime.growth import maybe_grow_window
-        current_window = int(getattr(compressor, "context_length", 0) or 0)
-        if current_window <= 0:
-            return None
-        return maybe_grow_window(
-            getattr(agent, "model", "") or "", base_url=base_url,
-            session_tokens=int(request_tokens), current_window=current_window,
-        )
-    except Exception as exc:
-        logger.debug("local window growth check failed: %s", exc)
-        return None
 
 
 def _ra():

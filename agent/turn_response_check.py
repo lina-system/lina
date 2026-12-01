@@ -44,17 +44,8 @@ class ResponseCheckVerdict:
     result: Optional[dict[str, Any]] = None
 
 
-def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> str:
-    transport = agent._get_transport()
-    normalized = transport.normalize_response(response)
-    finish_reason = normalized.finish_reason
-    if agent._should_treat_stop_as_truncated(finish_reason, normalized, messages):
-        agent._vprint(
-            f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
-            force=True, diagnostic=True,
-        )
-        return "length"
-    return finish_reason
+def _derive_finish_reason(agent: Any, response: Any) -> str:
+    return agent._get_transport().normalize_response(response).finish_reason
 
 
 def check_api_response(
@@ -116,7 +107,7 @@ def check_api_response(
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
-    finish_reason = _derive_finish_reason(agent, response, messages)
+    finish_reason = _derive_finish_reason(agent, response)
     from hermes_cli.observability.shared_metrics_harness import record_reply_finish
     record_reply_finish(agent, response, finish_reason)
 

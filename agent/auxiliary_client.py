@@ -23,8 +23,6 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
 
-from agent.local_prompt_progress import (
-    PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent.error_classifier import (
     _BILLING_PATTERNS,
     _OVERLOADED_PATTERNS,
@@ -35,7 +33,6 @@ from agent.error_classifier import (
 from agent.auxiliary_error_shapes import (
     _exc_http_status, _is_invalid_aux_response_error, _is_statusless_structured_provider_error,
 )
-from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
@@ -424,7 +421,6 @@ def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any],
     dispatch_hook = getattr(_aux_dispatch, "hook", None)
     provider_response_hook = getattr(_aux_provider_response, "hook", None)
     host_deadline = getattr(_aux_stream_deadline, "value", None)
-    reading_hook = current_prompt_reading_hook()
     # #99692: the stream is consumed on the daemon below, and thread-locals do not cross that boundary — an
     # owner-thread-only deadline would leave the fix inert on exactly the path large-session compression
     # takes (protected call + hard-cancel source installed).
@@ -438,7 +434,7 @@ def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any],
                 aux_progress_hook(progress_hook),
                 _aux_thread_local_hook(_aux_dispatch, dispatch_hook),
                 _aux_thread_local_hook(_aux_provider_response, provider_response_hook),
-                aux_stream_deadline(host_deadline), prompt_reading_hook(reading_hook),
+                aux_stream_deadline(host_deadline),
                 aux_interrupt_protection(cancel_check=cancel_check),
             ):
                 outcome["result"] = callback(kwargs)
@@ -493,14 +489,10 @@ def _extract_url_query_params(url: str):
 # Warn only once per process about stale OPENAI_BASE_URL.
 _stale_base_url_warned = False
 
-# Local OpenAI-compatible servers (Ollama, vLLM, llama.cpp) route through the generic custom
-# provider — mirrors hermes_cli.auth._PROVIDER_ALIASES. Without this group an explicit
-# ``provider: ollama`` aux lane matches no registry entry and raises a misleading
-# ``OLLAMA_API_KEY`` error instead of using the lane's base_url (#106010).
-_LOCAL_SERVER_ALIASES = {
-    "ollama": "custom", "vllm": "custom", "llamacpp": "custom",
-    "llama.cpp": "custom", "llama-cpp": "custom",
-}
+# Local OpenAI-compatible servers (vLLM) route through the generic custom provider — mirrors
+# hermes_cli.auth._PROVIDER_ALIASES, so an explicit ``provider: vllm`` aux lane uses the lane's
+# base_url instead of matching no registry entry (#106010).
+_LOCAL_SERVER_ALIASES = {"vllm": "custom"}
 
 _ALIAS_TABLES: dict[str, tuple[int, dict[str, str]]] = {}  # home key -> (registry generation, table)
 
@@ -1883,7 +1875,7 @@ def _resolve_custom_runtime() -> tuple[Optional[str], Optional[str], Optional[st
     custom_base = custom_base.strip().rstrip("/")
     if base_url_host_matches(custom_base, "openrouter.ai"):
         return None, None, None  # requested='custom' falls back to OpenRouter when unconfigured.
-    # Local servers (Ollama, vLLM, ...) ignore auth but the SDK needs a non-empty key.
+    # Local servers (vLLM, ...) ignore auth but the SDK needs a non-empty key.
     # Use a placeholder key — the OpenAI SDK requires a non-empty string but local servers ignore the
     # Authorization header. Same fix as cli.py _ensure_runtime_credentials() (PR #2556).
     if not isinstance(custom_key, str) or not custom_key.strip():
@@ -3646,7 +3638,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     custom_base = custom_key = ""
     if req.explicit_base_url:
         custom_base = _to_openai_base_url(req.explicit_base_url).strip()
-        # Ollama/vLLM/llama.cpp serve the OpenAI surface under /v1; a bare host posts to the
+        # vLLM serves the OpenAI surface under /v1; a bare host posts to the
         # native API and 404s (#106010). Only the alias group gets the tail — ``custom`` is verbatim.
         if req.original_provider in _LOCAL_SERVER_ALIASES and not urlparse(custom_base).path.strip("/"):
             custom_base = custom_base.rstrip("/") + "/v1"
@@ -3904,13 +3896,6 @@ def resolve_provider_client(
             if explicit_base_url and str(explicit_base_url).lower().startswith("moa://"):
                 explicit_base_url = None
                 explicit_api_key = None
-    from agent.auxiliary_local_runtime import bare_llamacpp_endpoint
-    local = bare_llamacpp_endpoint(original_provider, explicit_base_url, explicit_api_key)
-    if local is not None:
-        if not local[0]:
-            logger.warning("resolve_provider_client: %s requested but no local llama.cpp server is running", original_provider)
-            return None, None
-        explicit_base_url, explicit_api_key = local
     # Model for concrete providers: caller ``model`` → catalog default (empty for OAuth-gated providers whose
     # lists drift) → configured main model (MoA → aggregator), keeping OAuth aux tasks off the Step-2 fallback.
     # Excluded: ``auto`` (a stale main slug could pair with any picked provider) and Nous + vision (the
@@ -4145,7 +4130,7 @@ def resolve_vision_provider_client(
     requested, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         "vision", provider, model, base_url, api_key
     )
-    # The raw name keeps a llama.cpp alias distinguishable from bare ``custom`` for the last resolve.
+    # The raw name keeps a local-server alias distinguishable from bare ``custom`` for the last resolve.
     raw_requested, requested = requested, _normalize_vision_provider(requested)
     if resolved_base_url:
         provider_for_base_override = requested if requested and requested not in {"", "auto"} else "custom"
@@ -4472,14 +4457,6 @@ def _get_cached_client(
     previously occurred in long-running gateways where recycled worker threads created unbounded entries
     (#10200).
     """
-    # A bare llama.cpp alias keys on the live local endpoint: a restarted server (new port/key)
-    # must not be served the old client, and a stopped one resolves to nothing, not a cloud client.
-    from agent.auxiliary_local_runtime import bare_llamacpp_endpoint
-    local = bare_llamacpp_endpoint(provider, base_url, api_key)
-    if local is not None:
-        if not local[0]:
-            return None, None
-        base_url, api_key = local
     current_loop = _current_event_loop() if async_mode else None
     runtime = _normalize_main_runtime(main_runtime)
     cache_key = _client_cache_key(
@@ -4963,8 +4940,7 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
     """Whether an explicit max_tokens is forwarded on this route.
 
     No default cap elsewhere (omitted = provider default; avoids max_completion_tokens / ZAI-vision
-    quirks). Forward only where mandatory or honored: NVIDIA NIM (empty choices[] when omitted); MoA reference slots; OpenRouter (budgets the FULL window when omitted → 402 on low credit);
-    managed local llama-server (uncapped decode with no EOS burns the GPU to the context window).
+    quirks). Forward only where mandatory or honored: NVIDIA NIM (empty choices[] when omitted); MoA reference slots; OpenRouter (budgets the FULL window when omitted → 402 on low credit).
     """
     return (
         provider_norm in _NVIDIA_PROVIDER_NAMES
@@ -4972,7 +4948,6 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
         or str(task) == "moa_reference"
         or provider_norm == "openrouter"
         or base_url_host_matches(effective_base, "openrouter.ai")
-        or _is_managed_local_endpoint(effective_base)
     )
 
 
@@ -5359,12 +5334,11 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
 
 def _provider_requires_stream(provider: str, base_url: Optional[str]) -> bool:
     """Providers that only accept streaming (non-stream = 400): Tencent Copilot, any
-    ``auxiliary.stream_only_base_urls`` substring, and the managed local llama-server
-    (streamed for cancellation — it only notices a dead client on socket write)."""
+    ``auxiliary.stream_only_base_urls`` substring."""
     _url = str(base_url or "").lower()
     if not _url:
         return False
-    if base_url_host_matches(_url, "copilot.tencent.com") or _is_managed_local_endpoint(_url):
+    if base_url_host_matches(_url, "copilot.tencent.com"):
         return True
     try:
         from hermes_cli.config import load_config
@@ -5429,14 +5403,10 @@ def _create_with_progress(
 
 
 def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[dict[str, Any], str, float]:
-    """(stream kwargs, model name, total ceiling) for a streamed re-aggregation. Requests to the
-    managed llama-server also ask for prompt-reading progress, which keeps the watchdogs fed
-    through a long prefill."""
+    """(stream kwargs, model name, total ceiling) for a streamed re-aggregation."""
     stream_kwargs = dict(kwargs)
     stream_kwargs["stream"] = True
     stream_kwargs["stream_options"] = {"include_usage": True}
-    if _is_managed_local_endpoint(str(getattr(client, "base_url", "") or "")):
-        stream_kwargs = with_prompt_progress(stream_kwargs)
     return (stream_kwargs, str(kwargs.get("model") or ""),
             _aux_stream_total_ceiling(kwargs.get("timeout")))
 
@@ -5522,8 +5492,6 @@ class _ChatStreamAccumulator:
     def __init__(self, model: str = "", total_ceiling: Optional[float] = None,
                  host_deadline: float | Callable[[], float | None] | None = None):
         self._started = time.monotonic()
-        # llama-server prompt reading doesn't count toward the ceiling (``local_prompt_progress``).
-        self._prompt_reading = PromptReadingClock(self._started)
         self._total_ceiling = total_ceiling
         # Absolute instant the waiting host gives up, checked as well as (not instead of) the ceiling, which
         # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
@@ -5542,7 +5510,7 @@ class _ChatStreamAccumulator:
         if _aux_interrupt_cancel_requested():
             raise AuxiliaryExplicitCancellation()
         now = time.monotonic()
-        if self._total_ceiling is not None and (now - self._started - self._prompt_reading.seconds) >= self._total_ceiling:
+        if self._total_ceiling is not None and (now - self._started) >= self._total_ceiling:
             raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
                                "total ceiling (stream still open but over budget)")
         host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
@@ -5593,22 +5561,12 @@ class _ChatStreamAccumulator:
         # Every frame records transport timing (TTFP); only a substantive payload ticks the
         # forward-progress hook that keeps compression alive (and is reported as True).
         _notify_aux_timing_response()
-        progress = prompt_progress(chunk)
-        # Count the reading before the deadline check it extends.
-        read_more = progress is not None and self._prompt_reading.tick(progress)
         self._check_deadlines()
         self.resp_id = getattr(chunk, "id", None) or self.resp_id
         self.resp_model = getattr(chunk, "model", None) or self.resp_model
         chunk_usage = getattr(chunk, "usage", None)
         if chunk_usage:
             self.usage = chunk_usage
-        if progress is not None:
-            # llama-server is still reading the prompt: new tokens read keep the compression fence
-            # alive. It is no first token, so the stream watchdog keeps its pre-token patience: a
-            # busy server reports a batch every minute or more.
-            if read_more:
-                _notify_aux_progress()
-            return False
         choices = getattr(chunk, "choices", None) or []
         if not choices:
             return False

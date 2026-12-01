@@ -1,5 +1,4 @@
-"""Pre-API pressure gate for the conversation turn loop: the Ollama runtime-context floor,
-the provider-overflow re-check arming, the insufficient-progress blocker (compares fully
+"""Pre-API pressure gate for the conversation turn loop: the provider-overflow re-check arming, the insufficient-progress blocker (compares fully
 assembled requests, not raw ``messages``) and the call into
 ``turn_preflight.run_preflight_compression``. Nothing here imports
 ``agent.conversation_loop`` at module level (cycle)."""
@@ -7,10 +6,8 @@ assembled requests, not raw ``messages``) and the call into
 from __future__ import annotations
 
 import logging
-from contextlib import suppress
 from typing import Any
 
-from agent.message_metadata import append_message
 from agent.turn_context import _compression_warrants_another_preflight_pass
 from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
@@ -29,8 +26,6 @@ def run_preflight_gate(
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
     preflight never compares against a stale figure."""
-    from agent.conversation_loop import _ollama_context_limit_error
-
     v = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=pending_moa_prepared_request,
         messages=messages, active_system_prompt=active_system_prompt,
@@ -42,20 +37,6 @@ def run_preflight_gate(
         _provider_overflow_recovery_pending=_provider_overflow_recovery_pending,
         _last_preflight_pressure=None,
     )
-
-    _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
-    if _runtime_context_error:
-        v.final_response = _runtime_context_error
-        v.failed = True
-        v._turn_exit_reason = "ollama_runtime_context_too_small"
-        append_message(messages, {"role": "assistant", "content": v.final_response})
-        agent._emit_diagnostic_status("❌ Ollama runtime context is too small for Hermes tool use")
-        v.api_call_count -= 1
-        agent._api_call_count = v.api_call_count
-        with suppress(Exception):
-            agent.iteration_budget.refund()
-        v.action = "break"
-        return v
 
     # Pre-API pressure check: tool results grow a turn and last_prompt_tokens lags
     # them. Mirror the turn-prologue guard chain: defer on noisy estimate, skip in

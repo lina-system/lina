@@ -2074,8 +2074,8 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     sync_credential_pool_entry_id(agent)
 
 
-def _resolve_switch_context_length(agent, snapshot):
-    """Resolve the destination context length (LM Studio preload first); returns ``(custom_providers, effective_len)``."""
+def _resolve_switch_context_length(agent):
+    """Resolve the destination context length; returns ``(custom_providers, effective_len)``."""
     custom_providers = None
     try:
         from hermes_cli.config import (
@@ -2097,23 +2097,7 @@ def _resolve_switch_context_length(agent, snapshot):
         intent = None
     from agent.agent_init import set_config_context_length
     set_config_context_length(agent, intent)
-    runtime_len = None
-    if hasattr(agent, "_ensure_lmstudio_runtime_loaded"):
-        try:
-            runtime_len = agent._ensure_lmstudio_runtime_loaded(intent)
-        except Exception:
-            _restore_switch_snapshot(agent, snapshot)
-            raise
-    if hasattr(agent, "_lmstudio_load_was_unverified") and agent._lmstudio_load_was_unverified(runtime_len):
-        logger.warning(
-            "LM Studio model activation was rejected or completed without a "
-            "verifiable active context length during model switch; continuing "
-            "with configured context"
-        )
-    effective = intent
-    if hasattr(agent, "_effective_lmstudio_context_length"):
-        effective = agent._effective_lmstudio_context_length(intent, runtime_len)
-    return custom_providers, effective
+    return custom_providers, intent
 
 
 def _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot) -> None:
@@ -2218,7 +2202,7 @@ def switch_model(
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
         raise
-    custom_providers, effective_context_length = _resolve_switch_context_length(agent, snapshot)
+    custom_providers, effective_context_length = _resolve_switch_context_length(agent)
     # Refresh the custom-provider snapshot from the config just loaded so the prompt_caching lookup
     # sees flags added to config.yaml after session start.
     if custom_providers is not None:

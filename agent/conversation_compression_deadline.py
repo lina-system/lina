@@ -2,10 +2,8 @@
 with the summary stream (sibling of ``conversation_compression``).
 
 Compression waits a total time limit for its summary. That limit stops a summary that trickles
-out a token at a time; on a laptop GPU, reading a 150K-token conversation alone can take longer
-than the whole limit. Time llama-server spends reading the prompt therefore pushes the fence
-deadline back (``CompressionCommitFence.extend_deadline``), and hosts read the deadline from the
-fence instead of adding the configured limit to the time they started waiting.
+out a token at a time. Hosts read the deadline from the fence instead of adding the configured
+limit to the time they started waiting.
 """
 
 from __future__ import annotations
@@ -59,21 +57,19 @@ def resolve_context_compression_timeouts(compression_cfg: Optional[dict] = None)
 
 def effective_ceiling(fence: CompressionCommitFence, ceiling: float, wait_started: float) -> float:
     """The total limit for a host that started waiting at *wait_started*: the configured
-    *ceiling*, or longer once prompt reading pushed the fence deadline back."""
+    *ceiling*, or longer when the fence deadline lies further out."""
     deadline = fence.deadline_monotonic
     return ceiling if deadline is None else max(ceiling, deadline - wait_started)
 
 
 @contextlib.contextmanager
 def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
-    """Share *fence*'s deadline with the summary stream, live, and push it back while the
-    server reads the prompt. A stream checks the deadline as it reads, so a later summary
-    call in the same attempt sees the extended deadline too."""
+    """Share *fence*'s deadline with the summary stream, live. A stream checks the deadline as it
+    reads, so a later summary call in the same attempt sees the current deadline too."""
     from agent.auxiliary_client import aux_stream_deadline
-    from agent.local_prompt_progress import prompt_reading_hook
 
     if fence is None:
         yield
         return
-    with aux_stream_deadline(lambda: fence.deadline_monotonic), prompt_reading_hook(fence.extend_deadline):
+    with aux_stream_deadline(lambda: fence.deadline_monotonic):
         yield
