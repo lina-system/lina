@@ -39,7 +39,6 @@ from tools.environments.local import build_subprocess_env
 from hermes_cli import lina_deps
 from hermes_cli.worker.runners import lina_copy
 from hermes_cli.worker.runners.base import Handle, ModelProfile, RunnerError, Task, standard_result
-from hermes_cli.worker.task import write_json
 from hermes_cli.worker.runners.access import recorded_access
 from hermes_cli.lina_work_settings import ACCESS
 
@@ -193,6 +192,8 @@ class CommandRunner:
         if code is None and alive:
             since = float(handle.data.get("since") or 0)
             if since and time.time() - since >= float(self.limits.get("hard_timeout_s", 43200.0)):
+                # task imports this package. Importing it back at load cycles.
+                from hermes_cli.worker.task import write_json
                 write_json(handle.task.path(f"wait.{handle.run}.json"),
                            {"outcome": "timeout", "why": "the run reached hard_timeout_s"})
                 self.stop(handle)

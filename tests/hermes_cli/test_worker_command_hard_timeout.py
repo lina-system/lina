@@ -9,6 +9,9 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +20,7 @@ from hermes_cli.worker.runners.command import CommandRunner
 from tests.hermes_cli.test_worker_runners import Lane
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("posix")  # process groups
+_REPO = Path(__file__).resolve().parents[2]
 
 _CHATTY = "while true; do echo tick; sleep 1; done"
 
@@ -39,6 +42,17 @@ def _kill_group(pid: int | None) -> None:
         pass
 
 
+def test_importing_task_first_does_not_cycle():
+    """``task`` imports the runners package. A fresh interpreter must load ``task`` first."""
+    done = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; sys.path.insert(0, sys.argv[1]); import hermes_cli.worker.task",
+         str(_REPO)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.platforms("posix")  # process groups
 def test_state_stops_a_chatty_cli_at_hard_timeout(tmp_path):
     task = Task("chatty", tmp_path)
     task.work.mkdir()
@@ -67,6 +81,7 @@ def _pid(lane: Lane, task_id: str) -> int | None:
     return json.loads(path.read_text(encoding="utf-8")).get("pid")
 
 
+@pytest.mark.platforms("posix")  # process groups
 def test_the_end_report_says_the_run_reached_hard_timeout(tmp_path, monkeypatch):
     lane = Lane(tmp_path, monkeypatch, hard=2)
     task_id = lane.submit("chat")
