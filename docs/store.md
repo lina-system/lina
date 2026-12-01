@@ -941,10 +941,12 @@ skip with one reason; under `CI=true` they fail. The macOS CI job has no Docker:
 and puts their `bin` on PATH, so the fixture's `initdb` path runs there (the store SQL uses nothing newer than
 Postgres 15, which the store image runs).
 
-The `lina-core` tests (`cargo test -p lina-core`) need Docker and use no Postgres of the machine. Each test binary
-starts one container from the image that `services/store/compose.yaml` names, with `services/store/initdb` mounted
-as a real install mounts it, and then runs `lina-core migrate`. Each test gets its own database copied from that
-template. The container is removed when the test process ends.
+The `lina-core` tests (`cargo test -p lina-core`) find their Postgres as the Python fixture does. When `pg_config`
+is on PATH and its Postgres has the `vector` extension, each test binary starts a temporary cluster with that
+Postgres's `initdb` and `pg_ctl` and runs `services/store/initdb` on it. Otherwise it starts one container from the
+image that `services/store/compose.yaml` names, with `services/store/initdb` mounted as a real install mounts it.
+Either way it then runs `lina-core migrate`, and each test gets its own database copied from that template. The
+cluster or the container is removed when the test process ends.
 
 ## Reports (`reports`)
 
