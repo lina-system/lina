@@ -16,11 +16,11 @@ Lanes:
   and the image's own tests.
 * ``nix``         — ``nix flake check``: the flake files and the dependency
   manifests.
-* ``e2e``, ``e2e_upgrade``, ``e2e_desktop_core``, ``e2e_desktop_update`` —
-  the end-to-end suites. The classifier still says which suites a diff
-  touches (``_E2E_LANES``, the ``run-e2e`` label), but ci.yaml's ``detect``
-  gate forces these lanes off on pull requests and pushes to main: the E2E
-  suites run only on a release run or a manual dispatch.
+* ``e2e_desktop_core``, ``e2e_desktop_update`` — the Desktop end-to-end suites.
+  The classifier still says which suites a diff touches (``_E2E_LANES``, the
+  ``run-e2e`` label), but ci.yaml's ``detect`` gate forces these lanes off on
+  pull requests and pushes to main: the E2E suites run only on a release run
+  or a manual dispatch.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — Docusaurus + generated skill docs.
@@ -234,16 +234,6 @@ _REMOTE_BACKEND_PATHS = (
 # Everything else reaches these lanes on the next push to main.
 _DEP_MANIFESTS = ("pyproject.toml", "uv.lock", "setup.py")
 _NPM_MANIFESTS = ("package.json", "package-lock.json")
-# Shared pytest harness: a bad edit here can break every Python E2E suite.
-_PY_TEST_HARNESS = (
-    "tests/conftest.py",
-    "tests/_fixtures/",
-    "tests/fakes/",
-    "tests/e2e/conftest.py",
-    "tests/e2e/core/_",
-    "scripts/run_tests.sh",
-    "scripts/run_tests_parallel.py",
-)
 # Both Desktop suites package the app and share this harness (the update
 # suite imports the core suite's harness and provider).
 _DESKTOP_E2E_SHARED = (
@@ -259,73 +249,6 @@ _DESKTOP_E2E_SHARED = (
 # The Tauri updater (update.rs, its marker claim marker.rs, the paths.rs both resolve) is
 # compiled and tested by ``cargo test`` alone (the ``rust`` lane, via ``.rs``): no slow lane
 # builds the bootstrap installer, so none of the three starts one.
-# What `hermes update` runs outside the update_* module family: the steps of the
-# pipeline (entry, lock, early recovery, completion tail, launchers, fleet
-# restart/verify, Windows pause/resume) and the lock / marker / recovery state
-# the update_* modules import. Editing any of these changes what a real update
-# does, so the real-update suites (Linux e2e-upgrade and the Windows
-# install + update journey, including its crash cells) must run on the PR.
-_UPDATE_PIPELINE = (
-    "hermes_cli/main.py",  # cmd_update: lock, pre-update backup, receipt boundary
-    "hermes_cli/main_dashboard.py",  # hangup protection + update.log mirror
-    # Prefix: main_desktop.py (staged Desktop swap / rebuild in the tail) and the
-    # main_desktop_* siblings it imports (macOS signing identity).
-    "hermes_cli/main_desktop",
-    # Prefix: _early_recovery.py and its _early_recovery_* siblings (ZIP swap journal).
-    "hermes_cli/_early_recovery",  # interrupted pull / shim restore at launch
-    "hermes_cli/venv_sync.py",  # completion obligation + launch-time tail
-    "hermes_cli/source_",  # source_completion/_build/_releases/_check/_stamp
-    "hermes_cli/_launchers.py",
-    "hermes_cli/release_channels.py",
-    "hermes_cli/gitlock.py",  # git self-heal + partial-clone fetch
-    "hermes_cli/git_commit_graph.py",  # every update starts the install checkout's graph refresh
-    "hermes_cli/process_identity.py",  # marker owner liveness
-    "hermes_cli/runtime_state.py",
-    "hermes_cli/relaunch.py",
-    "hermes_cli/managed_uv.py",
-    "hermes_cli/npm_engine.py",
-    "hermes_cli/_scan_venv_blockers.py",
-    "hermes_cli/dashboard_procs.py",
-    "hermes_cli/desktop_update",  # desktop_update_verify
-    "hermes_cli/gateway.py",  # fleet restart / verify
-    "hermes_cli/gateway_windows",  # Windows pause / resume
-    "hermes_cli/gateway_launchd.py",
-    "hermes_cli/gateway_migrate",
-    "hermes_cli/gateway_supervised_restart.py",
-    "hermes_cli/git_pack_tidy.py",  # partial-clone pack tidy: every update's pre-fetch runs it
-    "hermes_bootstrap.py",  # every launch's prepare_launch
-    "hermes_constants.py",  # root home = update marker location
-    "hermes_dir_acl.py",  # update restores the Windows user ACL on the home after elevation
-    "gateway/status.py",  # code_sha stamp the fleet verify reads
-    "gateway/status_inline_source.py",  # the Windows pause identifies inline-bootstrapped gateways
-    "gateway/status_lock_dir.py",  # gateway/status.py imports it at module level
-    "gateway/control_socket.py",  # pause-for-update verb
-    "gateway/code_skew.py",
-    "gateway/host_rendezvous.py",
-    "gateway/shutdown_forensics.py",
-    "gateway/restart.py",
-    "scripts/desktop-update/",  # the hand-off scripts run `hermes update`
-)
-# Selectors are owned by the import graph, not remembered. The update
-# transaction's own modules (what `hermes update` and the launch-time completion
-# run between the lock and the receipt) are the entry points;
-# tests/ci/test_update_ci_routing.py reads every repo module they import (AST,
-# module level and lazy) and every build script they run, and fails until each
-# one is routed to the suite below or is a _SHARED_HUBS entry.
-_UPDATE_ENTRY_POINTS = (
-    "hermes_cli/update_",
-    "hermes_cli/_update_",
-    "hermes_cli/source_",
-    "hermes_cli/old_updater",
-    "hermes_cli/_old_updater",
-    "hermes_cli/post_update",
-    "hermes_cli/venv_sync.py",
-    "hermes_cli/_early_recovery",
-    "hermes_cli/main_desktop.py",
-    "hermes_cli/desktop_update_verify.py",
-    "hermes_cli/desktop_build_lock.py",
-    "hermes_cli/subcommands/update",
-)
 # The entry points that build or verify the Desktop app inside an update
 # (`hermes desktop --build-only`, the source build/completion that feeds it).
 _DESKTOP_BUILD_ENTRY_POINTS = (
@@ -335,7 +258,7 @@ _DESKTOP_BUILD_ENTRY_POINTS = (
     "hermes_cli/desktop_update_verify.py",
     "hermes_cli/desktop_build_lock.py",
 )
-# What the entry points import, outside the update_* family and the pipeline above.
+# What the Desktop build entry points import, outside the update_* family.
 _UPDATE_DEPENDENCIES = (
     "hermes_cli/_subprocess_compat.py",  # update git env, process-tree kill, PM git exposure
     "hermes_cli/local_runtime/processes.py",  # bounded probes' spawn_server/job custody
@@ -401,11 +324,10 @@ _UPDATE_DEPENDENCIES = (
     "gateway/webapp_listener.py",  # source_build reads which homes serve the Webapp
 )
 # General-purpose modules an entry point imports but that half the product
-# imports too (>= HUB_MIN_IMPORTERS product modules, checked by the test). The
-# unit lanes cover them on every PR and the update suites on every push to main;
-# routing each config.py / utils.py edit through the update suites would make
-# them run on most PRs. Never an update-specific module: own those above.
-HUB_MIN_IMPORTERS = 25
+# imports too. The unit lanes cover them on every PR and the update suites on
+# every push to main; routing each config.py / utils.py edit through the update
+# suites would make them run on most PRs. Never an update-specific module: own
+# those above.
 _SHARED_HUBS = frozenset({
     "hermes_cli/__init__.py",
     "hermes_cli/config.py",
@@ -415,7 +337,6 @@ _SHARED_HUBS = frozenset({
     "agent/__init__.py",
     "cron/jobs.py",
     "tools/environments/local.py",
-    # Desktop lane only (the upgrade lane owns these outright):
     "hermes_constants.py",
     "gateway/status.py",
     "pm/__init__.py",
@@ -423,45 +344,6 @@ _SHARED_HUBS = frozenset({
     "pm/environments.py",
 })
 _E2E_LANES: dict[str, tuple[str, ...]] = {
-    "e2e": (
-        *_PY_TEST_HARNESS,
-        "tests/e2e/",
-        # The state.db torture chamber and the compaction/exactly-once
-        # suites are the only tests that run real concurrent writers.
-        "hermes_state",
-        # Messaging-gated gateway cases: only the e2e job installs the real
-        # Discord/Telegram SDKs (tests.yml "Run messaging-gated gateway cases").
-        "tests/gateway/test_native_role_reauthorization.py",
-        "tests/gateway/test_native_telegram_startup_recovery.py",
-        "tests/gateway/test_native_pause_notice.py",
-        "tests/gateway/test_native_reply_crash_recovery.py",
-    ),
-    "e2e_upgrade": (
-        *_PY_TEST_HARNESS,
-        *_DEP_MANIFESTS,
-        "tests/e2e/core/upgrade/",
-        "tests/e2e/core/windows_update/",
-        "tests/compat/",
-        "pm/",
-        "scripts/install.",
-        "setup-hermes.sh",
-        "hermes_cli/update_",
-        "hermes_cli/_update_",
-        "hermes_cli/old_updater",
-        # The downgrade refusal (hermes_cli/update_downgrade_guard.py) reads state.db through it.
-        "hermes_state_holders.py",
-        # The search-index notice (hermes_cli/update_cmd_maint.py) reads the stored FTS layout through it.
-        "hermes_cli/_old_updater",
-        "hermes_cli/post_update",
-        "hermes_cli/config_migrations",
-        "hermes_cli/subcommands/update",
-        "hermes_cli/install_",
-        "hermes_cli/_install_",
-        "hermes_cli/main_install",
-        *_UPDATE_PIPELINE,
-        *_UPDATE_ENTRY_POINTS,
-        *_UPDATE_DEPENDENCIES,
-    ),
     "e2e_desktop_core": (
         *_DESKTOP_E2E_SHARED,
         "apps/desktop/e2e/",
@@ -533,12 +415,9 @@ def _with_package_inits(paths: tuple[str, ...]) -> tuple[str, ...]:
                                           and os.path.isfile(os.path.join(root, i)))]))
 
 
-for _lane in ("e2e_upgrade", "e2e_desktop_update"):
-    _E2E_LANES[_lane] = _with_package_inits(_E2E_LANES[_lane])
-# The upgrade journeys are their own lane; editing one does not start ``e2e``.
+_E2E_LANES["e2e_desktop_update"] = _with_package_inits(_E2E_LANES["e2e_desktop_update"])
 # The update suite shares apps/desktop/e2e/ with the core suite but not its specs.
 _E2E_LANE_EXCLUDES = {
-    "e2e": ("tests/e2e/core/upgrade/", "tests/e2e/core/windows_update/"),
     "e2e_desktop_core": ("apps/desktop/e2e/update/",),
 }
 # The image builds the Webapp (webapp_build stage), so its manifests and build
