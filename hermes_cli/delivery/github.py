@@ -83,8 +83,8 @@ def merge_queue_on(rules: list[dict]) -> bool:
 DEV_RUN_PAGES = 10  # 100 runs a page: other workflows (Honcho, LCM-X, CodeQL) push runs onto the same branch
 
 
-def dev_state(gh, repo: str, branch: str, workflow: str) -> tuple[bool, set[str]]:
-    """``(green, red job names)`` of ``branch`` from the newest finished push run of ``workflow`` with a verdict.
+def dev_state(gh, repo: str, branch: str, workflow: str) -> tuple[bool, set[str], dict | None]:
+    """``(green, red job names, run)`` of ``branch`` from the newest push run of ``workflow`` with a verdict.
     A run cancelled because a newer push took its place, or skipped, says nothing; no run of ``workflow`` at all
     (a new repository) is green. A run still going on a newer push is not waited on (the merge queue tests dev
     with the pull request), as in the gate's ``pick_dev_run``.
@@ -107,11 +107,11 @@ def dev_state(gh, repo: str, branch: str, workflow: str) -> tuple[bool, set[str]
     else:
         raise GhError(f"no finished {workflow} push run on {branch} in the newest {DEV_RUN_PAGES * 100} runs")
     if newest is None:
-        return True, set()
+        return True, set(), None
     if newest.get("status") != "completed":
-        return False, {f"{workflow} re-run of a red run, still going"}
+        return False, {f"{workflow} re-run of a red run, still going"}, newest
     if newest.get("conclusion") == "success":
-        return True, set()
+        return True, set(), newest
     from hermes_cli.merge_rules import RED
     jobs = (gh.json(f"repos/{repo}/actions/runs/{newest['id']}/jobs?per_page=100") or {}).get("jobs") or []
-    return False, {job["name"] for job in jobs if job.get("conclusion") in RED}
+    return False, {job["name"] for job in jobs if job.get("conclusion") in RED}, newest

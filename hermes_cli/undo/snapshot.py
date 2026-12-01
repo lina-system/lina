@@ -8,6 +8,7 @@ revert entry per agent, so ``lina undo apply`` restores the earlier copy. A file
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import json
 from pathlib import Path
@@ -84,8 +85,15 @@ def read_baseline(store: Store) -> dict:
 def plan(store: Store, env: Env) -> dict[str, tuple[list[Path], list[Path]]]:
     """Per bot: (files changed since their last copy, files without a copy yet)."""
     saved = read_baseline(store)["files"]
+    planned = targets(env)
+    patterns = [str(Path(pattern).expanduser().absolute()) for pattern in env.settings.rules]
+    deleted_rules = {Path(path) for path in saved
+                     if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+                     and current_hash(Path(path)) is None}
+    if deleted_rules:
+        planned[RULES_BOT] = sorted(set(planned.get(RULES_BOT, [])) | deleted_rules)
     result = {}
-    for bot, paths in targets(env).items():
+    for bot, paths in planned.items():
         changed = [p for p in paths if str(p) in saved and current_hash(p) != saved[str(p)]["sha256"]]
         new = [p for p in paths if str(p) not in saved]
         if changed or new:

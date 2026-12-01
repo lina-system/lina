@@ -86,17 +86,25 @@ def review_agents() -> list[tuple[str, Path]]:
 
 
 def _listener_port() -> int:
-    """The default profile's api_server port: ``platforms.api_server.extra.port``, then its ``.env``, then 8642."""
-    from agent.secret_scope import load_env_file
-    from hermes_cli.config import cfg_get, load_config
+    """Port bound by the default profile's api_server adapter."""
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms.api_server import listen_address
+    from hermes_cli.env_loader import load_hermes_dotenv
     from hermes_constants import get_default_hermes_root, reset_hermes_home_override, set_hermes_home_override
     root = get_default_hermes_root()
-    token = set_hermes_home_override(str(root))
+    home_token = set_hermes_home_override(str(root))
     try:
-        port = cfg_get(load_config(), "platforms", "api_server", "extra", "port", default=None)
+        load_hermes_dotenv(hermes_home=root, project_env=Path(__file__).resolve().parents[1] / ".env")
+        secret_token = set_secret_scope(build_profile_secret_scope(root), profile_home=str(root))
+        try:
+            config = load_gateway_config()
+            platform = config.platforms.get(Platform.API_SERVER)
+            return listen_address(platform.extra if platform else {})[1]
+        finally:
+            reset_secret_scope(secret_token)
     finally:
-        reset_hermes_home_override(token)
-    return int(port or load_env_file(root / ".env").get("API_SERVER_PORT") or 8642)
+        reset_hermes_home_override(home_token)
 
 
 def start_reviews(*, dry_run: bool = False) -> int:

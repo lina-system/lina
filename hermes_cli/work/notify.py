@@ -26,22 +26,24 @@ def _notice_argv(agent: str):
     return [str(a).replace("{agent}", agent) for a in argv] if isinstance(argv, list) and argv else None
 
 
-def tell(agent: str, line: str) -> None:
+def tell(agent: str, line: str) -> bool:
     """One line to an agent; the owner gets nothing. A failure never undoes the write."""
     if agent not in agents():
-        return
+        return False
     argv = _notice_argv(agent)
     try:
         if argv:
-            subprocess.run(argv, input=line, text=True, encoding="utf-8", capture_output=True, timeout=60,
-                           check=False)
-            return
+            result = subprocess.run(argv, input=line, text=True, encoding="utf-8", capture_output=True, timeout=60,
+                                    check=False)
+            return result.returncode == 0
         folder = paths()["notices"]
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / f"{agent}.log", "a", encoding="utf-8") as fh:
             fh.write(f"{iso()} {line}\n")
+        return True
     except (OSError, subprocess.SubprocessError) as exc:
         warn(t("{agent}에게 알림 못 보냄 ({kind})", agent=agent, kind=type(exc).__name__))
+        return False
 
 
 def answering_agent(r: dict) -> str:
