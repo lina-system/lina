@@ -217,6 +217,7 @@ class HostSupervisor:
         self.expected_hermes_home = (
             str(get_hermes_home()) if expected_hermes_home is None else expected_hermes_home)
         self._lock = threading.RLock()
+        self._stdin_lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._hello_event = threading.Event()
         self._hello: dict[str, Any] = {}
@@ -495,7 +496,14 @@ class HostSupervisor:
             if (proc is None or proc.poll() is not None or proc.stdin is None
                     or self._retiring_for_frame_failure):
                 raise RuntimeError("compute host is not running")
-            proc.stdin.write(json.dumps(frame, separators=(",", ":"), ensure_ascii=False) + "\n")
+            self._write_frame(proc, frame)
+
+    def _write_frame(self, proc: subprocess.Popen[str], frame: dict[str, Any]) -> None:
+        # Callers that must not wait on the supervisor lock while a full pipe
+        # blocks the write still serialize with every other writer here.
+        line = json.dumps(frame, separators=(",", ":"), ensure_ascii=False) + "\n"
+        with self._stdin_lock:
+            proc.stdin.write(line)
             proc.stdin.flush()
 
     def _stdout_lines(self, proc: subprocess.Popen[str]):

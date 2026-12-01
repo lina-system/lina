@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -149,10 +150,12 @@ class RustHostSupervisor(HostSupervisor):
                 pass
 
     def _wait_for_exit(self, proc):
+        from tui_gateway import server_requests
+
         proc.wait()
         bridge = self._tool_round
-        if bridge is not None and bridge.proc is proc and bridge.pending:
-            bridge.stop()
+        if bridge is not None and bridge.proc is proc and bridge.pending and bridge.stop():
+            server_requests.cancel(self.sid, "interrupted", method="approval")
         if not self._closing:
             # Flush already-written progress before publishing a crash. A slow
             # parent read-policy callback cannot indefinitely hold settlement.
@@ -175,18 +178,33 @@ class RustHostSupervisor(HostSupervisor):
             return super().submit_turn(frame, on_complete=on_complete)
 
     def interrupt(self, sid, *, request_id=None, turn_id=None):
+        from agent.memory_provider import spawn_context_thread
+        from tui_gateway import server_requests
+
         with self._lock:
             if self._retired or not self.is_running():
                 return
             if sid != self.sid or turn_id is None or turn_id not in self._pending_turns:
                 return
             reason = "window_close" if self.session.get("_closing") else "interrupt"
-            if self._tool_round is not None:
-                self._tool_round.stop()
-            self._send_frame({
-                "type": "interrupt", "sid": sid, "request_id": request_id or f"interrupt-{turn_id}",
-                "turn_id": turn_id, "reason": reason,
-            })
+            cancel = self._tool_round is not None and self._tool_round.stop()
+            proc = self._proc
+            retiring = self._retiring_for_frame_failure or proc.stdin is None
+        # A stalled client transport or a full child pipe must hold neither
+        # Stop nor the supervisor lock, and neither stall delays the other.
+        if cancel:
+            spawn_context_thread(server_requests.cancel, name="rust-host-cancel",
+                                 args=(sid, "interrupted"), kwargs={"method": "approval"}).start()
+        if retiring:
+            raise RuntimeError("compute host is not running")
+        frame = {"type": "interrupt", "sid": sid, "request_id": request_id or f"interrupt-{turn_id}",
+                 "turn_id": turn_id, "reason": reason}
+        spawn_context_thread(self._send_interrupt, name="rust-host-interrupt", args=(proc, frame)).start()
+
+    def _send_interrupt(self, proc, frame):
+        # A child that exits first settles the turn through its exit watcher.
+        with contextlib.suppress(OSError, ValueError):
+            self._write_frame(proc, frame)
 
     def _receive_activity(self, params):
         turn_id = params.get("turn_id")

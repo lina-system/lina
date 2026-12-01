@@ -196,19 +196,20 @@ class RustToolRound:
         spawn_context_thread(self._run, name="rust-tool-round", args=(calls,)).start()
 
     def stop(self):
+        """Return True on the first stop. The caller then withdraws the open
+        approval, after it has released the supervisor lock."""
         from agent.interrupt_compat import request_hard_interrupt
-        from tui_gateway import server_requests
 
         with self.lock:
             if self.stopped:
-                return
+                return False
             self.stopped = True
             self.stage["bridge_stopped"] = True
             for key, state in self._states.items():
                 if state == "running":
                     self._states[key] = "outcome_unknown"
         request_hard_interrupt(self.agent)
-        server_requests.cancel(self.host.sid, "interrupted", method="approval")
+        return True
 
     @contextlib.contextmanager
     def dispatch(self, round_no, call_id):

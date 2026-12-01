@@ -80,6 +80,7 @@ def install_surface() -> None:
     receive = RustToolRound.receive
     run = RustToolRound._run
     send = HostSupervisor._send_frame
+    write = HostSupervisor._write_frame
 
     def after_reservation(agent, assistant_message, *args, **kwargs):
         if not (home / "blocked").is_file():
@@ -94,6 +95,11 @@ def install_surface() -> None:
         else:
             (home / "blocked").touch()
 
+    def observe_interrupt(host: HostSupervisor, proc, frame: Json) -> None:
+        write(host, proc, frame)
+        if frame["type"] == "interrupt":
+            (home / "close-interrupt-sent").touch()
+
     def observe_worker(round_, calls) -> None:
         try:
             run(round_, calls)
@@ -102,8 +108,6 @@ def install_surface() -> None:
 
     def observe_pipe(host: HostSupervisor, frame: Json) -> None:
         send(host, frame)
-        if fault == "window_close" and frame["type"] == "interrupt":
-            (home / "close-interrupt-sent").touch()
         if fault == "mutated_progress" and frame["type"] == "tool.progress":
             # A changed value with the original sequence number is stale.
             send(host, {**frame, "progress": 2.0, "percent": 100})
@@ -139,8 +143,10 @@ def install_surface() -> None:
                 (home / "dead-call-replayed").write_text(json.loads(call_line)["call_id"])
 
         RustHostSupervisor._stdout_lines = replay_after_exit
-    if fault in {"same_result", "conflicting_result", "window_close", "mutated_progress"}:
+    if fault in {"same_result", "conflicting_result", "mutated_progress"}:
         HostSupervisor._send_frame = observe_pipe
+    if fault == "window_close":
+        HostSupervisor._write_frame = observe_interrupt
 
 
 @contextmanager
