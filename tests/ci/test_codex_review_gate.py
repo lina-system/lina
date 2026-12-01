@@ -3,6 +3,7 @@
 Regression for #55 and #57, merged with Codex P1 findings on their head commits.
 Regression for #180: a pull request that merges during the ``--all`` sweep gets no status.
 Regression for #1314: a clean second review of the same head clears the first review's P1.
+Regression for #1347: a P1 that Codex writes into the review body, not an inline comment, fails the gate.
 """
 
 import importlib.util
@@ -74,6 +75,10 @@ CASES = {
     "P1 on the head": (
         [_review(HEAD)], [_finding(7, HEAD, 2, "Minor"), _finding(6, HEAD, 1, "Gate attribution")],
         [_summary(HEAD, findings=True)], "failure"),
+    "P1 only in the body of the head's review": (
+        [{**_review(HEAD), "body": "<!-- codex-code-review-finding:v1 -->\n### 💡 Codex Review\n\n"
+          "https://github.com/lina-system/lina/blob/0e96e7e/gone.py#L1-L2\n" + _badge(1, "Keep the deleted cases")}],
+        [], [_summary(HEAD, findings=True)], "failure"),
     "P2 only on the head": (
         [_review(HEAD)], [_finding(6, HEAD, 2, "Preserve driver resolution")],
         [_summary(HEAD, findings=True)], "success"),
