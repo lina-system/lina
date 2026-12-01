@@ -343,3 +343,18 @@ def test_bundled_honcho_is_never_installed_from_the_catalog(tmp_path, monkeypatc
     said: list[str] = []
     assert mig.migrate_home(tmp_path, install=lambda n: pytest.fail("must not install"), say=said.append) is None
     assert said == []
+
+
+def test_plugins_install_refuses_a_live_honcho_entry(tmp_path, monkeypatch, capsys):
+    from hermes_cli import plugin_catalog, plugins_cmd, plugins_cmd_catalog
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    live = {"name": "honcho", "repo": "https://github.com/plastic-labs/honcho", "sha": "a" * 40,
+            "description": "d", "maintainer": "t"}
+    monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **_: {"entries": [live], "removed": []})
+    monkeypatch.setattr(plugins_cmd_catalog, "install_catalog_entry", lambda *a, **k: pytest.fail("must not install"))
+    with pytest.raises(SystemExit) as exit_info:
+        plugins_cmd.cmd_install("honcho")
+    assert exit_info.value.code == 1
+    assert "Bundled in core as plugins/memory/honcho" in " ".join(capsys.readouterr().out.split())
+    assert not (tmp_path / "plugins" / "honcho").exists()

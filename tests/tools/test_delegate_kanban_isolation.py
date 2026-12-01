@@ -253,9 +253,43 @@ def test_delegate_child_kanban_cli_cannot_delete_parent_board(
         env.cleanup()
 
     assert result["returncode"] == 1
-    assert "delegate_task child contexts cannot mutate Kanban tasks" in result["output"]
+    assert "this process cannot change Kanban via the CLI: it is a delegate_task child" in result["output"]
     assert kb.board_exists("victim")
     assert kb.board_dir("victim").is_dir()
+
+
+def test_card_worker_terminal_refusal_names_the_card_worker(monkeypatch, tmp_path):
+    """A card worker's own shell is fenced too; the refusal must say so and point at the
+    kanban tools, not blame a delegate_task child that does not exist (#762)."""
+    kb, tid, _workspace, _attachments_root = _make_running_kanban_task(monkeypatch, tmp_path)
+
+    from tools.environments.local import LocalEnvironment
+
+    code = (
+        "from hermes_cli import kanban; "
+        "import argparse; "
+        "p=argparse.ArgumentParser(); "
+        "sub=p.add_subparsers(dest='cmd'); "
+        "kanban.build_parser(sub); "
+        f"args=p.parse_args(['kanban','block',{tid!r},'waiting']); "
+        "raise SystemExit(kanban.kanban_command(args))"
+    )
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=15)
+    try:
+        result = env.execute(_python_with_repo_path(code), timeout=15)
+    finally:
+        env.cleanup()
+
+    assert result["returncode"] == 1
+    assert "card worker's terminal" in result["output"]
+    assert "kanban_* tools" in result["output"]
+    from hermes_cli import kanban_db_connect as kbc
+
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, tid).status == "running"
+    finally:
+        conn.close()
 
 
 def test_delegate_child_attach_url_guard_leaves_no_row_or_file(monkeypatch, tmp_path):

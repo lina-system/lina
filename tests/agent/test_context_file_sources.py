@@ -59,6 +59,27 @@ def test_manifest_matches_what_the_prompt_actually_loads(project, tmp_path_facto
     assert statuses["CLAUDE.md"] == "shadowed" and "claude rules" not in prompt
 
 
+@pytest.mark.parametrize("rules_file", ["CLAUDE.md", ".cursorrules"])
+def test_desk_exception_loads_project_rules_only_when_desk_agents_md_wins(tmp_path, rules_file):
+    from hermes_cli.desk import init_desk
+
+    launch = init_desk(tmp_path / "Desk") / "Projects" / "launch"
+    (launch / ".git").mkdir(parents=True)
+    (launch / ".hermes.md").write_text("hermes rules")
+    (launch / rules_file).write_text("tool rules")
+
+    statuses = {s["label"]: s["status"] for s in list_context_file_sources(cwd=str(launch), skip_soul=True)}
+    prompt = build_context_files_prompt(cwd=str(launch), skip_soul=True)
+    assert statuses[".hermes.md"] == "loaded" and "hermes rules" in prompt
+    assert statuses[rules_file] == "shadowed" and "tool rules" not in prompt
+
+    (launch / ".hermes.md").unlink()
+    statuses = {s["label"]: s["status"] for s in list_context_file_sources(cwd=str(launch), skip_soul=True)}
+    prompt = build_context_files_prompt(cwd=str(launch), skip_soul=True)
+    assert statuses[rules_file] == "loaded"
+    assert prompt.index("Never delete anything on the Desk") < prompt.index("tool rules")
+
+
 def test_truncated_and_suppressed_statuses_follow_the_builder(project, monkeypatch, tmp_path_factory):
     import agent.prompt_builder as pb
 

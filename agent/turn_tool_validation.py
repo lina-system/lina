@@ -44,6 +44,16 @@ def _preview_name(name: str) -> str:
     return name[:80] + "..." if len(name) > 80 else name
 
 
+def deferred_tool_names(agent: Any) -> frozenset[str]:
+    """Tools this session reaches only through the ``tool_call`` bridge. A direct call to one
+    of them is a real tool, not a misspelling, so it must never be fuzzy-repaired (#762)."""
+    if "tool_call" not in agent.valid_tool_names:
+        return frozenset()
+    from agent.tool_executor import _tool_search_scoped_names
+
+    return _tool_search_scoped_names(agent)
+
+
 def _append_tool_error_results(messages, tool_calls, content_for) -> None:
     """One tool-role result per call so every tool_call keeps a matching result."""
     for tc in tool_calls:
@@ -102,8 +112,9 @@ def validate_tool_calls(
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()
+    deferred_names = deferred_tool_names(agent)
     for tc in tool_calls:
-        if tc.function.name not in valid_names:
+        if tc.function.name not in valid_names and tc.function.name not in deferred_names:
             repaired = agent._repair_tool_call(tc.function.name)
             if repaired:
                 agent._vprint(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'",
@@ -147,7 +158,7 @@ def validate_tool_calls(
         _append_tool_error_results(
             messages, tool_calls,
             lambda tc: (
-                _invalid_tool_name_error_content(tc.function.name, valid_names)
+                _invalid_tool_name_error_content(tc.function.name, valid_names, deferred_names)
                 if tc.function.name not in valid_names
                 else "Skipped: another tool call in this turn used an invalid name. Please retry this tool call."
             ),

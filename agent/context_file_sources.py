@@ -84,7 +84,7 @@ def list_context_file_sources(
             winner = kind
             # The builder caps the rendered ``## label`` section, not the raw file.
             status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
-        elif desk_only and kind in ("claude_md", "cursorrules") and project_winner in (None, kind):
+        elif desk_only and winner == "agents_md" and kind in ("claude_md", "cursorrules") and project_winner in (None, kind):
             project_winner = kind
             status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
         else:
