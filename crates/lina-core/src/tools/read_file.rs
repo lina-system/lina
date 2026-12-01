@@ -2,13 +2,15 @@
 //! while the whole file is scanned, and the page is redacted before it enters the result.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
 use super::file_policy::{self, Grant, Identity};
+use super::{Entry, Sharing};
 use crate::redact::{self, KeyBlocks, KeyLine};
 
 const MAX_CHARS: usize = 100_000;
@@ -16,9 +18,51 @@ const MAX_LINES: u64 = 2000;
 const MAX_LINE_LENGTH: usize = 2000;
 
 /// The regions read so far, so an unchanged re-read points back instead of repeating the content.
+/// Reads of one reply run together, so the lock is taken only between awaits.
 #[derive(Default)]
 pub struct ReadState {
-    seen: HashMap<(PathBuf, u64, u64), (Identity, u64)>,
+    seen: Mutex<Seen>,
+}
+
+/// Each region, path with offset and limit, with the file it was and how often it was read again unchanged.
+type Seen = HashMap<(PathBuf, u64, u64), (Identity, u64)>;
+
+/// read_file in the table: it reads beside other calls, and pages itself, so it has no result budget.
+pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
+    let reads = Arc::new(ReadState::default());
+    let scope = workdir.clone();
+    Entry {
+        description: "Read a text file with line numbers and pagination. Output format: 'LINE_NUM|CONTENT'. Use offset and limit for large files. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. UTF-16 text is shown as UTF-8, and a Jupyter notebook (.ipynb) is shown as its cells and text outputs. PDF and office documents are not extracted, and images and other binary files cannot be read.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to the file to read (absolute, relative, or ~/path)"},
+                "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed, default: 1)", "default": 1, "minimum": 1},
+                "limit": {"type": "integer", "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": 2000, "maximum": 2000}
+            },
+            "required": ["path"]
+        }),
+        preview: Box::new(|args| {
+            args["path"]
+                .as_str()
+                .map(|path| redact::file_content(path, false))
+                .unwrap_or_default()
+        }),
+        sharing: Box::new(move |args| Sharing {
+            paths: args["path"]
+                .as_str()
+                .and_then(|raw| file_policy::resolve(raw, scope.as_deref()))
+                .map(|path| fs::canonicalize(&path).unwrap_or(path))
+                .into_iter()
+                .collect(),
+            writes: false,
+        }),
+        budget: None,
+        body: Box::new(move |args| {
+            let (reads, workdir, home) = (reads.clone(), workdir.clone(), home.clone());
+            Box::pin(async move { reads.read(&args, workdir.as_deref(), &home).await })
+        }),
+    }
 }
 
 fn changed() -> Value {
@@ -47,7 +91,7 @@ fn positive(value: &Value, default: u64) -> u64 {
 }
 
 impl ReadState {
-    pub async fn read(&mut self, args: &Value, workdir: Option<&Path>, home: &Path) -> Value {
+    pub async fn read(&self, args: &Value, workdir: Option<&Path>, home: &Path) -> Value {
         let Some(raw) = args["path"].as_str() else {
             return json!({"error":"read_file requires a path string."});
         };
@@ -58,7 +102,7 @@ impl ReadState {
         let offset = positive(&args["offset"], 1);
         let limit = positive(&args["limit"], MAX_LINES).min(MAX_LINES);
         let key = (grant.resolved.clone(), offset, limit);
-        if let Some((id, hits)) = self.seen.get_mut(&key)
+        if let Some((id, hits)) = self.seen().get_mut(&key)
             && *id == grant.identity
         {
             *hits = hits.saturating_add(1);
@@ -89,13 +133,18 @@ impl ReadState {
             Err(refusal) => return refusal,
         };
         add_hints(&mut result, limit);
-        if self.seen.len() >= 1024 {
-            self.seen.clear();
+        let mut seen = self.seen();
+        if seen.len() >= 1024 {
+            seen.clear();
         }
         if result["extracted_document"] != true {
-            self.seen.insert(key, (identity, 0));
+            seen.insert(key, (identity, 0));
         }
         result
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

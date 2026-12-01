@@ -180,7 +180,7 @@ pub fn is_secret_file(path: &Path) -> bool {
 }
 
 /// The absolute path `raw` names. The core's own current directory is never a base.
-fn resolve(raw: &str, workdir: Option<&Path>) -> Option<PathBuf> {
+pub fn resolve(raw: &str, workdir: Option<&Path>) -> Option<PathBuf> {
     let home = std::env::home_dir();
     let path = match (raw.strip_prefix('~'), home) {
         (Some(""), Some(home)) => home,
