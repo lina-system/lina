@@ -259,7 +259,7 @@ class TestDocumentDownloadBlock:
 
     @pytest.mark.asyncio
     async def test_video_note_failure_reply_is_localized(self, adapter, monkeypatch):
-        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        monkeypatch.setenv("HERMES_LANGUAGE", "ko")
         msg = _make_message()
         msg.video_note = _make_video()
         msg.video_note.file_size = 100
@@ -268,7 +268,7 @@ class TestDocumentDownloadBlock:
         await adapter._handle_media_message(_make_update(msg), MagicMock())
 
         reply = str(msg.reply_text.await_args)
-        assert "Videodatei" in reply and "video note" not in reply
+        assert "동영상 파일" in reply and "video note" not in reply
         assert "send a video note" in adapter.handle_message.call_args[0][0].text
 
 

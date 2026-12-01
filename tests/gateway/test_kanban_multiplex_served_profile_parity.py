@@ -29,7 +29,7 @@ def served(tmp_path, monkeypatch):
     (root / ".env").write_text("HERMES_MODEL=default-model\nTERMINAL_ENV=docker\n")
     (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\nterminal:\n  backend: docker\n")
     (alpha / ".env").write_text("")
-    (alpha / "config.yaml").write_text("display:\n  language: zh\n")
+    (alpha / "config.yaml").write_text("display:\n  language: ko\n")
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.setenv("HERMES_MODEL", "default-model")
     monkeypatch.setenv("TERMINAL_ENV", "docker")
@@ -87,7 +87,7 @@ class RecordingAdapter:
 def test_notifier_pings_run_under_the_subscribers_profile(served, monkeypatch):
     """A subscription owned by served alpha is pinged with alpha's home active, so its media policy
     and display language apply — alpha's own adapter was already selected before this fix."""
-    (served.alpha / "config.yaml").write_text("display:\n  language: zh\ngateway:\n  strict: true\n")
+    (served.alpha / "config.yaml").write_text("display:\n  language: ko\ngateway:\n  strict: true\n")
     kb.init_db()
     conn = kbc.connect()
     try:
