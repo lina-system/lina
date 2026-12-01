@@ -66,8 +66,16 @@ pub async fn set(
             let Some(row) = turn::agent(transaction, agent).await? else {
                 return Ok(Err(ScheduleError::Agent(agent.as_str().to_owned())));
             };
+            // A refused set must not leave the conversation it made: the conversation would keep the system prompt of
+            // an agent whose settings may still change before its first turn.
+            transaction.batch_execute("SAVEPOINT unset").await?;
             let conversation = turn::app_conversation(transaction, agent, &row).await?;
-            work::schedule_set(transaction, agent, conversation, name, change, now).await
+            let set =
+                work::schedule_set(transaction, agent, conversation, name, change, now).await?;
+            if set.is_err() {
+                transaction.batch_execute("ROLLBACK TO unset").await?;
+            }
+            Ok(set)
         })
         .await
 }
