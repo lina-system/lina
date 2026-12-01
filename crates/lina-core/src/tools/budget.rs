@@ -1,9 +1,11 @@
 //! Result budgets: a result too large to read whole is saved under the home and the model reads a preview and the
 //! path, which read_file pages through.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
+use serde_json::Value;
 use uuid::Uuid;
 
 /// The characters the results of one round may take together.
@@ -43,7 +45,8 @@ fn shorten(home: &Path, text: &str) -> String {
     let dir = home.join("tool-results");
     // The name is fresh: the call id comes from the model and never enters a path.
     let path = dir.join(format!("{}.txt", Uuid::new_v4().simple()));
-    let saved = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, text));
+    let pageable = pageable(text);
+    let saved = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, &*pageable));
     let chars = text.chars().count();
     let place = match saved {
         Ok(()) => format!(
@@ -52,12 +55,31 @@ fn shorten(home: &Path, text: &str) -> String {
         ),
         Err(_) => "The full output could not be saved.".to_owned(),
     };
-    let (preview, more) = preview(text);
+    let (preview, more) = preview(&pageable);
     format!(
         "<persisted-output>\nThis tool result was too large ({chars} characters).\n{place}\n\nPreview (first {} chars):\n{preview}{}\n</persisted-output>",
         preview.chars().count(),
         if more { "\n..." } else { "" }
     )
+}
+
+/// The text in lines read_file can page: a result's strings keep their own newlines, where its JSON text has them
+/// escaped on one line that read_file would cut.
+fn pageable(text: &str) -> Cow<'_, str> {
+    match serde_json::from_str(text) {
+        Ok(Value::String(string)) => string.into(),
+        Ok(Value::Object(members)) => {
+            let mut lines = String::new();
+            for (key, value) in members {
+                lines.push_str(&match value {
+                    Value::String(string) => format!("{key}:\n{string}\n"),
+                    other => format!("{key}: {other:#}\n"),
+                });
+            }
+            lines.into()
+        }
+        _ => text.into(),
+    }
 }
 
 /// The first characters of the text, cut after the last newline when that newline is past the half, and whether
