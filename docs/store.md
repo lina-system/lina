@@ -40,24 +40,32 @@ its settings are under the LINA root, not a profile home, in `store/`:
 ## Roles and row-level security
 
 The default `memory.store_reader` setting is `auto`. With `auto` or an unset key, lexical search
-looks for `lina-store-reader` on the service's `PATH`, in the installation's `bin` directory,
-then in the checkout's `target/debug`. `lina install` uses Cargo to install the locked reader
-in the managed `bin` directory. When the executable is missing or the OS cannot launch it,
-search returns Python lexical results and logs one fallback warning per process.
+looks for `lina-store-reader` in the absolute entries of the service's `PATH`, then in the
+installation's `bin` directory. It never uses a checkout build. `lina install` uses Cargo to install
+the locked reader in the managed `bin` directory and then removes its build directory. The reader
+is optional: when Cargo is missing or the build fails, `lina install` prints why, still installs or
+upgrades the store, and a later `lina install` retries the reader. When the executable is missing
+or the OS cannot launch it, search returns Python lexical results and logs one fallback warning
+per process.
 
 Set `memory.store_reader` to `rust` to require the executable or to `python` to select Python.
 A required executable that cannot start, or a Rust child that starts but fails a read, reports
-the affected sources in `skipped`. Run `python -m plugins.memory.lina.store_reader doctor`
+the affected sources in `skipped`. This holds under `auto` too once the child has started: a
+failed read is a reader or store fault that a silent Python retry would hide, and the Python
+reader would meet the same store. The failure is logged once per process and doctor shows it.
+Run `python -m plugins.memory.lina.store_reader doctor`
 in the service environment to see the effective backend, binary path, managed Cargo version,
 binary digest and probe result. A binary supplied outside the managed installation has no
 managed version receipt. The digest identifies the file that doctor found.
 
 Each process keeps up to eight store connections, with one child and one pipe worker per DSN.
 This caps the number of idle PostgreSQL sessions while allowing different stores to read concurrently.
-When the pool is full it evicts the least recently used idle child. A request waits up to its
-deadline if all children are busy. Requests to the same store share a connection and run in order
-of acquisition. Each transaction sets the requesting profile's `lina.agent_id` and runs read-only.
-Selecting Python closes the cached Rust connection for that store.
+When the pool is full it evicts the least recently used idle child. A request waits up to 12 s for
+its store's child to be free, then has its own 12 s to read, so time spent queued never shortens
+the read. Requests to the same store share a connection and run in order of acquisition. Each
+transaction sets the requesting profile's `lina.agent_id` and runs read-only. Selecting Python
+closes the cached Rust connection for that store. The persistent reader stays the default. On the synthetic parity store its latency matches the
+Python reader. A new process per request takes about three times as long.
 
 | Role | Used by | Can |
 | --- | --- | --- |
@@ -138,6 +146,28 @@ Honcho migrates `ltm` itself. Schemas `memory`, `ctx` and `vec` belong to LINA: 
 `memory.schema_migrations`. `lina store install` and `lina store upgrade` (also the upgrade rehearsal) run the
 pending ones before Honcho's job (`hermes_cli/store_migrations.py`); running them again changes nothing. A new
 migration is a new file with the next number; a file that has run is never edited.
+
+`lina-core migrate` applies the same files against the same ledger. The files are compiled into the binary, and
+the command connects with the store owner's connection string in `LINA_STORE_OWNER_DSN`.
+
+## Agents, conversations and turns (`lina-core`)
+
+`crates/lina-core` is the Rust core. Migration `0034_core_turns.sql` adds what the core stores. No Python code
+reads or writes these columns and tables.
+
+| Table | What it holds |
+| --- | --- |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona` and `timezone` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
+| `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app`, the owner's one app conversation with the agent |
+| `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
+| `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
+
+`lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]`
+writes or updates one agent row with the owner's connection string. A flag that is not given keeps the stored
+value. A time zone that `pg_timezone_names` does not list is refused.
+
+Rust code reaches an agent's rows only through `Store::scoped` (`crates/lina-core/src/store.rs`): one transaction
+on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 
 ## Work repositories
 
@@ -910,6 +940,13 @@ database copied from that template, and every test empty tables. Without any Pos
 skip with one reason; under `CI=true` they fail. The macOS CI job has no Docker: it installs Homebrew `postgresql@18` and `pgvector`
 and puts their `bin` on PATH, so the fixture's `initdb` path runs there (the store SQL uses nothing newer than
 Postgres 15, which the store image runs).
+
+The `lina-core` tests (`cargo test -p lina-core`) find their Postgres as the Python fixture does. When `pg_config`
+is on PATH and its Postgres has the `vector` extension, each test binary starts a temporary cluster with that
+Postgres's `initdb` and `pg_ctl` and runs `services/store/initdb` on it. Otherwise it starts one container from the
+image that `services/store/compose.yaml` names, with `services/store/initdb` mounted as a real install mounts it.
+Either way it then runs `lina-core migrate`, and each test gets its own database copied from that template. The
+cluster or the container is removed when the test process ends.
 
 ## Reports (`reports`)
 

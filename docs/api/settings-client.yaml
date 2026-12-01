@@ -375,7 +375,7 @@ components:
       description: >-
         A person device carries only host (its SSH alias for status and tool versions)
         and role (person), optionally kind (lina). Its host is required; node fields such as cap, named_cap,
-        last and auto are not allowed. Kind defaults to lina. Only kind file accepts omo, deny, volumes,
+        last and auto are not allowed. Kind defaults to lina. Only kind file accepts deny, volumes,
         root, model_check and scan_s; its role defaults to files and cannot be work or person.
       properties:
         host:
@@ -387,11 +387,6 @@ components:
           type: string
           enum: [lina, file]
           default: lina
-        omo:
-          type: string
-          minLength: 1
-          pattern: '\S'
-          default: omo
         deny:
           type: array
           default: []
