@@ -30,6 +30,7 @@ def _submit(args) -> int:
             "inputs": args.input, "todo": args.todo,
             "host": args.host, "model": args.model, "topic": args.topic, "note": args.note, "at": args.at,
             "every": args.every, "dry_notify": args.dry_notify, "wait": args.wait, "runner": args.runner,
+            "seat": args.seat,
             "card": _card(args), "size": args.size, "access": args.access, "base_branch": args.base_branch,
             "labels": [x.strip() for x in args.labels.split(",") if x.strip()] if args.labels else None}
     if args.bot:
@@ -137,6 +138,7 @@ def _submit_parser(sub) -> None:
     p.add_argument("--host", help="a device from devices.workers instead of bidding")
     p.add_argument("--runner", help="a runner from worker.runners (default: worker.routing on --labels/--size, "
                                     "else worker.default_runner, else claude)")
+    p.add_argument("--seat", help="the runner's seat (Claude Code: opus, the default, or fable; lina#1017)")
     p.add_argument("--labels", help="the issue's labels, comma separated (its runner label), for worker.routing")
     p.add_argument("--size", type=lambda v: v.strip().removeprefix("size/"), choices=list(SIZES),
                    help="the issue's size (S, M, L or size/S...), for worker.routing")
