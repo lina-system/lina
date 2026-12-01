@@ -27,7 +27,7 @@ pub struct ReadState {
 /// Each region, path with offset and limit, with the file it was and how often it was read again unchanged.
 type Seen = HashMap<(PathBuf, u64, u64), (Identity, u64)>;
 
-/// read_file in the table: it reads beside other calls.
+/// read_file in the table: it reads beside other calls, and pages itself, so it has no result budget.
 pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
     let reads = Arc::new(ReadState::default());
     let scope = workdir.clone();
@@ -57,6 +57,7 @@ pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
                 .collect(),
             writes: false,
         }),
+        budget: None,
         body: Box::new(move |args| {
             let (reads, workdir, home) = (reads.clone(), workdir.clone(), home.clone());
             Box::pin(async move { reads.read(&args, workdir.as_deref(), &home).await })

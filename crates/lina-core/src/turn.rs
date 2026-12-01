@@ -456,7 +456,13 @@ async fn round(
             );
         })
         .await;
-    let results: Vec<String> = results.iter().map(Value::to_string).collect();
+    let results = tools.fit(
+        calls
+            .iter()
+            .zip(results)
+            .map(|((name, _), result)| (*name, result.to_string()))
+            .collect(),
+    );
     store
         .scoped(&turn.agent, async |transaction| {
             let conversation = turn.conversation.to_string();
