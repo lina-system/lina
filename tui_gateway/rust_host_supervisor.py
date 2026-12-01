@@ -193,8 +193,11 @@ class RustHostSupervisor(HostSupervisor):
         # A stalled client transport or a full child pipe must hold neither
         # Stop nor the supervisor lock, and neither stall delays the other.
         if cancel:
-            spawn_context_thread(server_requests.cancel, name="rust-host-cancel",
-                                 args=(sid, "interrupted"), kwargs={"method": "approval"}).start()
+            # Bind the cancel to this turn's approvals before the interrupt can
+            # settle it and admit the next turn.
+            ids = {r["id"] for r in server_requests.open_requests(sid) if r["method"] == "approval"}
+            spawn_context_thread(server_requests.cancel, name="rust-host-cancel", args=(sid, "interrupted"),
+                                 kwargs={"method": "approval", "ids": ids}).start()
         if retiring:
             raise RuntimeError("compute host is not running")
         frame = {"type": "interrupt", "sid": sid, "request_id": request_id or f"interrupt-{turn_id}",

@@ -66,6 +66,13 @@ def _assert_stop_returns_and_lock_is_free(host, thread) -> None:
     host._lock.release()
 
 
+def _stub_round(host) -> RustToolRound:
+    round_ = RustToolRound.__new__(RustToolRound)
+    round_.__dict__.update(host=host, lock=Condition(RLock()), stopped=False, stage={}, _states={},
+                           agent=SimpleNamespace(hard_interrupt=lambda message=None: None))
+    return round_
+
+
 def _fill_pipe(proc) -> None:
     fd = proc.stdin.fileno()
     os.set_blocking(fd, False)
@@ -90,10 +97,7 @@ def test_stalled_client_transport_does_not_hold_the_supervisor_lock(host, child,
 
     monkeypatch.setattr(server_requests, "_emit", emit)
     server_requests.send_async("approval", SID, {"request_id": "req-1", "command": "ls"}, lambda _result: None)
-    round_ = RustToolRound.__new__(RustToolRound)
-    round_.__dict__.update(host=host, lock=Condition(RLock()), stopped=False, stage={}, _states={},
-                           agent=SimpleNamespace(hard_interrupt=lambda message=None: None))
-    host._proc, host._tool_round = child, round_
+    host._proc, host._tool_round = child, _stub_round(host)
 
     thread = _stop_in_thread(host)
     try:
@@ -103,6 +107,26 @@ def test_stalled_client_transport_does_not_hold_the_supervisor_lock(host, child,
         release.set()
     wait_until(lambda: emitted, what="request.cancel emitted after the stall")
     assert emitted == [("request.cancel", "approval")]
+
+
+def test_delayed_cancel_spares_the_next_turns_approval(host, child, monkeypatch):
+    go, done = Event(), Event()
+    cancel = server_requests.cancel
+
+    def delayed_cancel(*args, **kwargs):
+        go.wait()
+        cancel(*args, **kwargs)
+        done.set()
+
+    monkeypatch.setattr(server_requests, "cancel", delayed_cancel)
+    server_requests.send_async("approval", SID, {"request_id": "old", "command": "ls"}, lambda _result: None)
+    host._proc, host._tool_round = child, _stub_round(host)
+
+    host.interrupt(SID, turn_id=TURN)
+    server_requests.send_async("approval", SID, {"request_id": "next", "command": "ls"}, lambda _result: None)
+    go.set()
+    assert done.wait(BOUND), "deferred cancel never ran"
+    assert [r["params"]["request_id"] for r in server_requests.open_requests(SID)] == ["next"]
 
 
 def test_full_child_stdin_pipe_does_not_hold_the_supervisor_lock(host, tmp_path):

@@ -41,6 +41,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from typing import Any, Callable
 
 from tools.clarify_batch import settle_batch
@@ -351,14 +352,17 @@ def lock_answer(request_id: str, question_id: str, answer: str | None) -> list[s
     return remaining
 
 
-def cancel(sid: str | None = None, reason: str = "interrupted", *, method: str | None = None) -> int:
+def cancel(sid: str | None = None, reason: str = "interrupted", *, method: str | None = None,
+           ids: Collection[str] | None = None) -> int:
     """Withdraw open requests — only *sid*'s (session.interrupt must not touch other sessions'), or
-    every one when *sid* is None (shutdown); *method* narrows it to one request kind. Blocked waits
+    every one when *sid* is None (shutdown); *method* narrows it to one request kind and *ids* to the
+    requests a deferred caller captured, so a later turn's requests survive. Blocked waits
     return None (a batch returns its locked answers with ``outcome: cancelled``); queue-backed requests
     run ``on_result(None)`` so their owner can settle. Returns the number withdrawn."""
     with _lock:
         targets = [req for req in _open.values()
-                   if (sid is None or req.sid == sid) and (method is None or req.method == method)]
+                   if (sid is None or req.sid == sid) and (method is None or req.method == method)
+                   and (ids is None or req.id in ids)]
         for req in targets:
             _open.pop(req.id, None)
             if req.qids is not None:
