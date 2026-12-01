@@ -145,6 +145,7 @@ def test_renderer_canary_rule_is_the_canonical_one(monkeypatch):
         assert bool(module._CANARY_TAG_RE.match(tag)) == is_canary_tag(tag), tag
 
 
+@pytest.mark.needs("node")
 def test_canary_changes_only_desktop_background_preserving_art_and_native_geometry(generate):
     stable = generate("v1.2.3")
     canary = generate("v1.2.3+canary.20260911T010203Z")
@@ -167,6 +168,7 @@ def test_canary_changes_only_desktop_background_preserving_art_and_native_geomet
     assert_unbranded_outputs(stable, canary)
 
 
+@pytest.mark.needs("node")
 def test_commit_icons_are_red_and_print_only_the_actual_seven_digit_prefix(generate, monkeypatch):
     module = load_generator(monkeypatch)
     (gx, gy), badge_min_size = module.BADGE_GLYPH_ORIGIN, module.BADGE_MIN_SIZE
@@ -271,6 +273,7 @@ def manifest_fills(package):
     return fills["light"], fills["dark"]
 
 
+@pytest.mark.needs("node")
 def test_layered_macos_icon_mono_layer_and_flavor_stays_in_the_fill(generate, monkeypatch):
     """macOS 26 masks the layers itself. The girl is dragged past the plate edge
     so the mask crops her (no gap below), the mono layer is one image of two
@@ -335,6 +338,7 @@ def test_layered_macos_icon_mono_layer_and_flavor_stays_in_the_fill(generate, mo
     ("", "a" * 39 + "g"), ("", "a" * 40 + "\n"),
     ("v1.2.3", "a" * 40),
 ])
+@pytest.mark.needs("node")
 def test_invalid_or_conflicting_build_identity_cannot_emit_icons(generate, tag, commit):
     generate(tag=tag, commit=commit, rejected=True)
 
@@ -354,6 +358,7 @@ def test_mac_mask_offset_keeps_the_ring_geometry_honest(monkeypatch):
         assert 0 <= ox <= canvas and 0 <= oy <= canvas
 
 
+@pytest.mark.needs("node")
 def test_msix_logos_resolve_every_slot_windows_draws(generate, monkeypatch):
     """Windows picks `<Logo>.scale-N` / `.targetsize-N` by qualifier; the manifest
     only names the bases. Every base the manifest references must therefore have
