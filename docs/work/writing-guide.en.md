@@ -10,7 +10,7 @@
   - issue and PR numbers (`#19`)
   - task ids (`OT-…`, `T…`, `G…`)
   - device names (`devices.workers`)
-  - commands and options (`lina worker send`, `--omo`)
+  - commands and options (`lina worker send`, `--runner`)
   - files, paths, commits
   - internal tool names: say `dashboard`, `memory compression`, `job`
 - Product and service names are allowed. e.g. GitHub, Claude, OpenAI, Gemini, Slack, Telegram, NAS.
@@ -103,7 +103,7 @@ Example source: guide · made up
 - Good example: so no order goes out without approval
 - Good example: so the agent always hears when a job ends
 - Bad example: to recheck the breaker before live orders (#19) — issue or PR number, parentheses
-- Bad example: so omo notices arrive — internal name
+- Bad example: so ledger notices arrive — internal name
 
 ### progress note
 Example source: made up
@@ -119,7 +119,7 @@ Example source: made up
 - Good example: Keep the order safeguard limits as they are?
 - Good example: Please approve the order once in the broker app
 - Bad example: keep breaker limit (3)? — parentheses
-- Bad example: turn on --omo after OT-ABC1101? — task id, command or option, internal name
+- Bad example: turn on --runner after OT-ABC1101? — task id, command or option
 
 ### on decision
 Example source: made up
