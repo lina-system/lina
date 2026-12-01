@@ -163,17 +163,8 @@ dependencies = [
   # Python 3.14 requires pywinpty 3.x. Version 3.0.5 includes the native
   # binaries missing from 3.0.4 wheels on both Windows architectures.
   "pywinpty>=3.0.5,<4; sys_platform == 'win32' and python_version >= '3.14'",
-  # Desktop SSH's Windows remote runtime (hermes_cli/windows_ssh_runtime.py)
-  # imports win32security/win32file/etc. directly — declare pywin32 rather than
-  # relying on the concurrent-log-handler → portalocker transitive chain.
+  # hermes_dir_acl.py's elevated-grant path imports win32security/win32file.
   "pywin32>=306,<312; sys_platform == 'win32' and python_version >= '3.14'",
-  # App Installer checks use Package from ApplicationModel. Foundation
-  # supplies the URI and async result types projected when the checker runs.
-  "winrt-windows-applicationmodel>=3.2.1,<4; sys_platform == 'win32' and python_version >= '3.14'",
-  "winrt-windows-foundation>=3.2.1,<4; sys_platform == 'win32' and python_version >= '3.14'",
-  # Store update queries and request results project collection interfaces.
-  "winrt-windows-foundation-collections>=3.2.1,<4; sys_platform == 'win32' and python_version >= '3.14'",
-  "winrt-windows-services-store>=3.2.1,<4; sys_platform == 'win32' and python_version >= '3.14'",
   # Image resize recovery for the vision tools. Pillow shrinks oversized images
   # (>5 MB or >8000px) at embed time; without it the byte AND pixel-dimension
   # shrink paths no-op, so an oversized image bakes into immutable history and
@@ -191,25 +182,10 @@ dependencies = [
   # libs needed), so it's safe in the base install alongside Pillow.
   "pillow-heif>=1.4.0,<2; python_version >= '3.14'",
   # SVG rendering for the icon generator (scripts/generate_icons.py). Source
-  # builds render icons with the runtime interpreter (`hermes desktop`,
-  # `hermes update`), so a source install carries its renderer instead of
-  # preparing a separate environment at launch. abi3 wheels for every
+  # builds render icons with the runtime interpreter (`hermes update`), so a
+  # source install carries its renderer instead of preparing a separate environment at launch. abi3 wheels for every
   # shipped platform, including Windows ARM64 and Android.
   "resvg-py==0.5.0; python_version >= '3.14'",
-  # Windows log rotation. Stdlib ``RotatingFileHandler.doRollover()`` uses
-  # ``os.rename()`` which fails with ``PermissionError [WinError 32]`` on
-  # Windows whenever any other process holds an append-mode handle on
-  # ``agent.log`` (always the case in Hermes — TUI, gateway, ``hy_memory``
-  # server, MCP servers, and on-demand CLI commands all log from separate
-  # processes), pinning ``agent.log`` at the 5 MiB threshold and spamming
-  # stderr on every emit (see #44873). ``concurrent-log-handler`` wraps the
-  # rename in a cross-process file lock (via ``portalocker``: pywin32 on
-  # Windows) so only one process rotates at a time. ``hermes_logging.py``
-  # aliases it ONLY on Windows — POSIX renames an open file fine, so stdlib
-  # already works there and managed-mode perms depend on its exact lifecycle.
-  # Hence the ``sys_platform == 'win32'`` marker: the dep (and its portalocker
-  # / pywin32 tree) ships only where it's actually used.
-  "concurrent-log-handler==0.9.30; sys_platform == 'win32' and python_version >= '3.14'",
   # First-party lifecycle and shared-metrics runtime. Relay 0.10 is the supported
   # native runtime and provider-codec baseline. Managed calls pass request and
   # response data through this native module in-process; shared metrics installs
