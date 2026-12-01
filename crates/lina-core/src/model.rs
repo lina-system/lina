@@ -1,6 +1,8 @@
 mod magpie;
 mod stream;
 
+use std::time::Duration;
+
 pub use magpie::Magpie;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -16,6 +18,7 @@ pub struct Message {
     pub content: String,
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub model: &'a str,
     /// The turn's `reasoning_effort` column; the table's CHECK already validated it.
@@ -33,10 +36,25 @@ pub struct Completion {
     pub usage: Option<serde_json::Value>,
 }
 
-/// Why a call failed, redacted and capped; safe to store and to show.
+/// Why a call failed; the message is redacted and capped, safe to store and to show.
 #[derive(Debug)]
-pub struct ModelError {
-    pub message: String,
+pub enum ModelError {
+    /// No text reached the caller. The loop may call again.
+    Retry {
+        after: Option<Duration>,
+        message: String,
+    },
+    Final {
+        message: String,
+    },
+}
+
+impl ModelError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Retry { message, .. } | Self::Final { message } => message,
+        }
+    }
 }
 
 pub trait Model: Send + Sync {

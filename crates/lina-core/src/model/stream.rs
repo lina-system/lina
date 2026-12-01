@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc::Sender;
 
-use super::magpie::{MAX_ERROR_BYTES, error_message, failure, plain, transport};
+use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
 use super::{Completion, ModelError};
 
 const THINK_TAGS: [(&str, &str); 9] = [
@@ -40,28 +40,49 @@ struct Delta {
 }
 
 /// Reads magpie's server-sent events, sending the visible, redacted text on `channel` as it comes.
+/// Whether any text was sent decides if a failure may be retried.
 pub(super) async fn read(
     response: Response,
     channel: &Sender<String>,
     key: &str,
 ) -> Result<Completion, ModelError> {
+    let mut sent = String::new();
+    match events(response, channel, key, &mut sent).await {
+        Ok(usage) if !sent.is_empty() => Ok(Completion { text: sent, usage }),
+        Ok(_) => Err(ModelError::Retry {
+            after: None,
+            message: "the model answered with no text".into(),
+        }),
+        Err(message) if sent.is_empty() => Err(ModelError::Retry {
+            after: None,
+            message,
+        }),
+        Err(message) => Err(ModelError::Final { message }),
+    }
+}
+
+async fn events(
+    response: Response,
+    channel: &Sender<String>,
+    key: &str,
+    sent: &mut String,
+) -> Result<Option<Value>, String> {
     let mut events = response.bytes_stream().eventsource();
     let mut redactor = Redactor::default();
     let mut scrubber = VisibleText::default();
-    let mut sent = String::new();
     let mut usage = None;
     let mut finished = false;
     while let Some(event) = events.next().await {
         let event = event.map_err(|error| match error {
             EventStreamError::Transport(error) => transport(&error, key),
-            _ => plain("invalid model response"),
+            _ => "invalid model response".to_owned(),
         })?;
         if event.data.trim() == "[DONE]" {
             finished = true;
             break;
         }
         let chunk: Chunk =
-            serde_json::from_str(&event.data).map_err(|_| plain("invalid model response"))?;
+            serde_json::from_str(&event.data).map_err(|_| "invalid model response")?;
         if chunk.error.is_some() {
             return Err(stream_error(&event.data, key));
         }
@@ -74,19 +95,19 @@ pub(super) async fn read(
         finished |= choice.finish_reason.is_some();
         if let Some(content) = choice.delta.and_then(|delta| delta.content) {
             let visible = scrubber.push(&redactor.push(&content, key));
-            emit(channel, &mut sent, visible).await?;
+            emit(channel, sent, visible).await?;
         }
     }
     if !finished {
-        return Err(plain("model stream ended before completion"));
+        return Err("model stream ended before completion".into());
     }
     let mut visible = scrubber.push(&redactor.pending);
     visible.push_str(&scrubber.finish());
-    emit(channel, &mut sent, visible).await?;
-    Ok(Completion { text: sent, usage })
+    emit(channel, sent, visible).await?;
+    Ok(usage)
 }
 
-async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), ModelError> {
+async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
@@ -94,10 +115,10 @@ async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Resu
     channel
         .send(text)
         .await
-        .map_err(|_| plain("the turn stopped reading the reply"))
+        .map_err(|_| "the turn stopped reading the reply".into())
 }
 
-fn stream_error(data: &str, key: &str) -> ModelError {
+fn stream_error(data: &str, key: &str) -> String {
     // Inspect the bounded error envelope only on the failure path. Normal token frames
     // deserialize directly into Chunk without allocating a JSON object tree.
     let body: Value = if data.len() > MAX_ERROR_BYTES {
