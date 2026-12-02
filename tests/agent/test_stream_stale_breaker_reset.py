@@ -93,7 +93,6 @@ def test_switch_model_resets_stale_streak():
             new_provider="openrouter",
             api_key="or-key-new",
             base_url="https://openrouter.ai/api/v1",
-            api_mode="chat_completions",
         )
 
     assert agent._consecutive_stale_streams == 0
@@ -117,7 +116,6 @@ def test_switch_model_failure_does_not_reset_streak():
                 new_provider="openrouter",
                 api_key="or-key-new",
                 base_url="https://openrouter.ai/api/v1",
-                api_mode="chat_completions",
             )
         except RuntimeError:
             pass

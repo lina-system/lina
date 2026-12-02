@@ -787,7 +787,7 @@ def test_model_switch_is_the_session_model_mutation_and_a_rebuilt_agent_shows_it
     ``/model --once`` is not this path: that pick is one admission's ``model_override``."""
     agent, client = make_agent([], model="old-model", provider="openrouter")
     agent.switch_model(new_model="new-model", new_provider="anthropic", api_key="sk-local",
-                       base_url="https://example.invalid", api_mode="plugin_dialect")
+                       base_url="https://example.invalid")
     mutations = [p for m, p in client.calls if m == "session.mutate"]
     assert len(mutations) == 1
     assert mutations[0]["operation"] == "model"

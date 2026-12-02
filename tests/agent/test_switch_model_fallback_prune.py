@@ -42,7 +42,6 @@ def _switch_to_anthropic(agent):
             new_provider="anthropic",
             api_key="sk-ant-xyz",
             base_url="https://api.anthropic.com",
-            api_mode="plugin_dialect",
         )
 
 

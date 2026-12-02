@@ -38,7 +38,6 @@ class ProviderDef:
 
     id: str
     name: str
-    transport: str                        # openai_chat
     api_key_env_vars: tuple[str, ...]     # all env vars to check for API key
     base_url: str = ""
     base_url_env_var: str = ""
@@ -139,7 +138,7 @@ def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:
 
 
 def _overlay_pdef(canonical, ov: HermesOverlay, name, env_vars, base_url, doc, source) -> ProviderDef:
-    return ProviderDef(id=canonical, name=name, transport=ov.transport, api_key_env_vars=env_vars, base_url=base_url,
+    return ProviderDef(id=canonical, name=name, api_key_env_vars=env_vars, base_url=base_url,
                        base_url_env_var=ov.base_url_env_var, is_aggregator=ov.is_aggregator, auth_type=ov.auth_type, doc=doc,
                        source=source)
 
@@ -208,9 +207,7 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
     env_vars = tuple(prof.env_vars or ())
     url_vars = tuple(v for v in env_vars if v.endswith(("_BASE_URL", "_URL")))
     key_vars = tuple(v for v in env_vars if v not in url_vars)
-    mode = (prof.api_mode or "").strip()
     return ProviderDef(id=prof.name, name=prof.display_name or prof.name or name,
-                       transport="openai_chat" if mode in ("", "chat_completions") else mode,
                        api_key_env_vars=key_vars, base_url=(prof.base_url or "").strip(),
                        base_url_env_var=next(iter(url_vars), ""),
                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
@@ -256,9 +253,9 @@ def is_official_openai_host(base_url: str) -> bool:
 
 # -- Provider from user config ------------------------------------------------
 
-def _user_pdef(pid: str, name: str, base_url: str, key_env: str, transport: str = "openai_chat") -> ProviderDef:
+def _user_pdef(pid: str, name: str, base_url: str, key_env: str) -> ProviderDef:
     """``source="user-config"`` ProviderDef shared by ``providers:`` and ``custom_providers:`` entries."""
-    return ProviderDef(id=pid, name=name, transport=transport, api_key_env_vars=(key_env,) if key_env else (),
+    return ProviderDef(id=pid, name=name, api_key_env_vars=(key_env,) if key_env else (),
                        base_url=base_url, is_aggregator=False, auth_type="api_key", source="user-config")
 
 
@@ -269,8 +266,8 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
     custom-endpoint definition — it is tuning for a BUILT-IN provider of the same name (e.g.
     ``providers.anthropic: {stale_timeout_seconds: 600}``, the documented path in
     ``agent/turn_recovery.py`` / ``thinking_timeout_guidance.py``). Resolving it here would shadow
-    the built-in's real transport/base_url/auth_type with an empty ``openai_chat``/``api_key``
-    stub, routing the built-in through the generic custom-endpoint ``/models`` probe (#110402).
+    the built-in's real base_url/auth_type with an empty ``api_key`` stub, routing the built-in
+    through the generic custom-endpoint ``/models`` probe (#110402).
     """
     entry = user_config.get(name) if isinstance(user_config, dict) and user_config else None
     if not isinstance(entry, dict):
@@ -279,8 +276,7 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
     if not base_url:
         return None
     return _user_pdef(name, entry.get("name", "") or name, base_url,
-                      entry.get("key_env") or entry.get("api_key_env") or "",
-                      entry.get("transport", "openai_chat") or "openai_chat")
+                      entry.get("key_env") or entry.get("api_key_env") or "")
 
 
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:
