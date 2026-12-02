@@ -150,6 +150,11 @@ migration is a new file with the next number; a file that has run is never edite
 `lina-core migrate` applies the same files against the same ledger. The files are compiled into the binary, and
 the command connects with the store owner's connection string in `LINA_STORE_OWNER_DSN`.
 
+A store that persists has one migration history, so `lina-core migrate` refuses a file numbered below the highest
+one the store has applied: it applies nothing and names the file and that number. A new migration therefore takes
+a number higher than every number on `dev` when its pull request enters the merge queue. When a higher number
+lands on `dev` first, the author renumbers the file in the merge of `dev` into the branch.
+
 ## Agents, conversations and turns (`lina-core`)
 
 The Rust core in `crates/lina-core` keeps its agents, conversations, turns and work record in this store.
