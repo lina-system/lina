@@ -24,7 +24,8 @@ that turn, or waits behind it when the owner marks it 'after this' ([A message w
 runs](#a-message-while-a-turn-runs)). The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
-its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
+`GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
 
 ## A message while a turn runs
 
@@ -106,8 +107,10 @@ before it.
 ## The stop path
 
 `POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
-`interrupted`; it answers 204 at once, whether or not a turn was running. The handler takes no lock and makes no
-store call: it tells the turns of that agent, and each ends itself. A stopped turn is dropped where it waits, on the
+`interrupted`; it answers 204 at once, whether or not a turn was running. A stop sent while a message is still
+fetching a reference is kept. The turn that message opens ends as interrupted before the model is called, and its
+stream has no `run.started`. The handler takes no lock and makes no store call: it tells the turns of that
+agent, and each ends itself. A stopped turn is dropped where it waits, on the
 model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
 whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
 so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
