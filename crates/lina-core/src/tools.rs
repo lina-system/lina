@@ -3,7 +3,7 @@
 mod budget;
 mod checklist;
 mod clarify;
-mod file_policy;
+pub(crate) mod file_policy;
 pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;

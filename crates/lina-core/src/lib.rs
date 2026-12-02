@@ -5,6 +5,7 @@ pub mod mcp;
 pub mod model;
 mod prompt;
 mod redact;
+mod references;
 mod round;
 pub mod schedule;
 pub mod serve;

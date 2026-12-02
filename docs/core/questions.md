@@ -39,8 +39,9 @@ A call of an MCP server's tool may also ask while it runs: a form the server sen
 ## An answer typed on the talk route
 
 While a question is open in a conversation, the core takes the next message the person posts on the talk route as
-the answer to that question, whatever the message says. The app posts the message as it posts any other, so every
-client behaves the same, and a tile still answers on the paths above. The answer to the post is `talk.started` with
+the answer to that question, whatever the message says, unless it carries images
+([talk.md](talk.md#images-with-a-message)). The app posts the message as it posts any other, so every client behaves
+the same, and a tile still answers on the paths above. The answer to the post is `talk.started` with
 `delivery` `answered` and no `message_id`, then `done`: the words become the result of the call that asked, not a
 message row, because a message never stands between a call and its result.
 
