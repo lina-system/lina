@@ -11,9 +11,12 @@ token. The token of a machine that is removed or never joined is answered `401 u
   does not hold the run is answered `409 stale_claim`, and no row and no event changes.
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
-Every 10 seconds, the first time at start, the core rejects each `running` run whose lease ran out with cause `lost`
-and queues its task's next attempt for any machine, in one commit.
+Every 10 seconds the core rejects each `running` run whose lease ran out with cause `lost` and queues its task's next
+attempt for any machine, in one commit. The first time is one lease after the core started: the leases ran on while
+the core was down, so a runner gets a whole lease to poll again.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token` and `room`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
+beside the polls. The memo is the first 64 KiB of `work/RESULT.md`. A later run of a task in a folder the machine
+already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.

@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{App, Refusal};
@@ -33,7 +34,7 @@ struct Held {
 #[derive(Serialize)]
 struct Answer {
     run: Option<Given>,
-    /// The sent claims that no longer hold their run.
+    /// The run of each sent claim that no longer holds it.
     stop: Vec<Uuid>,
     /// The lease in seconds, which paces the runner's polls.
     lease: f64,
@@ -200,9 +201,10 @@ async fn end(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Applies the lost-machine rule every TICK, the first at once.
+/// Applies the lost-machine rule every TICK, the first one lease after the core started. The leases ran on while the
+/// core was down, so a runner that only the core held up gets a whole lease to poll again before its runs are lost.
 pub(super) async fn leases(app: Arc<App>) {
-    let mut interval = tokio::time::interval(TICK);
+    let mut interval = tokio::time::interval_at(Instant::now() + app.lease, TICK);
     loop {
         interval.tick().await;
         lost(&app).await;

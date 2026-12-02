@@ -20,6 +20,9 @@ use crate::tools::{Brief, Tool};
 /// How long a tool has between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// The most of RESULT.md an end report carries.
+const MEMO_MAX: usize = 64 * 1024;
+
 /// How long the push after the tool's end may take before the run is reported without it.
 const PUSH_LIMIT: Duration = Duration::from_secs(600);
 
@@ -36,7 +39,8 @@ struct Process {
 }
 
 impl Process {
-    /// TERM to the tool's group, KILL to whatever is left of it after the grace, then reaps the tool.
+    /// TERM to the tool's group, KILL to whatever is left of it after the grace, then reaps the tool. A tool that
+    /// already exited leaves no grace to what it started.
     async fn stop(&mut self) {
         if let Some(group) = self.group {
             let _ = process::kill_process_group(group, Signal::TERM);
@@ -70,6 +74,21 @@ async fn pushes(checkout: Option<&Checkout>, log: &File, every: Duration) -> Inf
             }
         }
     }
+}
+
+/// The text of work/RESULT.md as the end report carries it: its first MEMO_MAX bytes, without the NUL characters the
+/// store's text cannot hold. A report the core cannot store would be tried again for ever.
+fn memo(folder: &Folder) -> Option<String> {
+    let bytes = fs::read(folder.work.join("RESULT.md")).ok()?;
+    let mut memo = String::from_utf8_lossy(&bytes).replace('\0', "");
+    if memo.len() > MEMO_MAX {
+        note(
+            &folder.log,
+            "RESULT.md is long; the report carries its start",
+        );
+        memo.truncate(memo.floor_char_boundary(MEMO_MAX));
+    }
+    Some(memo)
 }
 
 /// A set-up that did not finish ends the run with no exit code.
@@ -162,7 +181,7 @@ async fn watch(
     Some(Report {
         cause,
         exit_code,
-        memo: fs::read_to_string(folder.work.join("RESULT.md")).ok(),
+        memo: memo(folder),
         head,
     })
 }
