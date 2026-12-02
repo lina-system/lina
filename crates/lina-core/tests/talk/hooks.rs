@@ -13,7 +13,7 @@ use crate::server::Core;
 use crate::support;
 
 use super::mcp::{core, logged};
-use super::{alpha, events, gone, pid, post, results, stored, turns};
+use super::{alpha, events, frames, gone, pid, post, read, results, send, stored, turns};
 
 /// A fresh LINA_HOME of this test under the target's temporary directory.
 pub(super) fn home(name: &str) -> PathBuf {
@@ -435,4 +435,72 @@ async fn safe_mode_runs_no_hook() {
 
     assert!(!ran);
     logged(&core, "safe mode is on").await;
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_pre_tool_call_hook_runs_steers_the_turn_and_no_question_opens() {
+    let name = "hooks_steer";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let (started, release) = (home.join("started"), home.join("release"));
+    let hook = script(
+        &home,
+        "slow",
+        &format!(
+            "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done",
+            started.display(),
+            release.display()
+        ),
+    );
+    fs::write(
+        home.join("hooks.json"),
+        json!({"hooks": {"pre_tool_call": [{"command": hook, "timeout": 20}]}, "hooks_auto_accept": true})
+            .to_string(),
+    )
+    .unwrap();
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_clarify".into(),
+            "clarify".into(),
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        )]),
+        Reply::Stream(vec!["Changed course.".into()], None),
+    ]);
+    // A question that opened anyway ends its turn after a second, so the test fails on it and does not stall.
+    let core = Core::launch(
+        &database,
+        &magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        &["--question-limit", "1"],
+    );
+    let mut first = send(&core, "alpha", "Book the meeting.").await;
+    let mut first_body = String::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the hook never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut second = send(&core, "alpha", "Friday, no need to ask.").await;
+    let mut second_body = String::new();
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+    fs::write(&release, "").unwrap();
+
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let (first, second) = (frames(&first_body), frames(&second_body));
+    let heard = events(&first);
+    assert!(!heard.contains(&"clarify.request"), "{heard:?}");
+    assert_eq!(events(&second), ["talk.started", "done"]);
+    assert_eq!(second[0].data["delivery"], "steered");
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let last = sent[1].body["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user");
+    let steering = last["content"].as_str().unwrap();
+    assert!(
+        steering.ends_with("\n\nFriday, no need to ask."),
+        "{steering}"
+    );
 }

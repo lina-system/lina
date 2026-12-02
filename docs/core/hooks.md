@@ -51,7 +51,7 @@ so. The default is `off`.
 | Event | When it fires | What its reply can do |
 | --- | --- | --- |
 | `pre_llm_call` | once a turn, after the turn starts and before its tools are offered and its first model request | veto the turn, or tell the model context in a row every later request carries |
-| `pre_tool_call` | for each call of a round that would run, before its question to the person; not for a call the core answered itself (a call id the conversation already has, or arguments that stay invalid), and for no call once a message waits to steer the turn ([talk.md](talk.md#a-message-while-a-turn-runs)) | block the call, or change its arguments |
+| `pre_tool_call` | for each call of a round that would run, before its question to the person; not for a call the core answered itself (a call id the conversation already has, or arguments that stay invalid), and for no call once a message waits to steer the turn ([talk.md](talk.md#a-message-while-a-turn-runs)); a message that arrives while the hooks run steers the turn too, so no question opens after them | block the call, or change its arguments |
 | `post_tool_call` | for each call that started, after the round's calls ran and before the results are stored, with its result; a call a steer kept from starting fires none | nothing |
 | `pre_verify` | when a reply with text and no calls would end a turn that edited files, at most 3 times a turn | keep the turn going with a row every later request carries |
 | `post_llm_call` | once for each turn that completed, a vetoed one too, after its `done` frame and the end of its stream | nothing |
