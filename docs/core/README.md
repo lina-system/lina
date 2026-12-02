@@ -52,6 +52,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
+- [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
 - [point.md](point.md): messages that point at a work item or a report, and their writer
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths

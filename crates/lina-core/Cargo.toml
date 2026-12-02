@@ -61,5 +61,6 @@ libc = "0.2.191"
 [dev-dependencies]
 lina-core = { path = ".", features = ["test-tools"] }
 jsonschema = { version = "0.33.0", default-features = false }
+lina-mock-magpie = { path = "../lina-mock-magpie" }
 tokio = { version = "1.49.0", features = ["test-util"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
