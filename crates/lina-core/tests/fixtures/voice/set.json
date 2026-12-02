@@ -6,7 +6,7 @@
     "model": "test-model",
     "reasoning_effort": "medium"
   },
-  "judge": {"model": "test-judge", "reasoning_effort": "low"},
+  "compare": {"model": "test-compare", "reasoning_effort": "low"},
   "checks": [
     {"check": "address", "forms": ["Keeper"]},
     {"check": "register", "sentence": "question", "endings": ["aye"]},
