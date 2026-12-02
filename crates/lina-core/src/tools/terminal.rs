@@ -13,7 +13,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -33,6 +33,8 @@ use output::Collector;
 /// becomes fd 3, and at exit, also after an `exit` in the command, the shell writes its folder and exported variables
 /// there. One line, so bash's own messages say line 1; nothing newer than bash 3.2, for macOS.
 const WRAPPER: &str = r#"exec 3>&2 2>&1; trap 'lina_status=$?; trap - EXIT; { pwd -P; compgen -e | while IFS= read -r lina_name; do printf "%s=%s\0" "$lina_name" "${!lina_name}"; done; } >&3 2>/dev/null; exit $lina_status' EXIT; eval "$1""#;
+
+static BASH: LazyLock<PathBuf> = LazyLock::new(env::bash);
 
 /// How long the pipes are still read once the shell exited: a child left in the background may hold one open, and
 /// what it writes later is lost.
@@ -145,7 +147,7 @@ async fn run(
     if !shell.cwd.is_dir() {
         shell.cwd = start;
     }
-    let child = Command::new("bash")
+    let child = Command::new(&*BASH)
         .args(["-c", WRAPPER, "bash", command])
         .env_clear()
         .envs(shell.env.iter().map(|(name, value)| (name, value)))

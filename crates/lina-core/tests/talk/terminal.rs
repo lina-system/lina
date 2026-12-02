@@ -285,9 +285,10 @@ async fn the_folder_and_exported_variables_carry_to_the_next_command() {
     let sub = workdir(&database, name).join("sub");
     fs::create_dir_all(&sub).unwrap();
     let magpie = Magpie::start(vec![
-        calls("call_cd", "cd sub && export LINA_CARRY=yes"),
+        // A PATH without bash carries too, and the next command still starts.
+        calls("call_cd", "cd sub && export LINA_CARRY=yes PATH=/nowhere"),
         answers(),
-        calls("call_pwd", "pwd -P; echo $LINA_CARRY"),
+        calls("call_pwd", "pwd -P; echo $LINA_CARRY $PATH"),
         answers(),
     ]);
     let core = Core::start(&database, &magpie);
@@ -298,6 +299,6 @@ async fn the_folder_and_exported_variables_carry_to_the_next_command() {
     let sub = fs::canonicalize(&sub).unwrap();
     assert_eq!(
         result(&magpie, "call_pwd"),
-        json!({"output": format!("{}\nyes", sub.display()), "exit_code": 0})
+        json!({"output": format!("{}\nyes /nowhere", sub.display()), "exit_code": 0})
     );
 }

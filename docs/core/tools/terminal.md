@@ -29,7 +29,8 @@ between them. Terminal escapes are removed and secrets are masked before the mod
 The command's environment is the core's own without the credentials of the core (`LINA_APP_TOKEN`,
 `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`), of model providers, tools and gateways, and without the
 supervisor's `NOTIFY_SOCKET`, `WATCHDOG_PID` and `WATCHDOG_USEC`. Its `PATH` keeps its own entries and gains the usual
-tool folders it lacks, then `~/.local/bin`.
+tool folders it lacks, then `~/.local/bin`. The core finds `bash` on that `PATH` once, so a command that exports a
+`PATH` without bash does not stop the next command from starting.
 
 These parts of the Python terminal are not carried: the login shell and the sourcing of rc files, the per-call
 `timeout`, `workdir`, `background` and `pty` parameters, background processes, sudo, remote and container

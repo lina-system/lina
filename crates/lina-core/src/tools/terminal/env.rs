@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 
 /// Where the usual tools live on Linux and macOS, added after the PATH's own entries when missing.
 const SANE_PATH: [&str; 8] = [
@@ -251,6 +252,16 @@ fn blocked(name: &OsString) -> bool {
                 .iter()
                 .any(|end| upper.ends_with(end)))
         || name.starts_with("_HERMES_FORCE_")
+}
+
+/// bash on the core's own PATH, completed. A conversation's PATH is not asked: a command may export one without bash,
+/// and its next command must still start. The bare name when there is none, so the spawn fails and says why.
+pub fn bash() -> PathBuf {
+    let path = completed(std::env::var_os("PATH").as_deref().map(OsStrExt::as_bytes));
+    std::env::split_paths(&path)
+        .map(|folder| folder.join("bash"))
+        .find(|bash| bash.is_file())
+        .unwrap_or_else(|| PathBuf::from("bash"))
 }
 
 /// The PATH's own entries in order, empty and repeated ones dropped, then the missing usual ones, then ~/.local/bin
