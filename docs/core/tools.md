@@ -40,7 +40,8 @@ refusal, a text that does not match, or an Add of a file that exists changes not
 those of [`write_file`](#write_file): a relative path resolves against the agent's `workdir`, and a write the policy denies
 is refused with the reason. An instruction file such as `AGENTS.md`, or a path through `.git` or `.ssh`, asks the person
 first; see [Questions](questions.md). A file that changed after it was checked is not overwritten or deleted: the call
-says so and the model reads the file again. If a write fails after others went through, the result lists which were
+says so and the model reads the file again. Since a failed match quotes the file's nearest lines back, `patch` refuses a file `read_file` refuses (an
+environment file or a credential store), and masks secrets in what it quotes as `read_file` does. If a write fails after others went through, the result lists which were
 written. The result lists the files modified, created and deleted.
 
 ### `read_file`
