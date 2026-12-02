@@ -43,7 +43,7 @@ fn entry() -> Entry {
         }),
         budget: None,
         ask: Box::new(ask),
-        body: Box::new(|args, answer| Box::pin(run(args, answer))),
+        body: Box::new(|args, answer, _| Box::pin(run(args, answer))),
     }
 }
 

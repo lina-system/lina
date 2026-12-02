@@ -18,6 +18,7 @@ use super::{
 #[rustfmt::skip]
 const OFFERED: &[&str] = &[
     "read_file",
+    "terminal",
 ];
 
 fn call(id: &str, name: &str, arguments: &str) -> (String, String, String) {

@@ -31,6 +31,7 @@ use url::form_urlencoded;
 use crate::ask::Questions;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
+use crate::tools::Shells;
 use crate::turn::{self, Services};
 
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
@@ -42,6 +43,8 @@ pub struct Core {
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
+    /// The longest a tool call may hold a turn.
+    pub tool_limit: Duration,
     pub token: String,
 }
 
@@ -115,7 +118,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             home: core.home,
             model: core.model,
             questions: Questions::default(),
+            shells: Shells::default(),
             store: core.store,
+            tool_limit: core.tool_limit,
         },
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: events::Tickets::new(core.ticket_life),

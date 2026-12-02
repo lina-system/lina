@@ -20,7 +20,7 @@ use super::{
 };
 
 /// Posts to the stop path with this token, or with none.
-async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
+pub(super) async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
     let mut request = client().post(format!("{}/{agent}/talk/stop", core.agents));
     if let Some(token) = token {
         request = request.header("x-hermes-session-token", token);
@@ -208,7 +208,7 @@ async fn pid(log: &Path) -> String {
 }
 
 /// Returns once no process has this pid.
-async fn gone(pid: &str) {
+pub(super) async fn gone(pid: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Command::new("kill")
         .args(["-0", pid])
