@@ -3,11 +3,7 @@
 //! binary against a test store, behind the gate of a fake tailscale; every answer is checked against
 //! docs/api/settings-client.yaml.
 
-#[expect(
-    dead_code,
-    reason = "these tests call no model; the core only needs magpie's address"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "these tests start the core only behind the gate")]
 mod server;
 #[expect(
