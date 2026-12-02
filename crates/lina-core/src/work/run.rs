@@ -1,7 +1,7 @@
-//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running;
-//! every other change goes through [`move_run`].
+//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running and a
+//! usage limit back; every other change goes through [`move_run`].
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
@@ -64,6 +64,14 @@ const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim =
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
     RETURNING t.task_id, t.goal_id";
+
+/// Only under the claim that holds the run; the run waits in the queue until `not_before`.
+const LIMITED: &str =
+    "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, not_before = $3,
+        cause = 'usage limit', state_at = now()
+    FROM work.tasks t
+    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
+    RETURNING t.goal_id";
 
 const REVIEWED: &str =
     "SELECT t.reviewer IS NOT NULL FROM work.runs r JOIN work.tasks t USING (task_id)
@@ -373,6 +381,26 @@ pub async fn run_end(
         ..Move::new(&[State::Running], State::Checking)
     };
     Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// Puts a running run whose tool hit its usage limit back in the queue until `until`, only under `claim`. The same row
+/// waits for the reset, so it is no new attempt and no rule follows it up.
+pub async fn run_limited(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    until: SystemTime,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(LIMITED, &[&run.0, &claim.0, &until])
+        .await?
+    else {
+        return Ok(false);
+    };
+    event(transaction, Kind::Run, run.0).await?;
+    touch(transaction, GoalId(row.get(0))).await?;
+    Ok(true)
 }
 
 /// Rejects a running run whose lease ran out: its machine was lost.
