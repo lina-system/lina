@@ -105,8 +105,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
-const RAISED: &str =
-    "SELECT keeper, what, once_key FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
+const RAISED: &str = "SELECT keeper, what, once_key, recommend FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
 
 const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
@@ -157,6 +156,7 @@ pub struct Raised {
     pub keeper: AgentId,
     pub what: String,
     pub once_key: String,
+    pub recommend: String,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -320,6 +320,7 @@ pub async fn todo_raised(
         keeper: AgentId::new(row.get::<_, String>(0)),
         what: row.get(1),
         once_key: row.get(2),
+        recommend: row.get(3),
     }))
 }
 

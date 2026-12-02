@@ -1,7 +1,9 @@
 //! The client contract the core serves (lina#1365, design on lina#1099): the real `lina-core serve` against a test
-//! store and a mock magpie. One test holds every operation of the six `docs/api/*-client.yaml` files, served or not
-//! yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
+//! store and a mock magpie. One test holds every operation of the seven `docs/api/*-client.yaml` files, served or
+//! not yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
 
+#[path = "contract/desk.rs"]
+mod desk;
 #[path = "contract/local.rs"]
 mod local;
 use lina_mock_magpie as magpie;
@@ -41,12 +43,13 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 7] = [
     (
         "approval",
         include_str!("../../../docs/api/approval-client.yaml"),
     ),
     ("board", include_str!("../../../docs/api/board-client.yaml")),
+    ("desk", include_str!("../../../docs/api/desk-client.yaml")),
     ("push", include_str!("../../../docs/api/push-client.yaml")),
     (
         "settings",
@@ -56,7 +59,7 @@ const FILES: [(&str, &str); 6] = [
     ("work", include_str!("../../../docs/api/work-client.yaml")),
 ];
 
-/// The operations of the six files the core does not serve yet, each with the issue that brings it.
+/// The operations of the seven files the core does not serve yet, each with the issue that brings it.
 const NOT_YET: &[(&str, &str, u32)] = &[];
 
 /// A VAPID private key no core uses: 32 bytes of 1 as base64url.
@@ -89,7 +92,7 @@ fn json_schema(node: &Value) -> Value {
     }
 }
 
-/// One of the six files by its short name, nullable turned into JSON Schema.
+/// One of the seven files by its short name, nullable turned into JSON Schema.
 fn contract(file: &str) -> &'static Value {
     static CONTRACTS: OnceLock<Vec<(&str, Value)>> = OnceLock::new();
     let contracts = CONTRACTS.get_or_init(|| {
@@ -108,7 +111,7 @@ fn contract(file: &str) -> &'static Value {
         .1
 }
 
-/// Every operation of the six files, as (file, "METHOD /path").
+/// Every operation of the seven files, as (file, "METHOD /path").
 fn operations() -> BTreeSet<(String, String)> {
     let methods = ["get", "put", "post", "delete", "patch", "head", "options"];
     let mut operations = BTreeSet::new();
@@ -190,6 +193,10 @@ impl Answer {
         let Some(content) = response.get("content") else {
             return self;
         };
+        // A file of the Desk is bytes of its own type.
+        if content.get("*/*").is_some() {
+            return self;
+        }
         let media = self.headers["content-type"].to_str().unwrap();
         let media = media.split(';').next().unwrap().trim();
         let schema = &content
@@ -460,6 +467,8 @@ fn first_line(path: &Path) -> String {
 struct Call {
     path: String,
     body: Option<Value>,
+    /// A body of bytes instead, as a file is written.
+    bytes: Option<&'static [u8]>,
     /// It carries the ETag of the settings as they are when it is sent, as `If-Match`.
     on_newest: bool,
 }
@@ -469,15 +478,22 @@ impl Call {
         Self {
             path: path.into(),
             body: None,
+            bytes: None,
             on_newest: false,
         }
     }
 
     fn with(path: impl Into<String>, body: Value) -> Self {
         Self {
-            path: path.into(),
             body: Some(body),
-            on_newest: false,
+            ..Self::to(path)
+        }
+    }
+
+    fn bytes(path: impl Into<String>, bytes: &'static [u8]) -> Self {
+        Self {
+            bytes: Some(bytes),
+            ..Self::to(path)
         }
     }
 
@@ -492,9 +508,10 @@ impl Call {
         let request = client()
             .request(method, url(core, &self.path))
             .header("x-forwarded-for", OWNER_ADDRESS);
-        match &self.body {
-            Some(body) => request.json(body),
-            None => request,
+        match (&self.body, self.bytes) {
+            (Some(body), _) => request.json(body),
+            (None, Some(bytes)) => request.body(bytes),
+            (None, None) => request,
         }
     }
 }
@@ -593,6 +610,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .to_string(),
     )
     .unwrap();
+    let forge = desk::forge(&output);
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
     // until its row answers it. The two talk rows consume a stream each, the agent's and then the goal's; each magpie
@@ -624,6 +642,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     ]);
     let child = server::command(&database, &magpie)
         .args(server::owner_args(&output))
+        .args(["--forge", &forge.url])
         .env("LINA_CORE_PROBE", "1")
         .env("LINA_HOME", &home)
         .env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY)
@@ -903,6 +922,78 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 answer.clone(),
             ),
             fails: Some(Call::with("/clarify/nothing", answer)),
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/tree",
+            succeeds: Call::to("/desk/tree"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/file",
+            succeeds: Call::to(format!(
+                "/desk/file?repo=inbox&path={}&commit={}",
+                desk::PLAN,
+                forge.first
+            )),
+            fails: Some(Call::to("/desk/file?repo=inbox&path=none.md")),
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/history",
+            succeeds: Call::to(format!("/desk/history?repo=inbox&path={}", desk::PLAN)),
+            fails: Some(Call::to("/desk/history?repo=inbox&path=none.md")),
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/diff",
+            succeeds: Call::to(format!(
+                "/desk/diff?repo=inbox&path={}&from={}&to={}",
+                desk::PLAN,
+                forge.first,
+                forge.second
+            )),
+            fails: Some(Call::to(format!(
+                "/desk/diff?repo=inbox&path={}&from=head&to={}",
+                desk::PLAN,
+                forge.second
+            ))),
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/lookup",
+            // The run's goal names no area, so its file is in the inbox.
+            succeeds: Call::to(format!("/desk/lookup?repo=inbox&path={}/notes.md", goal.0)),
+            fails: Some(Call::to("/desk/lookup?repo=nowhere&path=notes.md")),
+        },
+        Row {
+            file: "desk",
+            operation: "GET /desk/search",
+            succeeds: Call::to("/desk/search?q=train"),
+            fails: Some(Call::to("/desk/search?q=")),
+        },
+        Row {
+            file: "desk",
+            operation: "PUT /desk/file",
+            succeeds: Call::bytes(
+                format!("/desk/file?repo=inbox&path={}", desk::PLAN),
+                b"Take the bus.\n",
+            ),
+            fails: Some(Call::bytes(
+                "/desk/file?repo=nowhere&path=notes.md",
+                b"Take the bus.\n",
+            )),
+        },
+        Row {
+            file: "desk",
+            operation: "POST /desk/restore",
+            succeeds: Call::with(
+                "/desk/restore",
+                json!({"repo": "inbox", "path": desk::PLAN, "commit": forge.first}),
+            ),
+            fails: Some(Call::with("/desk/restore", json!({}))),
         },
     ];
 
