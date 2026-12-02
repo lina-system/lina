@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::magpie::{Magpie, Reply};
 use crate::support;
@@ -162,6 +163,49 @@ async fn a_fetch_of_a_url_with_a_secret_is_refused() {
     assert_eq!(exa.calls(), []);
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parsed(&sent[1].body),
+        [(
+            "call_fetch".to_owned(),
+            json!({"error": "Blocked: a URL holds what looks like an API key or token. Secrets must not be sent in URLs."}),
+        )]
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_long_server_name_leaves_the_fetch_guarded() {
+    let database = support::database("web_long_server");
+    alpha(&database);
+    let exa = Exa::start();
+    let server = "exa".repeat(16);
+    // Over 64 characters, so the model reads the first 55 and a hash, without the tool's name.
+    let full = format!("mcp__{server}__web_fetch_exa");
+    let hash: String = Sha256::digest(full.as_bytes())
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let fetch = format!("{}_{hash}", &full[..55]);
+    let home = home(
+        "web_long_server",
+        json!({server: exa.servers()["exa"].clone()}),
+    );
+    let url = format!("https://example.test/?key=sk-{}", "a1B2c3D4e5".repeat(2));
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![call("call_fetch", &fetch, json!({"urls": [url]}))]),
+        Reply::Stream(vec!["Not sent.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = frames(&post_raw(&core, "alpha", "Read the page.").await);
+
+    answered(&frames);
+    assert_eq!(exa.calls(), []);
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let tools = offered(&sent[0].body);
+    assert!(tools.contains(&fetch.as_str()), "{tools:?}");
     assert_eq!(
         parsed(&sent[1].body),
         [(

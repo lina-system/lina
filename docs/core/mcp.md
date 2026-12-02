@@ -43,7 +43,7 @@ They give web search and page extract: `mcp__exa__web_search_exa`, `mcp__exa__we
 `mcp__parallel__web_search` and `mcp__parallel__web_fetch`. To offer no web tool, remove both servers from `mcp.json`
 and keep the file.
 
-A call to a tool whose name ends in `__web_fetch_exa` or `__web_fetch` is refused when any string of its arguments,
+A call to a tool that its server lists as `web_fetch_exa` or `web_fetch` is refused when any string of its arguments,
 as written or percent-decoded, holds a credential with a known prefix. Nothing is sent to the server. The model reads
 `{"error": "Blocked: a URL holds what looks like an API key or token. Secrets must not be sent in URLs."}`.
 
