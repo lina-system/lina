@@ -46,6 +46,8 @@ mod read_file;
 mod references;
 #[path = "talk/refine.rs"]
 mod refine;
+#[path = "talk/roles.rs"]
+mod roles;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]
