@@ -15,9 +15,9 @@ macro_rules! wanted {
         "WITH asked AS (
             SELECT 'todo:' || i.item_id AS tag, i.item_id::text AS target,
                    floor(extract(epoch FROM i.since))::bigint AS at, i.title,
-                   coalesce(a.name, i.owner) || coalesce(' · ' || g.title, '') AS body
+                   coalesce(a.name, i.agent) || coalesce(' · ' || g.title, '') AS body
             FROM work.items i
-            LEFT JOIN work.agents a ON a.id = i.owner
+            LEFT JOIN work.agents a ON a.id = i.agent
             LEFT JOIN work.goals g ON g.goal_id = i.goal_id
             WHERE i.on_person),
         wanted AS (

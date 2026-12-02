@@ -20,7 +20,7 @@ macro_rules! item_select {
     () => {
         "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
-            'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'owner', i.owner,
+            'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'agent', i.agent,
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
@@ -50,7 +50,7 @@ macro_rules! item_select {
 macro_rules! item_filter {
     () => {
         " WHERE ($1::boolean = false OR i.on_person)
-            AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.owner) = $2::text))
+            AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.agent) = $2::text))
             AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
     };
 }
@@ -61,7 +61,7 @@ const ITEMS: &str = concat!(
     item_select!(),
     item_filter!(),
     " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
-    ORDER BY NOT i.on_person, coalesce(i.doer, i.owner), i.due NULLS LAST, i.born, i.n, i.item_id"
+    ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
 );
 
 const FINISHED: &str = concat!(
@@ -140,12 +140,12 @@ pub struct Machine {
 /// Where a goal stands, read from its rows (W6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
-    /// The owner has the move.
+    /// The goal's agent has the move.
     Running,
     /// Something else has the move: a run, a check, a to-do.
     Waiting,
     Stopped,
-    /// The owner has the move and three wakes in a row changed nothing.
+    /// The agent has the move and three wakes in a row changed nothing.
     Stuck,
     Done,
 }
@@ -153,7 +153,7 @@ pub enum Reading {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub reading: Reading,
-    /// What the owner has to do, or one line for each thing pending, or the reason a goal stopped.
+    /// What the agent has to do, or one line for each thing pending, or the reason a goal stopped.
     pub detail: Vec<String>,
     /// The goal's last change.
     pub since: SystemTime,

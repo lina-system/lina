@@ -338,18 +338,18 @@ async fn store(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 1).await.unwrap()
 }
 
-/// An open goal of `owner` in a new conversation of kind goal, which no core function makes yet, and that
+/// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
 /// conversation.
-async fn goal(store: &Store, owner: &str, title: &str) -> (GoalId, Uuid) {
-    let owner = AgentId::new(owner);
+async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
+    let agent = AgentId::new(agent);
     let conversation: Uuid = store
-        .scoped(&owner, async |transaction| {
+        .scoped(&agent, async |transaction| {
             Ok(transaction
                 .query_one(
                     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
                      VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
                      RETURNING conversation_id",
-                    &[&owner.as_str()],
+                    &[&agent.as_str()],
                 )
                 .await?
                 .get(0))
@@ -358,7 +358,7 @@ async fn goal(store: &Store, owner: &str, title: &str) -> (GoalId, Uuid) {
         .unwrap();
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+            work::goal_open(transaction, &agent, conversation, title, "do it", None).await
         })
         .await
         .unwrap();
@@ -1053,7 +1053,7 @@ async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own
         .await
         .into_iter()
         .filter(|item| item["kind"] == "goal")
-        .map(|item| (item["id"].clone(), item["owner"].clone()))
+        .map(|item| (item["id"].clone(), item["agent"].clone()))
         .collect();
     assert_eq!(
         goals,
@@ -1104,7 +1104,7 @@ async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
 }
 
 #[tokio::test]
-async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
+async fn a_task_handed_to_another_agent_shows_its_agent_and_its_doer() {
     let database = support::database("contract_doer");
     agents(&database);
     let store = store(&database).await;
@@ -1119,7 +1119,7 @@ async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
     let read = item(&core, handed.0).await;
 
     assert_eq!(read["kind"], "task");
-    assert_eq!(read["owner"], "alpha");
+    assert_eq!(read["agent"], "alpha");
     assert_eq!(read["doer"], "beta");
 }
 
@@ -1173,7 +1173,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
 }
 
 #[tokio::test]
-async fn the_person_s_list_holds_each_agent_s_open_to_do_under_its_owner() {
+async fn the_person_s_list_holds_each_agent_s_open_to_do_under_its_agent() {
     let database = support::database("contract_person");
     agents(&database);
     let store = store(&database).await;
@@ -1188,7 +1188,7 @@ async fn the_person_s_list_holds_each_agent_s_open_to_do_under_its_owner() {
         .map(|item| {
             (
                 item["id"].clone(),
-                item["owner"].clone(),
+                item["agent"].clone(),
                 item["on_person"].clone(),
             )
         })

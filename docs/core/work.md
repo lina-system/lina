@@ -6,10 +6,10 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an owner, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes` |
+| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes` |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped` |
-| `work.parts` | the conversation of an agent that takes part in a goal it does not own |
-| `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unjudged`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
+| `work.parts` | the conversation of an agent that takes part in another agent's goal |
+| `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256 and size |
 | `work.todos` | one to-do, a thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
@@ -28,12 +28,12 @@ event has its schedule's id. A change to a goal or to one of its tasks, runs or 
 
 Three views read the record; `lina_app` can select from each:
 
-- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The owner
-  has the move when a run of the goal is `unjudged`, or when nothing is pending: no run is `queued`, `running` or
+- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent
+  has the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
   `checking`, no to-do of the goal is open and no task is ready to start. The reading is `done` or
-  `stopped` when the goal is in that state; `stuck` when the owner has the move and the goal was woken 3 times or
-  more with no change; `running` when the owner has the move; `waiting` otherwise. The detail of `running` and
-  `stuck` is what the owner has to do (`plan`, `judge: <task>` or `decide what is next`); of `waiting`, one line for
+  `stopped` when the goal is in that state; `stuck` when the agent has the move and the goal was woken 3 times or
+  more with no change; `running` when the agent has the move; `waiting` otherwise. The detail of `running` and
+  `stuck` is what the agent has to do (`plan`, `judge: <task>` or `decide what is next`); of `waiting`, one line for
   each pending thing; of `stopped`, the reason.
 - `work.person_todos` lists every open to-do, by keeper, then by the time it was opened.
 - `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
@@ -48,7 +48,7 @@ and to-dos gain `line`, the one sentence an agent writes for an item's state; go
 to-dos gain `options`, the answers they offer, and the check `todos_recommend_is_an_option` refuses a `recommend`
 outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
 
-- `work.items` gives one row for each goal, task and to-do: its kind, title, state, detail, `since`, line, owner,
+- `work.items` gives one row for each goal, task and to-do: its kind, title, state, detail, `since`, line, agent,
   doer, `on_person` (an open to-do), its goal, task and conversation, and `due`. A goal's state is its
   `work.goal_stand` reading; a planned task is `waiting` while an open to-do names it, with one `detail` line for
   each such to-do, `running` once it had a run and `not_started` before; a to-do is `waiting` or `done`.
