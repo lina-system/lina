@@ -362,7 +362,7 @@ pub async fn run(
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
 ) {
-    // The calls of the round that runs now that may have had an effect and whose results are not stored yet.
+    // The calls of the round that runs now whose results are not stored yet, each with the result a stop stores for it.
     let mut open = Vec::new();
     let ended = tokio::select! {
         biased;
@@ -417,7 +417,7 @@ async fn answer(
     services: &Services,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
-    open: &mut Vec<Call>,
+    open: &mut Vec<(Call, &'static str)>,
 ) -> Result<Answer, String> {
     let context = services
         .store
@@ -708,9 +708,9 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 }
 
 /// Ends a stopped turn as interrupted and returns its last message that is stored. Its rows stay, `open` gets
-/// outcome_unknown results (crate::round), and the reply that was streaming is not stored. A turn that already ended
+/// their results (crate::round), and the reply that was streaming is not stored. A turn that already ended
 /// another way keeps its state. A store error leaves the owner's message as the last.
-async fn interrupt(store: &Store, turn: &Turn, open: &[Call]) -> String {
+async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) -> String {
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
             if transaction.execute(INTERRUPT, &[&turn.id]).await? == 1 {
