@@ -5,15 +5,15 @@ use std::time::SystemTime;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, WaitId};
+use super::{GoalId, TaskId, TodoId};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
 
-const PERSON_WAITS: &str =
-    "SELECT wait_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
+const PERSON_TODOS: &str =
+    "SELECT todo_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
         created_at
-    FROM work.person_waits";
+    FROM work.person_todos";
 
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model.
 macro_rules! item_select {
@@ -40,7 +40,7 @@ macro_rules! item_select {
                 ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
                           'material', w.material, 'awaited', w.awaited, 'answer', w.answer,
                           'answered_by', w.ended_by)
-                      FROM work.waits w WHERE w.wait_id = i.item_id)
+                      FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
     };
@@ -95,7 +95,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         ELSE '[]' END
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
-const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
 /// One item of the work view, in the contract's `Item` shape.
 #[derive(Debug, Serialize)]
@@ -118,7 +118,6 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub specialty: String,
-    pub reviewer: bool,
 }
 
 /// One work machine of the record, in the contract's `Machine` shape.
@@ -143,7 +142,7 @@ pub struct Machine {
 pub enum Reading {
     /// The owner has the move.
     Running,
-    /// Something else has the move: a run, a check, a reviewer, a wait.
+    /// Something else has the move: a run, a check, a to-do.
     Waiting,
     Stopped,
     /// The owner has the move and three wakes in a row changed nothing.
@@ -162,8 +161,8 @@ pub struct Stand {
 
 /// One of the person's to-dos.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonWait {
-    pub wait: WaitId,
+pub struct PersonTodo {
+    pub todo: TodoId,
     pub keeper: AgentId,
     pub what: String,
     pub why: String,
@@ -198,13 +197,13 @@ pub async fn stand(
     }))
 }
 
-/// Every open wait, by keeper and then oldest first.
-pub async fn person_waits(transaction: &Transaction<'_>) -> Result<Vec<PersonWait>, StoreError> {
-    let rows = transaction.query(PERSON_WAITS, &[]).await?;
+/// Every open to-do, by keeper and then oldest first.
+pub async fn person_todos(transaction: &Transaction<'_>) -> Result<Vec<PersonTodo>, StoreError> {
+    let rows = transaction.query(PERSON_TODOS, &[]).await?;
     Ok(rows
         .iter()
-        .map(|row| PersonWait {
-            wait: WaitId(row.get(0)),
+        .map(|row| PersonTodo {
+            todo: TodoId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             what: row.get(2),
             why: row.get(3),
@@ -242,7 +241,7 @@ pub async fn items(
     Ok(rows.iter().map(|row| Item(row.get(0))).collect())
 }
 
-/// The item, or None when no goal, task or wait has that id.
+/// The item, or None when no goal, task or to-do has that id.
 pub async fn item(transaction: &Transaction<'_>, id: Uuid) -> Result<Option<Item>, StoreError> {
     let row = transaction.query_opt(ITEM, &[&id]).await?;
     Ok(row.map(|row| Item(row.get(0))))
@@ -268,7 +267,6 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             id: row.get(0),
             name: row.get(1),
             specialty: row.get(2),
-            reviewer: row.get(3),
         })
         .collect())
 }

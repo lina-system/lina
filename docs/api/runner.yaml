@@ -220,7 +220,7 @@ components:
         failing:
           type: array
           description: >
-            The tools that failed their proof run. A failing tool takes no runs. The core raises one wait on the person
+            The tools that failed their proof run. A failing tool takes no runs. The core raises one to-do on the person
             for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
             again. Left out, it is empty.
           items:
