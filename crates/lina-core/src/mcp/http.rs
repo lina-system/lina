@@ -1,8 +1,8 @@
 //! The Streamable HTTP transport: each message is a POST, and its answer is one JSON body or an event stream that
 //! carries the response, and before it any requests of the server, which go to that POST's call, and any notice that
-//! its tool list changed. The session id the
-//! server gives at initialize, and the protocol version it settles on, go on every later request. With OAuth on, each
-//! POST carries the stored access token, and one the server refuses is replaced once before the POST is sent again.
+//! its tool list changed. The session id the server gives at initialize, and the protocol version it settles on, go on
+//! every later request. With OAuth on, each POST carries the stored access token, and one the server refuses is
+//! replaced once before the POST is sent again.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
