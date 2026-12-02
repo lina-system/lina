@@ -3,6 +3,7 @@ mod events;
 mod frames;
 pub mod mcp;
 pub mod model;
+pub mod point;
 mod prompt;
 mod redact;
 mod round;

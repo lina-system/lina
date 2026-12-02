@@ -20,6 +20,7 @@ use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Request};
+use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
@@ -73,8 +74,25 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
-        AND ($2::uuid IS NULL OR turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2))
+        AND turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2)
     ORDER BY turns.seq, messages.message_id";
+
+/// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
+/// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
+/// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
+/// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
+/// `message_id`, while the owner's message of a waiting turn is stored early and does not count.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
+        SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
+            extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+            coalesce(turns.seq,
+                     max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
+                     0) AS place
+        FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
+        WHERE messages.agent_id = $1 AND messages.session_id = $2) AS conversation
+    WHERE role = 'user' OR turn_id IS NULL
+        OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
+    ORDER BY place, message_id";
 
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
@@ -180,6 +198,8 @@ struct Entry {
     role: String,
     content: String,
     timestamp: f64,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pointer: Option<Pointer>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -405,7 +425,9 @@ async fn answer(
         .await
         .map_err(stored)?;
     let mut round = Round::new(Tools::offered(&Needs {
+        agent: &turn.agent,
         conversation: turn.conversation,
+        frames,
         services,
         workdir: context.workdir.clone(),
     }));
@@ -464,7 +486,7 @@ async fn call(
         .store
         .scoped(&turn.agent, async |transaction| {
             Ok(transaction
-                .query(TRANSCRIPT, &[&turn.conversation, &Some(turn.id)])
+                .query(TRANSCRIPT, &[&turn.conversation, &turn.id])
                 .await?
                 .iter()
                 .map(message)
@@ -610,7 +632,7 @@ fn take(said: &mut Vec<Said>, piece: Piece, agent: &AgentId, frames: &UnboundedS
                 uid: id.clone(),
                 content: String::new(),
             });
-            Frame::MessageStarted { id }
+            Frame::MessageStarted { id, pointer: None }
         }
         Piece::Text(delta) => {
             let message = said
@@ -693,8 +715,9 @@ async fn interrupt(store: &Store, turn: &Turn, open: &[Call]) -> String {
     }
 }
 
-/// The app conversation's messages in transcript order, or None when the core serves no such agent: the owner's, and
-/// what complete and interrupted turns said; a call row with no text and the tool rows stay out.
+/// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
+/// owner's, what complete and interrupted turns said, and the messages that point; a call row with no text and the
+/// tool rows stay out.
 pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, StoreError> {
     store
         .scoped(agent, async |transaction| {
@@ -709,25 +732,24 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .query_opt(CONVERSATION, &[&agent.as_str()])
                 .await?
                 .map(|row| row.get(0));
+            let session_id = conversation.map(|id| id.to_string());
             let messages = transaction
-                .query(TRANSCRIPT, &[&conversation, &None::<Uuid>])
+                .query(HISTORY, &[&agent.as_str(), &session_id])
                 .await?
                 .iter()
-                .filter(|row| match row.get("role") {
-                    "user" => true,
-                    "assistant" => !row.get::<_, &str>("content").is_empty(),
-                    _ => false,
-                })
                 .map(|row| Entry {
                     id: row.get("uid"),
                     role: row.get("role"),
                     content: row.get("content"),
                     timestamp: row.get("ts"),
+                    pointer: row
+                        .get::<_, Option<Json<Pointer>>>("pointer")
+                        .map(|Json(pointer)| pointer),
                 })
                 .collect();
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
-                session_id: conversation.map(|id| id.to_string()),
+                session_id,
                 messages,
             }))
         })

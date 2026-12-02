@@ -23,7 +23,8 @@ before it has ended, and ends `complete`, `failed` or `interrupted`. A message t
 `talk.started` at once, and its turn runs next. The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
-its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
+`GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
 
 ## The stop path
 

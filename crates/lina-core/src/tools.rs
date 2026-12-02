@@ -6,6 +6,7 @@ pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod report;
 mod search_files;
 mod terminal;
 
@@ -17,11 +18,14 @@ use std::time::Duration;
 
 use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 pub use terminal::Shells;
 
 use crate::ask::Question;
+use crate::frames::Frame;
+use crate::store::AgentId;
 use crate::turn::Services;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
@@ -70,7 +74,10 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub agent: &'a AgentId,
     pub conversation: Uuid,
+    /// The turn's stream, for a tool that sends a message of its own.
+    pub frames: &'a UnboundedSender<Frame>,
     pub services: &'a Services,
     pub workdir: Option<PathBuf>,
 }
@@ -102,6 +109,7 @@ impl Tools {
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        report::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.

@@ -37,6 +37,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [events.md](events.md): the events socket and the events the core appends
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
+- [point.md](point.md): messages that point at a work item or a report, and their writer
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
