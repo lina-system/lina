@@ -10,6 +10,12 @@ import { W } from "../words";
 /** How long a toast stays, and how long an answer waits before it is sent. */
 export const TOAST_MS = 5000;
 
+/** How long a card's tick shows before its answer is sent: a second tap in that time takes it back (lina-app#293). */
+export const TICK_MS = 2500;
+
+/** The key a card's write and its one-line error go under. */
+const cardKey = (id: string) => `card:${id}`;
+
 interface Toast {
   readonly id: number;
   readonly text: string;
@@ -33,6 +39,8 @@ export class Actions {
   private readonly hiddenKeys = new Set<string>();
   private readonly busyKeys = new Set<string>();
   private readonly errors = new Map<string, WriteError>();
+  /** The to-dos whose tick shows, by id: the timer before the answer goes, null while it is out. */
+  private readonly ticks = new Map<string, ReturnType<typeof setTimeout> | null>();
   private current: Toast | null = null;
   private nextToast = 1;
   /** Bumped on every change, so the model is rebuilt with what the writes in flight change. */
@@ -115,6 +123,56 @@ export class Actions {
         void this.sendAnswer(key, target, body);
       },
     );
+  }
+
+  /** Whether a to-do's tick shows: from the tap until the answer is sent and the record says it is done. */
+  ticked(id: string): boolean {
+    return this.ticks.has(id);
+  }
+
+  /** The card's one-line error from its last refused write. */
+  cardError(id: string): string | undefined {
+    return this.errors.get(cardKey(id))?.line;
+  }
+
+  /** Whether a card's option or rest answer is out. */
+  cardBusy(id: string): boolean {
+    return this.busyKeys.has(cardKey(id));
+  }
+
+  /** A tap on a to-do's checkbox: the tick shows at once and its answer goes TICK_MS later; a tap before then takes it back. */
+  tick(id: string): void {
+    const timer = this.ticks.get(id);
+    if (timer === null) return;
+    if (timer === undefined) {
+      this.errors.delete(cardKey(id));
+      this.ticks.set(id, this.timers.setTimeout(() => void this.sendTick(id), TICK_MS));
+    } else {
+      this.timers.clearTimeout(timer);
+      this.ticks.delete(id);
+    }
+    this.notify();
+  }
+
+  private async sendTick(id: string): Promise<void> {
+    this.ticks.set(id, null);
+    const result = await this.store.write((source) => source.answer(id, { text: "" }));
+    this.ticks.delete(id);
+    if (!result.ok) this.errors.set(cardKey(id), { line: writeError("answer", result) });
+    this.notify();
+  }
+
+  /** A tile's option or the rest control on a card: sent at once; a refusal is the card's one-line error. */
+  async choose(id: string, body: Answer): Promise<void> {
+    const key = cardKey(id);
+    if (this.busyKeys.has(key)) return;
+    this.busyKeys.add(key);
+    this.errors.delete(key);
+    this.notify();
+    const result = await this.store.write((source) => source.answer(id, body));
+    this.busyKeys.delete(key);
+    if (!result.ok) this.errors.set(key, { line: writeError("answer", result) });
+    this.notify();
   }
 
   private async sendAnswer(key: string, target: DecisionTarget, body: Answer): Promise<void> {

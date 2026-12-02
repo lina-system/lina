@@ -4,7 +4,7 @@ import { reportKey, type CoreReportSummary } from "../api/client";
 import { href, navigate, parse } from "../router";
 import { ago, dateClock } from "../time";
 import { ReportIcon } from "../ui/icons";
-import { agentName, Box, useApp } from "../ui/parts";
+import { AgentMark, agentName, Box, useApp } from "../ui/parts";
 import { REPORT_WORD, SEP, W } from "../words";
 import { ReportBody } from "./body";
 import { reportOfPage, type ReportReference } from "./reference";
@@ -45,17 +45,18 @@ function useReport(id: string, known?: CoreReportSummary): CoreReportSummary | u
 }
 
 /**
- * One report as a card (lina-app#50), styled like a work card's row: its icon, its title on one line and one grey line
- * with the agent and when it last changed. No body: the report opens in the viewer.
+ * One report as a card (lina-app#50, #293), the same row as an item's card: its document mark, its conclusion (the
+ * summary, else the title) as the title, and the agent's face with `action`, the agent's line on what the person must
+ * do, else the agent's name. The whole row opens the report in the viewer. No body and no time.
  */
-export function ReportCard({ id, reference, known }: { id: string; reference?: ReportReference; known?: CoreReportSummary }) {
-  const { model, now } = useApp();
+export function ReportCard({ id, reference, known, action }: { id: string; reference?: ReportReference; known?: CoreReportSummary; action?: string }) {
+  const { model } = useApp();
   const report = useReport(id, known);
-  const title = report?.title ?? reference?.summary ?? REPORT_WORD.report;
-  const meta = report ? [agentName(model, report.agent) || report.agent, `${REPORT_WORD.updated} ${ago(Math.max(0, now - report.updatedAt))}`].join(SEP) : REPORT_WORD.report;
+  const title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
+  const status = action || (report ? agentName(model, report.agent) || report.agent : "");
   return (
     <a
-      class="report-card"
+      class="item-card report-card"
       href={href({ name: "report", id })}
       data-testid="report-card"
       data-report={id}
@@ -65,12 +66,17 @@ export function ReportCard({ id, reference, known }: { id: string; reference?: R
         openReport(id);
       }}
     >
-      <span class="report-card-icon">
-        <ReportIcon />
-      </span>
-      <span class="report-card-lines">
-        <span class="report-card-title one-line">{title}</span>
-        <span class="report-card-meta one-line">{meta}</span>
+      <span class="item-card-row">
+        <span class="item-card-mark is-report">
+          <ReportIcon />
+        </span>
+        <span class="item-card-text">
+          <span class="item-card-title">{title}</span>
+          <span class="item-card-status">
+            <AgentMark id={report?.agent} />
+            <span class="one-line">{status}</span>
+          </span>
+        </span>
       </span>
     </a>
   );

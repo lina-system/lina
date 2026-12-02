@@ -420,6 +420,12 @@ export const W = {
   rollbackQuestion: "이전 설정으로 되돌립니다. 되돌리기도 기록에 남습니다.",
   rollbackConfirm: "이전 설정으로 되돌리기",
 
+  // lina-app#293: the card.
+  /** A stuck goal's status line says so first, then how it is being handled. */
+  stuck: "문제 생김",
+  /** Under a question's tiles while two or more questions wait for its goal: answers each with its recommendation. */
+  restAsRecommended: "나머지는 추천대로",
+
   // lina-app#153: the detail frame, UI QA round 5.
   /** An answered decision's slot: its question and the owner's answer (`질문 · 답`). */
   answer: "답",
