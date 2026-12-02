@@ -33,7 +33,7 @@ LINA's engine comes from [Hermes Agent](https://github.com/NousResearch/hermes-a
 
 ## License and contributions
 
-LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). It is a fork of [Hermes Agent](https://github.com/NousResearch/hermes-agent), whose original code is MIT-licensed ([LICENSES/Hermes-MIT.txt](LICENSES/Hermes-MIT.txt)). The `code-review` and `verification-gate` skills are adapted from [oh-my-hermes](https://github.com/rlaope/oh-my-hermes) (commit `59270ab4`), MIT License, Copyright (c) 2026 oh-my-hermes contributors; each skill carries the notice.
+LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). It is a fork of [Hermes Agent](https://github.com/NousResearch/hermes-agent), whose original code is MIT-licensed ([LICENSES/Hermes-MIT.txt](LICENSES/Hermes-MIT.txt)). The `code-review` and `verification-gate` skills are adapted from [oh-my-hermes](https://github.com/rlaope/oh-my-hermes) (commit `59270ab4`), MIT License, Copyright (c) 2026 oh-my-hermes contributors; each skill carries the notice. `paperthin/upstream/` is an unchanged copy of [paperthin](https://github.com/LilMGenius/paperthin) (commit `1306ea4a`), MIT License, Copyright (c) 2026 LilMGenius ([LICENSES/Paperthin-MIT.txt](LICENSES/Paperthin-MIT.txt)). `pstack/upstream/` is an unchanged copy of [pstack](https://github.com/cursor/plugins/tree/main/pstack) (commit `eb55343a`), MIT License, Copyright (c) 2026 Lauren Tan ([LICENSES/pstack-MIT.txt](LICENSES/pstack-MIT.txt)).
 
 The LINA app is developed in [lina-app](https://github.com/lina-system/lina-app). LINA OS is a separate, optional project in [lina-os](https://github.com/lina-system/lina-os).
 

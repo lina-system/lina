@@ -391,6 +391,9 @@ jobs:
         # Exceptions: .github/blob-size-allowlist.txt.
         run: python3 scripts/ci/check_blob_size.py --base HEAD^1
 
+      - name: Outside source copies match their records
+        run: bash scripts/ci/check_upstream_copies.sh
+
       - name: Supply chain audit
         if: needs.detect.outputs.scan == 'true' || needs.detect.outputs.deps == 'true'
         run: |

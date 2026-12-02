@@ -1,0 +1,434 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { audit, detectKind, auditHost, readHost, projectHost, fixHost, InputError } from './audit.mjs';
+import * as lib from './audit.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const skillDoc = readFileSync(join(here, '..', 'SKILL.md'), 'utf8');
+// The numbered Workflow steps of SKILL.md, each with its indented continuation.
+const steps = skillDoc.split('## Workflow')[1].split('## Rules')[0].split(/\n(?=\d+\. )/).filter((s) => /^\d+\. /.test(s));
+const cliAt = (cwd, ...args) => spawnSync(process.execPath, [join(here, 'audit.mjs'), ...args], { encoding: 'utf8', cwd });
+
+function repo(files) {
+  const root = mkdtempSync(join(tmpdir(), 'audit-'));
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), body);
+  }
+  return root;
+}
+
+const ids = (side) => side.hits.map((hit) => hit.id + ':' + hit.line);
+
+test('detects the kind from files, never from prose', () => {
+  assert.equal(detectKind(repo({ 'skills/a/one/SKILL.md': 'x', 'skills/a/two/SKILL.md': 'x', 'README.md': 'a cli tool' })), 'skills');
+  assert.equal(detectKind(repo({ 'package.json': JSON.stringify({ bin: { tool: 'cli.js' } }) })), 'cli');
+  assert.equal(detectKind(repo({ 'package.json': JSON.stringify({ main: 'index.js' }) })), 'library');
+  assert.equal(detectKind(repo({ 'package.json': '{}', 'index.html': '<html></html>' })), 'app');
+});
+
+test('a check command in an app README fails, in a skills README it is a note until --strict', () => {
+  const files = { 'README.md': 'Run it.\n\nThen npm run check before committing.\n', 'AGENTS.md': '# Agents\n' };
+  const app = audit(repo(files), { kind: 'app' });
+  assert.deepEqual(ids(app.readme), ['R1:3', 'R8:3']);
+  assert.equal(app.ok, false);
+  const skills = audit(repo(files), { kind: 'skills' });
+  assert.equal(skills.ok, true);
+  assert.equal(skills.notes, 2);
+  assert.equal(audit(repo(files), { kind: 'skills', strict: true }).ok, false);
+});
+
+test('a missing AGENTS.md is a failure, a missing README.md is only reported', () => {
+  const result = audit(repo({ 'README.md': 'A tool for people.\n' }), { kind: 'library' });
+  assert.equal(result.agents.missing, true);
+  assert.equal(result.fails, 1);
+  const noReadme = audit(repo({ 'AGENTS.md': '# Agents\n' }), { kind: 'library' });
+  assert.equal(noReadme.readme.missing, true);
+  assert.equal(noReadme.ok, true);
+});
+
+test('a local-only path is one the repository ignores, so a tracked dot folder is not flagged', () => {
+  const root = repo({
+    '.gitignore': '/.state/\n*.local*\n!.keep\n',
+    'README.md': 'See .agents/contract.md for the contract.\nProgress lives in .state/run.json.\nDraft in notes.local.md.\n',
+    'AGENTS.md': '# Agents\n',
+  });
+  const result = audit(root, { kind: 'app' });
+  assert.deepEqual(result.localDirs, ['.state']);
+  assert.deepEqual(ids(result.readme), ['R5:2', 'R5:3']);
+  assert.deepEqual(ids(audit(root, { kind: 'app', loopDirs: ['.agents'] }).readme), ['R5:1', 'R5:2', 'R5:3']);
+});
+
+test('a fence whose first command is a check is reported once at the fence', () => {
+  const root = repo({ 'README.md': 'Setup:\n\n\x60\x60\x60bash\npnpm test\nmore\n\x60\x60\x60\n', 'AGENTS.md': '# Agents\n' });
+  assert.deepEqual(ids(audit(root, { kind: 'cli' }).readme), ['R9:3']);
+});
+
+test('AGENTS.md carrying an image, a badge or a pitch fails in every kind', () => {
+  const root = repo({ 'README.md': 'A tool.\n', 'AGENTS.md': '![shot](docs/a.png)\n[![ci](https://img.shields.io/x)](y)\nThe best way to work.\n' });
+  for (const kind of ['app', 'cli', 'library', 'skills']) assert.deepEqual(ids(audit(root, { kind }).agents), ['A1:1', 'A2:2', 'A3:3']);
+});
+
+test('an agent guide past the bytes a host loads fails at the first line cut, and past 200 lines warns', () => {
+  const guide = (count, line = 'x'.repeat(199)) => Array.from({ length: count }, () => line).join('\n') + '\n';
+  const check = (body, kind = 'skills') => audit(repo({ 'README.md': 'A tool.\n', 'AGENTS.md': body }), { kind });
+  assert.deepEqual(ids(check(guide(163)).agents), []);
+  const cut = check(guide(164));
+  assert.deepEqual(ids(cut.agents), ['A5:164']);
+  assert.equal(cut.ok, false);
+  assert.match(cut.agents.hits[0].text, /^32800 bytes, 32 past; a host stops reading at "x+"$/);
+  assert.deepEqual(ids(check(guide(164, 'x'.repeat(198)).replace(/\n/g, '\r\n')).agents), ['A5:164'], 'a CRLF guide is cut on the same line');
+  assert.deepEqual(ids(check(guide(1, '가'.repeat(11000))).agents), ['A5:1'], 'the cap counts UTF-8 bytes, not characters');
+  const long = check(guide(201, '- a rule'));
+  assert.deepEqual(ids(long.agents), ['A6:201']);
+  assert.equal(long.ok, true);
+  assert.equal(audit(long.root, { kind: 'skills', strict: true }).ok, false);
+});
+
+test('manifests answer to the repository name, its own addresses, and the skill folders they ship', () => {
+  const root = repo({
+    'AGENTS.md': '# Agents\n',
+    'package.json': JSON.stringify({ name: 'tool-checks' }),
+    '.claude-plugin/plugin.json': JSON.stringify({ name: 'Tool', skills: ['./alpha', './gone'] }),
+    'alpha/SKILL.md': 'x', 'alpha/agents/openai.yaml': 'default_prompt: "Use $alpha."\n',
+    'beta/SKILL.md': 'x',
+  });
+  const named = (dir) => dir.split(/[\\/]/).at(-1);
+  const result = audit(root, { kind: 'skills' });
+  assert.equal(result.manifests.repository, named(root));
+  assert.deepEqual(result.manifests.hits.map((h) => h.id + ' ' + h.file), [
+    'M1 .claude-plugin/plugin.json', 'M3 .claude-plugin/plugin.json', 'M3 .claude-plugin/plugin.json', 'M1 package.json', 'M4 beta/agents/openai.yaml',
+  ].sort((a, b) => a.split(' ')[1].localeCompare(b.split(' ')[1]) || a.localeCompare(b)));
+  assert.equal(result.ok, false);
+  const clean = repo({
+    'AGENTS.md': '# Agents\n',
+    'alpha/SKILL.md': 'x', 'alpha/agents/openai.yaml': 'default_prompt: "Use $alpha."\n',
+  });
+  const name = named(clean);
+  writeFileSync(join(clean, 'package.json'), JSON.stringify({ name: '@owner/' + name.toUpperCase() }));
+  mkdirSync(join(clean, '.claude-plugin'));
+  writeFileSync(join(clean, '.claude-plugin', 'plugin.json'), JSON.stringify({ name, skills: ['./alpha'] }));
+  assert.deepEqual(audit(clean, { kind: 'skills' }).manifests.hits, []);
+});
+
+test('an address naming another repository of the origin owner fails', () => {
+  const root = repo({ 'AGENTS.md': '# Agents\n', 'package.json': JSON.stringify({ name: 'kit', repository: 'https://github.com/Me/old-kit', homepage: 'https://github.com/Other/x' }) });
+  spawnSync('git', ['init', '-q', root]);
+  spawnSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/Me/kit.git']);
+  assert.deepEqual(audit(root, { kind: 'library' }).manifests.hits.map((h) => h.id + ' ' + h.text), ['M2 github.com/Me/old-kit']);
+});
+
+test('llms.txt reaches each file of the repository that exists at its absolute raw address', () => {
+  const root = repo({
+    'AGENTS.md': '# Agents\n', 'README.md': 'A kit.\n', 'docs/guide.md': 'Guide.\n',
+    'llms.txt': [
+      '# kit', '', '> A kit.', '',
+      '- [README.md](https://raw.githubusercontent.com/Me/kit/main/README.md): what it is',
+      '- [guide](docs/guide.md): setup',
+      '- [gone](https://raw.githubusercontent.com/Me/kit/main/docs/gone.md): removed',
+      '- [page](https://github.com/Me/kit/blob/main/docs/guide.md): a page',
+      '- [other](https://raw.githubusercontent.com/Other/thing/main/missing.md): another repository',
+      '- [spec](https://llmstxt.org/): the format',
+      '',
+    ].join('\n'),
+  });
+  spawnSync('git', ['init', '-q', root]);
+  spawnSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/Me/kit.git']);
+  const result = audit(root, { kind: 'library' });
+  assert.deepEqual(ids(result.llms), ['L2:6', 'L1:7', 'L2:8']);
+  assert.equal(result.ok, false);
+  writeFileSync(join(root, 'llms.txt'), '# kit\n\n- [README.md](https://raw.githubusercontent.com/Me/kit/main/README.md): what it is\n- [guide](https://raw.githubusercontent.com/me/KIT/main/docs/guide.md): setup\n');
+  const clean = audit(root, { kind: 'library' });
+  assert.deepEqual(clean.llms.hits, []);
+  assert.equal(clean.ok, true);
+  writeFileSync(join(root, 'llms.txt'), [
+    '- [ref with a slash](https://raw.githubusercontent.com/Me/kit/release/next/docs/guide.md): setup',
+    '- [titled](https://raw.githubusercontent.com/Me/kit/main/README.md "the readme"): what it is',
+    '- [angled](<https://raw.githubusercontent.com/Me/kit/main/docs/gone.md>): removed',
+    '- [titled and gone](https://raw.githubusercontent.com/Me/kit/main/gone.md "gone"): removed',
+    '',
+  ].join('\n'));
+  assert.deepEqual(ids(audit(root, { kind: 'library' }).llms), ['L1:3', 'L1:4']);
+});
+
+test('a full copy beside llms.txt fails a skills repository and is a note elsewhere', () => {
+  const files = { 'AGENTS.md': '# Agents\n', 'README.md': 'A kit.\n', 'llms-full.txt': '# every file\n' };
+  const skills = audit(repo(files), { kind: 'skills' });
+  assert.deepEqual(skills.llms.hits.map((h) => h.id + ' ' + h.file + ' ' + h.sev), ['L3 llms-full.txt fail']);
+  assert.equal(skills.ok, false);
+  const library = audit(repo(files), { kind: 'library' });
+  assert.equal(library.ok, true);
+  assert.equal(library.notes, 1);
+  const none = audit(repo({ 'AGENTS.md': '# Agents\n', 'README.md': 'A kit.\n' }), { kind: 'skills' });
+  assert.deepEqual(none.llms.hits, [], 'a repository without llms.txt is not asked for one');
+});
+
+test('a rewrite that drops a fact the old files held reports it since the given commit', () => {
+  const root = repo({
+    'README.md': 'A tool.\n\nRead the [guide](docs/guide.md) and https://example.com/spec.\n\n\x60\x60\x60\nnpx tool init\n\x60\x60\x60\n',
+    'AGENTS.md': '# Agents\n\nRun \x60npm run check\x60.\n',
+    'docs/guide.md': 'Guide.\n',
+  });
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  assert.equal(git('commit', '-qm', 'old').status, 0);
+  writeFileSync(join(root, 'README.md'), 'A tool.\n\n\x60\x60\x60\nnpx tool init\n\x60\x60\x60\n');
+  writeFileSync(join(root, 'AGENTS.md'), '# Agents\n\nRun \x60npm run check\x60. The [guide](docs/guide.md) explains setup.\n');
+  const dropped = audit(root, { kind: 'library', since: 'HEAD' });
+  assert.deepEqual(dropped.dropped.hits.map((h) => h.id + ' ' + h.file + ':' + h.line + ' ' + h.text), ['D1 README.md:3 https://example.com/spec']);
+  assert.equal(dropped.ok, true, 'a dropped fact is a lead to place, never a failure by itself');
+  assert.equal(audit(root, { kind: 'library', since: 'HEAD', strict: true }).ok, false);
+  writeFileSync(join(root, 'docs/guide.md'), 'Guide. The spec is https://example.com/spec.\n');
+  assert.deepEqual(audit(root, { kind: 'library', since: 'HEAD' }).dropped.hits, [], 'a fact moved into a linked doc is kept');
+  assert.throws(() => audit(root, { kind: 'library', since: 'no-such-ref' }), InputError);
+  writeFileSync(join(root, 'CLAUDE.md'), 'Run \x60node scripts/gate.mjs\x60.\n');
+  git('add', '-A');
+  assert.equal(git('commit', '-qm', 'guide').status, 0);
+  writeFileSync(join(root, 'CLAUDE.md'), 'Run the gate.\n');
+  assert.deepEqual(audit(root, { kind: 'library', since: 'HEAD' }).dropped.hits.map((h) => h.file + ' ' + h.text), ['CLAUDE.md node scripts/gate.mjs'], 'a guide kept only as CLAUDE.md is checked too');
+});
+
+test('the CLI runs through a linked skill folder and keeps its exit codes', () => {
+  const linkRoot = mkdtempSync(join(tmpdir(), 'audit-link-'));
+  const link = join(linkRoot, 'scripts');
+  symlinkSync(here, link, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    const red = repo({ 'README.md': 'Run npm test first.\n', 'AGENTS.md': '# Agents\n' });
+    const cli = (...args) => spawnSync(process.execPath, [join(link, 'audit.mjs'), ...args], { encoding: 'utf8' });
+    const fail = cli(red, '--kind', 'app');
+    assert.equal(fail.status, 1);
+    assert.match(fail.stdout, /AUDIENCE RED 1/);
+    const json = cli(red, '--kind', 'skills', '--json');
+    assert.equal(json.status, 0);
+    assert.equal(JSON.parse(json.stdout).notes, 1);
+    assert.equal(cli(red, '--kind', 'web').status, 2);
+    assert.equal(cli(join(red, 'absent')).status, 2);
+    assert.equal(cli(red, '--since', 'HEAD').status, 2, 'a commit the repository does not have is a broken run');
+    assert.match(cli('--rules').stdout, /^R1 /m);
+    assert.match(cli('--rules').stdout, /^L3  llms-full\.txt app=note cli=note library=note skills=fail /m);
+  } finally {
+    rmSync(linkRoot, { recursive: true, force: true });
+  }
+});
+
+test('existing README grouping and status columns surface before the redesign and disappear afterward', () => {
+  const read = (name) => readFileSync(join(here, 'fixtures', `vibeghost-${name}.txt`), 'utf8');
+  const findings = (name) => audit(repo({ 'README.md': read(name), 'AGENTS.md': '# Agents\n' }), { kind: 'app' }).readme.hits.map((hit) => hit.id);
+  assert.ok(findings('before').includes('R10'));
+  assert.ok(findings('before').includes('R11'));
+  assert.ok(!findings('after').includes('R10'));
+  assert.ok(!findings('after').includes('R11'));
+});
+
+
+const png = (w, h, size = 24) => { const b = Buffer.alloc(size); Buffer.from('89504e470d0a1a0a', 'hex').copy(b); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+const jpeg = (w, h) => Buffer.from([0xff,0xd8,0xff,0xc0,0,11,8,h>>8,h&255,w>>8,w&255,1,1,0x11,0,0xff,0xd9]);
+const gif = (w, h) => { const b = Buffer.alloc(10); b.write('GIF89a'); b.writeUInt16LE(w,6); b.writeUInt16LE(h,8); return b; };
+const goodHost = () => ({ description: 'A useful tool.', readme: 'A useful tool.\n', topics: ['tool'], homepage: 'https://example.com', customPreview: true, previewUrl: 'https://example.com/image', image: png(1280,640), community: Object.fromEntries(['readme','code_of_conduct','contributing','license','security','issue_template','pull_request_template'].map(k => [k, true])) });
+test('host findings identify each planted violation', () => {
+  assert.deepEqual(auditHost(goodHost()).findings, []);
+  const changes = { H1: s => s.description = 'Different.', H2: s => s.topics = ['Bad Topic'], H3: s => s.topics = Array(21).fill('ok'), H4: s => s.homepage = '', H6: s => s.community.security = null, H7: s => s.readme = 'A useful tool.\n' + 'x'.repeat(500*1024), H8: s => s.image = png(639,320) };
+  for (const [id, change] of Object.entries(changes)) { const s = goodHost(); change(s); assert.ok(auditHost(s).findings.some(f => f.id === id), id); }
+});
+test('an empty description or no topics on a repository with a README fails the host audit without strict', () => {
+  for (const description of ['', null, '  ']) {
+    const s = goodHost(); s.description = description;
+    const result = auditHost(s);
+    assert.ok(result.findings.some(f => f.id === 'H9' && f.sev === 'fail'), JSON.stringify(description));
+    assert.ok(!result.findings.some(f => f.id === 'H1'), 'an absent description is a failure, not a comparison');
+    assert.equal(result.ok, false);
+  }
+  const s = goodHost(); s.topics = [];
+  assert.ok(auditHost(s).findings.some(f => f.id === 'H10' && f.sev === 'fail'));
+  assert.equal(auditHost(s).ok, false);
+  const review = goodHost(); review.description = 'Different.';
+  assert.equal(auditHost(review).ok, true, 'a description that disagrees is a review finding, red only under strict');
+  assert.equal(auditHost(review, { strict: true }).ok, false);
+});
+test('the hosted surface is the projection of the manifests: description, topics and homepage', () => {
+  const manifests = { 'package.json': { description: 'A useful tool.', keywords: ['Agent Skills', 'codex', 'tool'], homepage: 'https://example.com' }, '.claude-plugin/plugin.json': { description: 'A useful tool.', keywords: ['codex', 'agent-skills', 'tool'] } };
+  const s = goodHost(); s.manifests = manifests; s.kind = 'skills'; s.topics = ['agent-skills', 'codex', 'tool'];
+  assert.deepEqual(projectHost(manifests, 'skills'), { description: 'A useful tool.', topics: ['agent-skills', 'codex', 'tool'], homepage: 'https://example.com' });
+  assert.deepEqual(auditHost(s).findings, []);
+  const missing = goodHost(); missing.manifests = manifests; missing.kind = 'skills'; missing.topics = ['codex'];
+  const r1 = auditHost(missing);
+  assert.ok(r1.findings.some(f => f.id === 'H12' && f.sev === 'fail' && /agent-skills/.test(f.text) && /tool/.test(f.text)), 'missing topics fail');
+  assert.equal(r1.ok, false);
+  const extra = goodHost(); extra.manifests = manifests; extra.kind = 'skills'; extra.topics = ['agent-skills', 'codex', 'tool', 'stray'];
+  assert.ok(auditHost(extra).findings.some(f => f.id === 'H12' && /stray/.test(f.text)), 'an extra topic fails');
+  const desc = goodHost(); desc.manifests = manifests; desc.kind = 'skills'; desc.topics = ['agent-skills', 'codex', 'tool']; desc.description = 'Something else.';
+  assert.ok(auditHost(desc).findings.some(f => f.id === 'H11' && f.sev === 'fail'), 'a description off the manifest fails');
+  const home = goodHost(); home.manifests = manifests; home.kind = 'skills'; home.topics = ['agent-skills', 'codex', 'tool']; home.homepage = 'https://other.example';
+  assert.ok(auditHost(home).findings.some(f => f.id === 'H13' && f.sev === 'fail'), 'a homepage off the manifest fails');
+});
+test('--fix leaves the topics alone when the manifests carry no keywords', () => {
+  const calls = [];
+  const run = (cmd, args) => { calls.push(args); return { status: 0, stdout: '' }; };
+  const s = goodHost(); s.kind = 'skills'; s.topics = ['game', 'threejs'];
+  s.manifests = { 'package.json': { description: 'A new description.' } };
+  fixHost('owner/repo', s, run);
+  assert.equal(calls.length, 1);
+  assert.ok(!calls[0].includes('--remove-topic'), 'a hand-set topic must survive a manifest with no keywords: ' + calls[0].join(' '));
+  assert.ok(calls[0].includes('--description'));
+});
+
+test('--fix writes nothing while the manifests disagree', () => {
+  const calls = [];
+  const run = (cmd, args) => { calls.push(args); return { status: 0, stdout: '' }; };
+  const s = goodHost(); s.kind = 'library'; s.description = 'Old.';
+  s.manifests = { 'package.json': { description: 'A useful tool.', keywords: ['tool'] }, '.claude-plugin/plugin.json': { description: 'Another tool.' } };
+  assert.deepEqual(fixHost('owner/repo', s, run), []);
+  assert.equal(calls.length, 0, 'the source must agree with itself before it is projected');
+});
+
+test('manifests that disagree fail before anything is projected', () => {
+  const s = goodHost(); s.kind = 'library';
+  s.manifests = { 'package.json': { description: 'A useful tool.', keywords: ['tool', 'codex'] }, '.codex-plugin/plugin.json': { description: 'A different tool.', keywords: ['tool'] } };
+  const r = auditHost(s);
+  assert.ok(r.findings.some(f => f.id === 'H14' && /description/.test(f.text)), 'descriptions disagree');
+  assert.ok(r.findings.some(f => f.id === 'H15' && /codex/.test(f.text)), 'a keyword one manifest lacks');
+  assert.equal(r.ok, false);
+  const ok = goodHost(); ok.kind = 'library';
+  ok.manifests = { 'package.json': { description: 'A useful tool.', longDescription: 'A longer paragraph.', keywords: ['tool'] }, '.claude-plugin/plugin.json': { description: 'A longer paragraph.', keywords: ['tool'] } };
+  ok.topics = ['tool'];
+  assert.ok(!auditHost(ok).findings.some(f => f.id === 'H14'), 'a manifest carrying the long description is a copy, not a disagreement');
+});
+test('keywords become GitHub topics: lowercase, hyphenated, at most 50 characters and 20 topics', () => {
+  const m = { 'package.json': { description: 'x', keywords: ['Single Source of Truth', 'Node.js', 'a'.repeat(60), 'node.js'] } };
+  assert.deepEqual(projectHost(m, 'library').topics, ['single-source-of-truth', 'node-js']);
+  const many = { 'package.json': { description: 'x', keywords: Array.from({ length: 25 }, (_, i) => 'k' + i) } };
+  const s = goodHost(); s.kind = 'library'; s.manifests = many; s.topics = projectHost(many, 'library').topics;
+  assert.ok(auditHost(s).findings.some(f => f.id === 'H16' && f.sev === 'fail'), 'more than 20 keywords fails at the manifest');
+});
+
+test('a description of several sentences is read against as many opening sentences', () => {
+  const s = goodHost(); s.description = 'A useful tool. It reads files. Built by one person.'; s.readme = '# Tool\n\nA useful tool. It reads files. Built by one person. More detail follows.\n';
+  assert.ok(!auditHost(s).findings.some(f => f.id === 'H1'));
+  s.readme = '# Tool\n\nA useful tool. It writes files. Built by one person.\n';
+  assert.ok(auditHost(s).findings.some(f => f.id === 'H1'));
+});
+test('the opening is read as it renders: emphasis and line breaks do not count as a different description', () => {
+  const s = goodHost(); s.description = 'A useful tool (RSI). Built by one person.'; s.readme = '# Tool\n\nA useful tool (**RSI**).<br>Built by *one* person.\n';
+  assert.ok(!auditHost(s).findings.some(f => f.id === 'H1'));
+  s.readme = '# Tool\n\nA useful tool (**RSI**).<br>Built by two people.\n';
+  assert.ok(auditHost(s).findings.some(f => f.id === 'H1'));
+});
+test('a trade-off is offered as an option and never fails, even under strict', () => {
+  const s = goodHost(); s.customPreview = false;
+  const result = auditHost(s, { strict: true });
+  assert.deepEqual(result.findings, []);
+  assert.ok(result.options.some(o => o.id === 'H5'));
+  assert.equal(result.ok, true);
+});
+test('preview dimensions and byte limits apply to PNG JPEG and GIF', () => {
+  for (const image of [png(1280,640),jpeg(1280,640),gif(1280,640)]) { const s=goodHost(); s.image=image; assert.ok(!auditHost(s).findings.some(f=>f.id==='H8')); }
+  for (const image of [png(639,320),jpeg(640,319),gif(1,1),png(1280,640,1000000),Buffer.from('bad')]) { const s=goodHost(); s.image=image; assert.ok(auditHost(s).findings.some(f=>f.id==='H8')); }
+});
+test('host reader uses four injected calls and rejects failures', () => {
+  const calls=[]; const responses=[{description:'A useful tool.',topics:['tool'],homepage:'https://example.com'},{content:Buffer.from('A useful tool.').toString('base64'),encoding:'base64'}, {files:goodHost().community}, {data:{repository:{usesCustomOpenGraphImage:true,openGraphImageUrl:'https://example.com/image'}}}];
+  const run=(cmd,args)=> { calls.push([cmd,args]); return {status:0,stdout:JSON.stringify(responses[calls.length-1])}; };
+  const surface=readHost('owner/repo',run,()=>png(1280,640)); assert.equal(calls.length,4); assert.equal(calls[3][1][1],'graphql'); assert.equal(surface.description,'A useful tool.');
+  assert.throws(()=>readHost('owner/repo',()=>({status:1,stderr:'failed'})),InputError);
+});
+
+
+test('mobile apps need a phone image in the README', () => {
+  const files = { 'AGENTS.md': '# Agents\n', 'public/manifest.webmanifest': '{}', 'README.md': '![Desktop](desktop.png)\n' };
+  const missing = audit(repo(files), { kind: 'app' });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.readme.hits.some(hit => hit.id === 'R12'));
+  const present = audit(repo({ ...files, 'README.md': '![Desktop](desktop.png)\n![Phone screenshot](phone.png)\n' }), { kind: 'app' });
+  assert.equal(present.ok, true);
+});
+
+
+test('viewport, width sweep and store configuration each signal mobile support', () => {
+  for (const [path, content] of [
+    ['index.html', '<meta name="viewport" content="width=device-width">'],
+    ['scripts/sweep.mjs', 'const viewportWidth = 320;'],
+    ['capacitor.config.ts', 'export default {};'],
+  ]) {
+    const files = { 'AGENTS.md': '# Agents\n', 'README.md': '![Desktop](desktop.png)\n', [path]: content };
+    const result = audit(repo(files), { kind: 'app' });
+    assert.equal(result.ok, false, path);
+    assert.ok(result.readme.hits.some(hit => hit.id === 'R12'), path);
+    assert.equal(audit(repo({ ...files, 'README.md': '![Phone](phone.png)\n' }), { kind: 'app' }).ok, true, path);
+  }
+});
+
+test('run from the skill folder with no root, the audit refuses rather than auditing the skill itself', () => {
+  const skill = join(here, '..');
+  for (const [cwd, ...args] of [[skill], [here], [skill, '.'], [here, '..'], [skill, '--host', 'owner/repo', '.']]) {
+    const run = cliAt(cwd, ...args);
+    assert.equal(run.status, 2, [cwd, ...args].join(' '));
+    assert.match(run.stderr, /repository root/);
+  }
+  assert.equal(cliAt(skill, '--rules').status, 0, 'printing the rules needs no root');
+  const elsewhere = repo({ 'README.md': 'A tool.\n', 'AGENTS.md': '# Agents\n' });
+  assert.equal(cliAt(elsewhere, '--kind', 'library').status, 0, 'from any other folder the working directory is still the default root');
+  const gated = repo({ 'README.md': 'A tool.\n', 'AGENTS.md': '# Agents\n', 'scripts/audit.mjs': readFileSync(join(here, 'audit.mjs'), 'utf8') });
+  const gate = spawnSync(process.execPath, [join(gated, 'scripts', 'audit.mjs'), '--kind', 'library'], { encoding: 'utf8', cwd: gated });
+  assert.equal(gate.status, 0, 'a gate copy in a repository\'s scripts folder audits the root it runs from: ' + gate.stderr);
+});
+
+test('--host with a root projects the About from the manifests on disk, not the default branch', () => {
+  const root = repo({ 'package.json': JSON.stringify({ description: 'A new tool.', keywords: ['tool'] }) });
+  const served = { 'repos/owner/repo': { description: 'Old.', topics: ['tool'], homepage: null }, 'repos/owner/repo/readme': { content: Buffer.from('A new tool.\n').toString('base64'), encoding: 'base64' }, 'repos/owner/repo/community/profile': { files: goodHost().community }, graphql: { data: { repository: { usesCustomOpenGraphImage: false, openGraphImageUrl: 'https://example.com/card' } } }, 'repos/owner/repo/contents/package.json': { content: Buffer.from(JSON.stringify({ description: 'Old.', keywords: ['tool'] })).toString('base64') } };
+  const calls = [];
+  const run = (cmd, args) => { calls.push(args.join(' ')); const body = served[args[1]]; return body ? { status: 0, stdout: JSON.stringify(body) } : { status: 1, stderr: 'not found' }; };
+  const local = lib.readSurface('owner/repo', { root, kind: 'library' }, run);
+  assert.ok(!calls.some((c) => c.includes('/contents/')), 'no manifest is read from the host: ' + calls.join('; '));
+  assert.equal(local.kind, 'library');
+  assert.ok(auditHost(local).findings.some((f) => f.id === 'H11'), 'the host still serves the old description');
+  const edits = [];
+  fixHost('owner/repo', local, (cmd, args) => { edits.push(args); return { status: 0, stdout: '' }; });
+  assert.deepEqual(edits.map((a) => a.slice(3)), [['--description', 'A new tool.']]);
+  assert.equal(lib.readSurface('owner/repo', {}, run).manifests['package.json'].description, 'Old.', 'with no root the default branch is read');
+  const absent = cliAt(tmpdir(), '--host', 'owner/repo', join(root, 'absent'));
+  assert.equal(absent.status, 2);
+  assert.match(absent.stderr, /not a directory/, 'a root is accepted beside --host and checked before any host call');
+});
+
+test('--rules prints every rule id the local and the host audit report, each id once', () => {
+  const rows = cliAt(tmpdir(), '--rules').stdout.trim().split(/\r?\n/).map((line) => line.split(/\s+/)[0]);
+  assert.equal(new Set(rows).size, rows.length, 'one id names one rule: ' + rows.join(' '));
+  for (let i = 1; i <= 16; i++) assert.ok(rows.includes('H' + i), 'H' + i);
+  const s = goodHost(); s.kind = 'library';
+  s.manifests = { 'package.json': { description: 'A useful tool.', keywords: Array.from({ length: 21 }, (_, i) => 'k' + i) }, '.codex-plugin/plugin.json': { description: 'Another.', keywords: ['k0'] } };
+  for (const f of auditHost(s).findings) assert.ok(rows.includes(f.id), f.id + ' is printed by --rules');
+});
+
+test('the Cursor plugin manifest answers to the same name and skill folders', () => {
+  const root = repo({ 'AGENTS.md': '# Agents\n', 'alpha/SKILL.md': 'x', 'alpha/agents/openai.yaml': 'default_prompt: "Use $alpha."\n', '.cursor-plugin/plugin.json': JSON.stringify({ name: 'Other', skills: ['./alpha', './gone'] }) });
+  assert.deepEqual(audit(root, { kind: 'skills' }).manifests.hits.map((h) => h.id + ' ' + h.file), ['M1 .cursor-plugin/plugin.json', 'M3 .cursor-plugin/plugin.json']);
+});
+
+test('a repository with only CLAUDE.md has it audited as the agent guide and still fails for the missing AGENTS.md', () => {
+  const result = audit(repo({ 'README.md': 'A tool.\n', 'CLAUDE.md': '# Guide\n![shot](a.png)\n' }), { kind: 'library' });
+  assert.equal(result.agents.file, 'CLAUDE.md');
+  assert.deepEqual(ids(result.agents), ['A1:2']);
+  assert.equal(result.fails, 2);
+  assert.match(lib.format(result), /^AGENTS\.md: missing.*CLAUDE\.md/m);
+});
+
+test('SKILL.md step 1 shows every flag the script takes and names every severity its rules use', () => {
+  const command = steps[0].match(/\x60{3}\s*\n\s*(node scripts\/audit\.mjs[^\n]*)/)[1];
+  const flags = (text) => [...new Set(text.match(/--[a-z][a-z-]*/g))].sort();
+  assert.deepEqual(flags(command), flags(cliAt(tmpdir(), '--help').stdout));
+  const rows = cliAt(tmpdir(), '--rules').stdout.split(/\r?\n/).filter(Boolean);
+  for (const sev of new Set(rows.flatMap((line) => [...line.matchAll(/=(\w+)/g)].map((m) => m[1])).filter((s) => s !== 'off' && s !== 'option'))) assert.match(steps[0], new RegExp('\\b' + sev + '\\b'), sev);
+});
+
+test('a skill called before the review stop is held to a report on a review run', () => {
+  const stop = steps.findIndex((s) => /Stop here on a review request/.test(s));
+  assert.ok(stop > 0);
+  const calling = steps.slice(0, stop).filter((s) => /call the Skill tool with/.test(s));
+  assert.ok(calling.length);
+  for (const step of calling) assert.match(step, /review[^.]*\b(report|propos)/i, step.slice(0, 60));
+});

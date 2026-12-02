@@ -1,0 +1,714 @@
+#!/usr/bin/env node
+// Report the lines of a repository's README.md written for an agent, the lines of its AGENTS.md written for a person, and
+// the manifests (package.json, plugin and marketplace files, agents/openai.yaml) whose names or addresses disagree, and
+// the llms.txt entries a web chat cannot fetch.
+// The rules are one table with stable ids; every matching rule is reported, sorted by file, line and id.
+// Usage: node audit.mjs [<repo-root>] [--kind app|cli|library|skills] [--loop-dir <name>]... [--since <commit>] [--host <owner/repo> [--fix]] [--strict] [--json] [--rules]
+// Exit codes: 0 no fail finding; 1 a fail finding, any finding under --strict, or no AGENTS.md; 2 usage or an unreadable input.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+export const KINDS = Object.freeze(['app', 'cli', 'library', 'skills']);
+const USAGE = 'usage: node audit.mjs [<repo-root>] [--kind ' + KINDS.join('|') + '] [--loop-dir <name>]... [--since <commit>] [--host <owner/repo> [--fix]] [--strict] [--json] [--rules]';
+
+export class InputError extends Error {}
+
+const COMMUNITY = ['readme', 'code_of_conduct', 'contributing', 'license', 'security', 'issue_template', 'pull_request_template'];
+
+function fetchImage(url) {
+  const result = spawnSync('curl', ['-fsSL', url], { maxBuffer: 20 * 1024 * 1024 });
+  if (result.status !== 0 || !Buffer.isBuffer(result.stdout)) throw new InputError('cannot fetch social preview');
+  return result.stdout;
+}
+
+export function readHost(name, run = spawnSync, fetcher = fetchImage) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(name)) throw new InputError('expected owner/repo');
+  const [owner, repo] = name.split('/');
+  const call = (args) => {
+    const result = run('gh', args, { encoding: 'utf8' });
+    if (result.status !== 0) throw new InputError('gh api failed: ' + (result.stderr || 'unknown error'));
+    try { return JSON.parse(result.stdout); } catch { throw new InputError('gh api returned invalid JSON'); }
+  };
+  const info = call(['api', 'repos/' + name]);
+  const readme = call(['api', 'repos/' + name + '/readme']);
+  const community = call(['api', 'repos/' + name + '/community/profile']);
+  const graph = call(['api', 'graphql', '-f', 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){usesCustomOpenGraphImage openGraphImageUrl}}', '-f', 'owner=' + owner, '-f', 'name=' + repo]);
+  const preview = graph?.data?.repository;
+  if (!(typeof info.description === 'string' || info.description === null) || !Array.isArray(info.topics) || !info.topics.every(t => typeof t === 'string') || !(typeof info.homepage === 'string' || info.homepage === null) || readme.encoding !== 'base64' || typeof readme.content !== 'string' || !community.files || !COMMUNITY.filter(k => k !== 'security').every(k => Object.hasOwn(community.files, k)) || typeof preview?.usesCustomOpenGraphImage !== 'boolean' || typeof preview.openGraphImageUrl !== 'string') throw new InputError('host response missing required fields');
+  let image;
+  if (preview.usesCustomOpenGraphImage) {
+    try { image = fetcher(preview.openGraphImageUrl); } catch (error) { throw new InputError('cannot fetch social preview: ' + error.message); }
+    if (!Buffer.isBuffer(image)) throw new InputError('social preview is not bytes');
+  }
+  return { description: info.description, topics: info.topics, homepage: info.homepage, readme: Buffer.from(readme.content, 'base64').toString('utf8'), community: community.files, customPreview: preview.usesCustomOpenGraphImage, previewUrl: preview.openGraphImageUrl, image };
+}
+
+function dimensions(b) {
+  if (!Buffer.isBuffer(b)) return null;
+  if (b.length >= 24 && b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')) && b.toString('ascii',12,16) === 'IHDR') return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (b.length >= 10 && ['GIF87a','GIF89a'].includes(b.toString('ascii',0,6))) return [b.readUInt16LE(6), b.readUInt16LE(8)];
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 3 < b.length) {
+      if (b[i++] !== 0xff) return null;
+      while (b[i] === 0xff) i++;
+      const marker = b[i++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 2 > b.length) break;
+      const length = b.readUInt16BE(i);
+      if (length < 2 || i + length > b.length) break;
+      if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker) && length >= 7) return [b.readUInt16BE(i+5), b.readUInt16BE(i+3)];
+      i += length;
+    }
+  }
+  return null;
+}
+
+
+// The files whose fields a host shows on the repository page, in the order a field is taken from.
+export const HOST_MANIFESTS = ['package.json', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.codex-plugin/plugin.json', '.cursor-plugin/plugin.json'];
+// The host audit's rule table. "fail" exits 1, "review" asks a person to compare two values and fails only under --strict,
+// "option" is a trade-off offered to the owner that never fails.
+export const HOST_RULES = Object.freeze([
+  { id: 'H1', sev: 'review', why: 'the description reads differently from the README opening' },
+  { id: 'H2', sev: 'review', why: 'a topic breaks GitHub\'s topic rules (lowercase letters, digits, hyphens, at most 50 characters)' },
+  { id: 'H3', sev: 'review', why: 'more than 20 topics' },
+  { id: 'H4', sev: 'review', why: 'no homepage on the page or in the manifests' },
+  { id: 'H5', sev: 'option', why: 'no custom social preview, which keeps the default card with live counts' },
+  { id: 'H6', sev: 'review', why: 'community profile gaps' },
+  { id: 'H7', sev: 'review', why: 'README past 500 KiB' },
+  { id: 'H8', sev: 'review', why: 'social preview not a PNG, JPEG or GIF under 1 MB of at least 640x320' },
+  { id: 'H9', sev: 'fail', why: 'description missing' },
+  { id: 'H10', sev: 'fail', why: 'topics missing while no manifest carries keywords' },
+  { id: 'H11', sev: 'fail', why: 'description differs from the first manifest description' },
+  { id: 'H12', sev: 'fail', why: 'topics differ from the manifests\' keywords beside the kind\'s fixed topics' },
+  { id: 'H13', sev: 'fail', why: 'homepage differs from the first manifest homepage' },
+  { id: 'H14', sev: 'fail', why: 'a manifest description is neither the first one nor package.json\'s longDescription' },
+  { id: 'H15', sev: 'fail', why: 'a keyword one manifest carries and another keyword-carrying manifest lacks' },
+  { id: 'H16', sev: 'fail', why: 'the manifests carry more than the 20 keywords GitHub keeps as topics' },
+]);
+// A topic every repository of a kind carries, whatever its keywords say.
+const KIND_TOPICS = { skills: ['agent-skills'], cli: ['cli'], library: [], app: [] };
+
+// GitHub's topic rules: lowercase letters, digits and hyphens, at most 50 characters.
+export const toTopic = (word) => String(word).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+// The About a repository's manifests imply: the description and homepage of the first manifest that states one,
+// and the keywords of every manifest as topics, with the kind's fixed topics, in first-seen order.
+export function projectHost(manifests, kind) {
+  const present = HOST_MANIFESTS.filter((f) => manifests[f]);
+  const first = (key) => present.map((f) => manifests[f][key]).find((v) => typeof v === 'string' && v.trim()) || '';
+  const keywords = present.flatMap((f) => manifests[f].keywords || []);
+  const topics = [];
+  // With no keywords in any manifest the manifests say nothing about topics, so none are projected.
+  for (const word of keywords.length ? [...(KIND_TOPICS[kind] || []), ...keywords] : []) {
+    const topic = toTopic(word);
+    if (topic && topic.length <= 50 && !topics.includes(topic)) topics.push(topic);
+  }
+  return { description: first('description'), topics, homepage: first('homepage') };
+}
+
+// Manifests that disagree with each other: a description that is neither the first one nor its long form, and a
+// keyword one manifest carries that another keyword-carrying manifest lacks.
+function manifestFindings(manifests, add) {
+  const present = HOST_MANIFESTS.filter((f) => manifests[f]);
+  const pkg = manifests['package.json'] || {};
+  const lead = present.map((f) => manifests[f].description).find((v) => typeof v === 'string' && v.trim());
+  for (const f of present) {
+    const d = manifests[f].description;
+    if (typeof d === 'string' && d !== lead && d !== pkg.longDescription) add('H14', 'Manifests disagree on the description: ' + f);
+  }
+  const withKeywords = present.filter((f) => Array.isArray(manifests[f].keywords));
+  const all = [...new Set(withKeywords.flatMap((f) => manifests[f].keywords.map(toTopic)))];
+  for (const f of withKeywords) {
+    const own = new Set(manifests[f].keywords.map(toTopic));
+    const lacks = all.filter((k) => !own.has(k));
+    if (lacks.length) add('H15', 'Manifests disagree on keywords: ' + f + ' lacks ' + lacks.join(', '));
+  }
+  if (all.length > 20) add('H16', 'More than 20 keywords: GitHub keeps 20 topics, so trim the manifests');
+}
+
+// The repository's own GitHub page is no homepage.
+const selfPage = (url, name) => !url || new RegExp('^https://github\\.com/' + name.replace(/[.]/g, '\\.') + '(/|#|$)', 'i').test(url);
+
+// Read the manifests the host would show from, through the same gh login; a file the repository lacks is absent.
+export function readManifests(name, run = spawnSync) {
+  const manifests = {};
+  for (const file of HOST_MANIFESTS) {
+    const result = run('gh', ['api', 'repos/' + name + '/contents/' + file], { encoding: 'utf8' });
+    if (result.status !== 0) continue;
+    try {
+      const body = JSON.parse(result.stdout);
+      manifests[file] = JSON.parse(Buffer.from(body.content, 'base64').toString('utf8'));
+    } catch { throw new InputError(file + ' does not parse'); }
+  }
+  const skills = run('gh', ['api', 'repos/' + name + '/contents/skills'], { encoding: 'utf8' });
+  const pkg = manifests['package.json'];
+  const kind = skills.status === 0 ? 'skills' : pkg?.bin ? 'cli' : pkg ? 'library' : 'app';
+  return { manifests, kind };
+}
+
+// Read the same manifests from a local root, so the About projects from manifests a run fixed before they are pushed.
+export function readLocalManifests(root) {
+  if (!isDir(root)) throw new InputError('not a directory: ' + root);
+  const manifests = {};
+  for (const file of HOST_MANIFESTS) {
+    if (!existsSync(join(root, file))) continue;
+    try { manifests[file] = JSON.parse(readFileSync(join(root, file), 'utf8')); } catch { throw new InputError(file + ' does not parse'); }
+  }
+  return { manifests, kind: detectKind(root) };
+}
+
+// What the host serves, beside the manifests from the root when one is given and from the default branch otherwise.
+export function readSurface(name, { root, kind } = {}, run = spawnSync, fetcher = fetchImage) {
+  const source = root === undefined ? null : readLocalManifests(root);
+  const surface = Object.assign(readHost(name, run, fetcher), source ?? readManifests(name, run));
+  if (kind !== undefined) surface.kind = kind;
+  return surface;
+}
+
+// Write the About the manifests imply; returns the gh commands it ran.
+export function fixHost(name, surface, run = spawnSync) {
+  // Manifests that disagree are no source yet: the audit names the disagreement, and nothing is written until it is fixed.
+  const disagreements = [];
+  manifestFindings(surface.manifests || {}, (id) => disagreements.push(id));
+  if (disagreements.length) return [];
+  const want = projectHost(surface.manifests, surface.kind);
+  const args = ['repo', 'edit', name];
+  if (want.description && want.description !== surface.description) args.push('--description', want.description);
+  if (want.homepage && !selfPage(want.homepage, name) && want.homepage !== surface.homepage) args.push('--homepage', want.homepage);
+  // Manifests with no keywords say nothing about topics, so the topics on the page stay as they are.
+  if (want.topics.length) {
+    for (const t of want.topics.filter((t) => !surface.topics.includes(t))) args.push('--add-topic', t);
+    for (const t of surface.topics.filter((t) => !want.topics.includes(t))) args.push('--remove-topic', t);
+  }
+  if (args.length === 3) return [];
+  const result = run('gh', args, { encoding: 'utf8' });
+  if (result.status !== 0) throw new InputError('gh repo edit failed: ' + (result.stderr || 'unknown error'));
+  return [args.join(' ')];
+}
+
+
+export function auditHost(surface, { strict = false, name = '' } = {}) {
+  const findings = [];
+  const options = [];
+  const add = (id, text) => findings.push({ id, text, sev: HOST_RULES.find((r) => r.id === id).sev });
+  const offer = (id, text) => options.push({ id, text });
+  // The opening is compared as GitHub renders it: a <br> is a line break and emphasis markers are not text.
+  const rendered = (line) => line.replace(/<br\s*\/?>/gi, ' ').replace(/(\*\*|__|\*|_)(?=\S)([^*_]*?\S)\1/g, '$2');
+  const opening = rendered(surface.readme.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#') && !line.startsWith('[') && !line.startsWith('<')) || '');
+  // A description of several sentences is compared with as many opening sentences.
+  const sentences = (text) => text.match(/[^.!?]*[.!?]+(?=\s|$)/g)?.map(s => s.trim()) || [text];
+  const count = sentences(surface.description || '').length;
+  const sentence = sentences(opening).slice(0, count).join(' ') || opening;
+  const manifests = surface.manifests || {};
+  const want = HOST_MANIFESTS.some((f) => manifests[f]) ? projectHost(manifests, surface.kind) : null;
+  if (want) manifestFindings(manifests, add);
+  if (!surface.description?.trim()) add('H9', 'Description missing: ' + (want?.description ? 'write the manifest description' : 'write it from the README opening'));
+  else if (want?.description && surface.description !== want.description) add('H11', 'Description differs from the manifest description: ' + want.description);
+  else if (surface.description !== sentence) add('H1', 'Review description against README opening and claims');
+  if (want?.topics.length) {
+    const missing = want.topics.filter((t) => !surface.topics.includes(t));
+    const extra = surface.topics.filter((t) => !want.topics.includes(t));
+    if (missing.length || extra.length) add('H12', 'Topics differ from the manifests\' keywords:' + (missing.length ? ' missing ' + missing.join(', ') : '') + (extra.length ? (missing.length ? ';' : '') + ' extra ' + extra.join(', ') : ''));
+  } else if (!surface.topics.length) add('H10', 'Topics missing: add keywords to the manifests, or topics from what the README says the repository is');
+  if (want?.homepage && !selfPage(want.homepage, name) && surface.homepage !== want.homepage) add('H13', 'Homepage differs from the manifest homepage: ' + want.homepage);
+  if (surface.topics.some(t => !/^[a-z0-9-]+$/.test(t) || t.length > 50)) add('H2', 'Invalid topic');
+  if (surface.topics.length > 20) add('H3', 'More than 20 topics');
+  if (!surface.homepage && !(want?.homepage && !selfPage(want.homepage, name))) add('H4', 'Homepage missing');
+  if (!surface.customPreview) offer('H5', 'Optional: a custom social preview replaces the default card, which shows live stars, forks and contributors; upload one only if the image is worth more than those counts');
+  const missing = COMMUNITY.filter(k => !surface.community[k]);
+  if (missing.length) add('H6', 'Community profile gaps: ' + missing.join(', '));
+  if (Buffer.byteLength(surface.readme) > 500 * 1024) add('H7', 'README exceeds 500 KiB');
+  if (surface.customPreview) {
+    const size = dimensions(surface.image);
+    if (!size || surface.image.length >= 1000000 || size[0] < 640 || size[1] < 320) add('H8', 'Social preview must be PNG, JPEG or GIF under 1 MB and at least 640x320; 1280x640 recommended');
+  }
+  return { findings, options, ok: !findings.some(f => f.sev === 'fail') && (!strict || findings.length === 0) };
+}
+
+const isDir = (path) => existsSync(path) && statSync(path).isDirectory();
+const subdirs = (dir) => (isDir(dir) ? readdirSync(dir).filter((name) => !name.startsWith('.') && name !== 'node_modules' && isDir(join(dir, name))) : []);
+
+function readPackage(dir) {
+  const file = join(dir, 'package.json');
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new InputError(file + ' does not parse: ' + error.message);
+    throw error;
+  }
+}
+
+// The same line is product surface in one kind and drift in another: commands are the product of a CLI, agent
+// vocabulary is the subject of a skills catalog, pictures are the product of an app. Read from files, never from prose.
+export function detectKind(dir) {
+  const has = (path) => existsSync(join(dir, path));
+  const skillsAt = (base, depth) => subdirs(base).reduce((n, name) => n + (existsSync(join(base, name, 'SKILL.md')) ? 1 : 0) + (depth > 0 ? skillsAt(join(base, name), depth - 1) : 0), 0);
+  const skillFolders = skillsAt(dir, 0) + (has('skills') ? skillsAt(join(dir, 'skills'), 1) : 0);
+  const pkg = readPackage(dir);
+  if (skillFolders >= 2 && !(pkg && (pkg.bin || pkg.workspaces))) return 'skills';
+  const workspaceBin = pkg && pkg.workspaces && has('packages') && subdirs(join(dir, 'packages')).some((name) => readPackage(join(dir, 'packages', name))?.bin);
+  if ((pkg && pkg.bin) || workspaceBin) return 'cli';
+  if (has('Cargo.toml') && has(join('src', 'main.rs'))) return 'cli';
+  if (has('pyproject.toml') && /\[project\.scripts\]/.test(readFileSync(join(dir, 'pyproject.toml'), 'utf8'))) return 'cli';
+  if (pkg && (pkg.workspaces || has('apps') || has('index.html') || has('public'))) return 'app';
+  if (pkg && (pkg.main || pkg.exports || pkg.module)) return 'library';
+  if (has('Cargo.toml') || has('pyproject.toml') || has('go.mod')) return 'library';
+  return 'app';
+}
+
+// A dot-directory the repository's own .gitignore excludes never exists in a clone, so a README pointing a reader into it
+// points at an agent's or a tool's local state. Names come from the repository, never from a list of harnesses.
+export function ignoredDotDirs(dir) {
+  const file = join(dir, '.gitignore');
+  if (!existsSync(file)) return [];
+  const names = readFileSync(file, 'utf8').split(/\r?\n/).map((line) => line.trim().replace(/^\//, '').replace(/\/$/, ''));
+  return [...new Set(names.filter((name) => /^\.[\w.-]+$/.test(name)))];
+}
+
+const escape = (text) => text.replace(/[.*+?^$\{}()|[\]\\]/g, '\\$&');
+const LOCAL_FILE = '\\.local\\.(md|json|txt|log|sqlite)\\b|\\*\\.local\\*';
+const CHECK_WORDS = /^(\$\s*)?(pnpm|npm|yarn|bun|corepack|npx|cargo|make|go|python3?|uv)\s+(run\s+|-r\s+)?(check|lint|test|typecheck|verify|sweep|walk|gate|audit)/i;
+const README_SEV = { app: 'fail', cli: 'note', library: 'note', skills: 'note' };
+const AGENTS_SEV = { app: 'fail', cli: 'fail', library: 'fail', skills: 'fail' };
+const LLMS_SEV = AGENTS_SEV;
+// A host loads the agent guide whole every session, up to a cap: one stops adding instruction files once their combined
+// size reaches 32 KiB by default, so nested guides along the path share that room, and another's docs target under 200
+// lines per file because longer ones reduce adherence. Both counts are the repository's own share, never the whole load.
+const GUIDE_BYTES = 32768;
+const GUIDE_LINES = 200;
+
+// Severity per kind: "fail" exits 1, "note" is reported, "off" is not checked. --strict raises note to fail.
+export function buildRules(localDirs) {
+  const dirs = localDirs.length ? '(^|[\\s\x60(/])(' + localDirs.map(escape).join('|') + ')/|' : '';
+  const rule = (id, file, why, re, sev) => ({ id, file, why, re, sev });
+  return [
+    rule('R1', 'README.md', 'a check, lint, test or gate command', /(^|[\s\x60])(pnpm|npm|yarn|bun|corepack|npx|cargo|make|go|python3?|uv|poetry|mvn|gradle)\s+(run\s+|-r\s+)?(check|lint|test|typecheck|verify|sweep|walk|gate|audit)[\w:.-]*/i, README_SEV),
+    rule('R2', 'README.md', 'a repository script invoked by path', /(^|[\s\x60])(node|python3?|bash|sh|bun|deno)\s+[\w./-]*scripts\/[\w./-]+/, README_SEV),
+    rule('R3', 'README.md', 'a port number', /\b(localhost|127\.0\.0\.1|0\.0\.0\.0):\d{2,5}\b|\bport\s*:?\s*\d{2,5}\b/i, README_SEV),
+    rule('R4', 'README.md', 'an environment variable being set or prescribed', /(^|[\s\x60(])[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}=|\b(set|export|give|pass|with)\s+\x60?[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\x60?(\s|=|$)/, README_SEV),
+    rule('R5', 'README.md', 'a loop-state or local-only path', new RegExp(dirs + LOCAL_FILE), README_SEV),
+    rule('R6', 'README.md', 'an evidence, capture or transcript path', /(?<![\w-])(evidence|transcripts?|screencasts?|captures?|rollouts?)\/[\w.-]+/i, README_SEV),
+    rule('R7', 'README.md', 'loop or harness vocabulary', /\b(checkpoint(ed|s)?|sub-?agents?|context window|compaction|force[- ]with[- ]lease|orphan commit|signed commits?|--porcelain|quality gate|gate is green|gates? (are|were) green)\b/i, { ...README_SEV, skills: 'off' }),
+    rule('R8', 'README.md', 'a process obligation on the reader (before committing, must pass, run before)', /\b(before (committing|merging|opening a PR|a commit)|must (be|pass|stay) green|run (this|these|it) before)\b/i, README_SEV),
+    rule('R9', 'README.md', 'a code fence whose first command is a check', null, README_SEV),
+    rule('R10', 'README.md', 'repeated first-column groups: consider one section per group', null, { app: 'warn', cli: 'warn', library: 'warn', skills: 'warn' }),
+    rule('R11', 'README.md', 'status column: consider icons with words and a one-sentence legend', null, { app: 'note', cli: 'note', library: 'note', skills: 'note' }),
+    rule('R12', 'README.md', 'mobile support without a phone screenshot', null, { app: 'fail', cli: 'off', library: 'off', skills: 'off' }),
+    rule('A1', 'AGENTS.md', 'an image', /!\[[^\]]*\]\([^)]*\.(gif|png|jpe?g|webp|svg)\)|<img\s/i, AGENTS_SEV),
+    rule('A2', 'AGENTS.md', 'a badge', /img\.shields\.io|\[!\[/i, AGENTS_SEV),
+    rule('A3', 'AGENTS.md', 'a pitch sentence', /\b(imagine|your team will|the best way to|world[- ]class|blazing(ly)? fast|delightful|effortless(ly)?|seamless(ly)?)\b/i, AGENTS_SEV),
+    rule('A4', 'AGENTS.md', 'an instruction phrased for a player or end user', /^(press|tap|drag|walk|click)\s+(the\s+)?[A-Z][^\x60{}<>]{0,50}$/im, AGENTS_SEV),
+    rule('A5', 'AGENTS.md', 'larger than the ' + GUIDE_BYTES + ' bytes a host loads, so the rest is never read', null, AGENTS_SEV),
+    rule('A6', 'AGENTS.md', 'longer than ' + GUIDE_LINES + ' lines, where adherence drops', null, { app: 'warn', cli: 'warn', library: 'warn', skills: 'warn' }),
+    rule('L1', 'llms.txt', 'an entry names a file this repository does not have', null, LLMS_SEV),
+    rule('L2', 'llms.txt', 'an entry reaches a file of this repository by a relative path or a page, not its absolute raw address', null, LLMS_SEV),
+    rule('L3', 'llms-full.txt', 'a full copy of the docs beside llms.txt, which a plugin directory\'s validator fetches and can time out on', null, { app: 'note', cli: 'note', library: 'note', skills: 'fail' }),
+  ];
+}
+
+// llms.txt is the plain-text entry a web chat is handed instead of the repository page. Its reader fetches each entry
+// as written: GitHub's robots.txt bars its /raw/ and /tree/ pages, a file page is hundreds of KB of HTML, and a relative
+// link resolves against whatever page the reader was handed, so an entry into this repository is its absolute raw
+// address. A full copy of every doc in one file grows with the repository, and a plugin directory's validator fetches it
+// too: an llms-full.txt carrying every skill (337 KB) made one time out (504 at 47 s with it, 200 at 20 s without).
+export function auditLlms(root, kind, rules, repo = repositoryName(root)) {
+  const hits = [];
+  const add = (id, file, line, text) => {
+    const rule = rules.find((r) => r.id === id);
+    if (rule.sev[kind] !== 'off') hits.push({ file, line, id, sev: rule.sev[kind], why: rule.why, text });
+  };
+  const own = (owner, name) => name.toLowerCase() === repo.name.toLowerCase() && (!repo.owner || owner.toLowerCase() === repo.owner.toLowerCase());
+  const index = join(root, 'llms.txt');
+  if (existsSync(index)) {
+    readFileSync(index, 'utf8').split(/\r?\n/).forEach((raw, i) => {
+      for (const [, angled, bare] of raw.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/g)) {
+        const target = angled ?? bare;
+        // After owner and repository an address holds the ref, then the path; a ref may hold slashes, so each split is a candidate.
+        const splits = (rest) => rest.split('/').slice(1).map((_, at, tail) => tail.slice(at).join('/'));
+        let paths = null;
+        let page = false;
+        const rawUrl = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^?#]+)/i.exec(target);
+        const pageUrl = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:blob|tree|raw)\/([^?#]+)/i.exec(target);
+        if (rawUrl && own(rawUrl[1], rawUrl[2])) paths = splits(rawUrl[3]);
+        else if (pageUrl && own(pageUrl[1], pageUrl[2])) [paths, page] = [splits(pageUrl[3]), true];
+        else if (!/^[a-z][a-z0-9+.-]*:|^#/i.test(target)) [paths, page] = [[target.replace(/[?#].*$/, '').replace(/^\.?\//, '')], true];
+        if (paths === null) continue;
+        if (page) add('L2', 'llms.txt', i + 1, target);
+        const decode = (path) => { try { return decodeURIComponent(path); } catch { return path; } };
+        if (!paths.some((path) => path && existsSync(join(root, decode(path))))) add('L1', 'llms.txt', i + 1, target);
+      }
+    });
+  }
+  if (existsSync(join(root, 'llms-full.txt'))) add('L3', 'llms-full.txt', 1, statSync(join(root, 'llms-full.txt')).size + ' bytes');
+  hits.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.id.localeCompare(b.id));
+  return { file: 'llms', missing: false, hits };
+}
+
+// One pass over the file: prose lines and fenced blocks, each fence with its first command line.
+const FENCE = /^\s*(\x60{3,}|~{3,})/;
+export function parse(text) {
+  const lines = [];
+  const fences = [];
+  let open = null;
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const n = i + 1;
+    if (FENCE.test(raw)) {
+      if (open) {
+        fences.push(open);
+        open = null;
+      } else open = { start: n, first: '' };
+      lines.push({ n, raw, code: true });
+      return;
+    }
+    if (open) {
+      if (!open.first && raw.trim()) open.first = raw.trim();
+      lines.push({ n, raw, code: true });
+      return;
+    }
+    lines.push({ n, raw, code: false });
+  });
+  if (open) fences.push(open);
+  return { lines, fences };
+}
+
+// A guide kept only as CLAUDE.md is scanned under the AGENTS.md rules, so `as` names the rules a file answers to.
+function scan(root, file, kind, rules, as = file) {
+  const path = join(root, file);
+  if (!existsSync(path)) return { file, missing: true, hits: [] };
+  const bytes = readFileSync(path);
+  const text = bytes.toString('utf8');
+  const { lines, fences } = parse(text);
+  const hits = [];
+  if (as === 'AGENTS.md') {
+    const add = (id, line, detail) => {
+      const rule = rules.find((r) => r.id === id);
+      if (rule.sev[kind] !== 'off') hits.push({ line, id, sev: rule.sev[kind], why: rule.why, text: detail });
+    };
+    if (bytes.length > GUIDE_BYTES) {
+      // The first byte cut is on the line numbered one more than the newlines before it, whatever the line endings.
+      const line = bytes.subarray(0, GUIDE_BYTES).filter((byte) => byte === 0x0a).length + 1;
+      add('A5', line, bytes.length + ' bytes, ' + (bytes.length - GUIDE_BYTES) + ' past; a host stops reading at ' + JSON.stringify(lines[line - 1].raw.trim().slice(0, 80)));
+    }
+    const count = lines.length - (text.endsWith('\n') ? 1 : 0);
+    if (count > GUIDE_LINES) add('A6', GUIDE_LINES + 1, count + ' lines');
+  }
+  const live = rules.filter((r) => r.file === as && r.re && r.sev[kind] !== 'off');
+  for (const line of lines) {
+    if (!line.raw.trim()) continue;
+    if (line.code && (as === 'AGENTS.md' || kind !== 'app')) continue;
+    for (const r of live) if (r.re.test(line.raw)) hits.push({ line: line.n, id: r.id, sev: r.sev[kind], why: r.why, text: line.raw.trim().slice(0, 120) });
+  }
+  const r9 = rules.find((r) => r.id === 'R9');
+  if (file === 'README.md' && r9.sev[kind] !== 'off') {
+    for (const fence of fences) if (CHECK_WORDS.test(fence.first)) hits.push({ line: fence.start, id: 'R9', sev: r9.sev[kind], why: r9.why, text: fence.first.slice(0, 120) });
+  }
+  if (file === 'README.md' && kind === 'app') {
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).some((entry) => {
+      if (entry.name.startsWith('.') || ['node_modules', 'dist', 'build'].includes(entry.name)) return false;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return walk(path);
+      if (!entry.isFile()) return false;
+      if (/^(manifest.*\.webmanifest|manifest\.json|capacitor\.config\.[cm]?[jt]s|app\.json)$/i.test(entry.name)) return true;
+      if (!/\.(html?|[cm]?[jt]sx?)$/i.test(entry.name)) return false;
+      const content = readFileSync(path, 'utf8');
+      return /<meta\b[^>]*\bname\s*=\s*["']viewport["']/i.test(content) || /(?:viewport|width)[^\n]{0,80}\b320\b/i.test(content);
+    });
+    // Alt text and filenames identify the intended device even when images are remote or composite.
+    const phone = lines.some(({ raw, code }) => !code && /(?:!\[[^\]]*(?:phone|mobile)[^\]]*\]\([^)]*\)|!\[[^\]]*\]\([^)]*(?:phone|mobile)[^)]*\)|<img\b[^>]*(?:phone|mobile)[^>]*>)/i.test(raw));
+    if (walk(root) && !phone) {
+      const rule = rules.find((r) => r.id === 'R12');
+      hits.push({ line: 1, id: rule.id, sev: rule.sev[kind], why: rule.why, text: 'README has no phone image' });
+    }
+  }
+  if (file === 'README.md') {
+    const tableRow = (raw) => raw.trim().startsWith('|') ? raw.trim().slice(1).replace(/\|$/, '').split(/(?<!\\)\|/).map((cell) => cell.trim()) : null;
+    for (let i = 0; i + 2 < lines.length; i++) {
+      const header = !lines[i].code && tableRow(lines[i].raw);
+      const separator = !lines[i + 1].code && tableRow(lines[i + 1].raw);
+      if (!header || !separator || separator.length !== header.length || !separator.every((cell) => /^:?-{3,}:?$/.test(cell))) continue;
+      const rows = [];
+      let j = i + 2;
+      while (j < lines.length && !lines[j].code) {
+        const cells = tableRow(lines[j].raw);
+        if (!cells || cells.length !== header.length) break;
+        rows.push(cells);
+        j++;
+      }
+      const add = (id) => {
+        const rule = rules.find((r) => r.id === id);
+        hits.push({ line: lines[i].n, id, sev: rule.sev[kind], why: rule.why, text: lines[i].raw.trim().slice(0, 120) });
+      };
+      if (rows.some((row, index) => index && row[0] && row[0] === rows[index - 1][0])) add('R10');
+      if (header.some((_, col) => {
+        const values = rows.map((row) => row[col]);
+        const unique = new Set(values);
+        return values.length >= 2 && unique.size >= 2 && unique.size <= 5 && values.every((value) => /^[A-Za-z]+$/.test(value)) && unique.size < values.length;
+      })) add('R11');
+      i = j - 1;
+    }
+  }
+  hits.sort((a, b) => a.line - b.line || a.id.localeCompare(b.id));
+  return { file, missing: false, lines: lines.length, hits };
+}
+
+// The files a host or registry reads before any person opens README: the package manifest, the plugin and marketplace
+// manifests and each skill's agents/openai.yaml. One repository answers to one name in all of them, its addresses point
+// at its own origin, and a plugin lists exactly the skill folders it ships.
+export const MANIFESTS = Object.freeze(['package.json', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.agents/plugins/marketplace.json']);
+export const MANIFEST_RULES = Object.freeze([
+  { id: 'M1', why: 'a manifest name differs from the repository name' },
+  { id: 'M2', why: 'a manifest address names another repository of the same owner' },
+  { id: 'M3', why: 'a plugin skills list and the skill folders disagree' },
+  { id: 'M4', why: 'a skill folder whose agents/openai.yaml is missing or never names $<skill>' },
+]);
+export const normalizeName = (name) => String(name).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export function repositoryName(root) {
+  const run = spawnSync('git', ['-C', root, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
+  const match = run.status === 0 && run.stdout.trim().match(/github\.com[:/]([^/]+)\/([^/]+?)(\.git)?$/);
+  return match ? { owner: match[1], name: match[2] } : { owner: null, name: basename(root) };
+}
+
+// Skill folders, as paths relative to the root: one level at the root, or up to two below skills/.
+export function skillFolders(root) {
+  const found = [];
+  const walk = (base, rel, depth) => {
+    for (const name of subdirs(base)) {
+      const path = rel + '/' + name;
+      if (existsSync(join(base, name, 'SKILL.md'))) found.push(path);
+      else if (depth > 0) walk(join(base, name), path, depth - 1);
+    }
+  };
+  for (const name of subdirs(root)) if (existsSync(join(root, name, 'SKILL.md'))) found.push(name);
+  if (isDir(join(root, 'skills'))) walk(join(root, 'skills'), 'skills', 1);
+  return found.sort();
+}
+
+const strings = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []);
+
+export function auditManifests(root) {
+  const repo = repositoryName(root);
+  const hits = [];
+  const hit = (id, file, text) => hits.push({ file, line: 1, id, sev: 'fail', why: MANIFEST_RULES.find((r) => r.id === id).why, text });
+  const folders = skillFolders(root);
+  for (const file of MANIFESTS) {
+    if (!existsSync(join(root, file))) continue;
+    let data;
+    try {
+      data = JSON.parse(readFileSync(join(root, file), 'utf8'));
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new InputError(file + ' does not parse: ' + error.message);
+      throw error;
+    }
+    const names = [data.name, ...(Array.isArray(data.plugins) ? data.plugins.map((p) => p?.name) : [])].filter((n) => typeof n === 'string');
+    for (const name of names) if (normalizeName(name) !== normalizeName(repo.name)) hit('M1', file, name + ' (repository ' + repo.name + ')');
+    if (repo.owner) {
+      for (const text of strings(data)) {
+        for (const m of text.matchAll(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?]|$)/gi)) {
+          if (m[1].toLowerCase() === repo.owner.toLowerCase() && m[2].toLowerCase() !== repo.name.toLowerCase()) hit('M2', file, m[0]);
+        }
+      }
+    }
+    if (Array.isArray(data.skills)) {
+      const listed = data.skills.map((s) => String(s).replace(/^\.\//, '').replace(/\/$/, ''));
+      for (const f of folders) if (!listed.includes(f)) hit('M3', file, f + ' is not listed');
+      for (const l of listed) if (!folders.includes(l)) hit('M3', file, l + ' is listed but is not a skill folder');
+    }
+  }
+  for (const folder of folders) {
+    const file = folder + '/agents/openai.yaml';
+    const name = folder.split('/').at(-1);
+    if (!existsSync(join(root, file))) hit('M4', file, 'missing');
+    else if (!readFileSync(join(root, file), 'utf8').includes('$' + name)) hit('M4', file, 'never names $' + name);
+  }
+  hits.sort((a, b) => a.file.localeCompare(b.file) || a.id.localeCompare(b.id));
+  return { file: 'manifests', missing: false, repository: repo.name, hits };
+}
+// A file redrafted from scratch can lose what the old one knew. Every link target, URL, inline code span and fenced line
+// README.md and the agent guide (AGENTS.md, or CLAUDE.md read as it) held at the given commit is looked for in those files
+// now and in the local Markdown files they link; each one found nowhere is a lead to place, never a verdict, so it is a note.
+const GUIDES = ['README.md', 'AGENTS.md', 'CLAUDE.md'];
+export const DROP_RULE = Object.freeze({ id: 'D1', why: 'held at the given commit, found in no current guide nor a doc they link' });
+export function anchors(text) {
+  const found = [];
+  for (const { n, raw, code } of parse(text).lines) {
+    const seen = new Set();
+    const add = (value) => { const v = value.trim(); if (v && !seen.has(v)) { seen.add(v); found.push({ line: n, text: v }); } };
+    if (code) {
+      if (!FENCE.test(raw)) add(raw);
+      continue;
+    }
+    for (const m of raw.matchAll(/\]\(\s*<?([^)\s>]+)/g)) add(m[1]);
+    for (const m of raw.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
+    for (const m of raw.matchAll(/https?:\/\/[^\s)<>"'\x60\]]+/g)) add(m[0].replace(/[.,;:!?]+$/, ''));
+    for (const m of raw.matchAll(/\x60([^\x60]+)\x60/g)) add(m[1]);
+  }
+  return found;
+}
+
+export function auditDropped(root, since) {
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  if (git('rev-parse', '--verify', '--quiet', since + '^{commit}').status !== 0) throw new InputError('not a commit: ' + since);
+  const read = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : '');
+  const now = GUIDES.map(read);
+  const linked = now.flatMap((text) => [...text.matchAll(/\]\(\s*<?([^)\s>#]+\.md)(?:#[^)\s>]*)?>?\)/g)].map((m) => m[1]));
+  const current = [...now, ...[...new Set(linked)].filter((path) => !/^[a-z]+:/i.test(path)).map(read)].join('\n');
+  const hits = [];
+  for (const file of GUIDES) {
+    const old = git('show', since + ':' + file);
+    if (old.status !== 0) continue;
+    for (const anchor of anchors(old.stdout)) if (!current.includes(anchor.text)) hits.push({ file, line: anchor.line, id: DROP_RULE.id, sev: 'note', why: DROP_RULE.why, text: anchor.text.slice(0, 120) });
+  }
+  return { file: 'dropped', missing: false, since, hits };
+}
+
+export function audit(root, { kind, loopDirs = [], strict = false, since } = {}) {
+  if (!isDir(root)) throw new InputError('not a directory: ' + root);
+  if (kind !== undefined && !KINDS.includes(kind)) throw new InputError('kind must be one of ' + KINDS.join(', '));
+  const resolvedKind = kind ?? detectKind(root);
+  const localDirs = [...new Set([...ignoredDotDirs(root), ...loopDirs])];
+  const rules = buildRules(localDirs);
+  const readme = scan(root, 'README.md', resolvedKind, rules);
+  // With no AGENTS.md, a CLAUDE.md is the guide an agent reads, so it is audited while the missing AGENTS.md still fails.
+  const agentsMissing = !existsSync(join(root, 'AGENTS.md'));
+  const agents = scan(root, agentsMissing && existsSync(join(root, 'CLAUDE.md')) ? 'CLAUDE.md' : 'AGENTS.md', resolvedKind, rules, 'AGENTS.md');
+  const manifests = auditManifests(root);
+  const llms = auditLlms(root, resolvedKind, rules);
+  const dropped = since === undefined ? null : auditDropped(root, since);
+  const failing = (hit) => hit.sev === 'fail' || (strict && (hit.sev === 'note' || hit.sev === 'warn'));
+  const all = [...readme.hits, ...agents.hits, ...manifests.hits, ...llms.hits, ...(dropped ? dropped.hits : [])];
+  for (const hit of all) hit.failing = failing(hit);
+  const fails = all.filter((hit) => hit.failing).length + (agentsMissing ? 1 : 0);
+  const notes = all.length - all.filter((hit) => hit.failing).length;
+  return { root, kind: resolvedKind, kindSource: kind ? 'given' : 'detected', strict, localDirs, readme, agents, agentsMissing, manifests, llms, dropped, fails, notes, ok: fails === 0 };
+}
+
+export function format(result) {
+  const out = ['kind ' + result.kind + ' (' + result.kindSource + ')' + (result.strict ? ', strict' : '')];
+  if (result.agentsMissing && result.agents.file === 'CLAUDE.md') out.push('AGENTS.md: missing (CLAUDE.md read as the agent guide)');
+  for (const r of [result.readme, result.agents]) {
+    if (r.missing) {
+      out.push(r.file + ': missing' + (r.file === 'AGENTS.md' ? ' (agent material in README usually means this file does not exist yet)' : ''));
+      continue;
+    }
+    const failed = r.hits.filter((hit) => hit.failing).length;
+    out.push(r.file + ': ' + (r.hits.length ? failed + ' fail, ' + (r.hits.length - failed) + ' note' : 'clean') + ' (' + r.lines + ' lines)');
+    for (const hit of r.hits) out.push('  ' + (hit.failing ? 'FAIL ' : hit.sev + ' ') + hit.id + ' L' + hit.line + ' ' + hit.why + ': ' + hit.text);
+  }
+  const m = result.manifests;
+  out.push('manifests: ' + (m.hits.length ? m.hits.length + ' fail' : 'clean') + ' (repository ' + m.repository + ')');
+  for (const hit of m.hits) out.push('  FAIL ' + hit.id + ' ' + hit.file + ' ' + hit.why + ': ' + hit.text);
+  const l = result.llms;
+  if (l.hits.length) {
+    const failed = l.hits.filter((hit) => hit.failing).length;
+    out.push('llms.txt: ' + failed + ' fail, ' + (l.hits.length - failed) + ' note');
+    for (const hit of l.hits) out.push('  ' + (hit.failing ? 'FAIL ' : hit.sev + ' ') + hit.id + ' ' + hit.file + ' L' + hit.line + ' ' + hit.why + ': ' + hit.text);
+  }
+  const d = result.dropped;
+  if (d) {
+    out.push('since ' + d.since + ': ' + (d.hits.length ? d.hits.length + ' dropped' : 'nothing dropped'));
+    for (const hit of d.hits) out.push('  ' + (hit.failing ? 'FAIL ' : hit.sev + ' ') + hit.id + ' ' + hit.file + ' L' + hit.line + ' ' + hit.why + ': ' + hit.text);
+  }
+  out.push(result.fails ? 'AUDIENCE RED ' + result.fails : 'AUDIENCE GREEN' + (result.notes ? ' (' + result.notes + ' note)' : ''));
+  return out.join('\n');
+}
+
+// This skill's own folder is never the repository a request is about, yet run from it a missing or relative root lands
+// there. A gate copy beside a repository's own scripts has no re0-readme SKILL.md above it, so it audits where it runs.
+function inOwnSkill(root) {
+  const skill = dirname(dirname(realpathSync(fileURLToPath(import.meta.url))));
+  const doc = join(skill, 'SKILL.md');
+  if (!existsSync(doc) || !/^name:\s*re0-readme\s*$/m.test(readFileSync(doc, 'utf8')) || !existsSync(root)) return false;
+  const within = relative(skill, realpathSync(root));
+  return !within.startsWith('..') && !isAbsolute(within);
+}
+const OWN_SKILL = 'audit: name the repository root by its absolute path; this root is inside the skill\'s own folder\n' + USAGE;
+
+export function main(argv) {
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+      host: { type: 'string' }, kind: { type: 'string' }, since: { type: 'string' }, 'loop-dir': { type: 'string', multiple: true, default: [] },
+      strict: { type: 'boolean' }, fix: { type: 'boolean' }, json: { type: 'boolean' }, rules: { type: 'boolean' }, help: { type: 'boolean' },
+    } }));
+  } catch (error) {
+    if (error instanceof TypeError) {
+      console.error(error.message + '\n' + USAGE);
+      return 2;
+    }
+    throw error;
+  }
+  if (values.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (values.host !== undefined) {
+    if (positionals.length > 1 || values['loop-dir'].length || values.since !== undefined || values.rules) {
+      console.error('host takes one repository root at most and cannot be combined with --loop-dir, --since or --rules');
+      return 2;
+    }
+    if (values.kind !== undefined && !KINDS.includes(values.kind)) {
+      console.error('audit: kind must be one of ' + KINDS.join(', ') + '\n' + USAGE);
+      return 2;
+    }
+    if (positionals.length && inOwnSkill(positionals[0])) {
+      console.error(OWN_SKILL);
+      return 2;
+    }
+    try {
+      // A root supplies the manifests, so the About projects from what this run fixed before it is pushed.
+      const read = () => readSurface(values.host, { root: positionals[0], kind: values.kind });
+      let surface = read();
+      // --fix writes the About the manifests imply, then audits what the host serves after the write.
+      const ran = values.fix ? fixHost(values.host, surface) : [];
+      if (ran.length) surface = read();
+      for (const line of ran) console.log('wrote gh ' + line);
+      const result = auditHost(surface, { strict: values.strict, name: values.host });
+      console.log(values.json ? JSON.stringify(result) : [...result.findings.map(f => (f.sev === 'fail' ? 'FAIL ' : '') + f.id + ' ' + f.text), ...result.options.map(o => 'option ' + o.id + ' ' + o.text)].join('\n') || 'HOST GREEN');
+      return result.ok ? 0 : 1;
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      console.error('audit: ' + error.message);
+      return 2;
+    }
+  }
+  if (values.rules) {
+    for (const r of buildRules([])) console.log(r.id + '  ' + r.file.padEnd(9) + ' ' + KINDS.map((k) => k + '=' + r.sev[k]).join(' ') + '  ' + r.why);
+    for (const r of MANIFEST_RULES) console.log(r.id + '  manifests ' + KINDS.map((k) => k + '=fail').join(' ') + '  ' + r.why);
+    console.log(DROP_RULE.id + '  --since   ' + KINDS.map((k) => k + '=note').join(' ') + '  ' + DROP_RULE.why);
+    for (const r of HOST_RULES) console.log(r.id + '  --host    ' + KINDS.map((k) => k + '=' + r.sev).join(' ') + '  ' + r.why);
+    return 0;
+  }
+  if (positionals.length > 1) {
+    console.error('one repository root at most\n' + USAGE);
+    return 2;
+  }
+  if (inOwnSkill(positionals[0] ?? process.cwd())) {
+    console.error(OWN_SKILL);
+    return 2;
+  }
+  let result;
+  try {
+    result = audit(positionals[0] ?? process.cwd(), { kind: values.kind, loopDirs: values['loop-dir'], strict: values.strict === true, since: values.since });
+  } catch (error) {
+    if (error instanceof InputError) {
+      console.error('audit: ' + error.message + '\n' + USAGE);
+      return 2;
+    }
+    throw error;
+  }
+  console.log(values.json ? JSON.stringify(result) : format(result));
+  return result.fails ? 1 : 0;
+}
+
+// An installed skill is often a link to its source folder; Node resolves import.meta.url through the link while argv keeps
+// the link path, so both sides are compared as real paths or a call through the link exits 0 having done nothing.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));
