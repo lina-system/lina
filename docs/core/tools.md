@@ -29,9 +29,45 @@ assistant rows with text of complete and interrupted turns, never a tool row.
 
 ## The tools
 
+### `patch`
+
+`patch` edits files in place, in one of two modes with one fixed schema. In `replace` mode (the default) it takes `path`,
+`old_string`, `new_string` and `replace_all`, and finds the text with fuzzy matching, so small whitespace and indentation
+differences do not break it; the result says how many replacements were made and by which strategy. In `patch` mode it
+takes a V4A patch (`*** Begin Patch`, `*** Update File:`, `*** Add File:`, `*** Delete File:`, `*** Move File:`) that may
+touch several files. Every path is checked and every new content is made in memory before anything is written, so a
+refusal, a text that does not match, or an Add of a file that exists changes nothing. The checks and the refusals are
+those of [`write_file`](#write_file): a relative path resolves against the agent's `workdir`, and a write the policy denies
+is refused with the reason. An instruction file such as `AGENTS.md`, or a path through `.git` or `.ssh`, asks the person
+first; see [Questions](questions.md). A file that changed after it was checked is not overwritten or deleted: the call
+says so and the model reads the file again. If a write fails after others went through, the result lists which were
+written. The result lists the files modified, created and deleted.
+
 ### `read_file`
 
 `read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
 with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
 (and under each of its profiles), and a device file. What it does read has secrets masked before the model sees it.
 A private key block is masked on every line it touches, whichever part of it a page holds.
+
+### `write_file`
+
+`write_file` writes the whole content of a file, creating missing folders. A relative path resolves against the agent's
+`workdir`. It refuses, with the reason and before writing a byte, a path in a system folder such as `/etc`, a credential
+under the person's home (`~/.ssh`, `~/.aws`, `.netrc` and similar), and a credential or session store under `LINA_HOME`
+and each of its profiles. A path is judged after its symlinks are followed. A write to an instruction file (`AGENTS.md`,
+`CLAUDE.md`, `SOUL.md`, `.cursorrules`, in any folder and any case) or through `.git` or `.ssh` asks the person first,
+and the file is not touched until the person approves; a rejection reaches the model as a refusal. The content goes to a
+temporary file in the same folder and is renamed over the target, so a reader sees the old file or the new one, and an
+existing file keeps its mode. If the file appeared, vanished or changed between the check and the rename, nothing is
+written and the model is told to read the file again. The result gives `bytes_written` and the path written.
+
+Before the first write of a turn, `patch` and `write_file` take a Git checkpoint of the agent's `workdir`: a commit on the
+`checkpoint` branch of a shadow repository at `LINA_HOME/checkpoints/<sha256 of the folder's canonical path>`, which
+leaves the folder's own `.git` alone. The folder's `.gitignore` applies, and build output, caches, binaries, `.env` files and
+logs are left out. A folder of more than 50,000 files is not checkpointed, and a checkpoint that fails never stops the
+write. To get a file back as it was:
+
+```sh
+git --git-dir "$LINA_HOME/checkpoints/<hash>" --work-tree <workdir> checkout checkpoint -- <path>
+```

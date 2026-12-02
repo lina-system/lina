@@ -1,20 +1,28 @@
 //! The tools the core runs itself: one table from a tool's name to what the round needs of it.
 
 mod budget;
+mod checkpoint;
 mod file_policy;
+mod fuzzy;
 pub mod guard;
+mod patch;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod v4a;
+mod write_file;
+mod write_policy;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
 use crate::ask::Question;
+use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
 /// the result object. It never fails: a refusal is an object with an "error" string.
@@ -68,7 +76,13 @@ impl Tools {
             entries: BTreeMap::new(),
             home: home.clone(),
         };
-        tools.register("read_file", read_file::entry(workdir, home));
+        let checkpoint = Arc::new(Checkpoint::new(workdir.clone(), home.clone()));
+        tools.register(
+            "patch",
+            patch::entry(workdir.clone(), home.clone(), checkpoint.clone()),
+        );
+        tools.register("read_file", read_file::entry(workdir.clone(), home.clone()));
+        tools.register("write_file", write_file::entry(workdir, home, checkpoint));
         #[cfg(feature = "test-tools")]
         if std::env::var_os("LINA_CORE_PROBE").is_some() {
             tools.register("probe", probe::entry());

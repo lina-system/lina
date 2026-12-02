@@ -194,7 +194,7 @@ pub fn resolve(raw: &str, workdir: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The path with `.` and `..` folded away without touching the file system, as `os.path.normpath`.
-fn normalize(path: &Path) -> PathBuf {
+pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

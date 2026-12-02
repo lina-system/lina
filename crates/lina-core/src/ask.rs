@@ -23,17 +23,17 @@ const WITHDRAWN: &str =
     "only its own wait withdraws a question, and an answer is sent as its question is taken";
 
 /// The question a call puts to the person before it runs.
-#[cfg_attr(
-    not(feature = "test-tools"),
-    expect(
-        dead_code,
-        reason = "no tool of the table asks yet; the probe of the tests does"
-    )
-)]
 pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
     Approval { target: String, summary: String },
     /// A question in words with the choices offered; no choices for a free-form answer.
+    #[cfg_attr(
+        not(feature = "test-tools"),
+        expect(
+            dead_code,
+            reason = "no tool of the table clarifies yet; the probe of the tests does"
+        )
+    )]
     Clarify {
         question: String,
         choices: Vec<String>,
