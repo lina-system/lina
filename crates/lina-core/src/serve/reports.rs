@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::Uri;
+use axum::http::{StatusCode, Uri};
+use axum::routing::get;
+use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{App, Refusal, query};
@@ -38,7 +39,29 @@ const ONE: &str = concat!(
     FROM work.reports r WHERE report_id = $1 AND version = coalesce($2::bigint, newest)"
 );
 
-pub(super) async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/reports", get(list))
+        .route("/reports/{id}", get(one))
+}
+
+fn invalid_version() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_version",
+        "version must be a whole number from 1",
+    )
+}
+
+fn unknown_report() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_report",
+        "no report or version has this id",
+    )
+}
+
+async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
     let item = query(&uri, "item");
     let reports: Vec<Value> = app
         .store
@@ -51,7 +74,7 @@ pub(super) async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<V
     Ok(Json(json!({"reports": reports})))
 }
 
-pub(super) async fn one(
+async fn one(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -60,7 +83,7 @@ pub(super) async fn one(
         None => None,
         Some(text) => match text.parse::<i64>() {
             Ok(version) if version >= 1 => Some(version),
-            _ => return Err(Refusal::InvalidVersion),
+            _ => return Err(invalid_version()),
         },
     };
     let report: Option<Value> = app
@@ -71,5 +94,5 @@ pub(super) async fn one(
         })
         .await
         .map_err(Refusal::store)?;
-    report.map(Json).ok_or(Refusal::UnknownReport)
+    report.map(Json).ok_or_else(unknown_report)
 }

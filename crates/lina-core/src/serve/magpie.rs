@@ -8,9 +8,11 @@ mod usage;
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
+use axum::routing::get;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -18,7 +20,23 @@ use super::view::{stamped, tagged};
 use super::{App, Refusal, query};
 use crate::model::ModelError;
 
-pub(super) use settings::models;
+use settings::models;
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/models/state", get(models_state))
+        .route("/quota", get(quota))
+        .route("/usage", get(usage))
+        .route("/work/settings/models", get(models))
+}
+
+fn invalid_range() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_range",
+        "range must be today, 7d or 30d",
+    )
+}
 
 /// What `route` answers, an object, or the sentence saying why it cannot be read.
 async fn fetch(app: &App, route: &str) -> Result<Value, String> {
@@ -68,7 +86,7 @@ fn listed(data: &Value) -> Vec<&str> {
         .collect()
 }
 
-pub(super) async fn models_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+async fn models_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let fields = match fetch(&app, "/models").await {
         Ok(data) => {
             let models: Vec<Value> = listed(&data)
@@ -87,7 +105,7 @@ pub(super) async fn models_state(State(app): State<Arc<App>>, headers: HeaderMap
     tagged(&headers, &stamped(fields))
 }
 
-pub(super) async fn quota(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+async fn quota(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let fields = match fetch(&app, "/magpie/quotas?kept=1").await {
         Ok(data) => quota::view(&data),
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
@@ -95,14 +113,14 @@ pub(super) async fn quota(State(app): State<Arc<App>>, headers: HeaderMap) -> Re
     tagged(&headers, &stamped(fields))
 }
 
-pub(super) async fn usage(
+async fn usage(
     State(app): State<Arc<App>>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let range = query(&uri, "range").unwrap_or_else(|| "today".to_owned());
     if !["today", "7d", "30d"].contains(&range.as_str()) {
-        return Err(Refusal::InvalidRange);
+        return Err(invalid_range());
     }
     let fields = match fetch(&app, &format!("/magpie/usage?period={range}")).await {
         Ok(data) => usage::view(&data, &range),

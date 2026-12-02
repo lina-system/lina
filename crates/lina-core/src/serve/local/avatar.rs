@@ -18,13 +18,21 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8\xff";
 const CACHE: &str = "private, max-age=3600";
 
+fn unknown_avatar() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_avatar",
+        "no picture for this agent",
+    )
+}
+
 pub(super) async fn read(
     app: &App,
     agent: String,
     headers: &HeaderMap,
 ) -> Result<Response, Refusal> {
     if !is_name(&agent) {
-        return Err(Refusal::UnknownAvatar);
+        return Err(unknown_avatar());
     }
     let agents = app
         .store
@@ -32,14 +40,14 @@ pub(super) async fn read(
         .await
         .map_err(Refusal::store)?;
     if agents.iter().all(|known| known.id != agent) {
-        return Err(Refusal::UnknownAvatar);
+        return Err(unknown_avatar());
     }
     let home = app.home.clone();
     let (media, bytes) = tokio::task::spawn_blocking(move || stored(&home, &agent))
         .await
         .ok()
         .flatten()
-        .ok_or(Refusal::UnknownAvatar)?;
+        .ok_or_else(unknown_avatar)?;
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     let etag = format!("\"{:016x}\"", hasher.finish());

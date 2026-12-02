@@ -42,7 +42,7 @@ struct Standing {
     accounts: usize,
 }
 
-pub(in crate::serve) async fn models(
+pub(super) async fn models(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
