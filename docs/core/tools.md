@@ -53,6 +53,8 @@ Each tool has its own file under `tools/`. A new tool adds its file and one line
 
 - [`checklist`](tools/checklist.md)
 - [`clarify`](tools/clarify.md)
+- [`patch`](tools/patch.md)
 - [`read_file`](tools/read_file.md)
 - [`search_files`](tools/search_files.md)
 - [`terminal`](tools/terminal.md)
+- [`write_file`](tools/write_file.md)

@@ -228,7 +228,7 @@ pub fn resolve(raw: &str, workdir: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The path with `.` and `..` folded away without touching the file system, as `os.path.normpath`.
-fn normalize(path: &Path) -> PathBuf {
+pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -242,7 +242,7 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn is_device(path: &Path) -> bool {
+pub(super) fn is_device(path: &Path) -> bool {
     let path = path.to_string_lossy();
     DEVICES.contains(&path.as_ref())
         || path.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| path.ends_with(s))
