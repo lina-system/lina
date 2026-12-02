@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::{App, Refusal};
+use crate::forge::Author;
 
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -56,6 +57,18 @@ impl Device {
     /// The contract's `By` of a write made from this device.
     pub(super) fn by(&self) -> Value {
         json!({"kind": "app", "principal": self.login, "device": self.name})
+    }
+
+    /// Who a commit written from this device is by: the person of its login, or the core for an agent machine with
+    /// no login.
+    pub(super) fn author(&self) -> Author {
+        if self.login.is_empty() {
+            return Author::core();
+        }
+        Author {
+            name: self.login.clone(),
+            email: self.login.clone(),
+        }
     }
 }
 

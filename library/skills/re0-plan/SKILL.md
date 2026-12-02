@@ -1,6 +1,6 @@
 ---
 name: re0-plan
-description: "Open a paperthin iteration's casebook before re0-loop's first turn, seeded with real content the moment the folder exists, never an empty directory. User-invoked, paperthin-only: assumes the full skill package installed. Run when opening a new build cycle in this repo."
+description: "Open an iteration's casebook before re0-loop's first turn, seeded with real content the moment the folder exists, never an empty directory. User-invoked, and it assumes the whole set is present. Run when opening a new build cycle in this repo."
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,7 @@ Open `.re0/iteration/active/<version>-<workname>/` and write into it in the same
 
 ## Goal
 
-A written thesis, gate list, and step plan keep a cycle from drifting toward its first framing. A seeded folder lets a resumed session recover that context. `re0-plan` writes real content at creation for either cycle weight. It assumes the full paperthin package installed and names sibling skills directly: `re0-release` retires the folder, and `re0-memo` extends its seed instead of starting fresh. This repository's casebook convention is not a portable planning method.
+A written thesis, gate list, and step plan keep a cycle from drifting toward its first framing. A seeded folder lets a resumed session recover that context. `re0-plan` writes real content at creation for either cycle weight. It assumes the whole set is present and names sibling skills directly: `re0-release` retires the folder, and `re0-memo` extends its seed instead of starting fresh. This repository's casebook convention is not a portable planning method.
 
 ## Workflow
 
@@ -25,7 +25,7 @@ A written thesis, gate list, and step plan keep a cycle from drifting toward its
 ## Rules
 
 - **The folder is never empty at creation.** Both paths write real content as the folder is created, leaving resumable context at any session break.
-- **Not portable, by design.** This skill names paperthin siblings directly and assumes the full package installed, where the others degrade when a sibling is missing. It exists only to pair with `re0-release` and `re0-memo`, not to travel alone.
+- **Not portable, by design.** This skill names siblings in the set directly and assumes the whole set is present, where the others degrade when a sibling is missing. It exists only to pair with `re0-release` and `re0-memo`, not to travel alone.
 - **No padding.** Lightweight gets no `DESIGN`/`WORKFLOW`/`EVIDENCE`. Its `RETRO.local.md` seed is a one-paragraph task note, never a disguised `WORKFLOW.local.md`. Never force in a judgment skill or `re0-work` as a precaution.
 - **The folder's `<version>` is provisional.** Use `re0-release`'s discriminator, kind rather than size: against the artifact's own prior spec, a fix is patch; a new capability a user newly reaches for is minor. Keep the bump contingent on unresolved forks. Never commit to an unearned bump; a fork that could add a skill leaves it undecided until resolved.
 - **Docs stay aligned, like `re0-release` at ship time.** Changes to shippable surface always require an **AGENTS.md/README reflection gate**: each change lands in the doc whose reader needs it, and `re0-readme`'s audit is the check. This planning gate complements `re0-release`'s ship-time README step.

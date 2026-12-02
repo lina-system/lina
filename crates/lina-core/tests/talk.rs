@@ -18,6 +18,8 @@ mod clarify;
 mod compress;
 #[path = "talk/compress_order.rs"]
 mod compress_order;
+#[path = "talk/desk_inbox.rs"]
+mod desk_inbox;
 #[path = "talk/hooks.rs"]
 mod hooks;
 #[path = "talk/hooks_turn.rs"]

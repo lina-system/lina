@@ -1,8 +1,10 @@
-//! The forge, where a run's files are kept (lina#1472). A proven run's files are staged in the core's data folder
-//! (crate::artifacts) until [`drive`] commits them under the goal's folder of the area's repository; the forge copy is
-//! then the original, the row keeps the commit, and the staged copy goes. Every write to the forge is [`Forge::commit`].
+//! The forge, where a run's files are kept (lina#1472) and the Desk's repositories live (lina#1422). A proven run's
+//! files are staged in the core's data folder (crate::artifacts) until [`drive`] commits them under the goal's folder
+//! of the area's repository; the forge copy is then the original, the row keeps the commit, and the staged copy goes.
+//! Every write to the forge is [`Forge::commit`]. Callers hand it repositories, paths and commits already checked.
 //! The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads (lina#1032).
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -10,6 +12,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::artifacts;
@@ -26,6 +29,12 @@ pub const BRAIN: &str = "brain";
 /// The longest one git command may take, so a forge that hangs holds no pass for good.
 const GIT_LIMIT: Duration = Duration::from_secs(120);
 
+/// The email of the core's own commits, which tells them from the person's.
+const CORE_EMAIL: &str = "lina@localhost";
+
+/// The longest line of a text hit, in characters.
+const HIT_CHARS: usize = 200;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeError {
     #[error("git {0} failed: {1}")]
@@ -34,26 +43,102 @@ pub enum ForgeError {
     Timeout(String),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("the repository has no such file or version")]
+    Missing,
+}
+
+/// Who a commit is by.
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+impl Author {
+    /// The core itself, which commits what the agents made.
+    pub fn core() -> Self {
+        Self {
+            name: "LINA".to_owned(),
+            email: CORE_EMAIL.to_owned(),
+        }
+    }
+
+    pub fn is_core(&self) -> bool {
+        self.email == CORE_EMAIL
+    }
+}
+
+pub enum EntryKind {
+    Folder,
+    File,
+}
+
+/// A folder or file of a repository, by its path from the root.
+pub struct Entry {
+    pub path: String,
+    pub kind: EntryKind,
+}
+
+/// A commit that changed a file.
+pub struct Version {
+    pub commit: String,
+    /// Unix epoch seconds.
+    pub at: i64,
+    pub author: Author,
+    pub message: String,
+}
+
+/// `line` and `text` are None for a file whose name matched.
+pub struct Hit {
+    pub path: String,
+    pub line: Option<u64>,
+    pub text: Option<String>,
 }
 
 pub trait Forge: Sync {
-    /// Writes each `(name, bytes)` to `<folder>/<name>` on the default branch of `repo` in one commit, and returns the
-    /// commit that holds them. When the branch holds these bytes there already, it makes no commit and returns its head.
+    /// Writes each `(path, bytes)` on the default branch of `repo` in one commit by `author`, and returns the commit
+    /// that holds them. When the branch holds these bytes there already, it makes no commit and returns its head.
     fn commit(
         &self,
         repo: &str,
-        folder: &str,
         files: &[(String, Vec<u8>)],
+        author: &Author,
         message: &str,
     ) -> impl Future<Output = Result<String, ForgeError>> + Send;
 
-    /// The bytes of `path` at `commit` of `repo`.
+    /// The bytes of `path` at `commit` of `repo`, or at the head of its default branch when None.
     fn read(
         &self,
         repo: &str,
-        commit: &str,
+        commit: Option<&str>,
         path: &str,
     ) -> impl Future<Output = Result<Vec<u8>, ForgeError>> + Send;
+
+    /// Every folder and file at the head of the default branch of `repo`, in git's path order; none while it is empty.
+    fn tree(&self, repo: &str) -> impl Future<Output = Result<Vec<Entry>, ForgeError>> + Send;
+
+    /// The commits of the default branch of `repo` that changed `path`, newest first.
+    fn history(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> impl Future<Output = Result<Vec<Version>, ForgeError>> + Send;
+
+    /// git's unified diff of `path` from commit `from` to commit `to` of `repo`.
+    fn diff(
+        &self,
+        repo: &str,
+        path: &str,
+        from: &str,
+        to: &str,
+    ) -> impl Future<Output = Result<String, ForgeError>> + Send;
+
+    /// The files at the head of `repo` whose name holds `query`, then the lines of its text files that do, ignoring
+    /// case and taking `query` literally.
+    fn search(
+        &self,
+        repo: &str,
+        query: &str,
+    ) -> impl Future<Output = Result<Vec<Hit>, ForgeError>> + Send;
 
     /// The commit of the default branch of `repo`; None while the branch has no commit.
     fn head(&self, repo: &str) -> impl Future<Output = Result<Option<String>, ForgeError>> + Send;
@@ -72,11 +157,64 @@ pub trait Forge: Sync {
 pub struct Git {
     pub url: String,
     pub scratch: PathBuf,
+    /// Where the inbox's head is checked out, for the agents' file tools.
+    pub inbox: PathBuf,
+    /// The core is the forge's one writer: held from a write's clone to its end, a write never loses its push to
+    /// another write of this core, and the inbox's working copy has one writer.
+    writes: Mutex<()>,
 }
 
 impl Git {
+    /// The forge at `url`, working under the LINA home `home`.
+    pub fn new(url: &str, home: &Path) -> Self {
+        Self {
+            url: url.to_owned(),
+            scratch: home.join("forge"),
+            inbox: home.join("desk").join("inbox"),
+            writes: Mutex::new(()),
+        }
+    }
+
     fn url(&self, repo: &str) -> String {
         self.url.replace("{repo}", repo)
+    }
+
+    /// Makes `inbox` hold the files of the inbox's head, however a previous run left the folder.
+    pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
+        let _writes = self.writes.lock().await;
+        self.check_out().await
+    }
+
+    /// [`Git::check_out_inbox`] for a caller that holds `writes`.
+    async fn check_out(&self) -> Result<(), ForgeError> {
+        let url = self.url(INBOX);
+        let inbox = &self.inbox;
+        tokio::fs::create_dir_all(inbox).await?;
+        if !tokio::fs::try_exists(inbox.join(".git")).await? {
+            git(inbox, &["init", "--quiet"], None, &[]).await?;
+        }
+        // git fails to fetch the head of an empty repository, which has nothing to check out.
+        if git(inbox, &["ls-remote", "--", &url, "HEAD"], None, &[])
+            .await?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        git(
+            inbox,
+            &["fetch", "--quiet", "--depth", "1", "--", &url],
+            None,
+            &[],
+        )
+        .await?;
+        git(
+            inbox,
+            &["reset", "--quiet", "--hard", "FETCH_HEAD"],
+            None,
+            &[],
+        )
+        .await?;
+        Ok(())
     }
 
     /// Runs `body` in a new folder under `scratch`, then removes the folder however it ended.
@@ -92,12 +230,12 @@ impl Git {
     }
 }
 
-/// One git command in `dir` with `input` on its stdin and, when given, its own index file; its stdout.
+/// One git command in `dir` with `input` on its stdin and `envs` over the core's own; its stdout.
 async fn git(
     dir: &Path,
     args: &[&str],
     input: Option<&[u8]>,
-    index: Option<&Path>,
+    envs: &[(&str, &OsStr)],
 ) -> Result<Vec<u8>, ForgeError> {
     let name = args[0].to_owned();
     let mut command = Command::new("git");
@@ -105,13 +243,16 @@ async fn git(
         .current_dir(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // A path from a request is a path, never pathspec magic.
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_AUTHOR_NAME", "LINA")
-        .env("GIT_AUTHOR_EMAIL", "lina@localhost")
+        .env("GIT_AUTHOR_EMAIL", CORE_EMAIL)
         .env("GIT_COMMITTER_NAME", "LINA")
-        .env("GIT_COMMITTER_EMAIL", "lina@localhost")
+        .env("GIT_COMMITTER_EMAIL", CORE_EMAIL)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .envs(envs.iter().copied())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -120,9 +261,6 @@ async fn git(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
     let mut child = command.spawn()?;
     if let Some(input) = input {
         let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -143,80 +281,119 @@ async fn line(
     dir: &Path,
     args: &[&str],
     input: Option<&[u8]>,
-    index: Option<&Path>,
+    envs: &[(&str, &OsStr)],
 ) -> Result<String, ForgeError> {
-    let stdout = git(dir, args, input, index).await?;
+    let stdout = git(dir, args, input, envs).await?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+}
+
+/// A clone of every commit and tree and of no file's contents, which git fetches when a command needs one. A forge that
+/// cannot filter sends a whole clone, which works the same.
+const NO_CONTENTS: &str = "--filter=blob:none";
+
+/// A bare clone of the default branch of `url` as `<scratch>/repo`, `how` deep; the clone and its head, None while the
+/// branch is unborn.
+async fn clone(
+    scratch: &Path,
+    url: &str,
+    how: &str,
+) -> Result<(PathBuf, Option<String>), ForgeError> {
+    let args = [
+        "clone",
+        "--quiet",
+        "--bare",
+        how,
+        "--no-tags",
+        "--single-branch",
+        "--",
+        url,
+        "repo",
+    ];
+    git(scratch, &args, None, &[]).await?;
+    let dir = scratch.join("repo");
+    let verify = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
+    let head = line(&dir, &verify, None, &[]).await.ok();
+    Ok((dir, head))
 }
 
 impl Forge for Git {
     async fn commit(
         &self,
         repo: &str,
-        folder: &str,
         files: &[(String, Vec<u8>)],
+        author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
+        let _writes = self.writes.lock().await;
         let url = self.url(repo);
-        self.scratched(async |scratch| {
-            let args = [
-                "clone",
-                "--quiet",
-                "--bare",
-                "--depth",
-                "1",
-                "--no-tags",
-                "--single-branch",
-                "--",
-                &url,
-                "repo",
-            ];
-            git(scratch, &args, None, None).await?;
-            let dir = scratch.join("repo");
-            let index = scratch.join("index");
-            let index = Some(index.as_path());
-            let head = line(
-                &dir,
-                &["rev-parse", "--quiet", "--verify", "HEAD^{commit}"],
-                None,
-                None,
-            )
-            .await
-            .ok();
-            let branch = line(&dir, &["symbolic-ref", "HEAD"], None, None).await?;
-            match &head {
-                Some(head) => git(&dir, &["read-tree", head], None, index).await?,
-                None => git(&dir, &["read-tree", "--empty"], None, index).await?,
-            };
-            for (name, bytes) in files {
-                let oid = line(&dir, &["hash-object", "-w", "--stdin"], Some(bytes), None).await?;
-                let entry = format!("100644,{oid},{folder}/{name}");
-                let args = ["update-index", "--add", "--cacheinfo", &entry];
-                git(&dir, &args, None, index).await?;
-            }
-            let tree = line(&dir, &["write-tree"], None, index).await?;
-            let mut args = vec!["commit-tree", &tree, "-m", message];
-            if let Some(head) = &head {
-                let head_tree = format!("{head}^{{tree}}");
-                if line(&dir, &["rev-parse", &head_tree], None, None).await? == tree {
-                    return Ok(head.clone());
+        let commit = self
+            .scratched(async |scratch| {
+                let (dir, head) = clone(scratch, &url, "--depth=1").await?;
+                let index = scratch.join("index");
+                let index = [("GIT_INDEX_FILE", index.as_os_str())];
+                let branch = line(&dir, &["symbolic-ref", "HEAD"], None, &[]).await?;
+                match &head {
+                    Some(head) => git(&dir, &["read-tree", head], None, &index).await?,
+                    None => git(&dir, &["read-tree", "--empty"], None, &index).await?,
+                };
+                for (path, bytes) in files {
+                    let oid =
+                        line(&dir, &["hash-object", "-w", "--stdin"], Some(bytes), &[]).await?;
+                    // A file that is executable on the branch stays executable.
+                    let listed = match &head {
+                        Some(head) => line(&dir, &["ls-tree", head, "--", path], None, &[]).await?,
+                        None => String::new(),
+                    };
+                    let mode = if listed.starts_with("100755 ") {
+                        "100755"
+                    } else {
+                        "100644"
+                    };
+                    let entry = format!("{mode},{oid},{path}");
+                    let args = ["update-index", "--add", "--cacheinfo", &entry];
+                    git(&dir, &args, None, &index).await?;
                 }
-                args.extend(["-p", head]);
-            }
-            let commit = line(&dir, &args, None, None).await?;
-            // Not forced: a branch that moved since the clone refuses the push, and the next pass commits on its head.
-            let refspec = format!("{commit}:{branch}");
-            git(&dir, &["push", "--quiet", "--", &url, &refspec], None, None).await?;
-            Ok(commit)
-        })
-        .await
+                let tree = line(&dir, &["write-tree"], None, &index).await?;
+                let mut args = vec!["commit-tree", &tree, "-m", message];
+                if let Some(head) = &head {
+                    let head_tree = format!("{head}^{{tree}}");
+                    if line(&dir, &["rev-parse", &head_tree], None, &[]).await? == tree {
+                        return Ok(head.clone());
+                    }
+                    args.extend(["-p", head]);
+                }
+                let by = [
+                    ("GIT_AUTHOR_NAME", OsStr::new(&author.name)),
+                    ("GIT_AUTHOR_EMAIL", OsStr::new(&author.email)),
+                ];
+                let commit = line(&dir, &args, None, &by).await?;
+                // Not forced: a branch that moved since the clone refuses the push, and the next pass commits on its
+                // head.
+                let refspec = format!("{commit}:{branch}");
+                git(&dir, &["push", "--quiet", "--", &url, &refspec], None, &[]).await?;
+                Ok(commit)
+            })
+            .await?;
+        // The forge holds the file whatever the check-out does; the next write or start checks out again.
+        if repo == INBOX
+            && let Err(error) = self.check_out().await
+        {
+            eprintln!("lina-core: checking out the inbox: {error}");
+        }
+        Ok(commit)
     }
 
-    async fn read(&self, repo: &str, commit: &str, path: &str) -> Result<Vec<u8>, ForgeError> {
+    async fn read(
+        &self,
+        repo: &str,
+        commit: Option<&str>,
+        path: &str,
+    ) -> Result<Vec<u8>, ForgeError> {
         let url = self.url(repo);
         self.scratched(async |scratch| {
-            git(scratch, &["init", "--quiet", "--bare", "repo"], None, None).await?;
+            git(scratch, &["init", "--quiet", "--bare", "repo"], None, &[]).await?;
             let dir = scratch.join("repo");
+            let wanted = commit.unwrap_or("HEAD");
             let args = [
                 "fetch",
                 "--quiet",
@@ -225,16 +402,158 @@ impl Forge for Git {
                 "--no-tags",
                 "--",
                 &url,
-                commit,
+                wanted,
             ];
-            git(&dir, &args, None, None).await?;
-            git(
-                &dir,
-                &["cat-file", "blob", &format!("{commit}:{path}")],
-                None,
-                None,
-            )
-            .await
+            if let Err(error) = git(&dir, &args, None, &[]).await {
+                // A forge that answers has no such commit, or no head at all.
+                return match git(&dir, &["ls-remote", "--", &url], None, &[]).await {
+                    Ok(_) => Err(ForgeError::Missing),
+                    Err(_) => Err(error),
+                };
+            }
+            let object = format!("FETCH_HEAD:{path}");
+            git(&dir, &["cat-file", "blob", &object], None, &[])
+                .await
+                .map_err(|_| ForgeError::Missing)
+        })
+        .await
+    }
+
+    async fn tree(&self, repo: &str) -> Result<Vec<Entry>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let (dir, head) = clone(scratch, &url, NO_CONTENTS).await?;
+            if head.is_none() {
+                return Ok(Vec::new());
+            }
+            let listed = git(&dir, &["ls-tree", "-r", "-t", "-z", "HEAD"], None, &[]).await?;
+            Ok(listed
+                .split(|byte| *byte == 0)
+                .filter_map(|entry| {
+                    // `<mode> <type> <object>\t<path>`
+                    let entry = String::from_utf8_lossy(entry);
+                    let (meta, path) = entry.split_once('\t')?;
+                    let kind = match meta.split(' ').nth(1)? {
+                        "tree" => EntryKind::Folder,
+                        "blob" => EntryKind::File,
+                        // A submodule, which is not the Desk's.
+                        _ => return None,
+                    };
+                    Some(Entry {
+                        path: path.to_owned(),
+                        kind,
+                    })
+                })
+                .collect())
+        })
+        .await
+    }
+
+    async fn history(&self, repo: &str, path: &str) -> Result<Vec<Version>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let (dir, head) = clone(scratch, &url, NO_CONTENTS).await?;
+            head.ok_or(ForgeError::Missing)?;
+            let format = "--format=%H%x1f%at%x1f%an%x1f%ae%x1f%s";
+            let log = git(&dir, &["log", "-z", format, "--", path], None, &[]).await?;
+            let versions: Vec<Version> = log
+                .split(|byte| *byte == 0)
+                .filter_map(|record| {
+                    let record = String::from_utf8_lossy(record);
+                    let fields: Vec<&str> = record.splitn(5, '\x1f').collect();
+                    let [commit, at, name, email, message] = fields[..] else {
+                        return None;
+                    };
+                    Some(Version {
+                        commit: commit.to_owned(),
+                        at: at.parse().ok()?,
+                        author: Author {
+                            name: name.to_owned(),
+                            email: email.to_owned(),
+                        },
+                        message: message.to_owned(),
+                    })
+                })
+                .collect();
+            if versions.is_empty() {
+                return Err(ForgeError::Missing);
+            }
+            Ok(versions)
+        })
+        .await
+    }
+
+    async fn diff(
+        &self,
+        repo: &str,
+        path: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<String, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let (dir, head) = clone(scratch, &url, NO_CONTENTS).await?;
+            head.ok_or(ForgeError::Missing)?;
+            let diff = git(&dir, &["diff", from, to, "--", path], None, &[])
+                .await
+                .map_err(|_| ForgeError::Missing)?;
+            Ok(String::from_utf8_lossy(&diff).into_owned())
+        })
+        .await
+    }
+
+    async fn search(&self, repo: &str, query: &str) -> Result<Vec<Hit>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            // Text search reads every file's contents, so the clone holds them.
+            let (dir, head) = clone(scratch, &url, "--depth=1").await?;
+            if head.is_none() {
+                return Ok(Vec::new());
+            }
+            let lowered = query.to_lowercase();
+            let names = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
+            let names = git(&dir, &names, None, &[]).await?;
+            let mut hits: Vec<Hit> = names
+                .split(|byte| *byte == 0)
+                .map(String::from_utf8_lossy)
+                .filter(|path| {
+                    let name = path.rsplit('/').next().unwrap_or_default();
+                    name.to_lowercase().contains(&lowered)
+                })
+                .map(|path| Hit {
+                    path: path.into_owned(),
+                    line: None,
+                    text: None,
+                })
+                .collect();
+            let args = ["grep", "-n", "-I", "-i", "-F", "-z", "-e", query, "HEAD"];
+            let found = match git(&dir, &args, None, &[]).await {
+                Ok(found) => found,
+                // grep exits 1 with nothing on stderr when no line matched.
+                Err(ForgeError::Git(_, stderr)) if stderr.is_empty() => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            for found in found.split(|byte| *byte == b'\n') {
+                // `HEAD:<path>\0<line>\0<text>`
+                let mut parts = found.splitn(3, |byte| *byte == 0);
+                let (Some(path), Some(line), Some(text)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                let path = path.strip_prefix(b"HEAD:").unwrap_or(path);
+                hits.push(Hit {
+                    path: String::from_utf8_lossy(path).into_owned(),
+                    line: String::from_utf8_lossy(line).parse().ok(),
+                    text: Some(
+                        String::from_utf8_lossy(text)
+                            .chars()
+                            .take(HIT_CHARS)
+                            .collect(),
+                    ),
+                });
+            }
+            Ok(hits)
         })
         .await
     }
@@ -242,7 +561,7 @@ impl Forge for Git {
     async fn head(&self, repo: &str) -> Result<Option<String>, ForgeError> {
         let url = self.url(repo);
         self.scratched(async |scratch| {
-            let listed = git(scratch, &["ls-remote", "--", &url, "HEAD"], None, None).await?;
+            let listed = git(scratch, &["ls-remote", "--", &url, "HEAD"], None, &[]).await?;
             // The pattern also matches a ref that ends in /HEAD; the default branch is the one named HEAD itself.
             Ok(String::from_utf8_lossy(&listed)
                 .lines()
@@ -260,7 +579,7 @@ impl Forge for Git {
     ) -> Result<Vec<(String, Vec<u8>)>, ForgeError> {
         let url = self.url(repo);
         self.scratched(async |scratch| {
-            git(scratch, &["init", "--quiet", "--bare", "repo"], None, None).await?;
+            git(scratch, &["init", "--quiet", "--bare", "repo"], None, &[]).await?;
             let dir = scratch.join("repo");
             let args = [
                 "fetch",
@@ -272,8 +591,8 @@ impl Forge for Git {
                 &url,
                 commit,
             ];
-            git(&dir, &args, None, None).await?;
-            let tree = git(&dir, &["ls-tree", "-r", "-z", commit], None, None).await?;
+            git(&dir, &args, None, &[]).await?;
+            let tree = git(&dir, &["ls-tree", "-r", "-z", commit], None, &[]).await?;
             let mut files = Vec::new();
             for entry in tree.split(|&byte| byte == 0) {
                 // `<mode> <type> <object>\t<path>`. Only a mode of 100 is a file: a symbolic link (120) is not, as the
@@ -289,7 +608,7 @@ impl Forge for Git {
                 {
                     continue;
                 }
-                let bytes = git(&dir, &["cat-file", "blob", object], None, None).await?;
+                let bytes = git(&dir, &["cat-file", "blob", object], None, &[]).await?;
                 files.push((path.to_owned(), bytes));
             }
             Ok(files)
@@ -387,16 +706,11 @@ async fn commit(
     let mut files = Vec::new();
     for (name, sha256) in &run.files {
         let bytes = tokio::fs::read(artifacts::blob(home, run.run, sha256)).await?;
-        files.push((name.clone(), bytes));
+        files.push((path(run.goal, name), bytes));
     }
     let message = format!("{} (run {})", run.title, run.run.0);
     let commit = forge
-        .commit(
-            repo(run.area.as_deref()),
-            &run.goal.to_string(),
-            &files,
-            &message,
-        )
+        .commit(repo(run.area.as_deref()), &files, &Author::core(), &message)
         .await?;
     store
         .shared(async |transaction| {
