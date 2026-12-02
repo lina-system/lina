@@ -16,6 +16,8 @@ The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPI
 `http://127.0.0.1:3425/v1`) and `LINA_HOME` as `lina-core serve` does, and `LINA_STORE_OWNER_DSN` as
 `lina-core agent set` does: only the owner writes `memory.agents`. It offers the MCP servers of `LINA_HOME` as `serve`
 does, and it does not write the default web servers into a home. A tool call may run 60 seconds, `serve`'s default.
+It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
+compression runs the summary refiner itself.
 
 The check takes the core lock ([lock.md](lock.md)), so it is the core of its store while it runs. Run it on a scratch
 store migrated with `lina-core migrate`, or on a store whose core is stopped. It adds rows and deletes none: one agent

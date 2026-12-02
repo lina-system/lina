@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
@@ -98,6 +99,9 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         home: run.home,
         model: run.model,
         questions: Arc::default(),
+        // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
+        // compression runs the summary refiner itself.
+        refine: Notify::new(),
         shells: Shells::default(),
         steers: Steers::default(),
         store,
