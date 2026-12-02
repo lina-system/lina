@@ -52,6 +52,9 @@ pub struct Given {
     pub brief: String,
     pub repo: Option<String>,
     pub base: Option<String>,
+    /// The files of the skills the run needs.
+    #[serde(default)]
+    pub skills: Option<lina_core::run_skills::Skills>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -68,7 +71,7 @@ pub struct Report {
     /// None when a signal ended the tool or its set-up failed.
     pub exit_code: Option<i32>,
     /// The text of work/RESULT.md.
-    pub memo: Option<String>,
+    pub result: Option<String>,
     /// The commit origin's branch of the task had after this run's last push.
     pub head: Option<String>,
 }
@@ -186,7 +189,7 @@ impl Core {
     }
 
     /// Puts one file of the run under its claim, with the sha256 the core checks it against. Anything but success is
-    /// an error: the core rejects a run whose memo names a file it never got, so a failed upload is logged and not
+    /// an error: the core rejects a run whose result names a file it never got, so a failed upload is logged and not
     /// tried again.
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
         let mut url = Url::parse(&self.base)?;

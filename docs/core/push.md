@@ -41,11 +41,11 @@ need the token, as every path does.
 
 ## What pushes
 
-Only a question to the person: each open wait of the work record, which is each row of `work.items` with
-`on_person`. One SQL read builds every wanted message whole: the tag `wait:<item id>`, the kind `ask`, the item id as
+Only a question to the person: each open to-do of the work record, which is each row of `work.items` with
+`on_person`. One SQL read builds every wanted message whole: the tag `todo:<item id>`, the kind `ask`, the item id as
 the target, the item's `since` as `at`, the item's title, and as the body the keeping agent's name, then ` · ` and the
-goal's title when the wait has a goal. Title and body are cut to 300 characters. A change of the wait changes its
-message, so it is sent again under the same tag; an answered wait is no longer wanted, so its tag gets a `close`.
+goal's title when the to-do has a goal. Title and body are cut to 300 characters. A change of the to-do changes its
+message, so it is sent again under the same tag; an answered to-do is no longer wanted, so its tag gets a `close`.
 An agent's reply to the person's word and a stopped task are not pushed: the core's record has no source for them
 yet. Nothing marks a notice read.
 
@@ -67,6 +67,6 @@ more until the next sweep.
 ## What a restart does
 
 The sender keeps no state of its own: what each device shows is a row of `work.pushes`, written only after its push
-service accepted the message. A core that starts again sends each device the difference between the open waits and
+service accepted the message. A core that starts again sends each device the difference between the open to-dos and
 those rows, so what changed while it was down goes out once and nothing it already sent goes out again. A message
 whose answer was lost when the core stopped is sent again, and the device replaces it under the same tag.

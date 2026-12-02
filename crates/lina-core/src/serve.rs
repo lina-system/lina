@@ -31,11 +31,13 @@ use axum::{Json, Router};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast};
 use url::form_urlencoded;
 
+use crate::ask::Questions;
 use crate::mcp::Servers;
 use crate::model::Magpie;
+use crate::refine;
 use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
@@ -56,6 +58,8 @@ pub struct Core {
     pub model: Magpie,
     /// Who may write through the app.
     pub owner: Owner,
+    /// The longest a question to the person holds a turn; then it becomes their to-do.
+    pub question_limit: Duration,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
@@ -140,7 +144,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         services: Services {
             home: core.home,
             model: core.model,
-            questions: Arc::default(),
+            questions: Arc::new(Questions::new(core.question_limit)),
+            refine: Notify::new(),
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),
@@ -180,6 +185,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(runner::judging(Arc::clone(&app)));
+    let refining = Arc::clone(&app);
+    tokio::spawn(async move { refine::run(&refining.services).await });
     tokio::spawn(talk::schedules(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

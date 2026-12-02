@@ -48,6 +48,9 @@ paths:
     post:
       operationId: runnerPoll
       summary: Renews the leases of the runs the runner holds and hands out at most one new run; it answers at once.
+      description: >
+        A new run carries the files of its task's skills. When the core cannot give them, as when a named or called
+        skill is missing, the run ends unverified with cause `skills: ...` and this poll hands out no run.
       requestBody:
         required: true
         content:
@@ -99,11 +102,11 @@ paths:
   /runs/{run}/artifacts/{name}:
     put:
       operationId: runnerArtifactPut
-      summary: Uploads one file of a running run under its claim; the run's memo may name it in `artifacts`.
+      summary: Uploads one file of a running run under its claim; the run's result may name it in `artifacts`.
       description: >
         `name` may hold `/` to put the file in a folder of the run's. The core stages the bytes under the run and
         records their sha256, replacing an earlier upload of the same name. When the run ends, the core's check
-        rejects the run if its memo names a file that was not uploaded. A body may be up to 64 MiB.
+        rejects the run if its result names a file that was not uploaded. A body may be up to 64 MiB.
       parameters:
         - name: run
           in: path
@@ -220,7 +223,7 @@ components:
         failing:
           type: array
           description: >
-            The tools that failed their proof run. A failing tool takes no runs. The core raises one wait on the person
+            The tools that failed their proof run. A failing tool takes no runs. The core raises one to-do on the person
             for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
             again. Left out, it is empty.
           items:
@@ -269,7 +272,7 @@ components:
           description: The core's lease in seconds, which paces the runner's polls.
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base]
+      required: [run, claim, task, tool, brief, repo, base, skills]
       properties:
         run:
           type: string
@@ -293,9 +296,45 @@ components:
         base:
           type: string
           nullable: true
+        skills:
+          nullable: true
+          description: The skills of the run's task; null when the task names none.
+          allOf:
+            - $ref: "#/components/schemas/Skills"
+    Skills:
+      type: object
+      required: [version, skills]
+      properties:
+        version:
+          type: string
+          description: >
+            The version of the core's skills folder the files were read from: 16 hex characters of a sha256 over every
+            skill in it.
+        skills:
+          type: array
+          description: The task's skills in its order, then the skills they call, breadth first, each once.
+          items:
+            type: object
+            required: [name, files]
+            properties:
+              name:
+                type: string
+              files:
+                type: array
+                items:
+                  type: object
+                  required: [path, content]
+                  properties:
+                    path:
+                      type: string
+                      description: Relative to the skill's folder, with `/` between its parts.
+                    content:
+                      type: string
+                      format: byte
+                      description: The file's bytes in base64.
     EndReport:
       type: object
-      required: [claim, cause, exit_code, memo, head]
+      required: [claim, cause, exit_code, result, head]
       properties:
         claim:
           type: string
@@ -306,7 +345,7 @@ components:
         exit_code:
           type: integer
           nullable: true
-        memo:
+        result:
           type: string
           nullable: true
           description: The text of the run's RESULT.md. `lina-runner` sends its first 64 KiB.

@@ -193,6 +193,11 @@ async fn pass(
     (response.status(), response.bytes().await.unwrap())
 }
 
+/// The HOME of the runner of this machine folder: a folder beside it.
+pub fn home(folder: &Path) -> PathBuf {
+    folder.with_extension("home")
+}
+
 /// `lina-runner run` on one machine's folder, killed when dropped.
 pub struct Runner {
     child: Child,
@@ -212,7 +217,7 @@ impl Runner {
     }
 
     /// Writes the folder's state.json and starts the runner against the core at `base`, with `bin` and the system's
-    /// folders as its PATH, and these flags.
+    /// folders as its PATH, the folder's [`home`] as its HOME, and these flags.
     pub fn start_at(
         folder: &Path,
         base: &str,
@@ -227,11 +232,15 @@ impl Runner {
         // No folder of the test machine's own: the runner proves every coding tool it finds, and must find only the
         // stand-ins.
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        // A HOME of the test's own, which a test can scan for what a run wrote outside its task folder.
+        let home = home(folder);
+        fs::create_dir_all(&home).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_lina-runner"))
             .arg("run")
             .arg(folder)
             .args(flags)
             .env("PATH", path)
+            .env("HOME", home)
             .envs(GIT)
             .spawn()
             .unwrap();

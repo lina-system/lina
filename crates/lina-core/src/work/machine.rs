@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::{EndedBy, Kind, MachineId, NewWait, WaitId, event, lock, wait_close, wait_open};
+use super::{EndedBy, Kind, MachineId, NewTodo, TodoId, event, lock, todo_close, todo_open};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`. A `tools`
@@ -48,8 +48,8 @@ const SEEN: &str = "UPDATE work.machines
 
 const KEEPER: &str = "SELECT keeper, name FROM work.machines WHERE machine_id = $1";
 
-const OPEN_TOOL_WAITS: &str =
-    "SELECT wait_id FROM work.waits WHERE once_key = ANY($1) AND state = 'open'";
+const OPEN_TOOL_TODOS: &str =
+    "SELECT todo_id FROM work.todos WHERE once_key = ANY($1) AND state = 'open'";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -155,13 +155,13 @@ pub struct FailingTool<'a> {
     pub recommend: &'a str,
 }
 
-/// The key of the one wait a failing tool holds on a machine.
+/// The key of the one to-do a failing tool holds on a machine.
 fn tool_key(machine: MachineId, tool: &str) -> String {
     format!("tool:{}:{tool}", machine.0)
 }
 
-/// Keeps the person's waits on the machine's tools. A failing tool opens one wait, kept by the machine's keeper; the
-/// open key makes a repeated poll open no second. A tool that passed its proof ends its wait itself.
+/// Keeps the person's to-dos on the machine's tools. A failing tool opens one to-do, kept by the machine's keeper; the
+/// open key makes a repeated poll open no second. A tool that passed its proof ends its to-do itself.
 pub async fn machine_tools(
     transaction: &Transaction<'_>,
     machine: MachineId,
@@ -176,7 +176,7 @@ pub async fn machine_tools(
         for failed in failing {
             let what = format!("{} on machine {name} failed its proof run", failed.tool);
             let key = tool_key(machine, failed.tool);
-            let new = NewWait {
+            let new = NewTodo {
                 goal: None,
                 task: None,
                 what: &what,
@@ -188,13 +188,13 @@ pub async fn machine_tools(
                 options: &[],
                 due: None,
             };
-            wait_open(transaction, &keeper, new).await?;
+            todo_open(transaction, &keeper, new).await?;
         }
     }
     let keys: Vec<String> = passing.iter().map(|tool| tool_key(machine, tool)).collect();
-    for row in transaction.query(OPEN_TOOL_WAITS, &[&keys]).await? {
+    for row in transaction.query(OPEN_TOOL_TODOS, &[&keys]).await? {
         let answer = "the tool passed its proof run";
-        wait_close(transaction, WaitId(row.get(0)), answer, EndedBy::Core).await?;
+        todo_close(transaction, TodoId(row.get(0)), answer, EndedBy::Core).await?;
     }
     Ok(())
 }

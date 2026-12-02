@@ -23,9 +23,11 @@ const OFFERED: &[&str] = &[
     "patch",
     "read_file",
     "report",
-    "schedule_set",
+    "routine_set",
     "search",
     "search_files",
+    "skill_view",
+    "skills_list",
     "terminal",
     "write_file",
 ];
