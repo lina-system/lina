@@ -14,8 +14,8 @@ info:
   description: >
     The work settings are keys of the LINA root's config.yaml (devices.workers, worker.default_runner,
     worker.runners, worker.models, worker.routing, worker.access). Every change is a new revision with one audit line; the ETag
-    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. Errors are
-    `{error: {code, message}}`.
+    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. The core's errors are
+    `{error: {code, message}}` (Error); the Python relay's writes answer `{detail}` (Detail).
 servers:
   - url: /api/lina
 paths:
@@ -91,7 +91,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/HistoryView"
         "400":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/CoreRefused"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -118,7 +118,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/CoreRefused"
         "500":
           $ref: "#/components/responses/StoreError"
   /work/settings/rollback:
@@ -188,7 +188,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RouteView"
         "400":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/CoreRefused"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -224,7 +224,13 @@ components:
           schema:
             $ref: "#/components/schemas/WriteResult"
     Refused:
-      description: Refused; nothing written. `invalid_limit`, `unknown_revision` and `invalid_route` are the core's.
+      description: Refused; nothing written. Served by the Python relay until it goes; the core answers CoreRefused.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Detail"
+    CoreRefused:
+      description: Refused. `invalid_limit`, `unknown_revision` and `invalid_route`.
       content:
         application/json:
           schema:
@@ -249,7 +255,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: "#/components/schemas/Detail"
     Invalid:
       description: The settings would not be valid; nothing written.
       content:
@@ -257,6 +263,13 @@ components:
           schema:
             $ref: "#/components/schemas/ValidationError"
   schemas:
+    Detail:
+      type: object
+      description: Served by the Python relay until it goes; the core answers Error.
+      required: [detail]
+      properties:
+        detail:
+          type: string
     Error:
       type: object
       required: [error]
@@ -290,18 +303,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PathError"
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-            message:
-              type: string
     SourceError:
       type: object
       additionalProperties: false
@@ -707,7 +708,9 @@ components:
             type: string
         errors:
           type: array
-          description: "{source: magpie} when magpie could not be read: `models` is empty and the state of every named model is unknown."
+          description: >
+            {source: magpie} when magpie could not be read. The core: `models` is empty and the state of every named
+            model is unknown. (The Python route: `models` is the last good list, up to 10 min.)
           items:
             $ref: "#/components/schemas/SourceError"
     RouteRequest:
