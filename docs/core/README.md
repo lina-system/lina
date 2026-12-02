@@ -44,6 +44,7 @@ reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it 
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
 holds the runs' files and the Desk ([judge.md](judge.md#files), [desk.md](desk.md)); without it the files of a run
 stay staged and every Desk path but the lookup answers `502 forge_error`.
+`--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 
@@ -55,9 +56,11 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
+- [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
 - [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
+- [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
 - [point.md](point.md): messages that point at a work item or a report, and their writer
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
