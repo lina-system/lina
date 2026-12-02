@@ -446,7 +446,7 @@ def test_named_custom_provider_wins_over_builtin_alias(monkeypatch):
 # GHSA-76xc-57q6-vm5m — Ollama URL substring leak
 #
 # Same bug class as the previously-fixed GHSA-xf8p-v2cg-h7h5 (OpenRouter).
-# _resolve_openrouter_runtime's custom-endpoint branch selects OLLAMA_API_KEY
+# _resolve_bare_custom_runtime selects OLLAMA_API_KEY
 # when the base_url "looks like" ollama.com. Previous implementation used
 # raw substring match; a custom base_url whose PATH or look-alike host
 # merely contained "ollama.com" leaked OLLAMA_API_KEY to that endpoint.
@@ -454,7 +454,7 @@ def test_named_custom_provider_wins_over_builtin_alias(monkeypatch):
 # ---------------------------------------------------------------------------
 
 class TestOllamaUrlSubstringLeak:
-    """Call-site regression tests for the fix in _resolve_openrouter_runtime."""
+    """Call-site regression tests for the fix in _resolve_bare_custom_runtime."""
 
     def _make_cfg(self, base_url):
         return {"base_url": base_url, "api_key": "", "provider": "custom"}

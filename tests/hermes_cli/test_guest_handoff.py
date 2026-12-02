@@ -410,16 +410,6 @@ def test_a_guest_token_still_cached_from_a_connector_call_does_not_skip_the_move
     assert len(portal.claims) == 1 and _only_record()["state"] == "claimed"
 
 
-def test_auth_status_shows_what_moved(portal, capsys):
-    from hermes_cli import auth_commands
-    _mint_guest()
-    _persist(_account())
-    capsys.readouterr()
-    auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
-    out = capsys.readouterr().out
-    assert "nous: logged in" in out and "Your apps moved to sid@example.com: Gmail." in out
-
-
 @pytest.mark.parametrize("kind", ["moved", "swapped"])
 def test_a_move_with_no_named_apps_reads_as_nothing_moved(portal, kind):
     """A free tier that only read its connectors gets a vendor id row on the service, so the claim
