@@ -25,7 +25,7 @@ use super::{alpha, client, data, events, frames, owner, read, send, turns};
 const REDACTED: &str = "«redacted-secret»";
 
 /// Posts a message and reads the whole response body, within a minute.
-async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
+pub(super) async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
     tokio::time::timeout(Duration::from_secs(60), async {
         send(core, agent, message).await.text().await.unwrap()
     })
@@ -34,7 +34,7 @@ async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
 }
 
 /// The tool results of a request body, `(tool_call_id, content parsed)` in order.
-fn parsed(body: &Value) -> Vec<(String, Value)> {
+pub(super) fn parsed(body: &Value) -> Vec<(String, Value)> {
     body["messages"]
         .as_array()
         .unwrap()
@@ -59,7 +59,7 @@ fn offered(body: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn call(id: &str, name: &str, arguments: Value) -> (String, String, Value) {
+pub(super) fn call(id: &str, name: &str, arguments: Value) -> (String, String, Value) {
     (id.to_owned(), name.to_owned(), arguments)
 }
 
@@ -89,7 +89,7 @@ async fn stop(core: &Core, agent: &str) -> reqwest::Response {
 }
 
 /// A fresh LINA_HOME of this test under the target's temporary directory, holding this mcp.json.
-fn home(name: &str, servers: Value) -> PathBuf {
+pub(super) fn home(name: &str, servers: Value) -> PathBuf {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
@@ -102,19 +102,19 @@ fn home(name: &str, servers: Value) -> PathBuf {
 }
 
 /// A core whose LINA_HOME is this directory.
-fn core(database: &Database, magpie: &Magpie, home: &Path) -> Core {
+pub(super) fn core(database: &Database, magpie: &Magpie, home: &Path) -> Core {
     Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
 }
 
 /// The log file of one stdio fixture: a fresh path under the target's temporary directory.
-fn log(name: &str) -> PathBuf {
+pub(super) fn log(name: &str) -> PathBuf {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.mcp.log"));
     let _ = fs::remove_file(&log);
     log
 }
 
 /// A stdio server entry that runs the fixture with this log, and these other settings.
-fn stdio(log: &Path, extra: Value) -> Value {
+pub(super) fn stdio(log: &Path, extra: Value) -> Value {
     let mut entry = json!({"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log]});
     entry
         .as_object_mut()
@@ -140,7 +140,7 @@ async fn pid(log: &Path) -> String {
 }
 
 /// The tools a fixture was called for so far: the `call <tool>` lines of its log.
-fn called(log: &Path) -> Vec<String> {
+pub(super) fn called(log: &Path) -> Vec<String> {
     fs::read_to_string(log)
         .unwrap_or_default()
         .lines()

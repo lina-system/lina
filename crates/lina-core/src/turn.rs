@@ -392,7 +392,7 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(servers.tools(context.workdir.clone()));
+    let mut round = Round::new(servers.tools(turn.conversation, context.workdir.clone()));
     let mut said = Vec::new();
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;

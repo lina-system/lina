@@ -1,8 +1,9 @@
 //! A stdio MCP server for tests/talk/mcp.rs: newline-delimited JSON-RPC on stdin and stdout. Its first argument names a file
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
-//! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call), hang (never answers), and
-//! sample and ping (ask the client a sampling/createMessage or ping request mid-call and return what it answered).
+//! client. Tools: echo, look (echo marked read-only), env (the value of an environment variable), crash (exits
+//! mid-call), hang (never answers), and sample and ping (ask the client a sampling/createMessage or ping request mid-call
+//! and return what it answered).
 
 use std::fs::OpenOptions;
 use std::io::{Write, stdin, stdout};
@@ -45,8 +46,8 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default();
                 writeln!(log, "call {tool}").unwrap();
                 match tool {
-                    "echo" => text(format!(
-                        "echo: {}",
+                    "echo" | "look" => text(format!(
+                        "{tool}: {}",
                         params["arguments"]["text"].as_str().unwrap_or_default()
                     )),
                     "env" => text(
@@ -107,6 +108,9 @@ fn tools() -> Value {
     json!([
         {"name": "echo", "description": "Says the text back.",
             "inputSchema": schema(json!({"text": {"type": "string"}}))},
+        {"name": "look", "description": "Says the text back; it changes nothing.",
+            "inputSchema": schema(json!({"text": {"type": "string"}})),
+            "annotations": {"readOnlyHint": true}},
         {"name": "env", "description": "The value of an environment variable of this server.",
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
