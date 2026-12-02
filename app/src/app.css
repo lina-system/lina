@@ -4520,3 +4520,19 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 .split > .detail-sheet.is-report[data-height="full"] {
   top: calc(var(--safe-top) + var(--toolbar) + 12px);
 }
+
+/* The token ask, alone, until this device keeps one (lina-app#298). */
+.token-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  width: 100%;
+  max-width: 420px;
+  height: 100%;
+  margin-inline: auto;
+  padding: var(--inset);
+}
+
+.token-entry > .note.is-inline {
+  flex: none;
+}

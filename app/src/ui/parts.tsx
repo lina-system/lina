@@ -21,6 +21,8 @@ export interface AppContext {
   readonly selected: string | null;
   /** Which install the app is open on, from the page (lina-app#181); none draws no chip. */
   readonly label: AppLabel | null;
+  /** Drops the token kept on this device. Null when the core is synthetic, so the row is absent. */
+  readonly forgetDevice: (() => void) | null;
 }
 
 export const Ctx = createContext<AppContext | null>(null);

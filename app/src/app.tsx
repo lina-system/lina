@@ -1,6 +1,7 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { AppLabel } from "./data/http-source";
+import { HttpSource, type AppLabel } from "./data/http-source";
+import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { SLOW_ROUTES, useClock, useStore, type Store, type Want } from "./data/store";
@@ -22,6 +23,7 @@ import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { PushCtx, PushRow, usePushFor } from "./ui/push-row";
 import { WORK_ONLY } from "./mode";
 import { APP_VERSION } from "./version";
+import { TokenEntry } from "./token-entry";
 import { REPORT_WORD, SEP, W } from "./words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
@@ -823,15 +825,27 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (request) => {
     navigate(pushHref(latest.current, request));
   });
+  const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null));
+  const entry = store.source instanceof HttpSource && (kept === null || store.denied);
 
   // Before the first paint, not after it (lina-app#186): the reads leave while the browser draws the empty screen.
-  useLayoutEffect(() => startLive(store), [store]);
+  // Stopping startLive when entry becomes true is this effect's cleanup (lina-app#298).
   useLayoutEffect(() => {
+    if (entry) return;
+    return startLive(store);
+  }, [store, entry]);
+  useLayoutEffect(() => {
+    if (entry) return;
     store.want(wantsFor(nav.route, store));
-  }, [nav.hash, version]);
+  }, [nav.hash, version, entry]);
   useEffect(() => {
     if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false);
   }, [nav.route.name]);
+  // A refused token still lets the first paint start push, which then stays unknown. The next token reads the key again.
+  useEffect(() => {
+    if (entry || push.state !== "unknown") return;
+    void push.start();
+  }, [entry, push]);
 
   // The default build has no home: it opens a chat, the one that holds a chosen notification's card, else the first.
   const first = firstChat(model);
@@ -846,11 +860,16 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
 
   // The row a closed detail was opened from stays highlighted while its screen is the one shown (lina-app#142).
   const base = baseOf(nav.route, nav.state.stack);
-  const kept = useRef<{ base: string; hash: string } | null>(null);
-  if (isFrame(nav.route)) kept.current = { base: href(base), hash: nav.hash };
-  else if (kept.current && kept.current.base !== nav.hash) kept.current = null;
-  const selected = isFrame(nav.route) ? nav.hash : (kept.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const context: AppContext = { model, store, now, wide, selected, label };
+  const stood = useRef<{ base: string; hash: string } | null>(null);
+  if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
+  else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
+  const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
+  const forgetDevice = store.source instanceof HttpSource ? () => {
+    forgetToken();
+    setKept(null);
+  } : null;
+  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice };
+  if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}>
       <ActionsCtx.Provider value={actions}>
