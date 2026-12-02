@@ -4,7 +4,7 @@
 //! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
 //! each time a turn ends (`Services::refine`); no turn waits for it.
 
-mod summary;
+pub mod summary;
 
 use crate::model::Model;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -68,7 +68,7 @@ async fn pass(services: &Services) {
         Err(error) => return turn::report(&error),
     };
     for agent in &agents {
-        drain(services, agent, &summary::Summary).await;
+        drain(services, agent, &summary::Summary::LOOP).await;
     }
 }
 
@@ -92,7 +92,7 @@ async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
 }
 
 /// One input refined and stored; false when the refiner had none.
-async fn step<R: Refiner>(
+pub async fn step<R: Refiner>(
     services: &Services,
     agent: &AgentId,
     refiner: &R,
