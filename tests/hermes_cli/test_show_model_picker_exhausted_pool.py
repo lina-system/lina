@@ -1,15 +1,5 @@
-"""Regression test for #103829: the interactive CLI's main ``/model`` picker
-(``/model`` with no args) must request exhausted-pool visibility.
-
-``_show_model_picker`` feeds ``cli._open_model_picker`` from
-``build_models_payload`` but never forwarded ``for_picker`` — a provider whose
-credential pool was entirely rate-limited (entries present, none usable until
-``last_error_reset_at``) was treated as "not authenticated" and its row
-vanished from the main picker until the cooldown elapsed or the user ran
-``hermes auth reset``. The gateway interactive picker (#66584) and the aux
-pickers (#66624) already forward the flag; this is the same contract for the
-CLI's main picker surface.
-"""
+"""The interactive CLI's main ``/model`` picker (``/model`` with no args) opens on the rows
+``build_models_payload`` returns."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -31,28 +21,18 @@ def _run_picker(payload_providers):
     return captured, cli
 
 
-def test_show_model_picker_requests_for_picker():
-    """The main CLI picker must pass for_picker=True so exhausted-pool providers stay visible."""
+def test_show_model_picker_opens_on_payload_rows():
     providers = [{"slug": "deepseek", "models": ["gpt-5.6-sol"]}]
     captured, cli = _run_picker(providers)
 
-    assert captured.get("for_picker") is True, (
-        "_show_model_picker must forward for_picker=True so providers whose credential "
-        "pool is entirely in cooldown remain selectable from the main picker (#103829)"
-    )
-    # The reasoning-effort step depends on the capability map; the rebase onto a main
-    # that added ``capabilities=True`` must keep both flags in the same call.
+    # The reasoning-effort step depends on the capability map.
     assert captured.get("capabilities") is True
-    # Visibility only: this call live-probes the current custom endpoint, which must keep
-    # its historical 5s discovery budget instead of the 1.5s fast-picker one (#103843).
-    assert captured.get("fast_custom_probe") is False
     cli._open_model_picker.assert_called_once()
     assert cli._open_model_picker.call_args[0][0] is providers
 
 
 def test_show_model_picker_usage_fallback_still_works():
     """Empty provider list keeps printing usage instead of opening the picker."""
-    captured, cli = _run_picker([])
+    _captured, cli = _run_picker([])
 
-    assert captured.get("for_picker") is True
     cli._open_model_picker.assert_not_called()

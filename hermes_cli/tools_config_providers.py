@@ -845,18 +845,15 @@ def _show_portal_hint(provider: dict, config: dict, managed_feature, force_fresh
     return False
 
 
-def _prompt_secret(
-    key: str, label: str, url: str, default_val: str, *, reconfigure: bool, url_label: str, strip: bool = False,
-) -> bool:
+def _prompt_secret(key: str, label: str, url: str, default_val: str, *, reconfigure: bool) -> bool:
     """One env-var prompt; True unless the new-enable flow skipped the key.
     Reconfigure mode shows the current value and re-prompts ("Enter to keep current"); the new-enable
-    flow prompts with ``default_val`` visible when one exists, else as a password, and ``strip`` decides
-    whether whitespace is trimmed (and whitespace-only counts as skipped)."""
+    flow prompts with ``default_val`` visible when one exists, else as a password."""
     existing = get_env_value(key) if reconfigure else ""
     if existing:
         _print_info(f"  {key}: configured ({existing[:8]}...)")
     if url:
-        _print_info(f"  {url_label}: {url}")
+        _print_info(f"  Get yours at: {url}")
     if reconfigure:
         value = (_prompt(f"    {label} (Enter to keep current)", password=not default_val) or "").strip()
         if value:
@@ -866,8 +863,6 @@ def _prompt_secret(
             _print_info("    Kept current")
         return True
     value = _prompt(f"    {label}", default_val) if default_val else _prompt(f"    {label}", password=True)
-    if strip:
-        value = (value or "").strip()
     if value:
         save_env_value(key, value)
         _print_success("    Saved")
@@ -886,7 +881,7 @@ def _prompt_env_vars(env_vars: list, *, reconfigure: bool) -> bool:
             _print_success(f"  {var['key']}: already configured")
             continue
         ok = _prompt_secret(var["key"], var.get("prompt", var["key"]), var.get("url", ""), var.get("default", ""),
-                            reconfigure=reconfigure, url_label="Get yours at")
+                            reconfigure=reconfigure)
         all_configured = all_configured and ok
     return all_configured
 
@@ -1047,28 +1042,8 @@ def _configure_vision_provider_model(config: dict, vision_cfg: dict) -> None:
 
 
 def _configure_simple_requirements(ts_key: str, *, reconfigure: bool = False):
-    """Fallback for toolsets that just need env vars (no provider selection).
-    Vision has its own provider/model picker — run it directly so neither flow falls back to the generic
-    single-key prompt (which would re-ask for OPENROUTER_API_KEY)."""
-    from hermes_cli.tools_config import TOOLSET_ENV_REQUIREMENTS, _toolset_has_keys, _toolset_label
+    """Toolsets outside TOOL_CATEGORIES: only vision has setup, its own provider/model picker."""
+    from hermes_cli.tools_config import _toolset_has_keys
 
-    if ts_key == "vision":
-        if reconfigure or not _toolset_has_keys("vision"):
-            _configure_vision_backend()
-        return
-
-    requirements = TOOLSET_ENV_REQUIREMENTS.get(ts_key, [])
-    if not reconfigure:
-        requirements = [(var, url) for var, url in requirements if not get_env_value(var)]
-    if not requirements:
-        return
-
-    ts_label = _toolset_label(ts_key)
-    print()
-    if reconfigure:
-        print(color(f"  {ts_label}:", Colors.CYAN))
-    else:
-        print(color(f"  {ts_label} requires configuration:", Colors.YELLOW))
-
-    for var, url in requirements:
-        _prompt_secret(var, var, url, "", reconfigure=reconfigure, url_label="Get key at", strip=True)
+    if ts_key == "vision" and (reconfigure or not _toolset_has_keys("vision")):
+        _configure_vision_backend()

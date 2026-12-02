@@ -1,5 +1,5 @@
 """Shared runtime provider resolution for CLI, gateway, cron, and helpers: the resolution ORDER
-(:func:`resolve_runtime_provider`), api_mode / base_url helpers and the OAuth / explicit paths.
+(:func:`resolve_runtime_provider`), base_url helpers and the OAuth / explicit paths.
 Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; the bare-custom
 builder in :mod:`hermes_cli.runtime_provider_backends` — both re-exported here so
 ``hermes_cli.runtime_provider.<name>`` imports and test patches keep working."""
@@ -94,42 +94,6 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
                          or (not base_url_host_matches(bu, "openrouter.ai") and _loopback_hostname(base_url_hostname(bu))))
 
 
-# ── api_mode detection ─────────────────────────────────────────────────────────────────────
-
-# Hosts that only speak one wire protocol.
-_HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions"}
-
-_VALID_API_MODES = {"chat_completions"}
-
-
-def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
-    """Auto-detect api_mode from the resolved base URL, or None. Exact-hostname matches reject
-    lookalike subdomains and path-segment spoofing (#32243)."""
-    return _HOST_MANDATED_API_MODES.get(base_url_hostname(base_url))
-
-
-def _parse_api_mode(raw: Any) -> Optional[str]:
-    """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
-    …) are canonicalized first so old configs keep their transport
-    instead of silently falling through to hostname-based detection."""
-    normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
-    if not normalized:
-        return None
-    raise_if_removed(api_mode=normalized)
-    return normalized if normalized in _VALID_API_MODES else None
-
-
-def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
-    """api_mode when no explicit/persisted mode applies: chat completions is the only transport."""
-    return "chat_completions"
-
-
-def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:
-    """api_mode for legacy/plain ``provider: custom`` endpoints: the persisted ``api_mode``, else URL
-    detection, else ``chat_completions``."""
-    return _parse_api_mode(model_cfg.get("api_mode")) or _detect_api_mode_for_url(base_url) or "chat_completions"
-
-
 def _same_registered_provider(provider: str, configured_provider: str) -> bool:
     """Profile aliases share an auth registry ID; unrelated routes must stay distinct."""
     if provider == configured_provider:
@@ -139,46 +103,11 @@ def _same_registered_provider(provider: str, configured_provider: str) -> bool:
     return bool(pconfig and configured and pconfig.id == configured.id)
 
 
-def _provider_supports_explicit_api_mode(provider: Optional[str], configured_provider: Optional[str] = None) -> bool:
-    """Whether a persisted api_mode may be honored for ``provider`` — only when the config's
-    provider matches (or none is recorded), so a stale mode never leaks across a switch."""
-    p, c = (provider or "").strip().lower(), (configured_provider or "").strip().lower()
-    return not c or (c == "custom" or c.startswith("custom:") if p == "custom" else _same_registered_provider(p, c))
-
-
-def _configured_api_mode(provider: str, model_cfg: dict[str, Any]) -> Optional[str]:
-    """Persisted ``model.api_mode`` when valid and recorded for this provider, else None."""
-    configured_mode = _parse_api_mode(model_cfg.get("api_mode"))
-    return configured_mode if configured_mode and _provider_supports_explicit_api_mode(provider, _cfg_provider(model_cfg)) else None
-
-
-def _effective_model(model_cfg: dict[str, Any], target_model: Optional[str]) -> str:
-    """The caller's target model (e.g. /model switch) beats the persisted default, else api_mode
-    is computed from a stale default."""
-    return target_model or model_cfg.get("default") or ""
-
-
-def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], base_url: str, effective_model: Any, *,
-                                     opencode_by_model: bool) -> str:
-    """Persisted ``model.api_mode`` when it belongs to this provider, else URL/transport fallback.
-    OpenCode Zen/Go pick the wire per model, so (when ``opencode_by_model``) their mode is
-    always re-derived from the effective model."""
-    if opencode_by_model and _models.opencode_provider_family(provider) is not None:
-        return _models.opencode_model_api_mode(provider, effective_model)
-    return _configured_api_mode(provider, model_cfg) or _fallback_api_mode(provider, base_url, effective_model)
-
-
-def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, base_url: str, effective_model: Any, *,
-                               opencode_by_model: bool) -> str:
-    """api_mode for a registry ``api_key`` provider (explicit and env/config paths)."""
-    return _configured_or_fallback_api_mode(provider, model_cfg, base_url, effective_model, opencode_by_model=opencode_by_model)
-
-
 # ── base_url / credential helpers ──────────────────────────────────────────────────────────
 
-def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
+def _runtime(provider: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
-    return {"provider": provider, "api_mode": api_mode, "base_url": base_url, "api_key": api_key, **extra}
+    return {"provider": provider, "api_mode": "chat_completions", "base_url": base_url, "api_key": api_key, **extra}
 
 
 def _cfg_provider(model_cfg: dict[str, Any]) -> str:
@@ -239,11 +168,10 @@ def _host_gated_env_key_candidates(base_url: str, *, ollama: bool) -> list:
                          _host_derived_api_key(base_url)]
 
 
-def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
-    """Shared tail for the api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
-    for OpenAI-compatible models)."""
+def _finalize_base_url(provider: str, base_url: str) -> str:
+    """Shared tail for the api-key paths: OpenCode URLs end with /v1."""
     if _models.opencode_provider_family(provider) is not None:
-        base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
+        base_url = _models.normalize_opencode_base_url(provider, "chat_completions", base_url)
     return base_url
 
 
@@ -328,7 +256,7 @@ from hermes_cli.runtime_provider_backends import (
 # ── explicit (--api-key / --base-url) path ─────────────────────────────────────────────────
 
 
-def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, api_key, base_url, target_model):
+def _explicit_api_key_provider(provider, pconfig, requested_provider, api_key, base_url):
     if not base_url:
         env_url = get_secret_str(pconfig.base_url_env_var, "").strip().rstrip("/") if pconfig.base_url_env_var else ""
         base_url = env_url or pconfig.inference_base_url
@@ -337,15 +265,12 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
         api_key = creds.get("api_key", "")
         if not base_url:
             base_url = creds.get("base_url", "").rstrip("/")
-    api_mode = _api_key_provider_api_mode(provider, model_cfg, api_key, base_url, target_model or model_cfg.get("default", ""),
-                                          opencode_by_model=True)
-    base_url = _finalize_base_url(provider, api_mode, base_url)
-    return _runtime(provider, api_mode, base_url.rstrip("/"), api_key, source="explicit", requested_provider=requested_provider)
+    base_url = _finalize_base_url(provider, base_url)
+    return _runtime(provider, base_url.rstrip("/"), api_key, source="explicit", requested_provider=requested_provider)
 
 
-def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_cfg: dict[str, Any],
-                              explicit_api_key: Optional[str] = None, explicit_base_url: Optional[str] = None,
-                              target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
+def _resolve_explicit_runtime(*, provider: str, requested_provider: str, explicit_api_key: Optional[str] = None,
+                              explicit_base_url: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
     if not explicit_api_key and not explicit_base_url:
@@ -353,13 +278,13 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
     pconfig = PROVIDER_REGISTRY.get(provider)
     if not (pconfig and pconfig.auth_type == "api_key"):
         return None
-    return _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
+    return _explicit_api_key_provider(provider, pconfig, requested_provider, explicit_api_key, explicit_base_url)
 
 
 # ── env/config paths for registry api_key providers ────────────────────────────────────────
 
 
-def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model) -> dict[str, Any]:
+def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg) -> dict[str, Any]:
     """Registry ``api_key`` providers (magpie) from env/config."""
     creds = resolve_api_key_provider_credentials(provider)
     # An explicitly selected API-key provider is authoritative: an empty key would defer failure
@@ -370,10 +295,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
         raise AuthError(f"No usable credentials found for provider '{provider}'.{hint}", provider=provider, code="missing_api_key")
     # Honour model.base_url when the configured provider matches.
     base_url = _config_base_url_for_provider(model_cfg, provider) or creds.get("base_url", "").rstrip("/")
-    api_mode = _api_key_provider_api_mode(provider, model_cfg, creds.get("api_key", ""), base_url,
-                                          target_model or model_cfg.get("default", ""), opencode_by_model=True)
-    base_url = _finalize_base_url(provider, api_mode, base_url)
-    return _runtime(provider, api_mode, base_url, creds.get("api_key", ""), source=creds.get("source", "env"),
+    base_url = _finalize_base_url(provider, base_url)
+    return _runtime(provider, base_url, creds.get("api_key", ""), source=creds.get("source", "env"),
                     requested_provider=requested_provider)
 
 
@@ -396,7 +319,7 @@ def _raise_if_provider_disabled(requested_provider: str) -> None:
 def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Providers decided on the REQUESTED name alone, before custom / generic paths."""
     if requested_provider == "moa":
-        return _runtime("moa", "chat_completions", "moa://local", "moa-virtual-provider", source="moa-virtual-provider",
+        return _runtime("moa", "moa://local", "moa-virtual-provider", source="moa-virtual-provider",
                         requested_provider=requested_provider)
     return None
 
@@ -443,8 +366,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       5. ``auth.resolve_provider`` ("auto" = magpie) → explicit --api-key/--base-url path
       6. registry api_key providers (magpie)
       7. bare-custom fallback
-    target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
-    OpenCode Zen/Go where different models route through different API surfaces)."""
+    target_model overrides the entry's default model for a named custom provider's per-model extras."""
     requested_provider = resolve_requested_provider(requested)
     raise_if_removed(provider=requested_provider, model_cfg=_get_model_config())
     _raise_if_provider_disabled(requested_provider)
@@ -466,13 +388,11 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     if not explicit_base_url and not explicit_api_key:
         yield _local_endpoint_bypass(requested_provider, explicit_api_key, explicit_base_url)
     provider = resolve_provider(requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
-    model_cfg = _get_model_config()
-    yield _resolve_explicit_runtime(provider=provider, requested_provider=requested_provider, model_cfg=model_cfg,
-                                    explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
-                                    target_model=target_model)
+    yield _resolve_explicit_runtime(provider=provider, requested_provider=requested_provider,
+                                    explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
-        yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)
+        yield _api_key_provider_runtime(provider, pconfig, requested_provider, _get_model_config())
     yield _bare_custom_fallback(requested_provider, explicit_api_key, explicit_base_url)
 
 
@@ -488,8 +408,9 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
 
     Only an ``AuthError`` from the primary (missing/expired credentials, exhausted quota)
     walks ``get_fallback_chain(config)`` in order and returns the first entry that resolves — the single
-    resolution-time walker shared by the gateway and oneshot. ``ValueError``/other errors are genuine
-    misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
+    resolution-time walker shared by the gateway and oneshot. An unknown or removed provider
+    (``AuthError`` code ``invalid_provider``), a ``ValueError`` and other errors are misconfiguration and
+    propagate unchanged, so a typo or a removed route fails at start instead of being silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
     ``model`` is the model the caller must send.
@@ -499,6 +420,8 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
         return resolve_runtime_provider(requested=requested, target_model=target_model,
                                         explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
     except AuthError as primary_exc:
+        if primary_exc.code == "invalid_provider":
+            raise
         from hermes_cli.fallback_config import effective_runtime_provider, get_fallback_chain, resolve_entry_api_key
         for entry in get_fallback_chain(config):
             provider = (entry.get("provider") or "").strip().lower()

@@ -124,7 +124,7 @@ def test_friction_is_attributed_to_the_model_that_produced_the_turn(direct_runti
     assert sorted((d["provider"], d["model"], d["signal"], v) for d, v in rows) == sorted([
         ("openrouter", "model-a", "switch_away", 1),
         ("openrouter", "model-a", "retry", 1),
-        ("magpie", "custom", "undo", 1),  # magpie's model ids are user-named
+        ("magpie", "model-b", "undo", 1),
         ("openrouter", "model-a", "interrupt", 1),
         ("openrouter", "model-a", "quick_abandon", 1),
     ])

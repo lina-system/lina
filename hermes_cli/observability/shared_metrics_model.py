@@ -4,7 +4,7 @@ Tool-call quality is counted where the agent validates the calls a model emitted
 clean ones as ``issue=none``, so rates have a denominator). Friction and context peaks are
 attributed to the model that produced the turn, which the relay runtime tracks per metrics session
 in :class:`ModelSessionState`. Provider/model always go through ``model_call_fields`` (the catalog
-helpers), so custom endpoints and loopback servers read ``custom``.
+helpers), so custom endpoints read ``custom``.
 """
 
 from __future__ import annotations

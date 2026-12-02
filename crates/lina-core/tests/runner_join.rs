@@ -153,12 +153,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(*program, "lina-runner", "{printed:?}");
     assert_eq!(args.first(), Some(&"join"), "{printed:?}");
 
-    let path = env::join_paths(
-        [bin.clone()]
-            .into_iter()
-            .chain(env::split_paths(&env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
+    // Only the stand-in: the runner proves every coding tool it finds.
+    let path = env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let started = Instant::now();
     let machine = Machine(
         Command::new(env!("CARGO_BIN_EXE_lina-runner"))
