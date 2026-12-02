@@ -1,7 +1,8 @@
 //! The core commits a proven run's files to the forge (lina#1472): under the goal's folder of the area's repository,
 //! or of the inbox's for a goal with no area, in one commit that each artifact row names; a failed commit leaves the
 //! staged copy and the rows for the next pass, a second pass makes no second commit, and the read path returns the same
-//! bytes from the forge once the staged copy is gone.
+//! bytes from the forge once the staged copy is gone. When a goal with no area gets one (lina#1408), its files move from
+//! the inbox repository to the area's in one commit, and one commit takes them out of the inbox's tree.
 
 use lina_mock_magpie as magpie;
 #[expect(
@@ -18,7 +19,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
-use lina_core::forge::{self, Git};
+use lina_core::forge::{self, Forge as _, Git};
 use lina_core::judge;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, End, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
@@ -87,6 +88,20 @@ fn changed(forge: &Path, repo: &str, commit: &str) -> Vec<String> {
         &forge.join(format!("{repo}.git")),
         &["show", "--format=", "--name-only", commit],
     ))
+}
+
+/// The message of a commit of a repository of the forge.
+fn message(forge: &Path, repo: &str, commit: &str) -> String {
+    let dir = forge.join(format!("{repo}.git"));
+    String::from_utf8(git(&dir, &["log", "-1", "--format=%B", commit])).unwrap()
+}
+
+/// Makes the repository refuse every push, as it does a token without write access; the hook's path.
+fn refuse(forge: &Path, repo: &str) -> PathBuf {
+    let hook = forge.join(format!("{repo}.git/hooks/pre-receive"));
+    fs::write(&hook, "#!/bin/sh\necho 'write access denied' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    hook
 }
 
 async fn shared<R>(
@@ -259,7 +274,7 @@ async fn a_proven_runs_files_are_committed_once_under_the_goals_folder_of_its_ar
     shared(&store, async |transaction| {
         transaction
             .execute(
-                "UPDATE work.artifacts SET commit = NULL WHERE run_id = $1",
+                "UPDATE work.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1",
                 &[&run.0],
             )
             .await?;
@@ -306,13 +321,7 @@ async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass(
 
     // The repository refuses the push, as it does a token without write access.
     git(&forge_folder, &["init", "--quiet", "--bare", "album.git"]);
-    let refuse = forge_folder.join("album.git/hooks/pre-receive");
-    fs::write(
-        &refuse,
-        "#!/bin/sh\necho 'write access denied' >&2\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&refuse, fs::Permissions::from_mode(0o755)).unwrap();
+    let refuse = refuse(&forge_folder, "album");
     forge::drive(&store, &home, &forge).await;
     assert_eq!(rows(&store, run).await, uncommitted);
     assert!(commits(&forge_folder, "album").is_empty());
@@ -370,4 +379,207 @@ async fn the_read_path_returns_the_same_bytes_from_the_forge_once_the_staged_cop
     }
     assert!(!home.join("artifacts").join(run.0.to_string()).exists());
     assert_eq!(read(&core).await, expected);
+}
+
+/// Each file of the run: its name and the repository and commit its row names.
+async fn placed(store: &Store, run: RunId) -> Vec<(String, String, String)> {
+    let mut placed = Vec::new();
+    for (name, _) in FILES {
+        let artifact = shared(store, async |transaction| {
+            work::artifact(transaction, run, name).await
+        });
+        let commit = artifact.await.unwrap().commit.expect("committed");
+        placed.push((name.to_owned(), commit.repo, commit.id));
+    }
+    placed
+}
+
+/// Each file read from the forge at the repository and commit its row names is the run's file.
+async fn readable(store: &Store, forge: &Git, goal: GoalId, run: RunId) {
+    for ((name, repo, commit), (_, bytes)) in placed(store, run).await.into_iter().zip(FILES) {
+        let path = forge::path(goal.0, &name);
+        let read = forge.read(&repo, &commit, &path).await.unwrap();
+        assert_eq!(read, bytes, "{name} at {repo} {commit}");
+    }
+}
+
+/// The run's files are under the goal's folder of the inbox repository, committed there, and the goal gets the area.
+async fn in_inbox(
+    store: &Store,
+    home: &Path,
+    forge: &Git,
+    folder: &Path,
+    goal: GoalId,
+    run: RunId,
+) -> String {
+    forge::drive(store, home, forge).await;
+    committed_to(folder, "inbox", store, home, goal, run).await;
+    let given = shared(store, async |transaction| {
+        work::goal_area(transaction, goal, "album").await
+    });
+    assert!(given.await);
+    commits(folder, "inbox")[0].clone()
+}
+
+#[tokio::test]
+async fn a_goal_given_an_area_moves_its_files_to_the_areas_repository_in_one_commit() {
+    let database = support::database("forge_move");
+    let root = folder("move");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let paths: Vec<String> = FILES
+        .iter()
+        .map(|(name, _)| format!("{}/{name}", goal.0))
+        .collect();
+    let read = async |core: &Core| {
+        let base = core.agents.strip_suffix("/agents").unwrap();
+        let mut read = Vec::new();
+        for (name, _) in FILES {
+            let response = reqwest::Client::new()
+                .get(format!("{base}/runs/{}/artifacts/{name}", run.0))
+                .header("x-hermes-session-token", TOKEN)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{name}");
+            read.push(response.bytes().await.unwrap().to_vec());
+        }
+        read
+    };
+    let until = async |repo: &str| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rows(&store, run)
+            .await
+            .iter()
+            .any(|(_, _, commit)| commit.is_none())
+            || placed(&store, run)
+                .await
+                .iter()
+                .any(|(_, at, _)| at != repo)
+        {
+            assert!(Instant::now() < deadline, "the files did not reach {repo}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let magpie = Magpie::start(Vec::new());
+    let vars = [("LINA_HOME", home.to_str().unwrap())];
+    let core = Core::launch(&database, &magpie, &vars, &["--forge", &forge.url]);
+    until("inbox").await;
+    let before = read(&core).await;
+    let inbox = commits(&forge_folder, "inbox")[0].clone();
+
+    let given = shared(&store, async |transaction| {
+        work::goal_area(transaction, goal, "album").await
+    });
+    assert!(given.await);
+    until("album").await;
+
+    let album = commits(&forge_folder, "album");
+    assert_eq!(album.len(), 1, "one commit in album");
+    assert_eq!(changed(&forge_folder, "album", &album[0]), paths);
+    assert!(message(&forge_folder, "album", &album[0]).contains(&inbox));
+    for ((_, bytes), path) in FILES.iter().zip(&paths) {
+        let shown = git(
+            &forge_folder.join("album.git"),
+            &["show", &format!("HEAD:{path}")],
+        );
+        assert_eq!(&shown, bytes);
+    }
+    let after = commits(&forge_folder, "inbox");
+    assert_eq!(after.len(), 2, "one commit in inbox removes the folder");
+    assert_eq!(changed(&forge_folder, "inbox", &after[0]), paths);
+    assert!(message(&forge_folder, "inbox", &after[0]).contains(&album[0]));
+    let inbox_dir = forge_folder.join("inbox.git");
+    let tree = git(&inbox_dir, &["ls-tree", "HEAD", "--", &goal.0.to_string()]);
+    assert!(tree.is_empty(), "the inbox's tree holds no goal folder");
+    for ((_, bytes), path) in FILES.iter().zip(&paths) {
+        let shown = git(&inbox_dir, &["show", &format!("{inbox}:{path}")]);
+        assert_eq!(&shown, bytes, "the earlier version of {path}");
+    }
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!(
+            (repo.as_str(), commit.as_str()),
+            ("album", album[0].as_str())
+        );
+    }
+    assert_eq!(read(&core).await, before);
+}
+
+#[tokio::test]
+async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_copy() {
+    let database = support::database("forge_move_half");
+    let root = folder("move-half");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+
+    // The move stops after the area's commit: the inbox refuses the commit that removes the folder.
+    let hook = refuse(&forge_folder, "inbox");
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(commits(&forge_folder, "album").len(), 1);
+    assert_eq!(
+        commits(&forge_folder, "inbox"),
+        std::slice::from_ref(&inbox)
+    );
+    readable(&store, &forge, goal, run).await;
+    fs::remove_file(hook).unwrap();
+    forge::drive(&store, &home, &forge).await;
+    let album = commits(&forge_folder, "album");
+    assert_eq!(album.len(), 1, "no second copy in album");
+    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
+    readable(&store, &forge, goal, run).await;
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!(
+            (repo.as_str(), commit.as_str()),
+            ("album", album[0].as_str())
+        );
+    }
+
+    // The move stops after the inbox's commit, before the rows: the next pass makes no commit and writes the rows.
+    shared(&store, async |transaction| {
+        transaction
+            .execute(
+                "UPDATE work.artifacts SET repo = 'inbox', commit = $2 WHERE run_id = $1",
+                &[&run.0, &inbox],
+            )
+            .await?;
+        Ok(())
+    })
+    .await;
+    readable(&store, &forge, goal, run).await;
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(commits(&forge_folder, "album"), album);
+    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!(
+            (repo.as_str(), commit.as_str()),
+            ("album", album[0].as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_move_without_write_access_to_the_areas_repository_leaves_the_files_where_they_are() {
+    let database = support::database("forge_move_refused");
+    let root = folder("move-refused");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+    let before = placed(&store, run).await;
+
+    refuse(&forge_folder, "album");
+    forge::drive(&store, &home, &forge).await;
+    assert!(commits(&forge_folder, "album").is_empty());
+    assert_eq!(commits(&forge_folder, "inbox"), [inbox]);
+    assert_eq!(placed(&store, run).await, before);
+    readable(&store, &forge, goal, run).await;
 }

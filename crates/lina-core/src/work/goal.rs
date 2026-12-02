@@ -28,6 +28,9 @@ const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), ch
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
 
+const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
+    WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
+
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
@@ -81,6 +84,21 @@ pub async fn goal_stop(
 pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
     lock(transaction).await?;
     if transaction.execute(RESUME, &[&goal.0]).await? == 0 {
+        return Ok(false);
+    }
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(true)
+}
+
+/// Gives an open goal with no area this area; false when the goal is not open or has one. The core then moves the
+/// goal's files from the inbox repository to the area's (crate::forge::drive).
+pub async fn goal_area(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    area: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
         return Ok(false);
     }
     event(transaction, Kind::Goal, goal.0).await?;
