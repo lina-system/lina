@@ -1,5 +1,5 @@
 import type { SceneReport } from "./reports";
-import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, StatusChecks, TaskItem, WaitItem } from "../api/client";
+import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, StatusChecks, TaskItem, TodoItem } from "../api/client";
 import { diffSettings } from "../model/settings";
 
 /**
@@ -132,7 +132,7 @@ function common(fields: Fields, onPerson: boolean) {
     detail: fields.detail ?? [],
     since: Math.round(fields.since),
     line: fields.line ?? "",
-    owner: fields.owner,
+    agent: fields.owner,
     doer: fields.doer ?? null,
     on_person: onPerson,
     goal_id: fields.goal ?? null,
@@ -147,10 +147,10 @@ const goalRow = (fields: Fields & { direction: string }): GoalItem => ({ ...comm
 const taskRow = (fields: Fields & { n: number; doneWhen: string; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: [], runs: fields.runs } });
 
 /** An open wait on the person: a question with its options, or a to-do of their own (no options). */
-const waitRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string }): WaitItem => ({
+const waitRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
-  kind: "wait",
-  wait: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: "", awaited: "person", answer: null, answered_by: null },
+  kind: "todo",
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: "", awaited: "person", answer: null, answered_by: null },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
@@ -158,7 +158,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const rng = mulberry32(seed);
   const names = shuffle(rng, AGENT_NAMES).slice(0, options.delegatedTodos ? 4 : 3);
   const machines = shuffle(rng, MACHINE_NAMES).slice(0, 3);
-  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, reviewer: false, specialty: "" }));
+  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "" }));
   const agentId = (index: number) => agents[index].id;
   const weekOffset = Math.min(2, daysToNextWeek(now) - 1);
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
@@ -219,7 +219,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       line: "실패 화면 세 곳의 문구와 버튼을 비교함",
       n: 3,
       doneWhen: "실패 화면 검토를 마침",
-      runs: [run(1, "reviewing", now - 3 * HOUR, machines[0])],
+      runs: [run(1, "unverified", now - 3 * HOUR, machines[0])],
     }),
     taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1])] }),
     // Just created and not started: 예정, no run yet.
@@ -229,7 +229,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   ];
 
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
-  const waits: WaitItem[] = [
+  const waits: TodoItem[] = [
     waitRow({ id: "T2", goal: "G1", owner: delegate ?? agentId(0), title: "배포를 금요일 오후에 할지 결정 필요", since: now - 3 * DAY, options: ["금요일 오후", "월요일 오전"], recommend: "금요일 오후", reason: "금요일 오후가 사용량이 가장 적어요." }),
     waitRow({ id: "G3-ask", goal: "G3", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * DAY }),
     waitRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY }),

@@ -142,7 +142,7 @@ test("a refused write answers the core's status and its error message; no answer
 });
 
 test("an item posts its agent, text and due date to the items route and answers the row the list shows", async () => {
-  const row = { id: "T40", kind: "wait", title: "영수증 정리", state: "waiting", detail: [], since: 1, line: "", owner: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: "2026-12-01" };
+  const row = { id: "T40", kind: "todo", title: "영수증 정리", state: "waiting", detail: [], since: 1, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: "2026-12-01" };
   const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify(row), { status: 201 }));
   const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
   expect(await source.addItem({ agent: "ag-1", text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
@@ -165,7 +165,7 @@ test("the synthetic copy adds an item to the list with a work event, and refuses
     const socket = source.changes(null, { message: (message) => messages.push(message), closed() {} });
     await Promise.resolve();
     const added = await source.addItem({ agent, text: "  영수증 정리  ", due: "2026-12-01" });
-    expect(added).toMatchObject({ ok: true, data: { kind: "wait", title: "영수증 정리", due: "2026-12-01", owner: agent, on_person: true, goal_id: null, state: "waiting" } });
+    expect(added).toMatchObject({ ok: true, data: { kind: "todo", title: "영수증 정리", due: "2026-12-01", agent, on_person: true, goal_id: null, state: "waiting" } });
     const id = added.ok ? added.data.id : "";
     expect(id).toMatch(/^T\d+$/);
     expect(scene.rows.find((row) => row.id === id)).toEqual(added.ok ? added.data : null);
@@ -187,10 +187,10 @@ test("the synthetic copy closes a wait with an option, with text or with the rec
   const wait = (id: string) => source.scene.rows.find((row) => row.id === id);
   expect(await source.answer("T2", { option: "없는 선택" })).toMatchObject({ ok: false, status: 400 });
   expect(await source.answer("T2", { option: "금요일 오후" })).toMatchObject({ ok: true });
-  expect(wait("T2")).toMatchObject({ state: "done", on_person: false, wait: { answer: "금요일 오후", answered_by: "person" } });
+  expect(wait("T2")).toMatchObject({ state: "done", on_person: false, todo: { answer: "금요일 오후", answered_by: "person" } });
   expect(await source.answer("T2", { text: "네" })).toMatchObject({ ok: false, status: 409 });
   expect(await source.answer("k-102-ask", { text: "  네, 여섯 자리까지요  " })).toMatchObject({ ok: true });
-  expect(wait("k-102-ask")).toMatchObject({ state: "done", wait: { answer: "네, 여섯 자리까지요" } });
+  expect(wait("k-102-ask")).toMatchObject({ state: "done", todo: { answer: "네, 여섯 자리까지요" } });
   expect(await source.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
 });
 
@@ -216,7 +216,7 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
       await reading;
       expect(seen.map((event) => event.event)).toEqual(["talk.started", "run.started", "message.started", ...TALK_REPLY_DELTAS.map(() => "assistant.delta"), "assistant.completed", "talk.carried", "run.completed", "done"]);
       const started = seen[0];
-      expect(started.event === "talk.started" && started.data).toMatchObject({ item: { id: "k-101", title: row.title }, agent: row.doer ?? row.owner });
+      expect(started.event === "talk.started" && started.data).toMatchObject({ item: { id: "k-101", title: row.title }, agent: row.doer ?? row.agent });
       const run = seen[1];
       expect(run.event === "run.started" && run.data.user_message).toEqual({ role: "user", content: "입력 폼 봐 주세요" });
       const completed = seen.find((event) => event.event === "assistant.completed");

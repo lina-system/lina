@@ -1,4 +1,4 @@
-import type { AgentCard, DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Run, TaskItem, WaitItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
+import type { AgentCard, DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
 import { openTodos } from "./todos";
 
 /**
@@ -19,7 +19,7 @@ export interface RecordView {
   /** Every open row that has a due day, for dueGroups. */
   readonly dueRows: readonly ItemRow[];
   /** The person's open to-dos, with a goal or without. */
-  readonly todos: readonly WaitItem[];
+  readonly todos: readonly TodoItem[];
   /** The agent that keeps each row, by the row's id: whose chat holds it. */
   readonly keepers: ReadonlyMap<string, string>;
 }
@@ -41,7 +41,7 @@ export function workState(state: Item["state"]): WorkState {
 }
 
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
-const agentOf = (item: Item) => item.doer ?? item.owner;
+const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
 const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
 
@@ -75,7 +75,7 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
 }
 
 function cardRun(run: Run): WorkCardDetail["runs"][number] {
-  const live = run.state === "running" || run.state === "checking" || run.state === "reviewing";
+  const live = run.state === "running" || run.state === "checking";
   return { endedAt: live ? null : run.at, id: run.attempt, lastHeartbeatAt: null, live, outcome: run.cause || null, profile: run.tool, startedAt: run.at, status: run.state, summary: run.cause || null };
 }
 
@@ -124,7 +124,7 @@ function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
 
 /** One row as the record's item page: a goal, a to-do of the person (a wait with no goal) or a wait. */
 export function itemDetail(item: Item): ItemDetail {
-  const wait = item.kind === "wait" ? item.wait : null;
+  const wait = item.kind === "todo" ? item.todo : null;
   return {
     ...itemSummary(item, null),
     artifacts: [],
@@ -162,7 +162,7 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
   return {
     todos: waits,
     // An open to-do's agent is its owner, as in the inbox below.
-    keepers: new Map([...items.map((item) => [item.id, agentOf(item)] as const), ...waits.map((wait) => [wait.id, wait.owner] as const)]),
+    keepers: new Map([...items.map((item) => [item.id, agentOf(item)] as const), ...waits.map((wait) => [wait.id, wait.agent] as const)]),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name })),
       at,
@@ -189,10 +189,10 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
     cards: { cards },
     inbox: {
       blocked: [],
-      questions: waits.filter((wait) => wait.goal_id).map((wait) => ({ agent: wait.owner, askedAt: wait.since, body: wait.title, cardId: wait.id, commentId: 0, title: wait.title })),
+      questions: waits.filter((wait) => wait.goal_id).map((wait) => ({ agent: wait.agent, askedAt: wait.since, body: wait.title, cardId: wait.id, commentId: 0, title: wait.title })),
     },
-    mine: waits.filter((wait) => !wait.goal_id).map((wait): MineRow => ({ agent: wait.owner, due: wait.due, id: wait.id, title: wait.title, waiting: false })),
-    dueRows: items.filter((item) => open(item) && item.due && (item.kind !== "wait" || !item.goal_id)).map((item): ItemRow => ({ agent: agentOf(item), due: item.due, id: item.id, kind: item.kind === "goal" ? "goal" : "todo", title: item.title })),
+    mine: waits.filter((wait) => !wait.goal_id).map((wait): MineRow => ({ agent: wait.agent, due: wait.due, id: wait.id, title: wait.title, waiting: false })),
+    dueRows: items.filter((item) => open(item) && item.due && (item.kind !== "todo" || !item.goal_id)).map((item): ItemRow => ({ agent: agentOf(item), due: item.due, id: item.id, kind: item.kind === "goal" ? "goal" : "todo", title: item.title })),
   };
 }
 

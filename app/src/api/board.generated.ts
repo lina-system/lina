@@ -185,8 +185,6 @@ export interface components {
             id: string;
             /** @description Its display name, else its id. */
             name: string;
-            /** @description True when it reviews other agents' runs. */
-            reviewer: boolean;
             /** @description What it is for, in the person's words; empty when unset. */
             specialty: string;
         };

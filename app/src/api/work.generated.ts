@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run}/artifacts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The bytes of one file a run uploaded; the one read path of a run's files.
+         * @description `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in `artifacts`; a report of the run lists those names.
+         */
+        get: operations["getRunArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/work/items": {
         parameters: {
             query?: never;
@@ -52,8 +72,8 @@ export interface paths {
         get: operations["listItems"];
         put?: never;
         /**
-         * Add an item of the person's own, a wait that an agent keeps.
-         * @description Opens a wait with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store wakes every events socket with one `work` event of kind `wait`.
+         * Add an item of the person's own, a to-do that an agent keeps.
+         * @description Opens a to-do with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store wakes every events socket with one `work` event of kind `todo`.
          */
         post: operations["addItem"];
         delete?: never;
@@ -89,8 +109,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * The person answers an open wait.
-         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the wait with that option, which the wait must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this wait and every other open wait of the same goal that has a recommendation, each with its own recommendation; a wait without one stays open. The core writes `answered_by` as `person`. It answers the items it changed, the wait in the path first, and each change is one `work` event.
+         * The person answers an open to-do.
+         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own recommendation; a to-do without one stays open. The core writes `answered_by` as `person`. It answers the items it changed, the to-do in the path first, and each change is one `work` event.
          */
         post: operations["answerItem"];
         delete?: never;
@@ -228,9 +248,11 @@ export interface components {
             waiting: boolean;
         };
         GoalItem: {
+            /** @description The agent the person asked; for a to-do, the agent that keeps it. */
+            agent: string;
             /**
              * Format: uuid
-             * @description The goal's conversation; null for a wait with no goal.
+             * @description The goal's conversation; null for a to-do with no goal.
              */
             conversation_id: string | null;
             /** @description What it waits for, or why it stopped, in the core's plain lines. */
@@ -250,7 +272,7 @@ export interface components {
             };
             /**
              * Format: uuid
-             * @description The goal of a task or a wait, or null.
+             * @description The goal of a task or a to-do, or null.
              */
             goal_id: string | null;
             /**
@@ -265,10 +287,8 @@ export interface components {
             kind: "goal";
             /** @description The one sentence the agent wrote for this state; empty until it writes one. */
             line: string;
-            /** @description True while the next move is the person's, which is an open wait. */
+            /** @description True while the next move is the person's, which is an open to-do. */
             on_person: boolean;
-            /** @description The agent the person asked; for a wait, the agent that keeps it. */
-            owner: string;
             /** @description The time of the last change. */
             since: number;
             /**
@@ -278,7 +298,7 @@ export interface components {
             state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
             /**
              * Format: uuid
-             * @description The task of a wait, or null.
+             * @description The task of a to-do, or null.
              */
             task_id: string | null;
             /** @description Its title. */
@@ -319,8 +339,8 @@ export interface components {
             reviewer?: components["schemas"]["Reviewer"];
             title: string;
         };
-        /** @description One row of the work record: a goal, a task or a wait on the person. The person holds it while `on_person` is true; else its doer, and with no doer its owner. Only the part its `kind` names is present. */
-        Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["WaitItem"];
+        /** @description One row of the work record: a goal, a task or a to-do on the person. The person holds it while `on_person` is true; else its doer, and with no doer its agent. Only the part its `kind` names is present. */
+        Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["TodoItem"];
         Items: {
             items: components["schemas"]["Item"][];
         };
@@ -434,7 +454,7 @@ export interface components {
              * @description The run row's state.
              * @enum {string}
              */
-            state: "queued" | "running" | "checking" | "reviewing" | "unjudged" | "proven" | "accepted" | "rejected" | "cancelled";
+            state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
             /** @description The tool it ran with, or null. */
             tool: string | null;
         };
@@ -451,9 +471,11 @@ export interface components {
             source: string;
         }[];
         TaskItem: {
+            /** @description The agent the person asked; for a to-do, the agent that keeps it. */
+            agent: string;
             /**
              * Format: uuid
-             * @description The goal's conversation; null for a wait with no goal.
+             * @description The goal's conversation; null for a to-do with no goal.
              */
             conversation_id: string | null;
             /** @description What it waits for, or why it stopped, in the core's plain lines. */
@@ -467,7 +489,7 @@ export interface components {
             due: string | null;
             /**
              * Format: uuid
-             * @description The goal of a task or a wait, or null.
+             * @description The goal of a task or a to-do, or null.
              */
             goal_id: string | null;
             /**
@@ -482,10 +504,8 @@ export interface components {
             kind: "task";
             /** @description The one sentence the agent wrote for this state; empty until it writes one. */
             line: string;
-            /** @description True while the next move is the person's, which is an open wait. */
+            /** @description True while the next move is the person's, which is an open to-do. */
             on_person: boolean;
-            /** @description The agent the person asked; for a wait, the agent that keeps it. */
-            owner: string;
             /** @description The time of the last change. */
             since: number;
             /**
@@ -505,7 +525,7 @@ export interface components {
             };
             /**
              * Format: uuid
-             * @description The task of a wait, or null.
+             * @description The task of a to-do, or null.
              */
             task_id: string | null;
             /** @description Its title. */
@@ -519,19 +539,12 @@ export interface components {
             kind: "issue" | "check";
             title: string;
         };
-        TodoProgress: {
-            done: number;
-            total: number;
-        };
-        /**
-         * @description Who has to act next on a stopped card (lina#629): owner when a person has to answer or act (decision, feedback, review, hold, gate, budget above); null when nobody has to (a block that waits on another card, a recorded wait the dispatcher wakes, an untyped block whose text is neither an owner-inbox line, a question nor the goal loop's gate or budget, or a card with no block event), and on every card that is not blocked. `agent:<name>` is the run shape of the same field (board-client.yaml, RunCard).
-         * @example owner
-         */
-        WaitingOn: string | null;
-        WaitItem: {
+        TodoItem: {
+            /** @description The agent the person asked; for a to-do, the agent that keeps it. */
+            agent: string;
             /**
              * Format: uuid
-             * @description The goal's conversation; null for a wait with no goal.
+             * @description The goal's conversation; null for a to-do with no goal.
              */
             conversation_id: string | null;
             /** @description What it waits for, or why it stopped, in the core's plain lines. */
@@ -545,7 +558,7 @@ export interface components {
             due: string | null;
             /**
              * Format: uuid
-             * @description The goal of a task or a wait, or null.
+             * @description The goal of a task or a to-do, or null.
              */
             goal_id: string | null;
             /**
@@ -557,13 +570,11 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            kind: "wait";
+            kind: "todo";
             /** @description The one sentence the agent wrote for this state; empty until it writes one. */
             line: string;
-            /** @description True while the next move is the person's, which is an open wait. */
+            /** @description True while the next move is the person's, which is an open to-do. */
             on_person: boolean;
-            /** @description The agent the person asked; for a wait, the agent that keeps it. */
-            owner: string;
             /** @description The time of the last change. */
             since: number;
             /**
@@ -573,12 +584,12 @@ export interface components {
             state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
             /**
              * Format: uuid
-             * @description The task of a wait, or null.
+             * @description The task of a to-do, or null.
              */
             task_id: string | null;
             /** @description What is asked or needed, one sentence. */
             title: string;
-            wait: {
+            todo: {
                 /** @description The chosen option or the person's words; null while open. */
                 answer: string | null;
                 /**
@@ -598,6 +609,15 @@ export interface components {
                 recommend: string;
             };
         };
+        TodoProgress: {
+            done: number;
+            total: number;
+        };
+        /**
+         * @description Who has to act next on a stopped card (lina#629): owner when a person has to answer or act (decision, feedback, review, hold, gate, budget above); null when nobody has to (a block that waits on another card, a recorded wait the dispatcher wakes, an untyped block whose text is neither an owner-inbox line, a question nor the goal loop's gate or budget, or a card with no block event), and on every card that is not blocked. `agent:<name>` is the run shape of the same field (board-client.yaml, RunCard).
+         * @example owner
+         */
+        WaitingOn: string | null;
         WorkCardDetail: {
             agent: components["schemas"]["Agent"];
             /** @description Result records of the record's to-dos and goals that link this card (`kanban:<card>`). */
@@ -814,10 +834,60 @@ export interface operations {
             };
         };
     };
+    getRunArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_artifact`: the run uploaded no file of this name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     listItems: {
         parameters: {
             query?: {
-                /** @description Only the items this agent holds (its doer, else its owner); none the person holds. */
+                /** @description Only the items this agent holds (its doer, else its agent); none the person holds. */
                 agent?: string;
                 /** @description Only the items of this conversation, in any state. */
                 conversation?: string;
@@ -825,7 +895,7 @@ export interface operations {
                 final?: boolean;
                 /** @description How many items `final` returns. */
                 limit?: number;
-                /** @description `true`: only the open waits, the person's to-dos. */
+                /** @description `true`: only the person's open to-dos. */
                 on_person?: boolean;
             };
             header?: {
@@ -1025,7 +1095,7 @@ export interface operations {
                     "application/json": components["schemas"]["Items"];
                 };
             };
-            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the wait offers no such option. `no_recommendation`: `rest` on a wait with no recommendation. */
+            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option. `no_recommendation`: `rest` on a to-do with no recommendation. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1043,7 +1113,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `unknown_item`: the id is not a uuid, or no goal, task or wait has it. */
+            /** @description `unknown_item`: the id is not a uuid, or no goal, task or to-do has it. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1052,7 +1122,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `not_open`: the item is a goal, a task or a wait that has ended. */
+            /** @description `not_open`: the item is a goal, a task or a to-do that has ended. */
             409: {
                 headers: {
                     [name: string]: unknown;

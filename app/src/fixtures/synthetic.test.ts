@@ -21,7 +21,7 @@ test("generates the same scene from the same seed and moves names with the seed"
 test("the scene holds what every screen needs: one list of goals, tasks and waits, and a body for every other route", () => {
   const goals = scene.rows.filter((row) => row.kind === "goal");
   const tasks = scene.rows.filter((row) => row.kind === "task");
-  const waits = scene.rows.filter((row) => row.kind === "wait");
+  const waits = scene.rows.filter((row) => row.kind === "todo");
   expect(scene.agents.agents).toHaveLength(SCENE_COUNTS.agents);
   expect(goals).toHaveLength(SCENE_COUNTS.goals);
   expect(tasks).toHaveLength(SCENE_COUNTS.tasks);
@@ -31,7 +31,7 @@ test("the scene holds what every screen needs: one list of goals, tasks and wait
   const agents = new Set(scene.agents.agents.map((agent) => agent.id));
   const ids = new Set(scene.rows.map((row) => row.id));
   for (const row of scene.rows) {
-    expect(agents.has(row.owner), row.id).toBe(true);
+    expect(agents.has(row.agent), row.id).toBe(true);
     if (row.goal_id !== null) expect(ids.has(row.goal_id), row.id).toBe(true);
   }
   expect(waits.filter((row) => row.on_person && row.goal_id !== null)).toHaveLength(SCENE_COUNTS.questions);

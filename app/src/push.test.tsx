@@ -185,7 +185,7 @@ describe("notifications on this device", () => {
     await openBell(source, device.host, "#/due");
     const chatOf = (id: string) => {
       const row = source.scene.rows.find((each) => each.id === id)!;
-      return `#/talk/${row.kind === "wait" ? row.owner : (row.doer ?? row.owner)}`;
+      return `#/talk/${row.kind === "todo" ? row.agent : (row.doer ?? row.agent)}`;
     };
     for (const [request, hash] of [
       [{ kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" }, chatOf("T2")],

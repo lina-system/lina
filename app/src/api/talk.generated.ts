@@ -45,7 +45,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the agent's turns in the owner's app window. The core only.
-         * @description Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays: the owner's message, and each tool call with its result. The text of a reply that was still streaming is not stored. A tool that was running is ended; a call that may have had an effect is stored with an `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests. A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
+         * @description Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays: the owner's message, and each tool call with its result. The text of a reply that was still streaming is not stored. A tool that was running is ended; a call that may have had an effect is stored with an `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests. A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
          */
         post: operations["stopAgentTalk"];
         delete?: never;
@@ -80,10 +80,11 @@ export interface components {
         AgentTalkHistory: {
             agent: string;
             messages: {
-                /** @description As stored; the owner's turns start with the app's first line. */
+                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. */
                 content: string;
                 /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. */
                 id: string;
+                ref?: components["schemas"]["MessageRef"];
                 /** @enum {string} */
                 role: "user" | "assistant";
                 timestamp: number | null;
@@ -129,6 +130,8 @@ export interface components {
                 /** @description The offered answers; empty for a free-form question. */
                 choices: string[];
                 question: string;
+                /** @description One of `choices`, when the call names one. The app shows that choice first and filled in. Absent when the call leaves it out. */
+                recommend?: string;
                 request_id: string;
             };
             /** @enum {string} */
@@ -158,10 +161,18 @@ export interface components {
             session_id: string;
             ts: number;
         };
+        /** @description What a message points at: one item of the work view or one report. Only the core writes it, and a message that points at nothing has no `ref`. A card is an assistant message with empty `content` and a `ref` to an item. The core writes it, never an agent, at most once for each item in a conversation, and the app draws the card from the item it reads, so a change of the item writes no message. A report in the chat is an assistant message with a `ref` to a report: the app shows the report's `summary` and `title` (GET /reports/{id}, `docs/api/work-client.yaml` CoreReport), and `content` holds only the agent's line on what the person must do. A message the core writes with a `ref` belongs to no turn, and no model request includes it. */
+        MessageRef: {
+            /** @description The item's id, or the report's (rep_ and 12 hex digits). */
+            id: string;
+            /** @enum {string} */
+            kind: "item" | "report";
+        };
         MessageStartedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 message: {
                     id: string;
+                    ref?: components["schemas"]["MessageRef"];
                     /** @enum {string} */
                     role: "assistant";
                 };
@@ -271,7 +282,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The owner's and the agent's messages in the order they were said; none (and no session) before the first turn. The core answers the stored rows of the conversation's turns, a stopped turn's included; the relay answers every page of the gateway's, the turns a compaction archived included. */
+            /** @description The owner's and the agent's messages in the order they were said; none (and no session) before the first turn. The core answers the stored rows of the conversation's turns, a stopped turn's included, and the messages that point (`ref`), each after the reply that was last stored when it was written; the relay answers every page of the gateway's, the turns a compaction archived included. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -318,7 +329,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and `preview`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited has no `run.started`. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and `preview`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -386,7 +397,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing. It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`. */
+            /** @description The stop was taken, whether or not a turn was running. With none running, none waiting, and no message still fetching a reference, it changes nothing. It does not wait for the turn to end. The turn's own stream says so with `run.cancelled`. */
             204: {
                 headers: {
                     [name: string]: unknown;

@@ -99,20 +99,20 @@ export interface components {
             removed: boolean;
         };
         ShowMessage: {
-            /** @description Seconds since the epoch of the wait's last change, the item's `since`. */
+            /** @description Seconds since the epoch of the to-do's last change, the item's `since`. */
             at: number;
-            /** @description The keeping agent's name, then ` · ` and the goal's title when the wait has a goal. */
+            /** @description The keeping agent's name, then ` · ` and the goal's title when the to-do has a goal. */
             body: string;
             /**
              * @description The core sends only `ask`. The other three are the Python relay's, until it goes.
              * @enum {string}
              */
             kind: "ask" | "reply" | "blocked" | "question";
-            /** @description The notification tag, `wait:<item id>`. */
+            /** @description The notification tag, `todo:<item id>`. */
             tag: string;
-            /** @description The item id of the wait, to open. */
+            /** @description The item id of the to-do, to open. */
             target: string;
-            /** @description The wait's title, as every view names the item. */
+            /** @description The to-do's title, as every view names the item. */
             title: string;
             /** @enum {string} */
             type: "show";

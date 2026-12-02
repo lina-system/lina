@@ -1550,7 +1550,7 @@ describe("talk", () => {
     vi.useFakeTimers(TIMERS);
     try {
       const source = new SyntheticSource();
-      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "T3")?.owner)?.name;
+      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "T3")?.agent)?.name;
       const view = await open("#/items/T3", { wide: true, source });
       const heads = [...view.container.querySelectorAll(".detail .box-head")].map((head) => head.textContent);
       expect(heads.slice(-1)).toEqual(["대화"]);
@@ -1775,7 +1775,7 @@ describe("할 일 추가 on the work list", () => {
       await waitFor(() => expect(view.getByTestId("toast").textContent).toBe("할 일 추가함"));
       expect(within(mine).queryByRole("textbox", { name: "할 일" })).toBeNull();
       expect(count(within(mine).getByTestId("head-mine").querySelector("[data-testid=count]"))).toBe(3);
-      expect(source.scene.rows.find((row) => row.title === "영수증 정리")).toMatchObject({ kind: "wait", due: "2026-12-01", on_person: true, goal_id: null, owner: source.scene.agents.agents[0].id });
+      expect(source.scene.rows.find((row) => row.title === "영수증 정리")).toMatchObject({ kind: "todo", due: "2026-12-01", on_person: true, goal_id: null, agent: source.scene.agents.agents[0].id });
     });
 
     test("a home with no work still offers 할 일 추가, so the first to-do can be written (lina-app#95)", async () => {

@@ -192,7 +192,6 @@ export const W = {
   commentField: "댓글 달기",
   send: "보내기",
   /** Why 보내기 under 댓글 and 답 cannot send yet, one line beside it (lina-app#142, #158): an empty field, or the last one on its way. */
-  sendWhyEmpty: "글 입력 대기",
   sendWhyBusy: "보내는 중",
   sentTo: (agent: string) => `${agent}에게 보냄`,
   justNow: JUST_NOW,
@@ -268,7 +267,6 @@ export const W = {
   talkRefusedKey: "에이전트가 연결을 거절함",
   noTurns: "아직 나눈 대화 없음",
   historyFailed: "지난 대화를 읽지 못함",
-  pickAgent: "에이전트를 고르면 대화가 열림",
   agentCard: "에이전트",
   cardGoals: (n: number) => `에이전트 · 목표 ${n}`,
 
