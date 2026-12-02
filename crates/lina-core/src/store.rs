@@ -128,6 +128,7 @@ impl Drop for Lease {
     }
 }
 
+#[derive(Clone)]
 pub struct Store {
     pool: Pool,
     /// The core is the only writer of `memory.events`, so it wakes its own sockets after every commit.

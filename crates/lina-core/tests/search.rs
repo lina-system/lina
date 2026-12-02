@@ -1,0 +1,269 @@
+//! The lexical leg of the one search (lina#1083), at the store: memory.search finds what a plain scan of the caller's
+//! own and the shared rows finds, from the gram index, and never a row of another agent.
+
+mod support;
+
+use lina_core::store::{AgentId, Store};
+use support::Database;
+use tokio_postgres::{Client, NoTls};
+
+/// A database with the agents a and b, whose rows the tests keep apart.
+fn database_with_agents(name: &str) -> Database {
+    let database = support::database(name);
+    for agent in ["a", "b"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    database
+}
+
+/// A connection as the store's owner, which row-level security does not limit.
+async fn owner(database: &Database) -> Client {
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+}
+
+/// One message row. A shared row belongs to no agent: its agent is `*` and its scope `agents`.
+async fn insert(owner: &Client, uid: &str, agent: &str, role: &str, content: &str, nfd: bool) {
+    let scope = if agent == "*" { "agents" } else { "agent" };
+    owner
+        .execute(
+            "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', $2, $3, $4, CASE WHEN $6 THEN normalize($5, NFD) ELSE $5 END, 'x', now())",
+            &[&uid, &agent, &role, &scope, &content, &nfd],
+        )
+        .await
+        .unwrap();
+}
+
+/// A corpus where each term below matches a few dozen rows, of which only some are the caller's to read, in a table
+/// large enough that the planner has a real choice between the gram index and a scan.
+async fn corpus(owner: &Client) {
+    let rows = [
+        ("a:canned", "a", "user", "복숭아통조림을 샀다", false),
+        (
+            "a:particle",
+            "a",
+            "assistant",
+            "어제 복숭아를 먹었다",
+            false,
+        ),
+        ("a:blossom", "a", "user", "숭아꽃이 핀 길", false),
+        ("a:orange", "a", "user", "귤 한 상자와 감귤 농장", false),
+        // Folded to NFC, so it is found as the composed text is.
+        ("a:decomposed", "a", "user", "복숭아통조림", true),
+        ("a:spaced", "a", "user", "복 숭 아 통조림", false),
+        ("*:fruit", "*", "user", "복숭아와 귤을 팔았다", false),
+        ("b:canned", "b", "user", "복숭아통조림 b의 것", false),
+        ("b:orange", "b", "user", "귤 b의 것", false),
+        ("b:blossom", "b", "user", "숭아 b의 것", false),
+        // A tool row only echoes a tool's output: never searched, a shared one included.
+        ("a:tool", "a", "tool", "복숭아 귤 숭아 tool output", false),
+        (
+            "*:tool",
+            "*",
+            "tool",
+            "복숭아 귤 숭아 shared tool output",
+            false,
+        ),
+        (
+            "a:forgotten",
+            "a",
+            "user",
+            "복숭아 귤 숭아 forgotten",
+            false,
+        ),
+    ];
+    for (uid, agent, role, content, nfd) in rows {
+        insert(owner, uid, agent, role, content, nfd).await;
+    }
+    owner
+        .batch_execute(
+            "UPDATE memory.messages SET forgotten_at = now() WHERE uid = 'a:forgotten';
+            INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+                SELECT 'bulk:' || who || ':' || i, 'agent', who, 'user', 'agent',
+                       i || '번째 귤 복숭아통조림 ' || who, 'x', now()
+                FROM generate_series(1, 12) AS i, unnest(ARRAY['a', 'b']) AS who;
+            INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+                SELECT 'filler:' || i, 'agent', CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END, 'user', 'agent',
+                       repeat(md5(i::text), 4), 'x', now()
+                FROM generate_series(1, 6000) AS i;
+            ANALYZE memory.messages;",
+        )
+        .await
+        .unwrap();
+}
+
+/// The uids of agent a's own and the shared rows that hold `term` once folded, by a scan of the table.
+async fn scanned(owner: &Client, term: &str) -> Vec<String> {
+    let mut uids: Vec<String> = owner
+        .query(
+            "SELECT uid FROM memory.messages
+             WHERE (agent_id = 'a' OR scope = 'agents') AND role IS DISTINCT FROM 'tool' AND forgotten_at IS NULL
+                 AND strpos(lower(normalize(content, NFC)), $1) > 0",
+            &[&term],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    uids.sort();
+    uids
+}
+
+/// The uids memory.search returns for `query` to `agent`, through the app's own connection.
+async fn found(store: &Store, agent: &AgentId, query: &str) -> Vec<String> {
+    let mut uids: Vec<String> = store
+        .scoped(agent, async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT ref FROM memory.search(ARRAY[$1]::text[], 50)",
+                    &[&query],
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .map(|row| {
+                    let reference: String = row.get(0);
+                    reference.strip_prefix("msg:").unwrap().to_owned()
+                })
+                .collect())
+        })
+        .await
+        .unwrap();
+    uids.sort();
+    uids
+}
+
+#[tokio::test]
+async fn a_search_finds_the_rows_a_plain_scan_finds_for_short_terms_compound_words_and_particles() {
+    let database = database_with_agents("search_scan");
+    let owner = owner(&database).await;
+    corpus(&owner).await;
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let agent = AgentId::new("a");
+
+    // The query as typed, and the term it is matched as: a particle is dropped from a word of three characters.
+    for (query, term, own) in [
+        ("귤", "귤", "a:orange"),
+        ("숭아", "숭아", "a:decomposed"),
+        ("복숭아를", "복숭아", "a:decomposed"),
+    ] {
+        let expected = scanned(&owner, term).await;
+        assert!(
+            (10..50).contains(&expected.len()),
+            "{term} should match a few dozen rows, not {}",
+            expected.len()
+        );
+        // The scan is not vacuous: it holds a shared row and an own row, and none it must hide.
+        for visible in ["*:fruit", own] {
+            assert!(
+                expected.contains(&visible.to_owned()),
+                "{visible} not in the scan of {term}"
+            );
+        }
+        for hidden in [
+            "b:canned",
+            "b:orange",
+            "b:blossom",
+            "a:tool",
+            "*:tool",
+            "a:forgotten",
+        ] {
+            assert!(
+                !expected.contains(&hidden.to_owned()),
+                "{hidden} in the scan of {term}"
+            );
+        }
+        assert_eq!(found(&store, &agent, query).await, expected, "{query}");
+    }
+}
+
+/// How often the gram index has answered a scan, as the owner's later statement reads it.
+async fn index_scans(owner: &Client) -> i64 {
+    owner
+        .query_one(
+            "SELECT idx_scan FROM pg_stat_user_indexes
+             WHERE schemaname = 'memory' AND indexrelname = 'messages_grams'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_search_for_a_short_term_a_compound_word_or_a_particle_word_is_answered_from_the_gram_index()
+ {
+    let database = database_with_agents("search_index");
+    let owner = owner(&database).await;
+    corpus(&owner).await;
+    owner
+        .batch_execute("SET lina.agent_id = 'a'")
+        .await
+        .unwrap();
+
+    for query in ["귤", "숭아", "복숭아를"] {
+        let before = index_scans(&owner).await;
+        let rows = owner
+            .query(
+                "SELECT ref FROM memory.search(ARRAY[$1]::text[], 50)",
+                &[&query],
+            )
+            .await
+            .unwrap();
+        assert!(!rows.is_empty(), "{query} found nothing");
+        owner
+            .batch_execute("SELECT pg_stat_force_next_flush()")
+            .await
+            .unwrap();
+        assert!(
+            index_scans(&owner).await > before,
+            "{query} was not answered from the gram index"
+        );
+    }
+}
+
+#[tokio::test]
+async fn on_one_connection_a_search_never_returns_another_agents_row_but_returns_the_shared_one() {
+    let database = database_with_agents("search_scope");
+    let owner = owner(&database).await;
+    insert(&owner, "a:peach", "a", "user", "복숭아 a의 것", false).await;
+    insert(&owner, "b:peach", "b", "user", "복숭아 b의 것", false).await;
+    insert(&owner, "*:peach", "*", "user", "복숭아 모두의 것", false).await;
+    // One connection, so both scopes below run on the same backend process.
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+
+    let read = async |agent: &str| {
+        store
+            .scoped(&AgentId::new(agent), async |transaction| {
+                let backend: i32 = transaction
+                    .query_one("SELECT pg_backend_pid()", &[])
+                    .await?
+                    .get(0);
+                let rows = transaction
+                    .query(
+                        "SELECT ref FROM memory.search(ARRAY['복숭아'], 50) ORDER BY ref",
+                        &[],
+                    )
+                    .await?;
+                Ok((
+                    backend,
+                    rows.iter()
+                        .map(|row| row.get::<_, String>(0))
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let (backend_a, as_a) = read("a").await;
+    let (backend_b, as_b) = read("b").await;
+
+    assert_eq!(backend_a, backend_b);
+    assert_eq!(as_a, ["msg:*:peach", "msg:a:peach"]);
+    assert_eq!(as_b, ["msg:*:peach", "msg:b:peach"]);
+}

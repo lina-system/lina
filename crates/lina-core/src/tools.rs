@@ -3,9 +3,11 @@
 mod budget;
 mod file_policy;
 pub mod guard;
+mod open;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod search;
 mod search_files;
 
 use std::collections::BTreeMap;
@@ -16,6 +18,7 @@ use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
 use crate::ask::Question;
+use crate::store::AgentId;
 use crate::turn::Services;
 
 /// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
@@ -58,6 +61,7 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub agent: &'a AgentId,
     pub services: &'a Services,
     pub workdir: Option<PathBuf>,
 }
@@ -85,7 +89,9 @@ impl Tools {
         let mut tools = Self::new(needs.services.home.clone());
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
+        open::register(&mut tools, needs);
         read_file::register(&mut tools, needs);
+        search::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
         needs.services.servers.register(&mut tools);
