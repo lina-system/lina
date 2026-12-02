@@ -44,7 +44,7 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 25] = [
+const NOT_YET: &[(&str, &str, u32)] = &[
     ("approval", "GET /approvals", 1093),
     ("approval", "POST /approvals/{request_id}", 1093),
     ("board", "GET /devices", 1102),

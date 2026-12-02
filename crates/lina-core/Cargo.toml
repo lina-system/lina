@@ -23,7 +23,13 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
 subtle = "2.6.1"
 thiserror = "2.0.18"
-tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+# One feature to a line, in name order: two changes that each add one do not meet on the same line.
+tokio = { version = "1.49.0", features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 tokio-postgres = { version = "0.7.18", features = ["with-serde_json-1", "with-uuid-1"] }
 url = "2.5.8"
 uuid = { version = "1.20.0", features = ["v4"] }
