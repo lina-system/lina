@@ -4,11 +4,17 @@
 
 mod events;
 mod items;
+mod local;
+mod magpie;
+mod reports;
+mod settings;
 mod talk;
+mod view;
 
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, Uri};
@@ -32,16 +38,22 @@ pub struct Core {
     pub home: PathBuf,
     pub model: Magpie,
     pub store: Store,
+    /// How long a ticket for the events socket works.
+    pub ticket_life: Duration,
     pub token: String,
 }
 
 struct App {
     home: PathBuf,
     model: Magpie,
+    /// The public key of the VAPID key in the environment when the core started; None when push is off.
+    push_key: Option<String>,
     /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
     /// it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
     store: Store,
+    /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
+    tickets: events::Tickets,
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
     waiting: Mutex<talk::Queues>,
@@ -100,8 +112,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let app = Arc::new(App {
         home: core.home,
         model: core.model,
+        push_key: local::push::public_key(),
         stops: broadcast::Sender::new(talk::STOPS),
         store: core.store,
+        tickets: events::Tickets::new(core.ticket_life),
         token: core.token,
         waiting: Mutex::default(),
     });
@@ -109,6 +123,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let api = Router::new()
         .merge(events::routes())
         .merge(items::routes())
+        .merge(local::routes())
+        .merge(magpie::routes())
+        .merge(reports::routes())
+        .merge(settings::routes())
         .merge(talk::routes())
         .layer(DefaultBodyLimit::max(talk::MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -140,16 +158,14 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-/// A browser cannot set a header on a WebSocket, so the socket alone also takes the token as `?token=`, until its
-/// ticket (lina#1366). The nest has stripped `/api/lina` from the path this sees. It runs before the upgrade, so a
-/// request without the token is answered 401 whether or not it asks for one.
+/// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
+/// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
+/// credential. This runs before the upgrade, so a request with neither the header nor a live ticket is answered 401.
 async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    let socket_token = (request.uri().path() == "/events")
-        .then(|| query(request.uri(), "token"))
+    let ticket = (request.uri().path() == "/events")
+        .then(|| query(request.uri(), "ticket"))
         .flatten();
-    if holds_token(&app, header_token(&request))
-        || holds_token(&app, socket_token.as_deref().map(str::as_bytes))
-    {
+    if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::unauthorized().into_response()
