@@ -39,5 +39,5 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick
 - [settings.md](settings.md): the table `work.settings` and the reads of the work settings
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
-- [tools.md](tools.md): the tool round, and one section for each tool
+- [tools.md](tools.md): the tool round, and the links to each tool's file
 - [work.md](work.md): the work record: its tables, functions, views, and the item read
