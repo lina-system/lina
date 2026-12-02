@@ -39,9 +39,10 @@ pub fn entry(
             "required": ["title", "summary", "body", "line"]
         }),
         preview: Box::new(|args| one_line(&args["title"])),
+        // It touches no path, and it has an effect: a stop while it runs tells the model it may have written.
         sharing: Box::new(|_| Sharing {
             paths: Vec::new(),
-            writes: false,
+            writes: true,
         }),
         budget: Some(BUDGET),
         body: Box::new(move |args| {
