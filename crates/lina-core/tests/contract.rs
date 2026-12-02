@@ -8,6 +8,9 @@
 )]
 mod magpie;
 mod server;
+// The crate root looks for a module beside it, so this one names its file.
+#[path = "contract/store.rs"]
+mod store;
 mod support;
 
 use std::collections::BTreeSet;
@@ -44,7 +47,7 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 25] = [
+const NOT_YET: [(&str, &str, u32); 19] = [
     ("approval", "GET /approvals", 1093),
     ("approval", "POST /approvals/{request_id}", 1093),
     ("board", "GET /devices", 1102),
@@ -59,17 +62,11 @@ const NOT_YET: [(&str, &str, u32); 25] = [
     ("push", "GET /push/key", 1102),
     ("push", "POST /push/subscriptions", 1107),
     ("push", "POST /push/subscriptions/remove", 1107),
-    ("settings", "GET /work/settings", 1102),
     ("settings", "PATCH /work/settings", 1107),
-    ("settings", "GET /work/settings/history", 1102),
-    ("settings", "GET /work/settings/history/{rev}", 1102),
     ("settings", "POST /work/settings/rollback", 1107),
     ("settings", "GET /work/settings/models", 1102),
-    ("settings", "POST /work/settings/route", 1102),
     ("talk", "POST /work/items/{item_id}/talk", 1080),
     ("work", "POST /work/inbox/{id}/answer", 1367),
-    ("work", "GET /reports", 1102),
-    ("work", "GET /reports/{id}", 1102),
 ];
 
 /// A uuid no row has.
@@ -468,6 +465,20 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
     wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    store::report(
+        &store,
+        "alpha",
+        "rep_000000000001",
+        Some(goal.0),
+        false,
+        &[("Trip", "The plan.", "Take the train.")],
+    )
+    .await;
+    store::revisions(
+        &database,
+        &[json!({"worker": {"default_runner": "claude"}})],
+    )
+    .await;
     let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
 
     // The core's whole output goes to files, so the end of the test can search it.
@@ -512,6 +523,49 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/items/{id}",
             succeeds: Call::to(format!("/work/items/{}", goal.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}"))),
+        },
+        Row {
+            file: "work",
+            operation: "GET /reports",
+            succeeds: Call::to(format!("/reports?item={}", goal.0)),
+            // It takes no input it refuses, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "work",
+            operation: "GET /reports/{id}",
+            succeeds: Call::to("/reports/rep_000000000001"),
+            fails: Some(Call::to("/reports/rep_0000000000ff")),
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings",
+            succeeds: Call::to("/work/settings"),
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/history",
+            succeeds: Call::to("/work/settings/history?limit=5"),
+            fails: Some(Call::to("/work/settings/history?limit=0")),
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/history/{rev}",
+            succeeds: Call::to("/work/settings/history/r1"),
+            fails: Some(Call::to("/work/settings/history/r9")),
+        },
+        Row {
+            file: "settings",
+            operation: "POST /work/settings/route",
+            succeeds: Call::with(
+                "/work/settings/route",
+                json!({"labels": ["docs"], "size": "S"}),
+            ),
+            fails: Some(Call::with(
+                "/work/settings/route",
+                json!({"labels": "docs"}),
+            )),
         },
     ];
 

@@ -1,6 +1,6 @@
 # The work view the app reads (lina#1365, design on lina#1099): one list of items, where a goal, a task and a wait on
-# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items and GET /work/items/{id},
-# and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
+# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items, GET /work/items/{id},
+# GET /reports and GET /reports/{id}, and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
 # of the Python work API below stay until their tests go: tests/plugins/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them.
 openapi: 3.0.3
@@ -150,26 +150,21 @@ paths:
           description: Empty text, or the author is the card's assignee.
         "404":
           description: No such card.
-  # Reports (lina#263): served by hermes_cli/web_routers/lina_reports.py under /api/lina, behind the same dashboard
-  # auth gate. tests/hermes_cli/test_lina_reports_api.py validates served JSON against these schemas. An update is
-  # announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent).
+  # Reports (lina#263): `lina-core serve` serves them under /api/lina behind the token check of the whole prefix. An
+  # update is announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent). Neither
+  # read declares an ETag. The core has one token, the owner's, so a private report is served to the token holder and
+  # a request with another token is refused 401 before it reaches either read.
   /reports:
     servers:
       - url: /api/lina
     get:
       operationId: listReports
-      summary: Reports, newest change first, optionally of one work card and one goal (no bodies).
+      summary: The newest version of each report, newest change first, optionally of one item (no bodies).
       parameters:
-        - name: card
+        - name: item
           in: query
           required: false
-          description: Only reports of this work card (the id `/work/cards/{id}` takes).
-          schema:
-            type: string
-        - name: goal
-          in: query
-          required: false
-          description: Only reports of this goal.
+          description: Only the reports of this item (the `id` of an item of GET /work/items).
           schema:
             type: string
       responses:
@@ -179,8 +174,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReportList"
-        "503":
-          description: The store cannot be read.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /reports/{id}:
     servers:
       - url: /api/lina
@@ -203,10 +208,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Report"
+        "400":
+          description: "`invalid_version`: a `version` that is not a whole number from 1."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: No such report or version, or a private report and the request is not the owner's session.
-        "503":
-          description: The store cannot be read.
+          description: "`unknown_report`: no report has this id, or it has no such version."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   parameters:
     Id:
@@ -886,8 +911,8 @@ components:
       additionalProperties: false
       description: >
         One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`,
-        `updatedAt` and `version`, and opens `page` or GET /reports/{id}.
-      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page]
+        `updatedAt` and `version`, and opens GET /reports/{id}.
+      required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -900,15 +925,13 @@ components:
         agent:
           type: string
           description: The agent that wrote it.
-        card:
+        item_id:
           type: string
           nullable: true
-        goal:
-          type: string
-          nullable: true
+          description: The item the report belongs to, if any.
         private:
           type: boolean
-          description: Written from the owner's private material; served only to the owner's session.
+          description: Written from the owner's private material; served only to the token's holder, the owner.
         version:
           type: integer
           description: The newest version's number (1 for a report never edited).
@@ -916,9 +939,6 @@ components:
           type: integer
         updatedAt:
           type: integer
-        page:
-          type: string
-          description: The page's path on this server (GET /reports/{id}/page).
     ReportList:
       type: object
       additionalProperties: false
@@ -947,8 +967,8 @@ components:
       description: >
         A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that
         version's too) and every version's number, time and line.
-      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page, body,
-                 shownVersion, versions]
+      required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt, body, shownVersion,
+                 versions]
       properties:
         id:
           type: string
@@ -958,10 +978,7 @@ components:
           type: string
         agent:
           type: string
-        card:
-          type: string
-          nullable: true
-        goal:
+        item_id:
           type: string
           nullable: true
         private:
@@ -972,8 +989,6 @@ components:
           type: integer
         updatedAt:
           type: integer
-        page:
-          type: string
         body:
           type: string
         shownVersion:
@@ -982,15 +997,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReportVersion"
-    ReportReference:
-      type: string
-      pattern: "^\\[\\[report:rep_[0-9a-f]{12}\\|[^|\\s]+\\|.+\\]\\]$"
-      description: >
-        A chat message's reference to a report: a line of its own, `[[report:<id>|<page address>|<summary>]]`,
-        that the `report` tool returns (gateway/report_reference.py). Fields: `id` the report's id, `page` the page
-        address (the dashboard's public URL and /reports/{id}/page), `summary` its one line. A client with
-        report cards shows a card for the line and reads GET /reports/{id}; a platform without cards (Telegram)
-        sends the summary line and the page link instead. The report's body is never in the message.
     AnswerResult:
       type: object
       additionalProperties: false
