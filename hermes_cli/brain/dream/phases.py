@@ -94,8 +94,9 @@ def load(conn) -> Brain:
     from hermes_state_source_visibility import visible_atom, visible_ref
 
     visible = visible_ref("source_ref")
+    # A rows-only page has no file for the Python brain to read, and it can be private: the atoms are shared.
     pages = {row[0]: PageRow(*row) for row in conn.execute(
-        "SELECT slug, path, title, type, dated, compiled_truth FROM brain.pages ORDER BY slug")}
+        "SELECT slug, path, title, type, dated, compiled_truth FROM brain.pages WHERE path IS NOT NULL ORDER BY slug")}
     timeline: dict[str, list[Item]] = defaultdict(list)
     for slug, path, line, day, grade, ref, entry in conn.execute(
             "SELECT page_slug, path, line, entry_date, grade, source_ref, text FROM brain.timeline "

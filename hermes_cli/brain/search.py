@@ -160,7 +160,8 @@ class IndexReport:
 
 
 def _pages_to_index(conn, root_id: Optional[int]) -> list[tuple]:
-    where = "" if root_id is None else " WHERE p.root_id = %s"
+    # A rows-only page has no file to index, and it can be private: these tables are read by every agent.
+    where = " WHERE p.path IS NOT NULL" + ("" if root_id is None else " AND p.root_id = %s")
     return conn.execute(
         "SELECT p.slug, p.page_id, p.title, p.compiled_truth, p.content_sha256,"
         " coalesce(array_agg(a.alias ORDER BY a.alias) FILTER (WHERE a.origin <> 'slug'), '{}')"
@@ -357,7 +358,8 @@ class BrainReader:
         """The page *name* names: its compiled truth, names, grade and its newest *timeline_limit* entries."""
         slug = self.resolve(name)
         conn = self._db()
-        row = conn.execute(f"SELECT {_PAGE_FIELDS}, r.path FROM brain.pages AS p JOIN brain.roots AS r "
+        # A page the core indexed from the brain repository has no imported root: its root is None.
+        row = conn.execute(f"SELECT {_PAGE_FIELDS}, r.path FROM brain.pages AS p LEFT JOIN brain.roots AS r "
                            "USING (root_id) WHERE p.slug = %s", (slug,)).fetchone()
         hit = _page_hit(row)
         names = [alias for (alias,) in conn.execute(
