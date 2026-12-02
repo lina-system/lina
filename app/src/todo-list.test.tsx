@@ -86,3 +86,26 @@ test("a finished task opened in the to-do list's panel shows the report that bel
   const box = await waitFor(() => within(panel).getByTestId("card-reports"));
   await waitFor(() => expect(within(box).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));
 });
+
+// lina-app#306: a page more of the finished rows replaces the first page, which the chat's cards read alone, so a finished
+// item's card (the done goal G9 of the cards scene) went from the chat, and could not come back.
+test("a finished item's card stays in the chat after the finished rows read a page more", async () => {
+  const view = await open("#/todos?chat=ag-1", new SyntheticSource({ cards: true, manyFinished: true }));
+  const panel = await waitFor(() => view.getByTestId("todo-panel"));
+  await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
+  (await waitFor(() => view.getByTestId("todo-finished-toggle"))).click();
+  (await waitFor(() => within(view.getByTestId("todo-finished")).getByText("더 보기"))).click();
+  await waitFor(() => expect(view.getByTestId("todo-finished-toggle").textContent).not.toContain("+"));
+  await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
+});
+
+// lina-app#306: a refused tick drops its tick; the row says why beside the to-do's box, as the to-do's card in a chat does.
+test("a to-do's row says why its tick was refused", async () => {
+  const source = new SyntheticSource({ todoList: true });
+  vi.spyOn(source, "answer").mockResolvedValue({ ok: false, status: 409, detail: "refused" });
+  const view = await open("#/todos", source);
+  const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.querySelector(".item-card-mark.is-checkbox"))!);
+  (row.querySelector(".item-card-mark.is-checkbox") as HTMLButtonElement).click();
+  await waitFor(() => expect(within(row).getByTestId("write-error").textContent).not.toBe(""), { timeout: 5000 });
+  expect(row.querySelector(".item-card-mark.is-checkbox")?.getAttribute("aria-pressed")).toBe("false");
+}, 10000);

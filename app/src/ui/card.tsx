@@ -1,5 +1,5 @@
 import { useEffect } from "preact/hooks";
-import { finalItems, type Item } from "../api/client";
+import type { Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
 import { navigate, openTodoPanel, parse } from "../router";
 import { SEP, W } from "../words";
@@ -52,7 +52,7 @@ export function ItemCard({ id }: { id: string }) {
   const { model, store } = useApp();
   const actions = useActions();
   const open = store.get("items");
-  const final = store.get("items", finalItems());
+  const final = store.final();
   const rows = [...(open?.items ?? []), ...(final?.items ?? [])];
   const listed = rows.find((row) => row.id === id);
   const read = Boolean(open && final);

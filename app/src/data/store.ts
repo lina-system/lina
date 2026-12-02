@@ -491,6 +491,14 @@ export class Store {
   }
 
   /**
+   * The final rows as far as they were paged (lina-app#295): the one read of them every reader draws from, since a page
+   * more replaces the page before it.
+   */
+  final(): Routes["items"] | undefined {
+    return this.get("items", finalItems(this.finalLimit));
+  }
+
+  /**
    * Reads one page more of the final rows (lina-app#295): a read of a larger `limit`. The rows read so far stay on screen
    * until it lands and then give way to it; a failed read leaves them, and the lists, as they were. Resolves whether it
    * was read.
@@ -573,7 +581,7 @@ export class Store {
 
   private read(): ModelInput {
     const open = this.get("items");
-    const final = this.get("items", finalItems(this.finalLimit))?.items ?? [];
+    const final = this.final()?.items ?? [];
     const rows = [...(open?.items ?? []), ...final];
     const at = this.entries.get("items")?.receivedAt ?? nowSeconds();
     const record = open ? recordView(rows, this.get("agents")?.agents ?? [], at) : undefined;
