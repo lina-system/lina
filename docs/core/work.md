@@ -68,3 +68,9 @@ has one. Each appends one `wait` event for each wait it ends.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the waits it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
   `404 unknown_item`, or `409 not_open` for an item that is not an open wait.
+
+The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
+the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of
+wakes. `run_limited` moves a `running` run back to `queued` under its claim, with no claim or lease, `not_before` the
+time its tool's usage limit resets and cause `usage limit`: the same row waits for the reset, and no new attempt is
+made.
