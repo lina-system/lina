@@ -137,6 +137,85 @@ async fn a_choice_that_holds_a_secret_is_shown_masked_and_its_pick_reaches_the_s
 }
 
 #[tokio::test]
+async fn the_forms_of_two_calls_are_asked_one_after_the_other() {
+    let database = support::database("mcp_elicit_two");
+    alpha(&database);
+    let home = home(
+        "mcp_elicit_two",
+        json!({
+            "one": stdio(&log("mcp_elicit_two_one"), json!({})),
+            "two": stdio(&log("mcp_elicit_two_two"), json!({})),
+        }),
+    );
+    let form = |message: &str| {
+        json!({"message": message, "requestedSchema": {"type": "object", "properties": {
+            "word": {"type": "string"},
+        }, "required": ["word"]}})
+    };
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            call("call_one", "mcp__one__elicit", form("One?")),
+            call("call_two", "mcp__two__elicit", form("Two?")),
+        ]),
+        Reply::Stream(vec!["Both answered.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+    let mut stream = send(&core, "alpha", "Ask both.").await;
+    let mut body = String::new();
+
+    clarified(&mut stream, &mut body, 1).await;
+    let until = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(chunk) = tokio::time::timeout_at(until, stream.chunk()).await {
+        let Some(chunk) = chunk.unwrap() else { break };
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert_eq!(
+        body.matches("event: clarify.request\n").count(),
+        1,
+        "a second form was asked while the first was open: {body}"
+    );
+    // Each question is answered with a word of its own server, so a word that reached the other server shows.
+    let own = |request: &Value| match request["question"].as_str().unwrap() {
+        "One?\nword" => "for-one",
+        "Two?\nword" => "for-two",
+        question => panic!("no such question: {question}"),
+    };
+    for count in [1, 2] {
+        let frames = clarified(&mut stream, &mut body, count).await;
+        let request = data(&frames, "clarify.request")[count - 1].clone();
+        answer(&core, &request, own(&request)).await;
+    }
+
+    read(&mut stream, &mut body, None).await;
+    assert_eq!(data(&frames(&body), "run.completed").len(), 1);
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let results: Vec<(String, Value)> = parsed(&sent[1].body)
+        .into_iter()
+        .map(|(id, result)| {
+            (
+                id,
+                serde_json::from_str(result["result"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (
+                "call_one".to_owned(),
+                json!({"action": "accept", "content": {"word": "for-one"}})
+            ),
+            (
+                "call_two".to_owned(),
+                json!({"action": "accept", "content": {"word": "for-two"}})
+            ),
+        ]
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
 async fn a_url_mode_elicitation_is_declined_without_a_question() {
     let database = support::database("mcp_elicit_url");
     alpha(&database);

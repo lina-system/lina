@@ -176,6 +176,9 @@ struct Asker {
     conversation: Uuid,
     questions: Arc<Questions>,
     frames: UnboundedSender<Frame>,
+    /// Held while a form is asked, so the calls of a turn ask their forms one after another and the person's words
+    /// answer the one form open.
+    form: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Asker {
@@ -255,6 +258,7 @@ impl Servers {
             conversation: needs.conversation,
             questions: Arc::clone(&needs.services.questions),
             frames: needs.frames.clone(),
+            form: Arc::default(),
         };
         for (server, listed) in offer.iter() {
             for (name, tool) in listed {
@@ -890,6 +894,8 @@ impl Server {
                 return decline;
             }
         }
+        // The wait for another call's form runs inside `answer`, so this call's deadline moves by it.
+        let _open = asker.form.lock().await;
         let fields = elicit::fields(params);
         let mut content = Map::new();
         if fields.is_empty() {

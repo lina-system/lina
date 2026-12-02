@@ -54,5 +54,7 @@ A message the person marks 'after this' is not an answer. It is queued behind th
 ## A stop while the person is asked
 
 A stop on the stop path ([talk.md](talk.md#the-stop-path)) ends the turn as `interrupted` and withdraws its
-question: the list no longer holds it and a late answer is answered 404. No call of the round has run by then, so
-none gets an `outcome_unknown` row; the owner's message and the reply that carries the calls stay.
+question: the list no longer holds it and a late answer is answered 404. For a question asked before its call runs,
+no call of the round has run by then, so none gets an `outcome_unknown` row. A form an MCP call asks while it runs is
+the exception ([How a call asks](#how-a-call-asks), last paragraph): that call has started and gets the row. The
+owner's message and the reply that carries the calls stay.
