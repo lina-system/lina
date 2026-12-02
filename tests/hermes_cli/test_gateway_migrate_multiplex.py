@@ -181,7 +181,7 @@ def test_parked_profile_remains_in_migration_inventory(fleet):
     assert any("'coder'" in reason and "credential" in reason for reason in blocked.blockers)
 
 
-def test_preflight_never_imports_a_parked_profiles_plugins(fleet):
+def test_preflight_never_imports_a_parked_profiles_plugins(fleet, monkeypatch):
     """A parked profile stays in the inventory and the duplicate-credential guard (above), but
     loading its gateway config must not run its plugins' ``register()`` in the host process (#123386)."""
     from hermes_cli.plugins import _reset_plugin_managers_for_tests
@@ -190,8 +190,10 @@ def test_preflight_never_imports_a_parked_profiles_plugins(fleet):
     (home / "gateway.parked").touch()
     (home / "config.yaml").write_text("plugins:\n  enabled: [p1]\n", encoding="utf-8")
     marker = fleet.root / "p1-registered"
-    plugin = home / "plugins/p1"
+    # Bundled, so coder's plugins.enabled would load it in coder's scope.
+    plugin = fleet.root.parent / "bundled" / "p1"
     plugin.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugin.parent))
     (plugin / "plugin.yaml").write_text("name: p1\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(
         f"from pathlib import Path\n\ndef register(ctx):\n    Path({str(marker)!r}).write_text('imported')\n",
@@ -956,20 +958,6 @@ def test_plan_names_every_process_it_will_sigterm_before_it_signals_anything(fle
 
 
 
-
-
-def test_windows_task_detection_reads_both_the_task_and_the_startup_fallback(monkeypatch):
-    """`hermes gateway install` falls back to a Startup-folder entry when it cannot register a
-    task; a migration that removed only the task would leave that entry launching a second
-    gateway at the next logon."""
-    from hermes_cli import gateway_windows as gww
-    for task, startup, expected in ((True, False, True), (False, True, True), (False, False, False)):
-        monkeypatch.setattr(gww, "is_task_registered", lambda t=task: t)
-        monkeypatch.setattr(gww, "is_startup_entry_installed", lambda s=startup: s)
-        assert gm._windows_task_installed() is expected
-    # A schtasks failure is not evidence of a second gateway: fail closed to "not installed".
-    monkeypatch.setattr(gww, "is_task_registered", lambda: (_ for _ in ()).throw(OSError("schtasks")))
-    assert gm._windows_task_installed() is False
 
 
 def test_windows_is_migratable_and_only_s6_is_refused(monkeypatch):

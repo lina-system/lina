@@ -1,5 +1,7 @@
-//! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
-//! the errors in the contract's `Error` shape.
+//! The app's talk route, its stop path and its events socket: the token, the one-time ticket, the handlers, the turns
+//! that wait in each conversation, and the errors in the contract's `Error` shape.
+
+mod items;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -7,7 +9,7 @@ use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -20,12 +22,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 use uuid::Uuid;
 
@@ -33,12 +35,17 @@ use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
+use crate::tick;
 use crate::turn::{self, Admission, History, Turn};
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+/// The stops a turn may fall behind while it waits; one owner sends them by hand.
+const STOPS: usize = 16;
+/// How often the due schedules fire.
+const TICK: Duration = Duration::from_secs(10);
 
 /// The contract's `TalkRequest`. As the relay does, a body without a string `message` is an empty message.
 #[derive(Default, Deserialize)]
@@ -51,19 +58,77 @@ struct App {
     model: Magpie,
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
-    waiting: Mutex<HashMap<Uuid, VecDeque<Waiting>>>,
+    waiting: Mutex<Queues>,
+    /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
+    /// it is queued, so the stop path takes no lock.
+    stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
+    tickets: Tickets,
 }
 
-/// A turn that waits, with the channel of its response's frames.
-type Waiting = (Turn, UnboundedSender<Frame>);
+/// 32 random bytes, hex-encoded, each kept with the instant it stops working.
+struct Tickets {
+    life: Duration,
+    open: Mutex<HashMap<String, Instant>>,
+}
+
+#[derive(Serialize)]
+struct IssuedTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
+impl Tickets {
+    fn new(life: Duration) -> Self {
+        Self {
+            life,
+            open: Mutex::default(),
+        }
+    }
+
+    async fn issue(&self) -> IssuedTicket {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("the system random source");
+        let mut ticket = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            ticket.push_str(&format!("{byte:02x}"));
+        }
+        let mut open = self.open.lock().await;
+        let now = Instant::now();
+        // A ticket nobody redeems would stay until restart.
+        open.retain(|_, end| now < *end);
+        open.insert(ticket.clone(), now + self.life);
+        IssuedTicket {
+            ticket,
+            expires_in: self.life.as_secs(),
+        }
+    }
+
+    async fn redeem(&self, ticket: Option<&str>) -> bool {
+        let Some(ticket) = ticket else {
+            return false;
+        };
+        matches!(
+            self.open.lock().await.remove(ticket),
+            Some(end) if Instant::now() < end
+        )
+    }
+}
+
+/// A turn that waits, with the channel of its response's frames and the stops it hears.
+type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
+
+type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 enum Refusal {
     Unauthorized,
     Empty,
     TooLong,
     UnknownAgent(AgentId),
+    InvalidFilter,
+    UnknownItem,
     Store,
 }
 
@@ -97,6 +162,16 @@ impl IntoResponse for Refusal {
                 "unknown_agent",
                 format!("no agent {}", agent.as_str()),
             ),
+            Self::InvalidFilter => (
+                StatusCode::BAD_REQUEST,
+                "invalid_filter",
+                "conversation must be a uuid and limit a whole number above 0".to_owned(),
+            ),
+            Self::UnknownItem => (
+                StatusCode::NOT_FOUND,
+                "unknown_item",
+                "no goal, task or wait has this id".to_owned(),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -114,29 +189,35 @@ pub async fn serve(
     model: Magpie,
     token: String,
     home: PathBuf,
+    ticket_life: Duration,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
         model,
         token,
         waiting: Mutex::default(),
+        stops: broadcast::Sender::new(STOPS),
         home,
+        tickets: Tickets::new(ticket_life),
     });
-    let router = Router::new()
-        .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
+    // One layer over the whole prefix, so a route added later cannot miss the token check.
+    let api = Router::new()
+        .route("/agents", get(items::agents))
+        .route("/agents/{agent}/talk", post(talk).get(history))
+        .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/work/items", get(items::list))
+        .route("/work/items/{id}", get(items::one))
+        .route("/events/ticket", post(issue_ticket))
+        .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
             require_token,
-        ))
-        .route(
-            "/api/lina/events",
-            get(changes).layer(middleware::from_fn_with_state(
-                Arc::clone(&app),
-                require_socket_token,
-            )),
-        )
-        .with_state(app);
+        ));
+    let router = Router::new()
+        .nest("/api/lina", api)
+        .with_state(Arc::clone(&app));
+    tokio::spawn(schedules(app));
     axum::serve(listener, router).await
 }
 
@@ -158,29 +239,22 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+/// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
+/// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
+/// credential. This runs before the upgrade, so a request with neither the header nor a live ticket is answered 401.
 async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    if holds_token(&app, header_token(&request)) {
+    let ticket = (request.uri().path() == "/events")
+        .then(|| query(request.uri(), "ticket"))
+        .flatten();
+    if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::Unauthorized.into_response()
     }
 }
 
-/// A browser cannot set a header on a WebSocket, so the socket also takes the token as `?token=`. It runs before the
-/// upgrade, so a request without the token is answered 401 whether or not it asks for one.
-async fn require_socket_token(
-    State(app): State<Arc<App>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let token = query(request.uri(), "token");
-    if holds_token(&app, header_token(&request))
-        || holds_token(&app, token.as_deref().map(str::as_bytes))
-    {
-        next.run(request).await
-    } else {
-        Refusal::Unauthorized.into_response()
-    }
+async fn issue_ticket(State(app): State<Arc<App>>) -> Json<IssuedTicket> {
+    Json(app.tickets.issue().await)
 }
 
 async fn talk(
@@ -218,6 +292,14 @@ async fn talk(
         .into_response())
 }
 
+/// Tells every turn of the agent, running or waiting, to stop, and answers at once: it takes no lock and makes no store
+/// call, so a stalled round, store or stream reader cannot delay it. Each turn ends itself when it hears the stop; with
+/// none, nothing changes.
+async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusCode {
+    let _ = app.stops.send(AgentId::new(agent));
+    StatusCode::NO_CONTENT
+}
+
 /// Admits a turn and queues it behind the earlier turns of its conversation, starting the conversation's task when it
 /// has none. The lock is held from before the admission to the push, so a queue's order is `seq` order.
 async fn enqueue(
@@ -225,6 +307,8 @@ async fn enqueue(
     agent: AgentId,
     words: &str,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
+    // First, so the turn hears a stop sent once its request began.
+    let stops = app.stops.subscribe();
     let mut waiting = app.waiting.lock().await;
     let turn = match turn::admit(&app.store, &agent, words)
         .await
@@ -240,15 +324,35 @@ async fn enqueue(
         session_id: turn.conversation.to_string(),
         message_id: turn.message.clone(),
     });
-    let conversation = turn.conversation;
+    push(app, &mut waiting, (turn, frames, stops));
+    Ok((receiver, envelope))
+}
+
+/// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.
+fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
+    let conversation = turn.0.conversation;
     match waiting.entry(conversation) {
-        Entry::Occupied(mut queue) => queue.get_mut().push_back((turn, frames)),
+        Entry::Occupied(mut queue) => queue.get_mut().push_back(turn),
         Entry::Vacant(entry) => {
-            entry.insert(VecDeque::from([(turn, frames)]));
+            entry.insert(VecDeque::from([turn]));
             tokio::spawn(work(Arc::clone(app), conversation));
         }
     }
-    Ok((receiver, envelope))
+}
+
+/// Fires the due schedules every TICK, the first at once, and queues their turns. The lock is held from before the
+/// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
+async fn schedules(app: Arc<App>) {
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        let mut waiting = app.waiting.lock().await;
+        for turn in tick::tick(&app.store, SystemTime::now().into()).await {
+            // A fire has no client to read its frames.
+            let (frames, _) = mpsc::unbounded_channel();
+            push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
+        }
+    }
 }
 
 /// Runs a conversation's turns one at a time, in `seq` order. It finds its queue empty and removes it under the lock
@@ -257,13 +361,20 @@ async fn work(app: Arc<App>, conversation: Uuid) {
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = waiting.get_mut(&conversation).and_then(VecDeque::pop_front);
-        let Some((turn, frames)) = next else {
+        let Some((turn, frames, stops)) = next else {
             waiting.remove(&conversation);
             return;
         };
         drop(waiting);
-        turn::run(&app.store, &app.model, &app.home, turn, frames).await;
+        let stop = stopped(stops, turn.agent.clone());
+        turn::run(&app.store, &app.model, &app.home, turn, frames, stop).await;
     }
+}
+
+/// Resolves when the agent is stopped, so a stop ends the running turn and, as the task reaches each, every turn that
+/// waited behind it. A turn that fell behind the stops cannot tell whether one was its own, so it ends too.
+async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
+    while stops.recv().await.is_ok_and(|stopped| stopped != agent) {}
 }
 
 async fn history(

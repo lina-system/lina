@@ -25,7 +25,6 @@ ALL_TARGETS = (
     "linux-arm64",
     "linux-x64-musl",
     "linux-arm64-musl",
-    "linux-arm64-bionic",
     "darwin-x64",
     "darwin-arm64",
 )
@@ -78,25 +77,6 @@ def _native_machine() -> str:
         if wow in ("arm64", "amd64"):
             return wow
     return platform.machine().lower()
-
-
-def _is_bionic_libc() -> bool:
-    """True on Android/bionic userlands (Termux and friends).
-
-    The libc flavor is part of the target triple, not a platform runtime
-    branch: a linux-arm64 glibc artifact cannot exec under bionic and vice
-    versa, so the resolver must pick the right row of the lock table. This
-    is the ONE place hermes probes for bionic; nothing downstream of
-    current_target() needs to know how it was decided.
-    """
-    if sys.platform == "android":
-        return True
-    # Termux's pre-3.13 interpreter reports Linux but records its Android
-    # build target in sysconfig. This also works in a container without
-    # the phone's /system mount or a recognizable string in libc's header.
-    import sysconfig
-
-    return bool(sysconfig.get_config_var("ANDROID_API_LEVEL"))
 
 
 def _elf_loader_is_musl(binary: Path) -> bool | None:
@@ -158,8 +138,6 @@ def current_target() -> str:
         return f"win32-{arch}"
     if sys.platform == "darwin":
         return f"darwin-{arch}"
-    if _is_bionic_libc():
-        return f"linux-{arch}-bionic"
     if _is_musl_libc():
         return f"linux-{arch}-musl"
     return f"linux-{arch}"

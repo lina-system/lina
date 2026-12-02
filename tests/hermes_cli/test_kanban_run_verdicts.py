@@ -200,7 +200,7 @@ def test_a_run_waiting_for_a_verdict_is_listed_under_the_agent_not_the_owner(con
     card = kb.create_task(conn, title="card", assignee="agent-a")
     _start(card)
     _end(card)
-    from plugins.kanban.dashboard import work_api
+    from hermes_cli.web_routers import kanban_work as work_api
     facts = work_api._facts(conn, kb.get_task(conn, card))
     assert work_api.card_detail(facts, int(time.time()))["runsAwaitingVerdict"] == [
         {"id": RUN, "state": "done", "waitingOn": "agent:agent-a"}]

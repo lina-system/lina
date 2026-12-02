@@ -84,12 +84,12 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   republished every cycle and reaps the departed homes' parallel pools; pools used to live until
   `atexit`, so each home ever ticked kept a ThreadPoolExecutor and its worker threads forever.
 - **The host gateway stands down for a profile that runs its OWN gateway.** `run.py::
-  _cron_profile_gate` (the same gate `hermes_cli/web_server.py` passes) keeps the launch process
-  and a per-profile gateway off one store: the tick lock stops a simultaneous double-run but not
-  the race, and when the launch process wins, delivery goes through `SharedRouteAdapters`/
-  fail-closed instead of that profile's live adapters. The gate compares the liveness PID against
-  `os.getpid()` — this process holds the launch `gateway.pid` AND publishes every served profile
-  in `served_profiles`, so a bare liveness answer would stand cron down host-wide.
+  _cron_profile_gate` keeps the launch process and a per-profile gateway off one store: the tick
+  lock stops a simultaneous double-run but not the race, and when the launch process wins,
+  delivery goes through `SharedRouteAdapters`/fail-closed instead of that profile's live adapters.
+  The gate compares the liveness PID against `os.getpid()` — this process holds the launch
+  `gateway.pid` AND publishes every served profile in `served_profiles`, so a bare liveness answer
+  would stand cron down host-wide.
 - **The restart-safe external worker boots itself.** `_launch_external_cron_worker` pins the
   checkout — and, on a PM install, the committed generation's `site-packages` — on the child's
   `PYTHONPATH` and marks it `_HERMES_CRON_WORKER_BOOT`; the child's package entry
@@ -109,8 +109,6 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   reply-facing conversation: origin, origin-less home fallback, user-written bare-platform home,
   or opted-in explicit targets. `all` expansions do not gain home mirror eligibility. Mirrored
   briefs are labelled user turns appended at a turn boundary, preserving role alternation.
-- The cron ticker runs in the desktop-spawned backend when `HERMES_DESKTOP=1` — that env var means
-  "spawned by the app", not "a GUI is watching" (root: capability is a property of the session).
 - Background `delegate_task` is process-local; work that must survive restarts is a cron job or a
   `terminal(background=True, notify_on_complete=True)` process.
 - **`cron run <id> --dry-run` (`cron/dry_run.py`) executes nothing:** no script, model or send, no
@@ -141,9 +139,9 @@ zero outside a kanban task (footprint ladder rung 3).
   key alone.
 - **Dispatcher:** long-lived loop (default 60s) that reclaims stale claims, promotes ready tasks,
   atomically claims, and spawns assigned profiles. Runs **inside the gateway** by default
-  (`kanban.dispatch_in_gateway: true`). Standalone: `plugins/kanban/systemd/hermes-kanban-dispatcher.service`.
-- **Plugin assets:** `plugins/kanban/dashboard/` (web UI) + systemd unit. `kanban_db.connect` is its
-  own connection helper — do not alias it to `projects_db.connect` (a path-proximity generator did).
+  (`kanban.dispatch_in_gateway: true`); standalone: `hermes kanban daemon --force`.
+  `kanban_db.connect` is its own connection helper — do not alias it to `projects_db.connect` (a
+  path-proximity generator did).
 
 Isolation: **board** is the hard boundary — workers get `HERMES_KANBAN_BOARD` pinned in their env and
 cannot see other boards; **tenant** is a soft namespace within a board (workspace-path + memory-key

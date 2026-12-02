@@ -225,27 +225,6 @@ def test_parked_profile_keeps_implicit_host_multiplexed(homes, monkeypatch):
     assert resolve_multiplex_mode(config).enabled
 
 
-def test_dashboard_exposes_parked_profile_and_start_unparks_it(homes, monkeypatch):
-    from types import SimpleNamespace
-    from fastapi.testclient import TestClient
-    from gateway import host_attach
-    from hermes_cli import web_server, profiles
-    from hermes_cli.web_server_gateway import multiplexed_profile_refusal
-    root, secondary = homes
-    (secondary / 'gateway.parked').touch()
-    monkeypatch.setattr(profiles, '_check_gateway_running', lambda home: False)
-    with TestClient(web_server.app) as client:
-        response = client.get('/api/status')
-    assert response.status_code == 200
-    assert response.json()['parked_profiles'] == ['worker']
-    # The Start button: refused while no host can unpark it, allowed (spawns `-p worker gateway start`)
-    # once the host multiplexer is live; a parked profile is not served, so this is not the served path.
-    monkeypatch.setattr(host_attach, 'host_gateway', lambda: None)
-    assert multiplexed_profile_refusal('worker', 'start')
-    monkeypatch.setattr(host_attach, 'host_gateway', lambda: SimpleNamespace(home=root, pid=1))
-    assert multiplexed_profile_refusal('worker', 'start') is None
-
-
 @pytest.mark.parametrize('host_running', [False, True])
 def test_start_unparks_without_host_rendezvous(homes, monkeypatch, capsys, host_running):
     from hermes_cli import gateway as gw, gateway_multiplex_served as served
@@ -300,7 +279,7 @@ def test_parked_status_still_reports_a_forced_gateway(homes, monkeypatch, capsys
     monkeypatch.setattr(gw, 'get_gateway_runtime_snapshot', lambda system=False: gw.GatewayRuntimeSnapshot(
         manager='manual', gateway_pids=(4242,)))
     monkeypatch.setattr(gw, 'named_profile_served_by_running_multiplexer', lambda: False)
-    monkeypatch.setattr(gw, '_installed_service_kind_for', lambda _check: None)
+    monkeypatch.setattr(gw, '_installed_service_kind', lambda: None)
     gw._cmd_status(SimpleNamespace())
     output = capsys.readouterr().out
     assert 'parked (hermes -p worker gateway start)' in output
@@ -321,7 +300,7 @@ def test_status_flags_a_gateway_this_hermes_cannot_attach(homes, monkeypatch, ca
     monkeypatch.setattr(gw, 'get_gateway_runtime_snapshot', lambda system=False: gw.GatewayRuntimeSnapshot(
         manager='manual', gateway_pids=(4242,)))
     monkeypatch.setattr(gw, 'named_profile_served_by_running_multiplexer', lambda: False)
-    monkeypatch.setattr(gw, '_installed_service_kind_for', lambda _check: None)
+    monkeypatch.setattr(gw, '_installed_service_kind', lambda: None)
     monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint', lambda home, timeout=2.0: (
         gateway_runtime.GatewayDiscovery(verdict[0], reason_code=verdict[1])))
     gw._cmd_status(SimpleNamespace())

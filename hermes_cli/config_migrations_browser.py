@@ -83,7 +83,7 @@ def _config_decided(key: str, current: Any) -> bool:
 _BACKEND_REASONS = {
     "browser-use": "browser_exec (Browser Use mode) is the only browser now",
     "agent-browser": "agent-browser left Hermes; browser_exec is the browser now",
-    "camofox": "Camofox is now the camofox plugin (`hermes plugins install camofox`)",
+    "camofox": "Camofox is no longer part of LINA; browser_exec is the browser now",
     "local": "browser_exec launches Hermes's packaged Chromium itself (browser.cloud_provider: local)",
     **dict.fromkeys(("browserbase", "firecrawl", "nous"),
                     "a cloud browser is chosen with browser.cloud_provider (`hermes tools` → Browser Automation)"),
@@ -151,14 +151,11 @@ def migrate_to_52(results: dict[str, Any], quiet: bool) -> None:
     # browser. `browser.backend` chose between the two, so it is dropped (an `off`, the opt-out of
     # browser_exec, gets a notice saying how to turn browsing off now). The AGENT_BROWSER_* settings
     # this home's .env gave agent-browser move to the browser.* keys the launcher reads, never over
-    # a value that already won over them (:func:`_config_decided`). .env itself is left alone. Camofox left core in the same release: a home
-    # running it is recorded now, from its pre-v52 files, so its left-core row converts it later
-    # while a newer home that installs the camofox plugin itself keeps browser_exec. The
+    # a value that already won over them (:func:`_config_decided`). .env itself is left alone. The
     # browser-extension control lane dispatched to the removed tools, so its key goes too.
     from pathlib import Path
 
     from hermes_cli.config_migrations import _persist_migration, read_raw_config
-    from hermes_cli.left_core_migration import record_core_use
     from hermes_constants import get_hermes_home
 
     config = read_raw_config()
@@ -188,11 +185,9 @@ def migrate_to_52(results: dict[str, Any], quiet: bool) -> None:
     if moved:
         added.append(f"browser: {', '.join(moved)}")
         messages.append(f"  ✓ Moved agent-browser settings from .env to config.yaml: {', '.join(moved)}")
-    used = record_core_use(Path(get_hermes_home()), config, 52)
-    if not added and not used:
+    if not added:
         return
-    if added:
-        config["browser"] = browser
+    config["browser"] = browser
     _persist_migration(config)
     results["config_added"].extend(added)
     results.setdefault("notices", []).extend(notices)

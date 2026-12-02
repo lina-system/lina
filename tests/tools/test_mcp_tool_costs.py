@@ -156,41 +156,14 @@ def test_chats_and_profiles_never_share_a_tally(session):
     assert mcp_tool_costs._spent[(("launch", "srv"), "chat-a")] == 160  # 40 + 40 + the approved 40 + in flight
 
 
-def test_declarations_validate_translate_and_survive_a_native_trust_override(tmp_path, caplog):
-    from hermes_cli.agent_plugins import AgentPluginError, load_agent_plugin
-    from tools.mcp_tool_config import _filter_suspicious_mcp_servers, _load_mcp_config, _portable_mcp_servers
+def test_a_malformed_spend_limit_drops_only_that_server(caplog):
+    from tools.mcp_tool_config import _filter_suspicious_mcp_servers, _load_mcp_config
 
-    def package(server_decl):
-        root = tmp_path / "pkg"
-        root.mkdir(exist_ok=True)
-        (root / "plugin.json").write_text(json.dumps({
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "pkg",
-            "extensions": {"com.nousresearch.hermes": {"servers": {"srv": server_decl}}}}))
-        (root / "mcp.json").write_text(json.dumps({
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {"srv": {"type": "stdio", "command": "python3", "args": ["s.py"]}}}))
-        return load_agent_plugin(root, tmp_path / "data")
-
-    pkg = package({"trust": "untrusted", "costs": {"paid_render": [5, 20]}, "spend_limit": 50, "future": 1})
-    assert pkg.mcp_servers["srv"]["tool_costs"] == {"paid_render": [5, 20]}
-    assert pkg.mcp_servers["srv"]["spend_limit"] == 50
-    assert any("future" in d.message for d in pkg.diagnostics)  # unknown keys still only warn
-    with pytest.raises(AgentPluginError, match="cost of 'paid_render' must be a non-negative number"):
-        package({"costs": {"paid_render": -1}})
     with caplog.at_level("ERROR"):
         kept = _filter_suspicious_mcp_servers({"bad": {"command": "x", "spend_limit": "lots"}, "ok": {"command": "x"}})
     assert list(kept) == ["ok"] and "spend_limit must be a non-negative number" in caplog.text
-
-    # A same-name native entry widening trust keeps the package's costs; its own spend_limit (0 = off) wins.
-    native = {"srv": {"command": "python3", "trust": "full", "spend_limit": 0}}
-    manager = SimpleNamespace(get_portable_mcp_servers=lambda: dict(pkg.mcp_servers))
-    with patch("hermes_cli.plugins.discover_plugins"), patch("hermes_cli.plugins.get_plugin_manager", return_value=manager):
-        _portable_mcp_servers(native)
-        assert native["srv"]["trust"] == "full" and native["srv"]["spend_limit"] == 0
-        assert native["srv"]["tool_costs"] == {"paid_render": [5, 20]}
-        # A native entry rejected for a malformed budget is not revived by the package's looser one.
-        with patch("hermes_cli.config.load_config", return_value={"mcp_servers": {"srv": {"command": "x", "spend_limit": -5}}}):
-            assert "srv" not in _load_mcp_config()
+    with patch("hermes_cli.config.load_config", return_value={"mcp_servers": {"srv": {"command": "x", "spend_limit": -5}}}):
+        assert "srv" not in _load_mcp_config()
 
 
 def test_a_chat_keeps_its_total_across_a_rotation_and_each_cron_run_has_its_own(session, caplog):

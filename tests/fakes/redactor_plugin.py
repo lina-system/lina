@@ -1,13 +1,15 @@
 """A redaction plugin for ``transform_llm_output`` stream-hold tests.
 
-``redactor_home(home, base_url, hold=...)`` writes a loopback-routed ``HERMES_HOME`` with a user
-plugin that rewrites every ``SECRET-<digits>`` in the final reply to ``[REDACTED]``, registered
+``redactor_home(home, base_url, hold=...)`` writes a loopback-routed ``HERMES_HOME`` and a bundled
+plugin root next to it (named by ``HERMES_BUNDLED_PLUGINS``, which the hermetic fixture clears per test)
+holding a plugin that rewrites every ``SECRET-<digits>`` in the final reply to ``[REDACTED]``, registered
 with ``hold_stream=True`` when ``hold`` is set. ``redactor_turn()`` is the scripted model turn: a
 tool call carrying commentary (model text between tool calls) and then the streamed answer.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from tests.fakes.fake_llm_provider import Text, ToolCall, write_hermes_home
@@ -40,8 +42,9 @@ _CONFIG = (
 
 
 def redactor_home(home: Path, base_url: str, *, hold: bool) -> Path:
-    plugin = home / "plugins" / "redactor"
+    plugin = home.parent / "redactor-bundled" / "redactor"
     plugin.mkdir(parents=True, exist_ok=True)
+    os.environ["HERMES_BUNDLED_PLUGINS"] = str(plugin.parent)
     (plugin / "plugin.yaml").write_text("name: redactor\nversion: 0.1.0\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(_PLUGIN.format(hold=", hold_stream=True" if hold else ""), encoding="utf-8")
     return write_hermes_home(home, base_url, extra_config=_CONFIG)

@@ -25,8 +25,13 @@ from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, dis
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
+@pytest.fixture(autouse=True)
+def _bundled_plugins(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
+
+
 def _write_plugin(home: Path, name: str = "late_cmd") -> None:
-    d = home / "plugins" / name
+    d = Path(os.environ["HERMES_BUNDLED_PLUGINS"]) / name
     d.mkdir(parents=True)
     (d / "plugin.yaml").write_text(f"name: {name}\nversion: '0.1'\ndescription: t\nprovides_tools: [late_tool]\n")
     (d / "__init__.py").write_text(textwrap.dedent('''

@@ -118,7 +118,6 @@ def test_client_api_names_the_desk_and_resolves_refs(root_home, tmp_path):
 
     info = client.get("/api/desk").json()
     assert info["path"] == str(desk) and info["folders"]["Inbox"] == "Inbox"
-    assert client.get("/api/fs/default-cwd").json()["cwd"] == str(desk)
     resolved = client.get("/api/desk/resolve", params={"ref": "desk:Inbox"}).json()
     assert resolved == {"ref": "desk:Inbox", "path": str(desk / "Inbox"), "exists": True, "is_dir": True}
     assert client.get("/api/desk/resolve", params={"ref": "desk:../x"}).status_code == 400

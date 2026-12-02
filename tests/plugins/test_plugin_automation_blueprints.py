@@ -2,8 +2,8 @@
 
 Contracts: a registered blueprint is listed next to the built-ins (``/blueprint`` and
 ``/api/cron/blueprints``) under a ``<plugin>:<key>`` key with a plugin source, instantiates
-into a normal job, can never shadow a built-in, and is visible only in the profile whose
-plugin registered it.
+into a normal job, can never shadow a built-in, and is visible only in the profile that
+enables the plugin.
 """
 
 from __future__ import annotations
@@ -15,8 +15,6 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.web_models as _web_models
-import hermes_cli.web_routers.cron as _rt_cron
 
 _STANDUP = textwrap.dedent(
     """
@@ -41,7 +39,9 @@ _STANDUP = textwrap.dedent(
 
 
 def _write_plugin(home: Path, name: str, body: str, *, enable: bool = True) -> None:
-    plugin_dir = home / "plugins" / name
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    plugin_dir = get_bundled_plugins_dir() / name
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.yaml").write_text(f"name: {name}\nversion: 0.1.0\n")
     (plugin_dir / "__init__.py").write_text(body)
@@ -62,13 +62,10 @@ def homes(tmp_path, monkeypatch):
         (home / "cron").mkdir(parents=True, exist_ok=True)
         (home / "config.yaml").write_text("model: test-model\n")
     monkeypatch.setenv("HERMES_HOME", str(default_home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
     monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: default_home)
     monkeypatch.setattr(profiles, "_get_profiles_root", lambda: profiles_root)
     return {"default": default_home, "other": other_home}
-
-
-def _plugin_keys(entries):
-    return {e["key"]: e for e in entries if e.get("source") == "plugin"}
 
 
 def test_plugin_blueprint_is_listed_by_slash_command_and_matches(homes):
@@ -81,54 +78,6 @@ def test_plugin_blueprint_is_listed_by_slash_command_and_matches(homes):
     assert "Team standup digest" in catalog.text
     assert match_blueprint("teamtools:standup")[0].key == "teamtools:standup"
     assert match_blueprint("standup")[0].key == "teamtools:standup"
-
-
-@pytest.mark.asyncio
-async def test_plugin_blueprint_in_api_catalog_and_instantiates_real_job(homes):
-    from cron.jobs import load_jobs
-
-    _write_plugin(homes["default"], "teamtools", _STANDUP)
-
-    listed = await _rt_cron.list_cron_blueprints(profile="default")
-    entry = _plugin_keys(listed["blueprints"])["teamtools:standup"]
-    assert entry["plugin"] == "teamtools"
-    assert entry["title"] == "Team standup digest"
-    assert [f["name"] for f in entry["fields"]] == ["repo", "time", "deliver"]
-    builtin = next(e for e in listed["blueprints"] if e["key"] == "morning-brief")
-    assert builtin["source"] == "builtin" and builtin["plugin"] is None
-
-    created = await _rt_cron.instantiate_blueprint(
-        _web_models.AutomationBlueprintInstantiate(
-            blueprint="teamtools:standup",
-            values={"repo": "acme/widgets", "time": "10:05", "deliver": "local"},
-        ),
-        profile="default",
-    )
-    assert created["name"] == "Team standup digest"
-    assert created["profile"] == "default"
-    [job] = [j for j in load_jobs() if j["id"] == created["id"]]
-    assert job["prompt"] == "Summarize yesterday's commits for acme/widgets."
-    assert job["schedule"]["expr"] == "5 10 * * 1-5"
-    assert job["deliver"] == "local"
-
-
-@pytest.mark.asyncio
-async def test_plugin_blueprints_are_profile_scoped(homes):
-    _write_plugin(homes["default"], "teamtools", _STANDUP)
-
-    # Interleave A -> B -> A: no cached plugin catalog may leak across profiles.
-    a1 = _plugin_keys((await _rt_cron.list_cron_blueprints(profile="default"))["blueprints"])
-    b = _plugin_keys((await _rt_cron.list_cron_blueprints(profile="other"))["blueprints"])
-    a2 = _plugin_keys((await _rt_cron.list_cron_blueprints(profile="default"))["blueprints"])
-    assert set(a1) == set(a2) == {"teamtools:standup"}
-    assert b == {}
-
-    with pytest.raises(_rt_cron.HTTPException) as exc:
-        await _rt_cron.instantiate_blueprint(
-            _web_models.AutomationBlueprintInstantiate(blueprint="teamtools:standup", values={}),
-            profile="other",
-        )
-    assert exc.value.status_code == 404
 
 
 def test_plugin_cannot_shadow_builtin_and_bad_keys_are_rejected(homes, caplog):
@@ -179,24 +128,3 @@ def test_malformed_plugin_blueprint_is_warned_and_ignored(homes, caplog, fields,
         keys = [bp.key for bp in list_blueprints()]
     assert "teamtools:bad" not in keys
     assert "teamtools" in caplog.text and reason in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_job_from_plugin_blueprint_survives_plugin_disable(homes):
-    from cron.jobs import load_jobs
-    from hermes_cli.plugins import _reset_plugin_managers_for_tests
-
-    _write_plugin(homes["default"], "teamtools", _STANDUP)
-    created = await _rt_cron.instantiate_blueprint(
-        _web_models.AutomationBlueprintInstantiate(blueprint="teamtools:standup", values={}),
-        profile="default",
-    )
-
-    _write_plugin(homes["default"], "teamtools", _STANDUP, enable=False)
-    _reset_plugin_managers_for_tests()
-
-    listed = await _rt_cron.list_cron_blueprints(profile="default")
-    assert _plugin_keys(listed["blueprints"]) == {}
-    [job] = [j for j in load_jobs() if j["id"] == created["id"]]
-    assert job["prompt"] == "Summarize yesterday's commits for acme/app."
-    assert job["schedule"]["expr"] == "15 9 * * 1-5"

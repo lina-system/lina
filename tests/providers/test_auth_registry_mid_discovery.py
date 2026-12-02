@@ -43,7 +43,7 @@ _PLAIN_PROFILE = (
 # ---------------------------------------------------------------------------
 
 def _write_plugin(root: Path, name: str, body: str) -> None:
-    plugin_dir = root / "plugins" / "model-providers" / name
+    plugin_dir = root / name
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(body, encoding="utf-8")
     (plugin_dir / "plugin.yaml").write_text(
@@ -73,10 +73,12 @@ def _run_probe(hermes_home: Path, code: str) -> subprocess.CompletedProcess:
 
 def test_plugins_discovered_after_auth_import_resolve(tmp_path):
     hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+    plugins_dir = tmp_path / "model-providers"
     # Sorted first: a plugin whose imports drag hermes_cli.auth in mid-discovery
     # (any plugin importing a core module that imports it does this).
     _write_plugin(
-        hermes_home,
+        plugins_dir,
         "aaa-early-probe",
         "import hermes_cli.auth  # noqa: F401 — simulate a core-importing plugin\n"
         + _PLAIN_PROFILE.format(
@@ -85,7 +87,7 @@ def test_plugins_discovered_after_auth_import_resolve(tmp_path):
     )
     # Sorted last: an ordinary plugin discovered after that import.
     _write_plugin(
-        hermes_home,
+        plugins_dir,
         "zzz-late-probe",
         _PLAIN_PROFILE.format(
             name="zzz-late-probe", alias="zzz-alias", env="ZZZ_LATE_PROBE_KEY"
@@ -95,6 +97,8 @@ def test_plugins_discovered_after_auth_import_resolve(tmp_path):
     probe = _run_probe(
         hermes_home,
         "import providers\n"
+        "from pathlib import Path\n"
+        f"providers._BUNDLED_PLUGINS_DIR = Path({str(plugins_dir)!r})\n"
         "names = {p.name for p in providers.list_providers()}\n"
         "assert {'aaa-early-probe', 'zzz-late-probe'} <= names, names\n"
         "from hermes_cli.auth import PROVIDER_REGISTRY, resolve_provider\n"
@@ -157,10 +161,7 @@ def _isolated_registries():
 
 def test_post_discovery_registration_is_mirrored(_isolated_registries, monkeypatch, tmp_path):
     """A register_provider() call after discovery finished reaches the auth registry at once."""
-    monkeypatch.setattr(providers, "_discover_entry_point_providers", lambda: None)
     monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", tmp_path)
-    monkeypatch.setattr(providers, "_user_plugins_dir", lambda: None)
-    monkeypatch.setattr(providers, "_installed_plugins_dir", lambda: None)
     providers._discover_providers()
 
     providers.register_provider(
@@ -176,17 +177,9 @@ def test_post_discovery_registration_is_mirrored(_isolated_registries, monkeypat
     assert auth_mod.PROVIDER_REGISTRY[LATE_ALIAS] is auth_mod.PROVIDER_REGISTRY[LATE]
 
 
-def test_user_plugin_alias_repoints_and_display_name_follows(_isolated_registries, monkeypatch, tmp_path):
-    """A $HERMES_HOME plugin owns the aliases it declares and the display name of a same-name row.
-
-    Ownership split (#116668): ``providers.get_provider_profile`` already followed the user's
-    profile for the alias, while the auth registry kept the alias on whichever row got there first
-    and kept the bundled display name on a same-name replacement.
-    """
-    monkeypatch.setattr(providers, "_discover_entry_point_providers", lambda: None)
+def test_a_plugin_never_steals_an_alias_another_row_holds(_isolated_registries, monkeypatch, tmp_path):
+    """The first bundled plugin to claim an alias keeps it in the auth registry."""
     monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", tmp_path)
-    monkeypatch.setattr(providers, "_user_plugins_dir", lambda: None)
-    monkeypatch.setattr(providers, "_installed_plugins_dir", lambda: None)
     providers._discover_providers()
 
     taken_alias = "probe-116668-alias"
@@ -201,18 +194,4 @@ def test_user_plugin_alias_repoints_and_display_name_follows(_isolated_registrie
     providers.register_provider(ProviderProfile(
         name="probe-116668-other", display_name="Other", base_url="https://other.example/v1",
         env_vars=("PROBE_116668_OTHER_KEY",), aliases=(taken_alias,)))
-    assert auth_mod.PROVIDER_REGISTRY[taken_alias] is bundled_row
-
-    # The user's plugin does, and its same-name replacement rewrites the display name in place.
-    monkeypatch.setattr(providers, "_current_source", "user")
-    providers.register_provider(ProviderProfile(
-        name="probe-116668-user", display_name="Mine", base_url="https://mine.example/v1",
-        env_vars=("PROBE_116668_USER_KEY",), aliases=(taken_alias,)))
-    assert auth_mod.PROVIDER_REGISTRY[taken_alias] is auth_mod.PROVIDER_REGISTRY["probe-116668-user"]
-
-    providers.register_provider(ProviderProfile(
-        name="probe-116668-bundled", display_name="Bundled (mine)", base_url="https://mine.example/v2",
-        env_vars=("PROBE_116668_BUNDLED_KEY",), aliases=(taken_alias,)))
-    assert bundled_row.name == "Bundled (mine)"
-    assert bundled_row.inference_base_url == "https://mine.example/v2"
     assert auth_mod.PROVIDER_REGISTRY[taken_alias] is bundled_row

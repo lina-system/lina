@@ -129,195 +129,6 @@ def test_adapter_and_provider_profile_secrets_never_reach_children(child_env, mo
     assert all(is_env_passthrough(name) for name in OPERATOR_SECRETS)
 
 
-def _user_platform_plugin(home, name, secret):
-    plugin = home / "plugins" / "platforms" / name
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text(
-        f"name: {name}\nkind: platform\nrequires_env:\n  - name: {secret}\n    password: true\n",
-        encoding="utf-8")
-
-
-def test_user_platform_plugin_secrets_belong_to_their_own_profile(child_env, monkeypatch):
-    """A profile's user-installed platform plugin declares secrets for that profile only: bound to
-    it, the name is stripped from every child and refused for passthrough; bound to a sibling
-    profile, the sibling's own same-named value is its user variable and reaches its children."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
-    a, b = child_env / "profiles" / "a", child_env / "profiles" / "b"
-    _user_platform_plugin(a, "chatx", "CHATX_SIGNING_SECRET")
-    b.mkdir(parents=True)
-    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
-    register_env_passthrough(["CHATX_SIGNING_SECRET"])
-    seen = {}
-    for home in (a, b):
-        token = set_hermes_home_override(home)
-        try:
-            seen[home.name] = (
-                "CHATX_SIGNING_SECRET" in local.hermes_subprocess_env(inherit_credentials=True),
-                "CHATX_SIGNING_SECRET" in local._make_run_env({}),
-                is_env_passthrough("CHATX_SIGNING_SECRET"))
-        finally:
-            reset_hermes_home_override(token)
-    assert seen == {"a": (False, False, False), "b": (True, True, True)}
-    # An in-place manifest edit (no directory mtime change) takes effect on the next spawn.
-    manifest = a / "plugins" / "platforms" / "chatx" / "plugin.yaml"
-    manifest.write_text(manifest.read_text(encoding="utf-8") + "  - name: CHATX_WEBHOOK_KEY\n", encoding="utf-8")
-    os.utime(manifest, ns=(manifest.stat().st_atime_ns, manifest.stat().st_mtime_ns + 10**9))
-    monkeypatch.setenv("CHATX_WEBHOOK_KEY", "fake-value")
-    token = set_hermes_home_override(a)
-    try:
-        assert "CHATX_WEBHOOK_KEY" not in local.hermes_subprocess_env(inherit_credentials=True)
-        # Removing the plugin releases its names.
-        manifest.unlink()
-        assert "CHATX_WEBHOOK_KEY" in local.hermes_subprocess_env(inherit_credentials=True)
-    finally:
-        reset_hermes_home_override(token)
-
-
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,  # windows-footgun: ok — short-circuits on nt
-                    reason="needs POSIX permissions as non-root")
-@pytest.mark.parametrize("layout", ["platforms", "flat"])
-def test_a_failed_rescan_keeps_the_denials_it_already_knew(child_env, monkeypatch, layout):
-    """healthy -> unreadable -> recovered: a plugin the scan cannot read right now still declared
-    its secret a moment ago, and the value may already be in the process or profile overlay."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    home = child_env / "profiles" / "a"
-    if layout == "platforms":
-        _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
-        plugin_dir = home / "plugins" / "platforms" / "chatx"
-        locked = plugin_dir  # unsearchable dir: skipped, the scan is partial
-    else:
-        plugin_dir = home / "plugins" / "chatx"
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.yaml").write_text(
-            "name: chatx\nkind: platform\nrequires_env:\n  - name: CHATX_SIGNING_SECRET\n    password: true\n",
-            encoding="utf-8")
-        locked = plugin_dir / "plugin.yaml"  # unreadable flat manifest: skipped, the scan is partial
-    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
-    token = set_hermes_home_override(home)
-    try:
-        def stripped():
-            return "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
-        assert stripped()
-        locked.chmod(0)
-        try:
-            assert stripped()
-            assert stripped()  # and again, from the uncached partial result
-        finally:
-            locked.chmod(0o755 if layout == "platforms" else 0o644)
-        assert stripped()
-    finally:
-        reset_hermes_home_override(token)
-
-
-def test_a_partial_scan_is_rescanned_on_the_next_spawn(child_env, monkeypatch):
-    """A manifest read that fails once (same file signature afterwards) must not pin the partial
-    result: the next spawn reads it and strips the secret."""
-    import builtins
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    home = child_env / "profiles" / "a"
-    plugin_dir = home / "plugins" / "chatx"
-    plugin_dir.mkdir(parents=True)
-    manifest = plugin_dir / "plugin.yaml"
-    manifest.write_text(
-        "name: chatx\nkind: platform\nrequires_env:\n  - name: CHATX_SIGNING_SECRET\n    password: true\n",
-        encoding="utf-8")
-    real_open, failures = builtins.open, [1]
-
-    def flaky_open(path, *args, **kwargs):
-        if failures and Path(path) == manifest:
-            failures.pop()
-            raise PermissionError(13, "denied", str(path))
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", flaky_open)
-    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
-    token = set_hermes_home_override(home)
-    try:
-        local.hermes_subprocess_env(inherit_credentials=True)
-        assert not failures  # the failed read happened
-        assert "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
-    finally:
-        reset_hermes_home_override(token)
-
-
-@pytest.mark.platforms("posix")  # symlinks
-def test_a_symlinked_home_alias_shares_its_profiles_plugin_declarations(child_env, monkeypatch):
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.environments import local_env_policy as policy
-    home = child_env / "profiles" / "a"
-    _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
-    alias = child_env / "a-alias"
-    alias.symlink_to(home, target_is_directory=True)
-    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
-    sizes = []
-    for bound in (home, alias):
-        token = set_hermes_home_override(bound)
-        try:
-            assert "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
-        finally:
-            reset_hermes_home_override(token)
-        sizes.append(len(policy._HOME_ADAPTER_SECRET_CACHE))
-    assert sizes[0] == sizes[1]
-
-
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,  # windows-footgun: ok — short-circuits on nt
-                    reason="needs POSIX permissions as non-root")
-def test_unreadable_platform_manifest_fails_closed(tmp_path):
-    """A manifest that cannot be read might declare secrets, so the policy scan raises rather than
-    returning a set without them. A malformed one declares nothing and is skipped."""
-    from hermes_cli.config import platform_manifest_secret_envs
-    _user_platform_plugin(tmp_path, "chatx", "CHATX_SIGNING_SECRET")
-    broken = tmp_path / "plugins" / "platforms" / "broken"
-    broken.mkdir()
-    (broken / "plugin.yaml").write_text("name: [unclosed\n", encoding="utf-8")
-    assert platform_manifest_secret_envs(tmp_path, strict=True) == {"CHATX_SIGNING_SECRET"}
-    manifest = tmp_path / "plugins" / "platforms" / "chatx" / "plugin.yaml"
-    manifest.chmod(0)
-    try:
-        with pytest.raises(PermissionError):
-            platform_manifest_secret_envs(tmp_path, strict=True)
-    finally:
-        manifest.chmod(0o644)
-    # Not provably a platform's, so no reason to fail: an unsearchable plugin dir (a root-owned
-    # plugin in a volume) or an unreadable flat plugins/* manifest.
-    locked = [tmp_path / "plugins" / "lockedx", tmp_path / "plugins" / "memx"]
-    for d in locked:
-        d.mkdir()
-    (locked[1] / "plugin.yaml").write_text("kind: memory\n", encoding="utf-8")
-    locked[0].chmod(0)
-    (locked[1] / "plugin.yaml").chmod(0)
-    try:
-        assert platform_manifest_secret_envs(tmp_path, strict=True) == {"CHATX_SIGNING_SECRET"}
-    finally:
-        locked[0].chmod(0o755)
-        (locked[1] / "plugin.yaml").chmod(0o644)
-    # An unlistable platforms root is skipped the same way.
-    other = tmp_path / "other"
-    _user_platform_plugin(other, "chaty", "CHATY_SIGNING_SECRET")
-    (other / "plugins" / "platforms").chmod(0o300)
-    try:
-        assert platform_manifest_secret_envs(other, strict=True) == frozenset()
-    finally:
-        (other / "plugins" / "platforms").chmod(0o755)
-
-
-def test_manifest_scan_follows_plugin_discovery_and_sees_mtime_preserving_edits(tmp_path):
-    """A __dunder__ dir is never a plugin, so it declares nothing; a rewrite that keeps the
-    manifest's size and mtime (cp -p, rsync -t) still changes the stamp."""
-    from hermes_cli.config import platform_manifest_secret_envs, platform_manifest_stamp
-    _user_platform_plugin(tmp_path, "__cache__", "CACHED_SIGNING_SECRET")
-    _user_platform_plugin(tmp_path, "chatx", "CHATX_SIGNING_SECRET")
-    assert platform_manifest_secret_envs(tmp_path) == {"CHATX_SIGNING_SECRET"}
-    manifest = tmp_path / "plugins" / "platforms" / "chatx" / "plugin.yaml"
-    before, st = platform_manifest_stamp(tmp_path), manifest.stat()
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace("CHATX_SIGNING", "CHATX_SIGNINGX"),
-                        encoding="utf-8")
-    os.utime(manifest, ns=(st.st_atime_ns, st.st_mtime_ns))
-    assert manifest.stat().st_mtime_ns == st.st_mtime_ns
-    assert platform_manifest_stamp(tmp_path) != before
-
-
 def test_unreadable_bundled_manifest_fails_the_policy_instead_of_dropping_it(monkeypatch):
     """The import-time read keeps the bundled secret set only when every bundled manifest was
     read; otherwise the policy's strict re-read raises rather than building without them."""
@@ -528,7 +339,6 @@ def test_pythonpath_descendants_are_not_owned():
 @pytest.mark.parametrize("link_at", ["home", "repo", "unrelated"])
 @pytest.mark.parametrize("profile", [False, True])
 def test_launcher_alias_provenance(child_env, monkeypatch, link_at, profile):
-    from hermes_cli.gateway_windows import _preserve_hermes_home_path
     from hermes_cli.profiles import resolve_profile_env
     physical_home = child_env / "physical-home"
     physical_root = physical_home / "hermes-agent"
@@ -550,8 +360,6 @@ def test_launcher_alias_provenance(child_env, monkeypatch, link_at, profile):
     monkeypatch.setenv("HERMES_HOME", str(configured))
     assert Path(resolve_profile_env("default")) == configured
     assert Path(resolve_profile_env("coder")) == configured / "profiles/coder"
-    if link_at == "home":
-        assert Path(_preserve_hermes_home_path(physical_root)) == lexical_root
     active_home = configured / "profiles/coder" if profile else configured
     aliases = pp._build_hermes_repo_root_aliases(physical_root.resolve(), physical_root, active_home)
     monkeypatch.setattr(local, "_hermes_repo_root_aliases", aliases)
@@ -928,8 +736,6 @@ class TestNativeEnvironmentContracts:
 
         Independent audit of every real launcher producer (Electron
         ``apps/desktop/electron/main.ts``,
-        ``gateway/run.py::_ensure_windows_gateway_venv_imports``,
-        ``cron/scheduler.py::_windows_cron_python_invocation``,
         ``tui_gateway/host_supervisor.py``) shows they all inject the exact
         repo root and/or the venv site-packages — none injects
         ``<repo>/tools`` or another direct child as an independent
@@ -950,47 +756,6 @@ class TestNativeEnvironmentContracts:
         entries = pp.split(os.pathsep) if pp else []
         assert direct_child in entries
         assert "/home/user/my-lib" in entries
-
-    def test_configured_home_alias_matches_launcher_output(self, tmp_path, monkeypatch):
-        """The real producer spelling is derived and consumed end to end."""
-        from tools.environments import local
-        from tools.environments import local_pythonpath
-        from hermes_cli.gateway_windows import _preserve_hermes_home_path
-
-        physical_home = tmp_path / "physical-home"
-        physical_root = _physical_repo_root(tmp_path)
-        configured_home = tmp_path / "configured-home"
-        try:
-            _make_directory_link(configured_home, physical_home)
-        except OSError as exc:
-            pytest.skip(f"directory link unavailable on this host: {exc}")
-        monkeypatch.setenv("HERMES_HOME", str(configured_home))
-
-        launcher_entry = Path(_preserve_hermes_home_path(physical_root))
-        aliases = local_pythonpath._build_hermes_repo_root_aliases(
-            physical_root.resolve(),
-            physical_root,
-            configured_home,
-        )
-
-        assert launcher_entry == configured_home / "hermes-agent"
-        assert launcher_entry in aliases
-
-        monkeypatch.setattr(local, "_hermes_repo_root_aliases", aliases)
-        nested_user_path = launcher_entry / "user-data"
-        env = {
-            "PYTHONPATH": os.pathsep.join([
-                str(launcher_entry),
-                str(nested_user_path),
-                "/home/user/my-lib",
-            ])
-        }
-        local_pythonpath._strip_hermes_owned_pythonpath(env)
-
-        assert env["PYTHONPATH"].split(os.pathsep) == [
-            str(nested_user_path),
-            "/home/user/my-lib",
-        ]
 
     def test_profile_rehome_keeps_junction_lexical_alias(self, tmp_path, monkeypatch):
         """Profile re-home must not lose the launcher's lexical repo-root spelling.

@@ -122,7 +122,8 @@ def test_ordinary_worker_binding_freezes_readers_but_keeps_customizations(tmp_pa
     (plugins still load), and a worker write-back lands only its own change on the live file."""
     root = Path(__file__).resolve().parents[2]
     home = tmp_path / 'home'
-    plugin = home / 'plugins' / 'sentinel'
+    home.mkdir()
+    plugin = tmp_path / 'bundled' / 'sentinel'
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text('name: sentinel\nversion: 1.0.0\nkind: standalone\n', encoding='utf-8')
     (plugin / '__init__.py').write_text("import os; from pathlib import Path\nPath(os.environ['HERMES_HOME'], 'plugin-executed').touch()\ndef register(ctx): pass\n", encoding='utf-8')
@@ -152,7 +153,8 @@ def test_ordinary_worker_binding_freezes_readers_but_keeps_customizations(tmp_pa
             'plugin': os.path.exists(os.path.join(os.environ['HERMES_HOME'], 'plugin-executed'))}}))
     '''), encoding='utf-8')
     env = {**child_env(), **{k: os.environ[k] for k in ('TIRITH_ENABLED',) if k in os.environ}}
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(root))
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(root),
+               HERMES_BUNDLED_PLUGINS=str(plugin.parent))
     result = subprocess.run([sys.executable, str(script)], cwd=root, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

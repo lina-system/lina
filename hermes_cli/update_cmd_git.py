@@ -280,7 +280,7 @@ OFFICIAL_REPO_URLS = {
 }
 OFFICIAL_REPO_URL = "https://github.com/NousResearch/hermes-agent.git"
 # The product repository. A checkout of it updates from origin only: Hermes
-# intake is the maintainer procedure in docs/forking.md, not a user update.
+# intake is not a user update.
 LINA_REPOSITORY = "lina-system/lina"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -731,7 +731,7 @@ def _normalize_managed_eol(git_cmd, repo_root, *, checkout_move=None):
     """Take a managed checkout off ``core.autocrlf=true`` without leaving it dirty.
 
     Git for Windows sets ``autocrlf=true`` system-wide, turning LF files CRLF and breaking ``git checkout``
-    on update; install.ps1 pins ``false`` but older checkouts never got it and only ``hermes update`` can
+    on update; the Windows installer pinned ``false`` but older checkouts never got it and only ``hermes update`` can
     fix them. Pin and cleanup are one operation: under ``autocrlf=true`` a CRLF tree reads clean, so pinning
     alone would expose every file as modified (whole-tree autostash). Pin only after the tree verifies clean
     under it; a checkout we can't fully normalize is left as-is. Only ``true`` rewrites LF->CRLF

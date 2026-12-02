@@ -1,4 +1,4 @@
-"""Plugin capability declarations + consent state.
+"""Plugin capability declarations + grant checks.
 
 Every capability id maps 1:1 to a trust gate that already exists on the enforcing surface; ids
 without an enforcing gate are deliberately never minted.
@@ -6,10 +6,8 @@ without an enforcing gate are deliberately never minted.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -57,7 +55,6 @@ VALID_CAPABILITY_IDS = frozenset(CAPABILITY_REGISTRY)
 
 # Config keys under ``plugins.entries.<plugin_id>``.
 GRANTED_KEY = "granted_capabilities"
-CONSENT_KEY = "capabilities_consent"
 
 
 def parse_declared_capabilities(raw: Any, plugin_name: str = "?") -> list[str]:
@@ -91,12 +88,6 @@ def parse_declared_capabilities(raw: Any, plugin_name: str = "?") -> list[str]:
 def _known(capabilities: Iterable[str]) -> list[str]:
     """Deduplicated (order-preserving) subset of *capabilities* with a registry entry."""
     return [c for c in dict.fromkeys(capabilities) if c in VALID_CAPABILITY_IDS]
-
-
-def capability_set_hash(capabilities: Iterable[str]) -> str:
-    """Deterministic sha256 over a capability set (order-insensitive)."""
-    canon = "\n".join(sorted(set(capabilities)))
-    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 # ── Consent state (read side — fail closed on ANY error) ────────────────────────────────────
@@ -152,68 +143,3 @@ def plugin_capability_granted(plugin_id: str, capability: str, config: Optional[
         "capability_check plugin=%s capability=%s decision=%s checked_by=plugin_capability_granted evidence=%s",
         plugin_id, capability, "allow" if allowed else "deny", evidence)
     return allowed
-
-
-# ── Consent state (write side) ──────────────────────────────────────────────────────────────
-
-def _child_dict(parent: dict, key: str) -> dict:
-    """``parent[key]`` as a dict, replacing any non-dict value in place."""
-    child = parent.setdefault(key, {})
-    if not isinstance(child, dict):
-        child = {}
-        parent[key] = child
-    return child
-
-
-def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[str]) -> None:
-    """Persist a consent decision: ``granted_capabilities`` (union with prior grants), the consent
-    record (hash of the declared set the user saw + UTC timestamp), and the legacy ``allow_*`` key
-    for each grant so existing enforcement sites keep working unchanged."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    entry = _child_dict(_child_dict(_child_dict(config, "plugins"), "entries"), plugin_id)
-    previous = entry.get(GRANTED_KEY)
-    merged = (list(previous) if isinstance(previous, list) else []) + _known(granted)
-    entry[GRANTED_KEY] = sorted(_known(c for c in merged if isinstance(c, str)))
-    entry[CONSENT_KEY] = {
-        "hash": capability_set_hash(_known(declared)),
-        "granted_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*).
-    for cap in entry[GRANTED_KEY]:
-        if not CAPABILITY_REGISTRY[cap].legacy_path:
-            continue
-        *parents, leaf = CAPABILITY_REGISTRY[cap].legacy_path
-        node = entry
-        for part in parents:
-            node = _child_dict(node, part)
-        node[leaf] = True
-
-    save_config(config)
-    logger.info(
-        "capability_consent plugin=%s granted=%s declared_hash=%s", plugin_id,
-        ",".join(entry[GRANTED_KEY]) or "(none)", entry[CONSENT_KEY]["hash"][:12])
-
-
-def consent_hash(plugin_id: str, config: Optional[Mapping[str, Any]] = None) -> Optional[str]:
-    """Return the stored consent hash, or None when absent/corrupt."""
-    consent = _plugin_entry(plugin_id, config).get(CONSENT_KEY)
-    h = consent.get("hash") if isinstance(consent, dict) else None
-    return h if isinstance(h, str) and h else None
-
-
-def pending_capabilities(
-    plugin_id: str, declared: Iterable[str], config: Optional[Mapping[str, Any]] = None
-) -> list[str]:
-    """Declared-but-ungranted capabilities: everything at first consent, only the additions on an
-    update re-consent (they must be re-consented before going live)."""
-    granted = granted_capabilities(plugin_id, config)
-    return [c for c in _known(declared) if c not in granted]
-
-
-def declared_set_changed(
-    plugin_id: str, declared: Iterable[str], config: Optional[Mapping[str, Any]] = None
-) -> bool:
-    """True when the declared set differs from what the user consented to (or never consented)."""
-    stored = consent_hash(plugin_id, config)
-    return stored is None or stored != capability_set_hash(_known(declared))

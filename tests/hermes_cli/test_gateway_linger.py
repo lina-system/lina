@@ -93,7 +93,6 @@ class TestEnsureLingerEnabled:
 
     def test_system_scope_enables_target_user_without_logout_messaging(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         _stub_linger_file(monkeypatch, tmp_path, exists=False)
         monkeypatch.setattr(gateway, "get_systemd_linger_status", lambda username=None: (False, ""))
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/loginctl")
@@ -113,7 +112,6 @@ class TestEnsureLingerEnabled:
 
     def test_system_scope_warning_uses_system_restart(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         _stub_linger_file(monkeypatch, tmp_path, exists=False)
         _root_with_system_unit_pinned_home(monkeypatch, tmp_path)
         monkeypatch.setattr(gateway, "get_systemd_linger_status", lambda username=None: (False, ""))

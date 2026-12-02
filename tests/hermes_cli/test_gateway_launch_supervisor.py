@@ -57,7 +57,7 @@ def test_restart_of_a_manual_gateway_stops_it_and_runs_a_new_one(monkeypatch):
     monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a, **k: None)
     monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda **k: None)
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda *a, **k: False)
-    monkeypatch.setattr(gw, "_installed_service_kind_for", lambda windows: None)
+    monkeypatch.setattr(gw, "_installed_service_kind", lambda: None)
     monkeypatch.setattr(gateway_status, "get_running_pid", lambda *a, **k: 4321)
     monkeypatch.setattr(gw, "_capture_gateway_argv", lambda pid: PLAIN_ARGV)
     monkeypatch.setattr(control_socket, "identify_gateway", lambda home, **k: MANUAL)

@@ -1,7 +1,7 @@
 """OAuth-shaped model-provider plugins are first-class in `hermes auth` (#116408).
 
 The seam: ``ProviderProfile.auth_handler``. These tests drive the real ``hermes auth`` argparse
-surface against a plugin discovered from an isolated HERMES_HOME, so they fail if the dispatch is
+surface against a plugin discovered from an isolated bundled plugin root, so they fail if the dispatch is
 dropped, reordered after the built-in paths, or the registry stops admitting non-api-key profiles.
 """
 
@@ -50,30 +50,32 @@ register_provider(ProviderProfile(name="__NAME__", auth_type="oauth_external",
 '''
 
 
-def _rediscover() -> None:
-    """Point the next profile lookup at the (new) HERMES_HOME user plugin dir.
+def _rediscover(name: str) -> None:
+    """Make the next profile lookup rescan the bundled plugin root.
 
-    Only the discovery flag is cleared: bundled plugin modules stay in
-    ``sys.modules`` (so their profiles stay registered) while the user dir is
-    rescanned for the fixture. Fixture modules are evicted so the next
-    ``_import_plugin_dir`` actually re-executes them.
+    Only the discovery flag is cleared: plugin modules already imported stay in
+    ``sys.modules`` (so their profiles stay registered). The fixture's module is
+    evicted so the next ``_import_plugin_dir`` actually re-executes it.
     """
     import providers as _pkg
 
     _pkg._discovered = False
-    for mod in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
-        del sys.modules[mod]
+    sys.modules.pop(f"plugins.model_providers.{name.replace('-', '_')}", None)
 
 
 @pytest.fixture
 def install_provider(tmp_path, monkeypatch):
-    """Write a model-provider plugin into an isolated HERMES_HOME and discover it."""
+    """Write a model-provider plugin into an isolated bundled plugin root and discover it."""
     installed: list[str] = []
 
     def _install(name: str = "fake-auth", *, with_handler: bool = True) -> Path:
         """Write (or rewrite) the fixture plugin and re-run discovery."""
-        plugin_dir = tmp_path / "hermes" / "plugins" / "model-providers" / name
+        import providers as _pkg
+
+        plugin_dir = tmp_path / "bundled" / name
         plugin_dir.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "hermes").mkdir(exist_ok=True)
+        monkeypatch.setattr(_pkg, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
         (plugin_dir / "plugin.yaml").write_text(
             f"name: {name}\nkind: model-provider\nversion: 0.0.1\n"
             "description: provider auth seam fixture\n", encoding="utf-8")
@@ -84,7 +86,7 @@ def install_provider(tmp_path, monkeypatch):
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
         monkeypatch.setenv("FAKE_AUTH_LOG", str(tmp_path / "auth-log.jsonl"))
-        _rediscover()
+        _rediscover(name)
         installed.append(name)
         return plugin_dir
 

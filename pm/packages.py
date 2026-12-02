@@ -14,7 +14,6 @@ from typing import Optional
 
 from pm.filesystem import long_root, native
 from pm.package import (
-    DebPackage,
     InstallError,
     Package,
     StatePackage,
@@ -149,62 +148,17 @@ class Dmgbuild(BinaryPackage):
         return super().verify(entry, target) or self._binary_reason(entry / "python/bin/python3", entry, target)
 
 
-class _BionicDebArm:
-    """Shared bionic-arm behavior for the termux tool packages: extract as a
-    .deb on the bionic target (DebPackage's hardened ar+tar), as the binary
-    package otherwise, and never host-exec-probe a bionic binary (it cannot
-    run on the staging host)."""
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        if target == "linux-arm64-bionic":
-            DebPackage.unpack(self, archive, staged, target)
-        else:
-            BinaryPackage.unpack(self, archive, staged, target)
-
-    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
-        if target != "linux-arm64-bionic":
-            BinaryPackage.stage(self, store, staged, version, target)
-
-    def binary(self, entry: Path, target: str) -> Optional[Path]:
-        if target == "linux-arm64-bionic":
-            # File evidence, not exec: the staged .deb's main binary.
-            # Cross-target verify() never probes it; consumers (env PATH,
-            # bundle layout) need the real path.
-            return entry / self.prefix_rel / self.main_rel(target)
-        return BinaryPackage.binary(self, entry, target)
-
-    def verify(self, entry: Path, target: str) -> str:
-        # MRO order puts BinaryPackage.verify (exec-probe semantics) ahead of
-        # DebPackage.verify (file-evidence semantics); bionic needs the
-        # latter -- one dispatch here replaces the per-class copies.
-        if target == "linux-arm64-bionic":
-            return DebPackage.verify(self, entry, target)
-        return BinaryPackage.verify(self, entry, target)
-
-
 @register
-class Uv(_BionicDebArm, BinaryPackage, DebPackage):
-    """astral's prebuilt tarballs for glibc/musl/mac/win; the Termux main-repo
-    uv .deb for bionic (termux builds uv from source -- no astral bionic
-    artifact exists). The bionic arm is a runtime tool on the phone (lazy
-    plugin installs) and the wheelhouse's resolver in the build container."""
+class Uv(BinaryPackage):
+    """astral's prebuilt tarballs for glibc/musl/mac/win."""
 
     name = "uv"
     deps = ("python",)
     internal = True
     on_path = False
     binary_rel = {"win32": "uv.exe", "posix": "uv"}
-    # The staged .deb's main binary: DebPackage.verify checks it.
-    main_bin_rel = "bin/uv"
-
-    def main_rel(self, target: str) -> str:
-        return self.main_bin_rel
-
-    deb_package = "uv"
 
     def fetch_url(self, version: str, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            return f"https://packages.termux.dev/apt/termux-main/pool/main/u/uv/uv_{version}_aarch64.deb"
         triple = _RUST_TRIPLE[target]
         ext = "zip" if target.startswith("win32") else "tar.gz"
         return f"https://github.com/astral-sh/uv/releases/download/{version}/uv-{triple}.{ext}"
@@ -218,7 +172,7 @@ WINDOWS_PYTHON3 = "python3.exe"
 
 
 @register
-class Python(_BionicDebArm, BinaryPackage, DebPackage):
+class Python(BinaryPackage):
     """The pinned interpreter for launchers and every PM-managed uv command.
 
     Optional when provisioning unrelated tools; required by uv's closure.
@@ -228,21 +182,6 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
     optional = True
     probe_version = False
     binary_rel = {"win32": "python.exe", "posix": "bin/python3"}
-    # The staged .deb's main binary: DebPackage.verify checks it.
-    main_bin_rel = "bin/python3.14"
-
-    def main_rel(self, target: str) -> str:
-        return self.main_bin_rel
-
-    # termux-main (official termux repo) python deb. It lags python-build-
-    # standalone by one patch (3.14.6-1 vs 3.14.7), so the bionic row is a
-    # manual pin -- never derived from the node version, and pm update leaves
-    # it alone (no bionic resolver).
-    deb_package = "python"
-    _BIONIC_URL = (
-        "https://packages.termux.dev/apt/termux-main/pool/main/p/python/"
-        "python_3.14.6-1_aarch64.deb"
-    )
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         super().stage(store, staged, version, target)
@@ -282,8 +221,6 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
         return f"{WINDOWS_PYTHON3} differs from python.exe"
 
     def fetch_url(self, version: str, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            return self._BIONIC_URL
         # lock version is "<python>+<release tag>", e.g. "3.14.7+20260901"
         pyver, _, tag = version.partition("+")
         if not tag:
@@ -296,8 +233,7 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
         # Keep the locked minor line. The advertised asset owns patch and build.
-        # Bionic remains a manual pin from a separate supplier.
-        if target == "linux-arm64-bionic" or not locked or "+" not in locked:
+        if not locked or "+" not in locked:
             return []
         pyver = locked.partition("+")[0]
         minor = ".".join(pyver.split(".")[:2])
@@ -462,14 +398,12 @@ class Venv(StatePackage):
         from pm.environments import install_state_dir, runtime_facts_path
         from pm.environment import managed_environment
         from pm.lock import Facts
-        from pm.native_build import source_build_environment
         from pm.workspace import enabled_member_dirs, lock_and_sync
 
         project = self.project_root()
         generation = install_state_dir(project) / "environments" / uuid.uuid4().hex
         candidate = generation / "venv"
-        environment = managed_environment(candidate, env=source_build_environment(project),
-                                          explicit=explicit or repair, output=sys.stderr)
+        environment = managed_environment(candidate, explicit=explicit or repair, output=sys.stderr)
         if not repair:
             # Inspection may skip a broken secondary profile, but publishing a replacement
             # graph must not silently evict its recorded members (including passed candidates).
@@ -513,24 +447,13 @@ class Venv(StatePackage):
 
 
 @register
-class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
-    """nodejs.org tarballs for glibc/mac/win, unofficial-builds for musl;
-    the Termux main-repo nodejs .deb for bionic (same major line, termux-built)."""
+class Nodejs(BinaryPackage):
+    """nodejs.org tarballs for glibc/mac/win, unofficial-builds for musl."""
 
     name = "node"
     binary_rel = {"win32": "node.exe", "posix": "bin/node"}
-    # The staged .deb's main binary: DebPackage.verify checks it.
-    main_bin_rel = "bin/node"
-
-    def main_rel(self, target: str) -> str:
-        return self.main_bin_rel
-
-    deb_package = "nodejs"
 
     def fetch_url(self, version: str, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            # termux's deb carries a -1 revision after the upstream version
-            return f"https://packages.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_{version}-1_aarch64.deb"
         plat = _NODE_PLAT[target]
         ext = "zip" if target.startswith("win32") else "tar.xz"
         base = (
@@ -565,37 +488,6 @@ class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
         return retried, ""
 
 
-@register
-class TermuxDocker(Package):
-    """The termux/termux-docker container image, pinned by registry digest.
-
-    The image is never downloaded or unpacked by pm -- docker pulls it by
-    digest reference at build time. The lock row exists so the digest is
-    pinned in the single pin authority beside every other third-party
-    artifact: consumers read the digest string from the lock's url field
-    (termux/termux-docker@sha256:...). verify() is presence-shaped: this
-    package stages nothing.
-    """
-
-    name = "termux-docker"
-    optional = True
-    # Pure pin: no bytes are staged, so stage_only()/install skip the store
-    # entirely -- the digest's consumers (docker pull) verify it.
-    pin_only = True
-
-    def missing_reason(self, target: str) -> Optional[str]:
-        return None if target == "linux-arm64-bionic" else "docker image target is linux-arm64-bionic"
-
-    def fetch_url(self, version: str, target: str) -> str:
-        return f"docker://termux/termux-docker@{version}"
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        raise InstallError(self.name, "a docker image digest is a pin, not a downloadable artifact")
-
-    def verify(self, entry: Path, target: str) -> str:
-        return ""
-
-
 def npm_env(cache_dir: Path, base_env: Optional[dict] = None) -> dict[str, str]:
     """Keep ambient Node and npm options out of PM's child process."""
     env = {
@@ -623,28 +515,6 @@ class Npm(BinaryPackage):
         bundled npm instead. --offline pins the bytes to the verified
         tarball; --ignore-scripts + a sanitized env keep user npm/node
         config out of the staging."""
-        if target == "linux-arm64-bionic":
-            from pm.store import extract
-
-            unpacked = staged / ".unpacked"
-            extract(archive, unpacked)
-            package = unpacked / "package"
-            lib = staged / "lib/node_modules/npm"
-            lib.parent.mkdir(parents=True, exist_ok=True)
-            package.rename(lib)
-            unpacked.rmdir()
-            bindir = staged / "bin"
-            bindir.mkdir()
-            for name in ("npm", "npx"):
-                wrapper = bindir / name
-                wrapper.write_text(
-                    "#!/data/data/com.termux/files/usr/bin/sh\n"
-                    'here="$(cd "$(dirname "$0")" && pwd)"\n'
-                    f'exec node "$here/../lib/node_modules/npm/bin/{name}-cli.js" "$@"\n',
-                    encoding="utf-8",
-                )
-                wrapper.chmod(0o755)
-            return
         from pm.install import _installed_location, _lockfile
         from pm.registry import get_package
 
@@ -810,7 +680,7 @@ class Gh(BinaryPackage):
 
 
 @register
-class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
+class Ffmpeg(BinaryPackage):
     """FFmpeg builds for supported targets; BtbN Linux archives require glibc.
     optional=False: ffmpeg is a required runtime tool where supported. Sealed bundles ship
     it baked into the payload; every `hermes update` and `hermes pm install`
@@ -825,12 +695,8 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     x11grab is how screen capture on X11 works."""
 
     name = "ffmpeg"
-    deb_package = "ffmpeg"
     optional = False
     gaps = {target: "BtbN Linux builds link glibc dynamically" for target in MUSL_TARGETS}
-
-    def main_rel(self, target: str) -> str:
-        return "bin/ffmpeg"
 
     # macOS (martin-riedl, the only remaining posix stream) and Windows/Linux
     # (BtbN) have no shared release cadence — they drift in PATCH. The lockfile
@@ -853,8 +719,6 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     probe_args = ["-version"]
 
     def fetch_url(self, version: str, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            return f"https://packages.termux.dev/apt/termux-main/pool/main/f/ffmpeg/ffmpeg_{version}_aarch64.deb"
         if target in MUSL_TARGETS:
             raise InstallError(self.name, f"unavailable on {target}: {self.missing_reason(target)}")
         osname, arch = target.split("-")
@@ -909,14 +773,7 @@ class Ripgrep(BinaryPackage):
         # the entry digest is recorded over it.
         shutil.copy2(runtime, staged / runtime.name)
 
-    def verify(self, entry: Path, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            return Package.verify(self, entry, target)
-        return super().verify(entry, target)
-
     def fetch_url(self, version: str, target: str) -> str:
-        if target == "linux-arm64-bionic":
-            target = "linux-arm64"  # This upstream artifact is a static musl executable.
         triple = _RUST_TRIPLE[target].replace("-unknown-linux-gnu", "-unknown-linux-musl")
         ext = "zip" if target.startswith("win32") else "tar.gz"
         return (
@@ -934,8 +791,7 @@ class CuaDriver(BinaryPackage):
     optional = True
     # Computer use's only OS path, so the default install carries it.
     default = True
-    gaps = {**{target: "cua-driver does not publish a musl build" for target in MUSL_TARGETS},
-            "linux-arm64-bionic": "cua-driver does not publish an Android build"}
+    gaps = {target: "cua-driver does not publish a musl build" for target in MUSL_TARGETS}
     binary_rel = {
         "darwin-arm64": "CuaDriver.app/Contents/MacOS/cua-driver",
         "darwin-x64": "CuaDriver.app/Contents/MacOS/cua-driver",
@@ -1001,11 +857,7 @@ class Chromium(Package):
     # other OS tools; `install.sh --skip-browser` declines it.
     default = True
     on_path = False
-    # Neither Chrome-for-Testing nor Playwright's mirror builds for Android.
-    gaps = {
-        "linux-arm64-bionic": "no Chromium build for Android/Termux",
-        **{target: "Playwright/Chrome-for-Testing publishes no musl build" for target in MUSL_TARGETS},
-    }
+    gaps = {target: "Playwright/Chrome-for-Testing publishes no musl build" for target in MUSL_TARGETS}
     emulated_arch_targets = frozenset({"win32-arm64"})
     _CDN = "https://cdn.playwright.dev"
 

@@ -39,12 +39,6 @@ def source_build_env(base_env: dict | None = None, *, explicit: bool = False, ve
     python = str(project_python(root)) if running_from_selected_environment(root) else sys.executable
     env = {**os.environ, **(base_env or {}), "CI": "1", "HERMES_PYTHON": python,
            "PYTHON": python}
-    # Electron's installer unpacks its binary with a native module that imports
-    # VCRUNTIME140.dll, which a fresh Windows lacks. Our Python ships one, and
-    # scripts/build/electron-runtime.mjs copies it beside that module.
-    vc_runtime = Path(sys.base_prefix) / "vcruntime140.dll"
-    if vc_runtime.is_file():
-        env["HERMES_VC_RUNTIME"] = str(vc_runtime)
     env.pop("ESBUILD_BINARY_PATH", None)
     npmrc = get_hermes_home() / "npmrc"
     if npmrc.is_file():
@@ -228,23 +222,6 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
     if (project_root / "apps/desktop/scripts/build-webapp.mjs").is_file():
         # Its dependencies live in a private workspace, so it never waits on the union above.
         attempt("Webapp build", lambda: _rebuild_served_webapp(project_root, publish_stage))
-    # A configured memory provider that no longer ships in core is installed from the
-    # catalog for every profile home sharing this venv (config, data and tool names
-    # unchanged). The update must finish even if the migration blows up.
-    try:
-        from hermes_cli.memory_provider_migration import migrate_all_homes
-
-        migrate_all_homes()
-    except Exception as exc:  # health: allow BLE001 -- post-commit boundary: printed as ⚠, never fails the committed update; every later update/tail re-runs it
-        print(f"  ⚠ Memory provider migration skipped: {exc}")
-    # Same for a gateway platform / toolset that left core (Home Assistant): every home that used
-    # it gets its catalog plugin (hermes_cli/left_core_migration.py).
-    try:
-        from hermes_cli.left_core_migration import migrate_all_homes as migrate_left_core
-
-        migrate_left_core()
-    except Exception as exc:  # health: allow BLE001 -- post-commit boundary: printed as ⚠, never fails the committed update; every later update/tail re-runs it
-        print(f"  ⚠ Plugin migration skipped: {exc}")
     if failures:
         raise ProductBuildError(failures)
 

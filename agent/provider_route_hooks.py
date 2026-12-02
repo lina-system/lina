@@ -5,8 +5,7 @@ Endpoint-keyed ProviderProfile hooks (``client_headers``, ``request_headers``, `
 ``custom`` route pointed at a plugin provider's host still gets that provider's quirks. The host
 side is ``providers.profile_for_host`` (the profile's declared ``hostnames``), core's one
 endpoint->profile lookup. Only profiles that override the hook are consulted: the base
-implementations are no-ops, and hosted (``plugins.isolation: host``) proxies define only the hooks
-their plugin overrides.
+implementations are no-ops.
 """
 
 from __future__ import annotations

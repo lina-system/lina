@@ -34,12 +34,15 @@ def register(ctx):
 @pytest.fixture
 def seen(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    plugin = home / "plugins" / "request_chain"
+    home.mkdir()
+    bundled = tmp_path / "bundled"
+    plugin = bundled / "request_chain"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: request_chain\nversion: 0.1.0\n")
     (plugin / "__init__.py").write_text(_PLUGIN)
     (home / "config.yaml").write_text("plugins:\n  enabled: [request_chain]\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
     manager = PluginManager()
     manager.discover_and_load()
     monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)

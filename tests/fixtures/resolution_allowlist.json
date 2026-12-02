@@ -174,22 +174,12 @@
   },
   {
     "path": "hermes_cli/gateway.py",
-    "symbol": "_windows_scheduled_task_state",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/gateway.py",
     "symbol": "get_systemd_linger_status",
     "kind": "bare_which"
   },
   {
     "path": "hermes_cli/gateway.py",
     "symbol": "supports_systemd_services",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/gateway_windows.py",
-    "symbol": "_exec_schtasks",
     "kind": "bare_which"
   },
   {
@@ -229,16 +219,6 @@
   },
   {
     "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_sandbox_fixup",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_userns_sandbox_available",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
     "symbol": "_desktop_macos_has_valid_real_signature",
     "kind": "bare_which"
   },
@@ -253,18 +233,8 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/main_desktop_tcc.py",
-    "symbol": "_desktop_macos_setup_tcc_identity",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/main_desktop.py",
     "symbol": "_install_rebuilt_macos_bundles",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "cmd_gui",
     "kind": "bare_which"
   },
   {
@@ -290,11 +260,6 @@
   {
     "path": "hermes_cli/mcp_catalog.py",
     "symbol": "_do_git_install",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/plugins_cmd.py",
-    "symbol": "_resolve_git_executable",
     "kind": "bare_which"
   },
   {
@@ -325,16 +290,6 @@
   {
     "path": "hermes_cli/source_build.py",
     "symbol": "run_source_script",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/stdio.py",
-    "symbol": "_default_windows_editor",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/tools_config_cua.py",
-    "symbol": "_repair_cua_driver_autostart_windows",
     "kind": "bare_which"
   },
   {
@@ -369,21 +324,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/web_git.py",
-    "symbol": "_gh",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/web_routers/audio.py",
-    "symbol": "_ffmpeg_s16le_mono",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/web_routers/git.py",
-    "symbol": "_probe_gh_auth",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_constants.py",
     "symbol": "find_node_executable",
     "kind": "bare_which"
@@ -399,11 +339,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "pm/native_build.py",
-    "symbol": "prepare_windows_environment",
-    "kind": "bare_which"
-  },
-  {
     "path": "pm/security_packages.py",
     "symbol": "IronProxy.verify_provenance",
     "kind": "bare_which"
@@ -411,11 +346,6 @@
   {
     "path": "pm/shell.py",
     "symbol": "bash",
-    "kind": "bare_which"
-  },
-  {
-    "path": "pm/workspace.py",
-    "symbol": "install_node_sidecar",
     "kind": "bare_which"
   },
   {
@@ -556,16 +486,6 @@
   {
     "path": "tools/voice_mode.py",
     "symbol": "_play_audio_file_impl",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/voice_mode.py",
-    "symbol": "_termux_api_app_installed",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/voice_mode.py",
-    "symbol": "_termux_microphone_command",
     "kind": "bare_which"
   },
   {

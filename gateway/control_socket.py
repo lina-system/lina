@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 CONTROL_PROTOCOL_VERSION = 1
 _SOCKET_FILENAME = "gateway.sock"
 _POINTER_FILENAME = "gateway.sock.path"
-_IS_WINDOWS = sys.platform == "win32"
 _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin for the NUL
 # Single-line JSON in/out; bounded so a misbehaving peer can't balloon memory.
 _MAX_REQUEST_BYTES = 64 * 1024
@@ -46,11 +45,6 @@ def _home_hash(home: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(Path(home).expanduser().resolve(strict=False))).encode("utf-8")).hexdigest()[:16]
 
 
-def windows_pipe_name(home: Path) -> str:
-    """Per-HERMES_HOME named pipe path (Windows transport)."""
-    return rf"\\.\pipe\hermes-gateway-{_home_hash(home)}"
-
-
 def _fits_sun_path(path: Path) -> bool:
     return len(str(path).encode("utf-8")) <= _MAX_UNIX_PATH
 
@@ -59,7 +53,7 @@ def _private_runtime_dir() -> Optional[Path]:
     """``$XDG_RUNTIME_DIR`` when it is what the spec promises: an absolute directory owned by this
     user with no group/other access. Other users cannot pre-create names inside it."""
     raw = os.environ.get("XDG_RUNTIME_DIR", "")
-    if _IS_WINDOWS or not raw or not os.path.isabs(raw):
+    if not raw or not os.path.isabs(raw):
         return None
     with contextlib.suppress(OSError):
         if _private_directory(Path(raw)):
@@ -69,13 +63,13 @@ def _private_runtime_dir() -> Optional[Path]:
 
 def _fallback_socket_path(home: Path) -> Path:
     """Short path for homes whose direct socket path exceeds sun_path: the private
-    ``$XDG_RUNTIME_DIR`` first, then ``tempfile.gettempdir()`` and ``/tmp`` (POSIX); if nothing fits
+    ``$XDG_RUNTIME_DIR`` first, then ``tempfile.gettempdir()`` and ``/tmp``; if nothing fits
     the first candidate is returned anyway. A squatted shared-temp name is handled at bind time
     (``_squat_proof_fallback``)."""
     name = f"hermes-gw-{_home_hash(home)}/control.sock"
     runtime = _private_runtime_dir()
-    candidates = ([runtime / name] if runtime else []) + [Path(tempfile.gettempdir()) / name] + (
-        [] if _IS_WINDOWS else [Path("/tmp") / name])  # no-tmp: ok — AF_UNIX 104-byte path limit needs the short /tmp candidate
+    candidates = ([runtime / name] if runtime else []) + [Path(tempfile.gettempdir()) / name] + [
+        Path("/tmp") / name]  # no-tmp: ok — AF_UNIX 104-byte path limit needs the short /tmp candidate
     return next((c for c in candidates if _fits_sun_path(c)), candidates[0])
 
 
@@ -215,7 +209,6 @@ class GatewayControlServer:
         self.ticket_store = None
         self.private_handlers = {}
         self._server: Optional[asyncio.AbstractServer] = None
-        self._pipe_server: Any = None  # Windows proactor pipe server
         self._bind_path: Optional[Path] = None
         self._pointer_file: Optional[Path] = None
         self._fallback_root: Optional[Path] = None  # mkdtemp root created for a squatted fallback
@@ -226,7 +219,7 @@ class GatewayControlServer:
     async def start(self) -> bool:
         """Bind and start serving. Returns True on success, False otherwise."""
         try:
-            return await (self._start_windows() if _IS_WINDOWS else self._start_posix())
+            return await self._start_posix()
         except Exception as exc:
             await self.stop()
             logger.warning("Gateway control socket failed to start: %s", exc)
@@ -287,11 +280,6 @@ class GatewayControlServer:
             os.chmod(bind_path, 0o600)
         return bind_path
 
-    async def _start_windows(self) -> bool:
-        from gateway.runtime_bootstrap_windows import NativeControlServer
-        self._pipe_server = NativeControlServer(self._home, self.handle_request_line)
-        await asyncio.to_thread(self._pipe_server.start)
-        return True
     async def stop(self) -> None:
         """Stop serving and remove the socket/pointer files."""
         if self.ticket_store is not None:
@@ -300,10 +288,7 @@ class GatewayControlServer:
             self._server.close()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
-        if self._pipe_server is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(self._pipe_server.close)
-        self._server = self._pipe_server = None
+        self._server = None
         self.cleanup_files()
 
     def cleanup_files(self) -> None:
@@ -462,9 +447,8 @@ def query_gateway_control(home: Path, verb: str, *, params: Optional[dict[str, A
     if params:
         payload["params"] = params
     request = json.dumps(payload).encode("utf-8") + b"\n"
-    query = _query_windows_pipe if _IS_WINDOWS else _query_unix_socket
     try:
-        raw = query(Path(home), request, timeout)
+        raw = _query_unix_socket(Path(home), request, timeout)
         response = json.loads(raw.decode("utf-8")) if raw else None
     except Exception:
         return None
@@ -496,24 +480,6 @@ def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[b
         sock.sendall(request)
         return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout)
     return None
-
-
-def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
-    """The native overlapped client checks its deadline per I/O step, but SID verification and the
-    connect/peer handshake are still synchronous calls into the pipe. Run the exchange on an
-    abandoned-at-deadline worker so a peer that never answers costs ``timeout``, never forever —
-    the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547)."""
-    from agent.deadline import run_bounded_sync
-    outcome = run_bounded_sync(lambda: _windows_pipe_exchange(home, request, timeout), timeout, label="control-pipe")
-    return None if outcome.timed_out else outcome.value
-
-
-def _windows_pipe_exchange(home: Path, request: bytes, timeout: float) -> Optional[bytes]:  # pragma: no cover - wine2e lane
-    # The server is the native overlapped pipe worker; its client verifies the server's SID and
-    # speaks the same framing (a plain open() got no answer in the live Windows pipe test).
-    from gateway.runtime_bootstrap_windows import query_runtime_control
-
-    return query_runtime_control(Path(home), request, timeout)
 
 
 def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
@@ -565,14 +531,3 @@ def purge_gateway_profile_identity(home: Path, name: str, *,
     ``{"ok": True, "dropped": N, ...}`` answer, or None when no gateway answers / the gateway predates
     the verb."""
     return query_gateway_control(home, "purge-profile-identity", params={"name": name}, timeout=timeout)
-
-
-def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
-                           timeout: float = 30.0) -> Optional[dict[str, Any]]:
-    """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
-    and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
-    "adapters_rewired", ...}`` or None when no gateway answers / it predates the verb — callers then
-    fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
-    session; only handlers go live."""
-    params = {"home": str(profile_home or home)}
-    return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)

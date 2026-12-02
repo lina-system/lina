@@ -1941,7 +1941,7 @@ class TestProfileArg:
         monkeypatch.setattr(gateway_cli, "is_macos", lambda: True)
         monkeypatch.setattr(gateway_cli, "_systemd_unit_installed", lambda: False)
 
-        assert gateway_cli._installed_service_kind_for(lambda: False) is None
+        assert gateway_cli._installed_service_kind() is None
 
 
 class TestRemapPathForUser:
@@ -2036,7 +2036,6 @@ class TestDockerAwareGateway:
     def test_install_in_systemd_container_refuses_user_scope(self, monkeypatch, capsys):
         """A bind-mounted home must not receive a host-visible user unit."""
         monkeypatch.setattr(gateway_cli, "is_managed", lambda: False)
-        monkeypatch.setattr(gateway_cli, "is_termux", lambda: False)
         monkeypatch.setattr(gateway_cli, "supports_systemd_services", lambda: True)
         monkeypatch.setattr(gateway_cli, "is_container", lambda: True)
         monkeypatch.setattr(
@@ -2057,7 +2056,6 @@ class TestDockerAwareGateway:
     def test_install_in_systemd_container_keeps_explicit_system_scope(self, monkeypatch):
         """Explicit system installs stay available for systemd-managed containers."""
         monkeypatch.setattr(gateway_cli, "is_managed", lambda: False)
-        monkeypatch.setattr(gateway_cli, "is_termux", lambda: False)
         monkeypatch.setattr(gateway_cli, "supports_systemd_services", lambda: True)
         monkeypatch.setattr(gateway_cli, "is_container", lambda: True)
         calls = []

@@ -41,7 +41,7 @@ def test_same_version_different_sha_is_not_installed_and_repaired(pm_env, caplog
     env = pm_env
     from pm.install import stage_only
     realize = (lambda: ensure("faketool", explicit=True, base_env={})) if route == "install" else (
-        lambda: stage_only("faketool", "linux-arm64-bionic"))
+        lambda: stage_only("faketool", "linux-x64-musl"))
     realize()
     if route == "install":
         assert is_installed("faketool")
@@ -129,7 +129,7 @@ def test_failed_replacement_preserves_entry_and_facts(pm_env, monkeypatch, route
     from pm.package import InstallError
 
     env = pm_env
-    target = current_target() if route == "install" else "linux-arm64-bionic"
+    target = current_target() if route == "install" else "linux-x64-musl"
     realize = partial(ensure, "faketool", explicit=True, base_env={}) if route == "install" else partial(
         stage_only, "faketool", target)
     if not initial:
@@ -219,7 +219,7 @@ def test_killed_replacement_recovers_on_next_install(pm_env, route, interruption
     from pm.install import ensure, stage_only
 
     env = pm_env
-    target = current_target() if route == "install" else "linux-arm64-bionic"
+    target = current_target() if route == "install" else "linux-x64-musl"
     realize = partial(ensure, "faketool", explicit=True, base_env={}) if route == "install" else partial(
         stage_only, "faketool", target)
     realize()
@@ -253,7 +253,7 @@ def test_killed_replacement_recovers_on_next_install(pm_env, route, interruption
         if sys.argv[2] == 'install':
             ensure('faketool', explicit=True, base_env={})
         else:
-            stage_only('faketool', 'linux-arm64-bionic')
+            stage_only('faketool', 'linux-x64-musl')
     """)
     child = subprocess.run(
         [sys.executable, "-c", code, str(env["lockfile_path"]), route, interruption],

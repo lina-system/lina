@@ -133,9 +133,7 @@ def apply_requested_tool_rebuild(agent: Any) -> bool:
 
 
 class DelegationBackends:
-    """``ctx.delegation_backends``: this API for plugins, as plain data. It is a host remote facade, so a plugin
-    running under ``plugins.isolation: host`` lists and switches the owner process's backend and sessions, not
-    copies in its own process."""
+    """``ctx.delegation_backends``: this API for plugins, as plain data."""
 
     def list_backends(self) -> list[dict[str, Any]]:
         return [asdict(info) for info in list_backends()]

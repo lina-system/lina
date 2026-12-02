@@ -129,8 +129,7 @@ def test_an_unopenable_checkout_lock_reads_held_and_only_a_missing_one_reads_fre
     lock_path.chmod(0)
     try:
         assert update_lock.checkout_lock_held(root) is True, (
-            "a lock file that exists but cannot be opened answers held, as marker.sh/marker.ps1 "
-            "and the Desktop probes do"
+            "a lock file that exists but cannot be opened answers held, as the Desktop probes do"
         )
     finally:
         lock_path.chmod(0o600)

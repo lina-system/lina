@@ -237,7 +237,7 @@ def test_explicit_and_current_branch_heal_only_after_confirmed_absence(installat
     assert requests == []
 
 
-@pytest.mark.parametrize("selection", ["explicit", "configured", "current", "detached"])
+@pytest.mark.parametrize("selection", ["explicit", "current", "detached"])
 def test_dynamic_source_channel_preserves_branch_precedence(installation, selection):
     from hermes_cli.source_check import check_for_updates
 
@@ -245,19 +245,14 @@ def test_dynamic_source_channel_preserves_branch_precedence(installation, select
     name = "branch-" + uuid4().hex[:12]
     channel_path = f"/releases/channels/{name}.json"
     responses[channel_path] = (200, source_channel(name, "fixture/fork", "channel-default"))
-    branch_file = home / "desktop-update.json"
-    if selection in {"explicit", "configured"}:
-        branch_file.write_text(json.dumps({"branch": "desktop-choice"}))
     if selection == "detached":
         git("checkout", "--detach", cwd=linked)
-    expected = {"explicit": "explicit-choice", "configured": "desktop-choice",
-                "current": "feature/gui", "detached": "channel-default"}[selection]
+    expected = {"explicit": "explicit-choice", "current": "feature/gui", "detached": "channel-default"}[selection]
     branch_path = f"/repos/fixture/fork/commits/{expected.replace('/', '%2F')}"
     responses[branch_path] = (200, head)
 
     status = check_for_updates(install_root=linked, home=home, channel=name,
-                              branch="explicit-choice" if selection == "explicit" else None,
-                              branch_config_path=branch_file)
+                              branch="explicit-choice" if selection == "explicit" else None)
     assert status.get("branch") == expected, status
     assert status.get("targetSha") == head, status
     assert status["behind"] == 0
@@ -296,37 +291,29 @@ def test_channel_failure_never_probes_or_heals_a_branch(installation, name, fail
         }
     responses[channel_path] = (code, body)
     responses["/repos/fixture/fork/commits/main"] = (200, head)
-    branch_file = home / "desktop-update.json"
-    branch_file.write_text(json.dumps({"branch": "deleted"}))
-    status = check_for_updates(install_root=linked, home=home, channel=name,
-                              branch_config_path=branch_file)
+    status = check_for_updates(install_root=linked, home=home, channel=name)
     assert status.get("error") == "release-unavailable", status
     assert "targetSha" not in status
     assert status["behind"] is None
     assert requests == [channel_path]
-    assert json.loads(branch_file.read_text())["branch"] == "deleted"
 
 
 def test_main_follows_the_branch_without_reading_a_channel_record(installation):
     """main IS the git branch: no R2 record is requested (a regional WAF can answer
-    it 403), the configured branch is probed, and the Desktop branch setting is left alone."""
+    it 403) and the checked-out branch is probed."""
     from hermes_cli.source_check import check_for_updates
 
     _root, linked, home, _base, head, responses, requests, _git = installation
     # Even a record that would answer is never read.
     responses[MAIN_CHANNEL] = (403, {"message": "blocked by WAF"})
-    branch_path = "/repos/fixture/fork/commits/desktop-choice"
+    branch_path = "/repos/fixture/fork/commits/feature%2Fgui"
     responses[branch_path] = (200, head)
-    branch_file = home / "desktop-update.json"
-    branch_file.write_text(json.dumps({"branch": "desktop-choice"}))
-    status = check_for_updates(install_root=linked, home=home, channel="main",
-                               branch_config_path=branch_file)
+    status = check_for_updates(install_root=linked, home=home, channel="main")
     assert "error" not in status, status
-    assert status.get("branch") == "desktop-choice", status
+    assert status.get("branch") == "feature/gui", status
     assert status.get("targetSha") == head, status
     assert status["behind"] == 0
     assert requests == [branch_path]
-    assert json.loads(branch_file.read_text())["branch"] == "desktop-choice"
 
 
 def test_running_revision_is_not_applied_to_an_explicit_target(installation, monkeypatch):
@@ -341,23 +328,6 @@ def test_running_revision_is_not_applied_to_an_explicit_target(installation, mon
     responses[MAIN_CHANNEL] = (200, source_channel("main", "NousResearch/hermes-agent"))
     responses["/repos/NousResearch/hermes-agent/commits/main"] = (200, "e" * 40)
     assert check_for_updates(home=home)["behind"] == 0
-
-
-def test_deleted_desktop_branch_is_persisted_only_after_definitive_probe(installation):
-    from hermes_cli.source_check import check_for_updates
-    root, linked, home, _base, _head, _responses, _requests, git = installation
-    branch_file = home / "desktop-update.json"
-    branch_file.write_text(json.dumps({"branch": "deleted", "other": "café"}, ensure_ascii=False),
-                           encoding="utf-8-sig")
-    git("remote", "set-url", "origin", str(home / "unreachable"))
-    status = check_for_updates(install_root=linked, home=home, branch_config_path=branch_file)
-    assert status["branch"] == "deleted"
-    assert json.loads(branch_file.read_bytes())["branch"] == "deleted"
-    git("remote", "set-url", "origin", str(root))
-    status = check_for_updates(install_root=linked, home=home, branch_config_path=branch_file)
-    assert status["branch"] == "main"
-    assert json.loads(branch_file.read_text(encoding="utf-8")) == {"branch": "main", "other": "café"}
-    assert not branch_file.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
 def _bare_origin(installation):
@@ -378,29 +348,20 @@ def _commit_on(git, branch, message):
     return sha
 
 
-@pytest.mark.parametrize("pinned_by", ["desktop", "current"])
-def test_never_pushed_branch_keeps_its_pin(installation, pinned_by):
+def test_never_pushed_branch_keeps_its_pin(installation):
     """#105042: an empty advertisement for a branch that was never pushed is not a deletion."""
     from hermes_cli.source_check import check_for_updates
     root, _linked, home, _base, _head, _responses, requests, git = installation
     _bare_origin(installation)
     git("branch", "local-work")
     _commit_on(git, "local-work", "unpushed work")
-    branch_file = home / "desktop-update.json"
-    if pinned_by == "desktop":
-        branch_file.write_text(json.dumps({"branch": "local-work"}))
-    else:
-        git("checkout", "-q", "local-work")
-    status = check_for_updates(install_root=root, home=home, branch_config_path=branch_file)
+    git("checkout", "-q", "local-work")
+    status = check_for_updates(install_root=root, home=home)
     assert status["branch"] == "local-work", status
     assert status["error"] == "branch-local-only"
     assert status["localOnly"] is True
     assert "never been pushed" in status["message"]
     assert "targetSha" not in status
-    if pinned_by == "desktop":
-        assert json.loads(branch_file.read_text()) == {"branch": "local-work"}
-    else:
-        assert not branch_file.exists()
     assert requests == []
 
 
@@ -423,19 +384,15 @@ def test_deleted_remote_branch_heals_only_when_its_commits_are_in_main(installat
     git("push", "-q", "origin", "--delete", "pushed")
     git("fetch", "-q", "--prune", "origin")
     assert git("for-each-ref", "refs/remotes/origin/pushed") == ""
-    branch_file = home / "desktop-update.json"
-    branch_file.write_text(json.dumps({"branch": "pushed"}))
-    status = check_for_updates(install_root=root, home=home, branch_config_path=branch_file)
+    status = check_for_updates(install_root=root, home=home, branch="pushed")
     if merge == "unmerged":
         assert status["branch"] == "pushed", status
         assert status["error"] == "branch-local-only"
         assert "not in main" in status["message"]
-        assert json.loads(branch_file.read_text())["branch"] == "pushed"
     else:
         assert "error" not in status, status
         assert status["branch"] == "main"
         assert status["targetSha"] == git("rev-parse", "origin/main")
-        assert json.loads(branch_file.read_text())["branch"] == "main"
 
 
 def test_inherited_git_target_cannot_redirect_an_explicit_install(installation, monkeypatch):
@@ -519,12 +476,9 @@ def test_official_ssh_healing_uses_public_https_without_retargeting_forks(instal
     # The branch heal is a main-channel concern; an official checkout's default is stable.
     set_install_channel("main", linked)
     monkeypatch.setenv("GIT_SSH_COMMAND", "false")
-    branch_file = home / "desktop-update.json"
-    branch_file.write_text(json.dumps({"branch": "deleted"}))
     responses[f"/repos/{repository}/commits/main"] = (200, head)
-    status = check_for_updates(install_root=linked, home=home, branch_config_path=branch_file)
+    status = check_for_updates(install_root=linked, home=home, branch="deleted")
     assert status["branch"] == ("main" if heals else "deleted")
-    assert json.loads(branch_file.read_text())["branch"] == status["branch"]
     if heals:
         assert status["behind"] == 0
     else:

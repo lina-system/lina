@@ -23,8 +23,8 @@ def _agent(server, **kwargs):
                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"], **kwargs)
 
 
-def _write_plugin(home: Path, body: str) -> None:
-    (home / "plugins" / "redactor" / "__init__.py").write_text(body, encoding="utf-8")
+def _write_plugin(body: str) -> None:
+    (Path(os.environ["HERMES_BUNDLED_PLUGINS"]) / "redactor" / "__init__.py").write_text(body, encoding="utf-8")
 
 
 def test_reload_during_a_held_turn_cannot_skip_the_final_rewrite(monkeypatch):
@@ -47,7 +47,7 @@ def test_reload_during_a_held_turn_cannot_skip_the_final_rewrite(monkeypatch):
 
     with FakeLLMServer(reply) as server:
         redactor_home(home, server.base_url, hold=True)
-        _write_plugin(home, (
+        _write_plugin(
             "import re\nimport hold_reload_gate as gate\n"
             "def redact(response_text, **_):\n"
             "    return re.sub(r'SECRET-\\d+', '[REDACTED]', response_text)\n"
@@ -55,7 +55,7 @@ def test_reload_during_a_held_turn_cannot_skip_the_final_rewrite(monkeypatch):
             "    if gate.reload.is_set():\n"
             "        gate.entered.set()\n"
             "        gate.release.wait(30)\n"
-            "    ctx.register_hook('transform_llm_output', redact, hold_stream=True)\n"))
+            "    ctx.register_hook('transform_llm_output', redact, hold_stream=True)\n")
         plugins._reset_plugin_managers_for_tests()
         shown = []
         try:
@@ -78,9 +78,9 @@ def test_held_transform_that_raises_withholds_the_reply():
     home = Path(os.environ["HERMES_HOME"])
     with FakeLLMServer([Text(RAW)]) as server:
         redactor_home(home, server.base_url, hold=True)
-        _write_plugin(home, (
+        _write_plugin(
             "def redact(response_text, **_):\n    raise RuntimeError('redactor down')\n"
-            "def register(ctx):\n    ctx.register_hook('transform_llm_output', redact, hold_stream=True)\n"))
+            "def register(ctx):\n    ctx.register_hook('transform_llm_output', redact, hold_stream=True)\n")
         plugins._reset_plugin_managers_for_tests()
         try:
             agent = _agent(server)

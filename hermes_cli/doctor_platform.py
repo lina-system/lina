@@ -15,7 +15,6 @@ from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
 )
-from hermes_constants import is_termux as _is_termux
 
 
 def _python_repair_hint() -> str:
@@ -25,14 +24,13 @@ def _python_repair_hint() -> str:
     method = detect_install_method(PROJECT_ROOT)
     if is_nix_install_method(method):
         return recommended_update_command_for_method(method)
-    if method in ("docker", "apt"):
-        command = recommended_update_command_for_method(method)
-        return f"Run `{command}`" + (", then recreate the Hermes container" if method == "docker" else "")
+    if method == "docker":
+        return f"Run `{recommended_update_command_for_method(method)}`, then recreate the Hermes container"
     return "Run `hermes pm repair`, then restart Hermes"
 
 
 def _system_package_install_cmd(pkg: str) -> str:
-    return f"{'pkg' if _is_termux() else 'brew' if sys.platform == 'darwin' else 'sudo apt'} install {pkg}"
+    return f"{'brew' if sys.platform == 'darwin' else 'sudo apt'} install {pkg}"
 
 
 def _sqlite_upgrade_hint(install_method: str | None = None) -> str:
@@ -42,7 +40,7 @@ def _sqlite_upgrade_hint(install_method: str | None = None) -> str:
     method = install_method or detect_install_method(PROJECT_ROOT)
     cmd = recommended_update_command_for_method(method)
     action = cmd if is_nix_install_method(method) else {  # nix: prose guidance, not a shell command
-        "docker": f"run `{cmd}`, then recreate all Hermes containers", "apt": f"run `{cmd}`"}.get(method, "run `hermes update`")
+        "docker": f"run `{cmd}`, then recreate all Hermes containers"}.get(method, "run `hermes update`")
     return f"({action}; fixed versions: 3.51.3+ / 3.50.7 / 3.44.6 — see https://sqlite.org/wal.html#walresetbug)"
 
 
@@ -286,7 +284,7 @@ _TCC_CDHASH_DETAIL = (
     "then re-grant permissions once.")
 _TCC_STABLE_DETAIL = {
     True: "(certificate-anchored DR; grants survive rebuilds)",
-    False: "(identifier-pinned DR; grants survive rebuilds — for the strongest anchor, see `hermes desktop --setup-tcc-identity`)",
+    False: "(identifier-pinned DR; grants survive rebuilds)",
 }
 
 
@@ -308,7 +306,7 @@ def check_macos_tcc_grants() -> None:
         return check_warn("macOS TCC grant check", "(could not read code-signing requirement of the desktop bundle)")
     if "cdhash" in dr.lower():
         return check_warn("macOS TCC grants will reset after every update", _TCC_CDHASH_DETAIL)
-    # --setup-tcc-identity or notarized build (certificate-anchored) is the strongest anchor.
+    # A notarized build (certificate-anchored) is the strongest anchor.
     check_ok("macOS TCC signing identity is stable", _TCC_STABLE_DETAIL["certificate" in dr.lower()])
     check_info("If macOS still re-prompts for permissions (toggle shows ON): the stored grant is stale — run "
                "`tccutil reset ScreenCapture com.nousresearch.hermes` (repeat per affected service), toggle it ON in "
@@ -499,32 +497,6 @@ def _check_required_packages(should_fix: bool, f: Finding) -> None:
                 _fail_and_issue(name, "(missing)", f"Repair {name}: {_python_repair_hint()}", f.issues)
 
 
-def _check_windows_gateway_autostart(should_fix: bool, f: Finding) -> None:
-    """Windows: the gateway must start at logon from ONE mechanism — a Scheduled Task and a
-    Startup-folder entry side by side launch it twice (#80569)."""
-    if sys.platform != "win32":
-        return
-    from hermes_cli import gateway_windows
-    redundant = gateway_windows.redundant_autostart_entries()
-    if not redundant:
-        return
-    _section("Windows Gateway Autostart")
-    if not should_fix:
-        for path in redundant:
-            check_warn("Redundant gateway login item", f"({path})")
-        f.issues.append("Remove duplicate Windows gateway autostart entries: hermes doctor --fix")
-        return
-    done, warnings = gateway_windows.reconcile_autostart_launchers()
-    for message in done:
-        check_ok(message)
-    for message in warnings:
-        check_warn(message)
-    if done and not warnings:
-        f.fixed += 1
-    if warnings:
-        f.manual_issues.extend(warnings)
-
-
 @doctor_check()
 def _check_web_dashboard_import(should_fix: bool, f: Finding) -> None:
     """Import the dashboard web surface in a subprocess so an import-time crash lands in the report.
@@ -581,7 +553,6 @@ def _check_web_dashboard_import(should_fix: bool, f: Finding) -> None:
 def _check_gateway_supervision(should_fix: bool, f: Finding) -> None:
     _check_gateway_service_linger(f.issues)
     _check_s6_supervision(f.issues)
-    _check_windows_gateway_autostart(should_fix, f)
 
 
 @doctor_check()
@@ -594,7 +565,7 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
     from hermes_cli.config import detect_install_method
 
     method = detect_install_method(PROJECT_ROOT)
-    if is_nix_install_method(method) or method in ("docker", "apt"):
+    if is_nix_install_method(method) or method == "docker":
         command = shutil.which("hermes")
         if command:
             check_ok(f"Hermes command managed by {method} ({command})")
@@ -617,9 +588,7 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
         return f.manual_issues.append("Repair or reinstall the Hermes launcher through the installation owner")
     check_ok(f"Hermes entry point exists ({venv_bin})")
     # Expected command link directory (mirrors install.sh logic).
-    prefix = os.environ.get("PREFIX", "")
-    termux = prefix and (os.environ.get("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
-    link_dir, display = (Path(prefix) / "bin", "$PREFIX/bin") if termux else (Path.home() / ".local" / "bin", "~/.local/bin")
+    link_dir, display = Path.home() / ".local" / "bin", "~/.local/bin"
     link = link_dir / "hermes"
     if link.is_symlink():
         target, expected = link.resolve(), venv_bin.resolve()

@@ -126,14 +126,6 @@ def test_a_failed_default_download_does_not_fail_the_install(install_spy, capsys
     assert "hermes pm install chromium" in capsys.readouterr().out
 
 
-def test_termux_has_no_pm_browser_default():
-    from pm.defaults import default_packages
-
-    names = pm.cli._lockfile().names()
-    assert "chromium" in default_packages(names, target="linux-x64", declined_names=frozenset())
-    assert default_packages(names, target="linux-arm64-bionic", declined_names=frozenset()) == []
-
-
 def test_without_refuses_a_required_package(install_spy, capsys):
     assert pm.cli.cmd_install(argparse.Namespace(names=None, tools_only=False, without=["git"])) == 1
     assert "--without accepts only" in capsys.readouterr().out
@@ -142,7 +134,7 @@ def test_without_refuses_a_required_package(install_spy, capsys):
 
 def test_default_install_carries_the_computer_use_driver_wherever_it_builds():
     """Computer use's only OS path ships in the box; a default claimed for a target
-    with no pinned artifact would fail every install there (the bionic KeyError)."""
+    with no pinned artifact would fail every install there."""
     from pm.defaults import default_packages
     from pm.lock import Lockfile
     from pm.paths import lockfile_path

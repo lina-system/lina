@@ -11,12 +11,8 @@ Invariants pinned, and WHERE each is enforced:
 1. RECEIPT ALWAYS FINALIZED — ``begin → steps → finalize`` writes a
    parseable receipt for success/failed/refused (#91283 made every
    post-begin run leave a record). A begun-but-never-finalized run
-   (simulated crash) writes NOTHING to disk, so the reader the Desktop
-   uses (``read_latest_receipt``, surfaced via
-   ``/api/hermes/update/receipt`` — #92780) can never interpret a crash
-   as success. The HTTP-layer gating of an ``outcome == "running"``
-   receipt is already pinned in test_update_receipt_endpoint.py and is
-   deliberately not duplicated here.
+   (simulated crash) writes NOTHING to disk, so the reader
+   (``read_latest_receipt``) can never interpret a crash as success.
 
 2. SUCCESS IMPLIES ACCOUNTING — #92902 made the pre-update plan the
    restart worklist. The final refuse-success decision is INLINE in

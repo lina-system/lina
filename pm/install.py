@@ -18,7 +18,7 @@ from pm.downloader import DownloadPaused, ProgressFn
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env
-from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
+from pm.plugin_inputs import Candidates, Members, PluginInput
 from pm.registry import get_package, walk
 from pm.store import Store, current_target, merge_tree, tree_digest
 
@@ -458,8 +458,6 @@ def _install(
 
     entry_name = package.store_entry(version, target)
     entry = store.entry(entry_name)
-    if getattr(package, "pin_only", False):
-        return entry
     artifacts = lockfile.artifacts(package.name, target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
 
@@ -668,9 +666,7 @@ def _member_inputs(plugins: PluginInput | None) -> dict:
         return {"plugin_dirs": candidate_members(plugins.dirs)}
     if isinstance(plugins, Members):
         return {"plugin_dirs": plugins.dirs}
-    if plugins is None:
-        return {}
-    raise TypeError(f"{type(plugins).__name__} changes plugin state; only a sync may carry it")
+    return {}
 
 
 def _extra_key(name: str) -> str:
@@ -770,31 +766,6 @@ def _venv_install_lock(*, patient: bool):
         yield
 
 
-def _publication(plugins: PluginInput | None):
-    """Snapshot a plugin state change under the held lock, or None for member-only inputs."""
-    from pm.publication import PluginSelection, StagedPlugin
-
-    if isinstance(plugins, Selection):
-        return PluginSelection(dict(plugins.data))
-    if isinstance(plugins, StagedUpdate):
-        return StagedPlugin(dict(plugins.data))
-    return None
-
-
-def _publish_inactive(change) -> None:
-    """A disabled plugin's code changes without touching the dependency environment."""
-    from pm import receipt
-    from hermes_cli.runtime_state import finish_publication, recover_publication
-
-    try:
-        change.publish(paths.repo_root())
-        finish_publication(paths.repo_root())
-    except BaseException:
-        recover_publication(paths.repo_root())
-        raise
-    receipt.record_venv_rebuild(False, "inactive plugin")
-
-
 def _target_selection(package, fact: dict, *, extras, inputs: dict, repair: bool, shipped, frozen):
     """Return (enabled extras, expected stamp, package inputs) this sync must reach."""
     if repair:
@@ -862,8 +833,8 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
     BEFORE the frozen/lazy refusals (a refusal is a recorded ``failed``
     outcome, not a silent raise); finalize runs in FINALLY — no-op syncs
     ("ok" with ``venv_rebuild`` false) and refusals ("failed") both get
-    a receipt. Plugin selection data is discovered and published by the worker
-    under this lock; no executable transaction phases cross the process boundary."""
+    a receipt. Plugin members are discovered by the worker under this lock; no
+    executable transaction phases cross the process boundary."""
     from pm import receipt
 
     token = receipt.begin("sync")
@@ -876,20 +847,16 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         shipped, frozen = _feature_policy(extras, repair=repair)
         package = get_package("venv")
         from hermes_cli.runtime_state import recover_publication
-        from pm.publication import StagedPlugin
         with _venv_install_lock(patient=explicit or repair):
             recover_publication(paths.repo_root())
-            change = _publication(plugins)
-            if isinstance(change, StagedPlugin) and not change.active:
-                _publish_inactive(change)
-            elif evict_incompatible_plugins:
+            if evict_incompatible_plugins:
                 from pm.plugin_eviction import sync_evicting
 
                 facts = Facts(paths.runtime_facts_path())
                 fact = facts.get("venv") or _facts().get("venv") or {}
                 sync_evicting(package, facts, fact, extras=extras, shipped=shipped, frozen=frozen, explicit=explicit)
             else:
-                inputs = {"plugin_dirs": change.members} if change is not None else _member_inputs(plugins)
+                inputs = _member_inputs(plugins)
                 facts = Facts(paths.runtime_facts_path(), strict=repair)
                 fact = facts.get("venv") or _facts().get("venv") or {}
                 enabled, stamp, inputs = _target_selection(package, fact, extras=extras, inputs=inputs,
@@ -898,7 +865,7 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
                 if not current and not repair and not explicit and not lazy_installs_allowed():
                     raise _refuse_lazy("venv", str(extras) if extras else "venv out of sync")
                 receipt.record_feature_list(enabled)
-                _commit_selection(package, facts, change, enabled=enabled, stamp=stamp, inputs=inputs,
+                _commit_selection(package, facts, None, enabled=enabled, stamp=stamp, inputs=inputs,
                                   current=current, repair=repair, explicit=explicit)
         outcome = "ok"
     except BaseException as exc:

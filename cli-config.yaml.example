@@ -58,15 +58,6 @@ attachments:
   storage: "hermes-home"
 
 # =============================================================================
-# Plugin Installation
-# =============================================================================
-plugins:
-  # Deadline for each Git clone, fetch or checkout during plugin install. Default: 300
-  # seconds. Subdirectory installs download only that folder.
-  # Raise this for large repositories or slow connections. Maximum: 3600.
-  clone_timeout_seconds: 300
-
-# =============================================================================
 # Model Configuration
 # =============================================================================
 model:
@@ -360,7 +351,7 @@ model:
 # First-class review tasks are dispatched automatically by default. The worker
 # is spawned with the bundled code-review skill and can approve, request changes
 # back to the original implementer, or escalate a genuine external blocker.
-# Disable this only when every review is performed manually from the dashboard.
+# Disable this only when every review is performed manually.
 kanban:
   review_dispatch: true
 
@@ -456,20 +447,7 @@ terminal:
 #   #   - "SETUID"
 
 # -----------------------------------------------------------------------------
-# OPTION 4: Singularity/Apptainer container (the official `singularity` plugin)
-# Commands run in a Singularity container (common in HPC environments)
-# Great for: HPC clusters, shared compute environments
-# Install it first: hermes plugins install singularity
-# -----------------------------------------------------------------------------
-# terminal:
-#   backend: "singularity"
-#   cwd: "/workspace"  # Path INSIDE the container (default: /root)
-#   timeout: 180
-#   lifetime_seconds: 300
-#   singularity_image: "docker://nousresearch/hermes-sandbox:desktop"
-
-# -----------------------------------------------------------------------------
-# OPTION 5: Modal cloud execution
+# OPTION 4: Modal cloud execution
 # Commands run on Modal's cloud infrastructure
 # Great for: GPU access, scalable compute, serverless execution
 # -----------------------------------------------------------------------------
@@ -481,7 +459,7 @@ terminal:
 #   modal_image: "nousresearch/hermes-sandbox:desktop"
 
 # -----------------------------------------------------------------------------
-# OPTION 6: Daytona cloud execution
+# OPTION 5: Daytona cloud execution
 # Commands run in Daytona cloud sandboxes
 # Great for: Cloud dev environments, persistent workspaces, team collaboration
 # Requires: pip install daytona, DAYTONA_API_KEY env var
@@ -575,7 +553,7 @@ browser:
 
   # Local Chromium for browser_exec. Empty executable_path = pm's chromium
   # (`hermes pm install chromium`), the Docker image's build, or a system
-  # chromium where pm builds none (Termux). user_data_dir keeps one persistent
+  # chromium where pm builds none. user_data_dir keeps one persistent
   # profile for every local session (empty = a throwaway profile per session).
   # executable_path: ""
   # user_data_dir: ""
@@ -982,8 +960,8 @@ memory:
 # Conversations persist across inactivity and daily boundaries. Use /new or
 # /reset explicitly; context compression manages long conversations.
 
-# Maximum number of simultaneously active chat sessions across CLI, TUI,
-# dashboard chat, and messaging gateway. Set to null, 0, or omit to allow
+# Maximum number of simultaneously active chat sessions across CLI, TUI
+# and messaging gateway. Set to null, 0, or omit to allow
 # unlimited concurrent sessions. When the limit is reached, new sessions get a
 # clean error while existing active sessions keep their normal behavior. This
 # top-level key takes precedence over gateway.max_concurrent_sessions. The cap
@@ -1071,7 +1049,7 @@ hosted_rooms:
 # Startup sweep of session rows orphaned by a dead gateway process.
 # The normal disconnect cleanup runs on an in-process grace timer, so a
 # gateway restart (update, crash, systemd) leaves those rows permanently
-# "active". On every gateway boot — stdio TUI *and* the desktop/dashboard
+# "active". On every gateway boot — stdio TUI *and* the desktop
 # WS sidecar — tui/desktop/subagent rows whose start time AND newest
 # message are both older than the session TTL (HERMES_TUI_SESSION_TTL_S,
 # default 6h) are closed with end_reason "startup_orphan_reap".
@@ -1346,8 +1324,8 @@ gateway:
   # Let platform adapters honor HTTP_PROXY / HTTPS_PROXY / NO_PROXY (and
   # SSL_CERT_FILE) from the process environment, plus macOS system-proxy
   # auto-detection. Set to false when the gateway inherits a proxy it must not
-  # use (e.g. a Windows Scheduled Task picking up a local Clash/V2Ray proxy that
-  # isn't running). Explicit per-platform vars like TELEGRAM_PROXY still apply.
+  # use (e.g. a service picking up a local Clash/V2Ray proxy that isn't
+  # running). Explicit per-platform vars like TELEGRAM_PROXY still apply.
   # trust_env: true
 
 # =============================================================================

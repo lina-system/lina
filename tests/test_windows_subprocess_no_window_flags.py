@@ -363,28 +363,6 @@ def test_gitlock_tag_fetch_hides_console_window(monkeypatch, tmp_path):
     assert spawns[0][1]["creationflags"] == _CREATE_NO_WINDOW
 
 
-def test_gateway_scheduled_task_state_hides_powershell_window(monkeypatch):
-    """Task Scheduler COM probe spawns powershell.exe during backend startup."""
-    from hermes_cli import gateway
-
-    captured = []
-
-    def fake_run(cmd, **kwargs):
-        captured.append((list(cmd), kwargs))
-        return _Completed(stdout="Ready\n", returncode=0)
-
-    _patch_hide_flags(monkeypatch)
-    monkeypatch.setattr(gateway, "is_windows", lambda: True)
-    monkeypatch.setattr(gateway.subprocess, "run", fake_run)
-    monkeypatch.setattr(gateway.shutil, "which", lambda name: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.EXE")
-
-    assert gateway._windows_scheduled_task_state("LINA_Gateway") == "Ready"
-    assert len(captured) == 1, captured
-    cmd, kwargs = captured[0]
-    assert cmd[0].lower().endswith("powershell.exe"), cmd
-    assert kwargs["creationflags"] == _CREATE_NO_WINDOW
-
-
 def test_update_git_run_hides_console_window(monkeypatch, tmp_path):
     """The central update git runner (26 call sites) hides its window."""
     from hermes_cli import update_cmd

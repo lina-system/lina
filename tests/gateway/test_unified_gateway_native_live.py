@@ -75,22 +75,18 @@ class Model(BaseHTTPRequestHandler):
 
 
 def control(home, verb, params=None):
-    """Bootstrap control channel: private named pipe on Windows, AF_UNIX elsewhere."""
+    """Bootstrap control channel: AF_UNIX."""
     request = json.dumps({'protocol': 1, 'id': 1, 'verb': verb, 'params': params or {}}).encode() + b'\n'
-    if os.name == 'nt':
-        from gateway.runtime_bootstrap_windows import query_runtime_control
-        raw = query_runtime_control(home, request, 2)
-    else:
-        from gateway.control_socket import resolve_client_socket_path
-        path = resolve_client_socket_path(home)
-        if path is None:
-            raise FileNotFoundError('control socket absent')
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-            peer.settimeout(2)
-            peer.connect(str(path))
-            peer.sendall(request)
-            with peer.makefile('rb') as stream:
-                raw = stream.readline()
+    from gateway.control_socket import resolve_client_socket_path
+    path = resolve_client_socket_path(home)
+    if path is None:
+        raise FileNotFoundError('control socket absent')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(2)
+        peer.connect(str(path))
+        peer.sendall(request)
+        with peer.makefile('rb') as stream:
+            raw = stream.readline()
     reply = json.loads(raw.split(b'\n', 1)[0])
     assert reply.get('ok'), reply
     return reply['result']

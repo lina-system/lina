@@ -21,13 +21,11 @@ missed. Siblings late-import the facade (its ``_pid_alive`` / ``_start_time`` ar
 from __future__ import annotations
 
 import contextlib
-import errno
 import functools
 import hashlib
 import json
 import logging
 import os
-import time
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -63,41 +61,8 @@ def held_here(data: dict, pid_field: str) -> bool:
     return data.get(pid_field) == os.getpid() and same_namespace(data)
 
 
-# msvcrt.locking reports a lock another process holds as EDEADLOCK (LK_LOCK, after its own ~10 s of retries)
-# or EACCES (LK_NBLCK); anything else is a real error.
-_NT_LOCK_CONTENDED = frozenset({errno.EACCES, errno.EDEADLK, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
-_NT_LOCK_TIMEOUT_S = 30.0
-
-
-def nt_lock_failure(exc: OSError, records: Path, expired: bool) -> Optional[OSError]:
-    """What a failed ``msvcrt.locking`` attempt means: None to retry (the lock is held and time is left), else
-    the error to raise. Bounded, so a lock leaked by a hung process fails the caller instead of hanging it."""
-    if exc.errno not in _NT_LOCK_CONTENDED:
-        return exc
-    if expired:
-        return TimeoutError(f"browser launcher state {records} stayed locked for {_NT_LOCK_TIMEOUT_S:.0f} s")
-    return None
-
-
-def _lock_nt(fd: int, records: Path, blocking: bool) -> bool:
-    import msvcrt
-    deadline = time.monotonic() + _NT_LOCK_TIMEOUT_S
-    while True:
-        try:
-            msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError as exc:
-            failure = nt_lock_failure(exc, records, not blocking or time.monotonic() >= deadline)
-            if failure is exc:
-                raise
-            if not blocking:
-                return False
-            if failure is not None:
-                raise failure from exc
-
-
 def _lock_posix(fd: int, blocking: bool) -> bool:
-    import fcntl  # windows-footgun: ok — POSIX only (records_lock's nt branch takes _lock_nt)
+    import fcntl
     try:
         fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -112,15 +77,9 @@ def records_lock(records: Path, *, blocking: bool = True) -> Iterator[bool]:
     descriptions, and the second would wait forever."""
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(records / _LOCK_NAME, flags, 0o600)
-    held = False
     try:
-        held = _lock_nt(fd, records, blocking) if os.name == "nt" else _lock_posix(fd, blocking)
-        yield held
+        yield _lock_posix(fd, blocking)
     finally:
-        if held and os.name == "nt":
-            import msvcrt
-            with contextlib.suppress(OSError):
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         os.close(fd)
 
 

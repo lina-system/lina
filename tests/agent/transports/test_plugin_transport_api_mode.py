@@ -1,6 +1,6 @@
 """A provider plugin's ``api_mode`` outside the closed set degrades to ``chat_completions``.
 
-The test drives a REAL plugin discovered from an isolated HERMES_HOME through the runtime resolver.
+The test drives a REAL plugin discovered from a temp bundled provider dir through the runtime resolver.
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ register_provider(ProviderProfile(name="__NAME__", auth_type="api_key", env_vars
 
 @pytest.fixture
 def install_dialect_plugin(tmp_path, monkeypatch):
-    """Write a model-provider plugin under a temp HERMES_HOME."""
+    """Write a model-provider plugin under a temp bundled provider dir."""
     installed: list[str] = []
 
     def _install(name: str, mode: str) -> None:
         env = f"{name.upper().replace('-', '_')}_API_KEY"
-        plugin_dir = tmp_path / "hermes" / "plugins" / "model-providers" / name
+        plugin_dir = tmp_path / "model-providers" / name
         plugin_dir.mkdir(parents=True, exist_ok=True)
         (plugin_dir / "plugin.yaml").write_text(
             f"name: {name}\nkind: model-provider\nversion: 0.0.1\ndescription: dialect fixture\n", encoding="utf-8")
@@ -35,9 +35,9 @@ def install_dialect_plugin(tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
         monkeypatch.setenv(env, "sk-fixture")
         import providers as _pkg
+        monkeypatch.setattr(_pkg, "_BUNDLED_PLUGINS_DIR", plugin_dir.parent)
         _pkg._discovered = False
-        for mod in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
-            del sys.modules[mod]
+        sys.modules.pop(f"plugins.model_providers.{name.replace('-', '_')}", None)
         installed.append(name)
 
     yield _install

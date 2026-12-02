@@ -9,8 +9,7 @@ behaviour, provided by the bundled ``plugins/delegation/default`` plugin). Core 
 background units, stop fan-out, results, ``output_schema``, progress); a provider only answers
 "which route does this task take".
 
-Everything crossing this interface is plain JSON data (no live agent objects), so a provider runs
-unchanged in-process and under ``plugins.isolation: host``.
+Everything crossing this interface is plain JSON data (no live agent objects).
 
 Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any of):
 

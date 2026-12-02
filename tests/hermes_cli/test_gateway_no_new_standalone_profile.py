@@ -38,7 +38,6 @@ def quiet_host(tmp_path, monkeypatch):
     monkeypatch.setattr(gw, "refuses_container_user_scope_install", lambda system: False)
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda v: False)
     monkeypatch.setattr(gw, "is_managed", lambda: False)
-    monkeypatch.setattr(gw, "is_termux", lambda: False)
     calls: list[str] = []
     monkeypatch.setattr(gw, "_install_systemd_from_cli", lambda *a, **k: calls.append("install"))
     monkeypatch.setattr(gw, "_service_call", lambda backend, v, system: calls.append(v))

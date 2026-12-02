@@ -12,7 +12,6 @@ right after ``PROVIDER_REGISTRY`` exists.
 """
 from __future__ import annotations
 
-import copy
 import logging
 import threading
 from typing import Any, Callable, Optional
@@ -35,32 +34,9 @@ PLUGIN_MIRRORED_PROVIDERS: set[str] = set()
 _SYNCING = threading.local()  # .active: this thread runs the pending mirror
 
 
-class HomeScopedRegistry(dict):
-    """``PROVIDER_REGISTRY``: process-wide storage, each row read as the bound profile home sees it.
-
-    One process serves many profile homes (multiplex gateway, Desktop ``serve``) and each home
-    installs its own provider plugins, so no read returns a row another home rewrote: a mirrored row
-    is hidden from a home without that provider and built from the home's own profile when only the
-    home declares it; a ``$HERMES_HOME`` plugin's declared fields (:func:`override_registry_row`) land
-    on a per-home copy; an alias key follows the bound home's plugin that claims it. Built-in rows a
-    home does not override are returned as stored; writes are plain dict writes.
-    """
-
-    def _view(self, key: str, row: Any, resolve: Callable[[str], tuple]) -> Any:
-        """*row* (stored under *key*) for the bound home; None = hidden there."""
-        if key != row.id:
-            claimant = resolve(key)[0]
-            if claimant is not None and claimant.name != row.id:
-                row = dict.get(self, claimant.name)
-                if row is None or row.id != claimant.name:
-                    return None
-        user, shared = resolve(row.id)
-        mirrored = row.id in PLUGIN_MIRRORED_PROVIDERS
-        if user is None:
-            return row if shared is not None or not mirrored else None
-        if row.id in _REGISTRY_PLUGIN_SKIP or not (mirrored or row.id in _builtin_ids()):
-            return row
-        return _home_row(row, user, from_profile=mirrored and shared is None)
+class PluginMirrorRegistry(dict):
+    """``PROVIDER_REGISTRY``: the built-in rows plus the model-provider plugin profiles that
+    :func:`sync_plugin_provider_registry` mirrors in before the first read. Writes are plain dict writes."""
 
     _sync_pending = False
 
@@ -87,25 +63,18 @@ class HomeScopedRegistry(dict):
 
     def __getitem__(self, key: str) -> Any:
         self._ready()
-        row = self._view(key, dict.__getitem__(self, key), _resolver())
-        if row is None:
-            raise KeyError(key)
-        return row
+        return dict.__getitem__(self, key)
 
     def get(self, key: str, default: Any = None) -> Any:
         self._ready()
-        row = dict.get(self, key)
-        row = None if row is None else self._view(key, row, _resolver())
-        return default if row is None else row
+        return dict.get(self, key, default)
 
     def __contains__(self, key: object) -> bool:
         return self.get(key) is not None
 
     def items(self) -> list[tuple[str, Any]]:
         self._ready()
-        resolve = _resolver()
-        views = ((key, self._view(key, row, resolve)) for key, row in dict.items(self))
-        return [(key, row) for key, row in views if row is not None]
+        return list(dict.items(self))
 
     def keys(self) -> list[str]:
         return [key for key, _ in self.items()]
@@ -120,37 +89,6 @@ class HomeScopedRegistry(dict):
         return len(self.items())
 
 
-def _resolver() -> Callable[[str], tuple]:
-    from providers import bound_profile_resolver
-    return bound_profile_resolver()
-
-
-def _builtin_ids() -> frozenset:
-    from hermes_cli.auth import BUILTIN_PROVIDER_IDS
-    return BUILTIN_PROVIDER_IDS
-
-
-# (id(stored row), id(home profile)) -> (stored row, home profile, that home's row). Holding both
-# keeps the ids from being reused; a re-imported plugin is a new profile object, so a new entry.
-_HOME_ROWS: dict[tuple[int, int], tuple[Any, Any, Any]] = {}
-
-
-def _home_row(row: Any, pp: Any, *, from_profile: bool) -> Any:
-    """The row a home whose own plugin *pp* declares *row*'s provider reads: built from *pp* when no
-    process-wide profile backs the row (``from_profile``), else a copy carrying *pp*'s declared fields."""
-    cached = _HOME_ROWS.get((id(row), id(pp)))
-    if cached is not None:
-        return cached[2]
-    home = _profile_row(pp) if from_profile else None
-    if home is None:
-        home = copy.copy(row)
-        override_registry_row(home, pp)
-    if len(_HOME_ROWS) >= 512:
-        _HOME_ROWS.clear()
-    _HOME_ROWS[(id(row), id(pp))] = (row, pp, home)
-    return home
-
-
 def _api_key_env_fields(pp: Any) -> tuple[tuple, str]:
     """Split a profile's ``env_vars`` into (api-key vars, base-URL var); the URL var may be ""."""
     is_url = lambda v: v.endswith("_BASE_URL") or v.endswith("_URL")
@@ -161,7 +99,7 @@ def _api_key_env_fields(pp: Any) -> tuple[tuple, str]:
 def register_plugin_provider(pp: Any) -> None:
     """Mirror one profile into ``PROVIDER_REGISTRY`` under the ``auth_type`` it declares.
 
-    Registering is what lets an out-of-tree provider pass ``resolve_provider()``'s known-provider
+    Registering is what lets a plugin provider pass ``resolve_provider()``'s known-provider
     gate ("Unknown provider"); OAuth-shaped plugins carry their own login via ``auth_handler``.
     """
     from hermes_cli.auth import PROVIDER_REGISTRY
@@ -209,79 +147,35 @@ def _insert_row(registry: dict, pconfig: Any, after: str) -> None:
     registry.update(rows[:at] + [(pconfig.id, pconfig)] + rows[at:])
 
 
-def _user_owns_alias(pp: Any, alias: str) -> bool:
-    """True when *alias* resolves to the ``$HERMES_HOME`` plugin *pp* in the ``providers`` layer."""
-    try:
-        from providers import get_provider_profile, provider_source
-    except Exception:
-        return False
-    owner = get_provider_profile(alias)
-    return owner is not None and owner.name == pp.name and provider_source(pp.name) == "user"
-
-
 def mirror_aliases(pconfig: Any, pp: Any) -> None:
-    """Point ``pp.aliases`` at *pconfig* so ``resolve_provider()`` resolves them too.
-
-    A bundled plugin never steals an alias another row already holds; a ``$HERMES_HOME`` plugin
-    whose alias the ``providers`` layer already resolves to it does — the same ownership rule as
-    :func:`override_registry_row`, otherwise the alias kept resolving to the built-in row while
-    ``providers.get_provider_profile`` followed the user's profile (#116668).
-    """
+    """Point ``pp.aliases`` at *pconfig* so ``resolve_provider()`` resolves them too. A plugin never
+    steals an alias another row already holds."""
     from hermes_cli.auth import PROVIDER_REGISTRY
 
     for alias in pp.aliases:
-        if alias not in PROVIDER_REGISTRY or _user_owns_alias(pp, alias):
+        if alias not in PROVIDER_REGISTRY:
             PROVIDER_REGISTRY[alias] = pconfig
-
-
-def override_registry_row(pconfig: Any, pp: Any) -> None:
-    """A ``$HERMES_HOME`` plugin re-registering a name that already has a row wins for the fields
-    it declares — ``display_name``, ``base_url`` and, on api-key rows, ``env_vars`` (#48450, #116668). ``register_provider()``
-    is last-writer-wins for the profile; without this the runtime kept reading the built-in
-    endpoint. A ``$HERMES_HOME`` layer plugin's fields land on that home's own copy of the row
-    (:class:`HomeScopedRegistry`), so another served home keeps the built-in endpoint; a process-wide
-    registration (every home reads it) rewrites the stored row in place.
-    """
-    if pp.display_name:
-        pconfig.name = pp.display_name
-    if pp.base_url:
-        pconfig.inference_base_url = pp.base_url
-    if registry_auth_type(pp) == "api_key" == pconfig.auth_type and pp.env_vars:
-        pconfig.api_key_env_vars, url_var = _api_key_env_fields(pp)
-        if url_var:
-            pconfig.base_url_env_var = url_var
 
 
 def sync_plugin_provider_registry() -> int:
     """Mirror provider-plugin profiles into ``PROVIDER_REGISTRY``; return how many were added.
 
-    Idempotent (existing entries are never replaced — a user plugin re-registering a bundled name
-    wins for the fields it declares in its own home only, see :class:`HomeScopedRegistry`), so it is safe from
-    resolution paths. It runs at
+    Idempotent (existing entries are never replaced), so it is safe from resolution paths. It runs at
     auth import and again whenever a name is missing (:func:`registry_lookup`) or when ``providers``
     finishes discovery, because the import-time pass can observe a *partial* profile list: a plugin
     whose own imports pull ``hermes_cli.auth`` in mid-``_discover_providers()`` sees only what was
     registered so far, and every later plugin would otherwise fail with "Unknown provider" (#102123).
     """
-    from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+    from hermes_cli.auth import PROVIDER_REGISTRY
 
     try:
-        from providers import list_providers, provider_source
+        from providers import list_providers
         profiles = list_providers()
-        home_profile = lambda name: _resolver()(name)[0]
     except Exception:
         return 0
     added = 0
     for pp in profiles:
         if pp.name in PROVIDER_REGISTRY:
-            # Only rows core wrote (built-in or mirrored) — a row the plugin injected itself is its
-            # own, more specific declaration and stays as written.
-            core_row = pp.name in BUILTIN_PROVIDER_IDS or pp.name in PLUGIN_MIRRORED_PROVIDERS
-            if core_row and pp.name not in _REGISTRY_PLUGIN_SKIP and provider_source(pp.name) == "user":
-                row = dict.__getitem__(PROVIDER_REGISTRY, pp.name)
-                if home_profile(pp.name) is not pp:  # registered process-wide: every home reads it
-                    override_registry_row(row, pp)
-                mirror_aliases(row, pp)
             continue
         register_plugin_provider(pp)
         added += pp.name in PROVIDER_REGISTRY
@@ -332,13 +226,7 @@ def dispatch_plugin_auth(action: str, args: Any, provider: str) -> bool:
 
     True = the plugin owned the action (core prints nothing more). False = run the built-in path. A
     handler exception becomes a readable ``SystemExit`` naming provider and action.
-    ``<plugin>:<id>`` names an OAuth client a plugin declares under ``oauth:`` (:mod:`hermes_cli.plugin_oauth`).
     """
-    from hermes_cli.plugin_oauth import handle_auth_action
-
-    owned = handle_auth_action(action, args, provider)
-    if owned is not None:
-        return owned
     handler = plugin_auth_handler(provider)
     if handler is None:
         return False

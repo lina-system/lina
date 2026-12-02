@@ -57,11 +57,7 @@ def _has_configured_mcp_servers() -> bool:
         from hermes_cli.config import read_raw_config
 
         raw_config = read_raw_config() or {}
-        if isinstance(raw_config.get("mcp_servers"), dict) and raw_config["mcp_servers"]:
-            return True
-        from hermes_cli.agent_plugins import has_enabled_agent_plugin_mcp
-
-        return has_enabled_agent_plugin_mcp(raw_config)
+        return isinstance(raw_config.get("mcp_servers"), dict) and bool(raw_config["mcp_servers"])
     except Exception:
         return True  # conservative: still try discovery in the background; startup can't block
 

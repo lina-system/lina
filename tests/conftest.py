@@ -420,9 +420,8 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # extras tests override this var in both directions.
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
 
-    # 5. Reset plugin singleton so tests don't leak plugins from
-    #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
-    #    singleton might still be cached from a previous test).
+    # 5. Reset the plugin singleton: a manager cached by a previous test
+    #    (built for its HERMES_HOME and bundled dir) must not leak forward.
     try:
         import hermes_cli.plugins as _plugins_mod
         monkeypatch.setattr(_plugins_mod, "_plugin_manager", None)
@@ -1526,24 +1525,6 @@ from hermes_cli.gui_uninstall import packaged_gui_app_paths
 _REAL_INSTALLED_GUI_APPS = sorted({
     os.path.normcase(form) for app in packaged_gui_app_paths() if os.path.lexists(app)
     for form in (os.path.abspath(app), os.path.realpath(app))})
-
-
-@pytest.fixture(autouse=True)
-def _forbid_real_user_path_writes(monkeypatch):
-    """Fail a test that would add an entry to the real Windows User PATH.
-
-    The registry has no temporary-home equivalent: a test home that reached
-    these writers stayed on the developer's PATH after the run. Tests of the
-    writers' callers inject fakes (``write_user_path=``) or stub them.
-    """
-    if sys.platform != "win32":
-        return
-
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("TEST BUG: write to the real Windows User PATH (HKCU\\Environment)")
-
-    monkeypatch.setattr("hermes_cli._launchers._register_windows_user_path", refuse)
-    monkeypatch.setattr("hermes_cli._install_repair._write_user_path_raw", refuse)
 
 
 @pytest.fixture(autouse=True)

@@ -182,10 +182,10 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
     ("tencent-tokenhub", "Tencent TokenHub", "https://tokenhub.tencentmaas.com/v1", ("TOKENHUB_API_KEY",),
      "TOKENHUB_BASE_URL"),
     ("ollama-cloud", "Ollama Cloud", DEFAULT_OLLAMA_CLOUD_BASE_URL, ("OLLAMA_API_KEY",), "OLLAMA_BASE_URL"))
-from hermes_cli.auth_plugin_providers import HomeScopedRegistry  # mirrored rows are read per home
-PROVIDER_REGISTRY: dict[str, ProviderConfig] = HomeScopedRegistry(
+from hermes_cli.auth_plugin_providers import PluginMirrorRegistry  # plugin rows mirrored on first read
+PROVIDER_REGISTRY: dict[str, ProviderConfig] = PluginMirrorRegistry(
     (p.id, p) for p in (r if isinstance(r, ProviderConfig) else _api_key_provider(*r) for r in _REGISTRY_ROWS))
-# The rows above, before any plugin touches the dict (a user plugin may override these; #48450).
+# The rows above, before any plugin touches the dict.
 BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 
 # ``hermes_cli.config`` discovers model-provider plugins while importing, and a plugin may read this

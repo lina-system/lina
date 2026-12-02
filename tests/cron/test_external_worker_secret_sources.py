@@ -33,13 +33,15 @@ def register(ctx):
 
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
-    """A launch home with no plugins and a profile home shipping the vault plugin."""
+    """A launch home that enables no plugin and a profile home enabling the bundled vault plugin."""
     launch = tmp_path / "launch"
     launch.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(launch))
     profile = tmp_path / "profile"
-    plugin_dir = profile / "plugins" / "test-vault"
+    profile.mkdir()
+    plugin_dir = tmp_path / "bundled" / "test-vault"
     plugin_dir.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugin_dir.parent))
     (plugin_dir / "plugin.yaml").write_text("name: test-vault\ndescription: stub\n", encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(STUB_PLUGIN_INIT, encoding="utf-8")
     (profile / "config.yaml").write_text(

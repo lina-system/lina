@@ -72,11 +72,10 @@ def _boot_agents(home, monkeypatch, starts: int) -> list[str]:
     from hermes_cli import post_update
 
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(lcm, "_attempted", set())
     post_update.step_migrate_config()
     said = []
     for _ in range(starts):
-        lcm.recover_at_startup(say=said.append)
+        said.extend(lcm.claim_kept_notices())
     return said
 
 
@@ -95,7 +94,7 @@ def test_boot_migration_shows_the_off_notice_at_the_first_agent_start_once(tmp_p
 
 
 @pytest.mark.parametrize(("value", "reason"), [
-    ("camofox", "Camofox is now the camofox plugin (`hermes plugins install camofox`)"),
+    ("camofox", "Camofox is no longer part of LINA"),
     ("local", "browser_exec launches Hermes's packaged Chromium itself"),
     ("browserbase", "a cloud browser is chosen with browser.cloud_provider"),
     ("Browser-Use", "browser_exec (Browser Use mode) is the only browser now"),

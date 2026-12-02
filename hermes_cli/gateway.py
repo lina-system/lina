@@ -1112,7 +1112,7 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
                 break
             time.sleep(0.2)
 
-        # Respawned stdout/stderr go to _spawn_detached's sidecar log: with DEVNULL a gateway killed moments
+        # Respawned stdout/stderr go to the gateway's sidecar log: with DEVNULL a gateway killed moments
         # after respawn (Job Object teardown when breakaway is denied) left ZERO trace. Best-effort.
         _stdio_target = subprocess.DEVNULL
         _stdio_fh = None
@@ -1137,14 +1137,14 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
             if sys.platform == "win32":
                 try:
                     _popen_kwargs["creationflags"] = windows_detach_flags()
-                    # Stamp the breakaway state exactly like gateway_windows._spawn_detached so the
-                    # respawned gateway's exit-diag / lifecycle records show whether it escaped the
-                    # parent Job Object (a job-teardown kill is otherwise indistinguishable).
+                    # Stamp the breakaway state so the respawned gateway's exit-diag / lifecycle
+                    # records show whether it escaped the parent Job Object (a job-teardown kill is
+                    # otherwise indistinguishable).
                     _popen_kwargs["env"] = {{**_base_env, _WINDOWS_GATEWAY_BREAKAWAY_ENV: "1"}}
                     subprocess.Popen(cmd, **_popen_kwargs)
                 except OSError:
                     # CREATE_BREAKAWAY_FROM_JOB is rejected with ERROR_ACCESS_DENIED when the parent's
-                    # job object refuses breakaway; retry without it (mirrors _spawn_detached).
+                    # job object refuses breakaway; retry without it.
                     _popen_kwargs["creationflags"] = windows_detach_flags_without_breakaway()
                     _popen_kwargs["env"] = {{**_base_env, _WINDOWS_GATEWAY_BREAKAWAY_ENV: "0"}}
                     subprocess.Popen(cmd, **_popen_kwargs)
@@ -1556,8 +1556,6 @@ def _s6_gateway_snapshot(gateway_pids: tuple[int, ...]) -> GatewayRuntimeSnapsho
 def get_gateway_runtime_snapshot(system: bool = False) -> GatewayRuntimeSnapshot:
     """Return a unified view of gateway liveness for the current profile."""
     gateway_pids = tuple(find_gateway_pids())
-    if is_termux():
-        return GatewayRuntimeSnapshot(manager="Termux / manual process", gateway_pids=gateway_pids)
 
     from hermes_constants import is_container
     if is_linux() and is_container():
@@ -1814,21 +1812,6 @@ def _reap_unsupervised_gateway_orphans(
     if supervised_host:
         return False
 
-    # Task Scheduler is a supervisor too; its state beats a parent-chain walk (broken once the bootstrap exits).
-    # A Scheduled Task gateway whose conhost/VBS bootstrap has already exited is invisible to
-    # `_reaper_candidate_is_supervisor_owned` (the parent chain breaks before services.exe, fail-open), yet
-    # it is alive and supervised. After that launcher exits the task is typically Ready, not Running —
-    # treating only Running as supervised still kills the detached gateway on every desktop serve start
-    # (#86098, #87001).
-    if is_windows():
-        try:
-            from hermes_cli.gateway_windows import get_task_name  # profile-aware task name
-            _task_name = get_task_name()
-        except Exception:
-            _task_name = GATEWAY_WINDOWS_TASK_BASE
-        if _windows_scheduled_task_supervises(_task_name):
-            return False
-
     from gateway.status import _pid_exists, get_process_start_time, write_planned_stop_marker
     own = _reaper_exclusion_pids(extra_exclude)
     try:
@@ -1995,31 +1978,14 @@ def stop_profile_gateway() -> bool:
     if pid is None:
         return False if get_running_pid() is not None else _reap_unsupervised_gateway_orphans()
 
-    if is_windows():
-        # Windows maps SIGTERM to TerminateProcess. The marker watcher is the
-        # gateway's graceful-stop IPC, so wait for it before force-killing a
-        # wedged process.
-        from gateway.status import get_process_start_time
-        from hermes_cli.gateway_windows import (
-            _drain_gateway_pid,
-            _force_terminate_known_gateway_pids,
-            _windows_stop_drain_timeout,
-        )
-
-        # Capture identity BEFORE the drain (as _escalate_wedged_gateway does): if the PID is
-        # recycled during the wait, terminate_pid's start-time mismatch refuses the taskkill.
-        expected_start_time = get_process_start_time(pid)
-        if not _drain_gateway_pid(pid, _windows_stop_drain_timeout()):
-            _force_terminate_known_gateway_pids({pid: expected_start_time})
-    else:
-        _mark_planned_stop(pid)
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass  # Already gone
-        except PermissionError:
-            print(f"⚠ Permission denied to kill PID {pid}")
-            return False
+    _mark_planned_stop(pid)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # Already gone
+    except PermissionError:
+        print(f"⚠ Permission denied to kill PID {pid}")
+        return False
 
     # ``_pid_exists``, NOT ``os.kill(pid, 0)`` (TerminateProcess on Windows).
     from gateway.status import _pid_exists
@@ -2045,7 +2011,7 @@ def is_linux() -> bool:
     return sys.platform.startswith("linux")
 
 
-from hermes_constants import GATEWAY_LAUNCHD_LABEL_BASE, GATEWAY_SERVICE_BASE, GATEWAY_WINDOWS_TASK_BASE, LINA_HOME_DIRNAME, is_container, is_termux, is_wsl
+from hermes_constants import GATEWAY_LAUNCHD_LABEL_BASE, GATEWAY_SERVICE_BASE, LINA_HOME_DIRNAME, is_container, is_wsl
 
 
 def _wsl_systemd_operational() -> bool:
@@ -2064,7 +2030,7 @@ def _systemd_operational(system: bool = False) -> bool:
 
 
 def supports_systemd_services() -> bool:
-    if not is_linux() or is_termux() or shutil.which("systemctl") is None:
+    if not is_linux() or shutil.which("systemctl") is None:
         return False
     if is_wsl():
         return _wsl_systemd_operational()
@@ -2080,74 +2046,6 @@ def is_macos() -> bool:
 
 def is_windows() -> bool:
     return sys.platform == "win32"
-
-
-def _gw_windows():
-    """Lazily import :mod:`hermes_cli.gateway_windows` (Windows-only service backend)."""
-    from hermes_cli import gateway_windows
-    return gateway_windows
-
-
-# Task Scheduler states meaning "still supervised" (Ready = steady state after the launcher exits).
-# Task Scheduler states that mean "this profile still has an official supervisor". Queued is a rare
-# in-between. Disabled / MISSING are not supervisors. See #87001.
-_WINDOWS_TASK_SUPERVISOR_STATES = frozenset({"Running", "Ready", "Queued"})
-
-
-def _windows_scheduled_task_state(task_name: str) -> str | None:
-    """Locale-independent Task Scheduler state, or None on failure.
-
-    Query the COM API directly: Get-ScheduledTask auto-loads the CIM module,
-    which can stall desktop backend startup for the entire ten-second timeout.
-    Keep the existing supervisor semantics (Ready and Queued count as owned).
-    """
-    if not is_windows():
-        return None
-    quoted_name = task_name.replace("'", "''")
-    ps_cmd = (
-        "$ErrorActionPreference = 'Stop'; "
-        "$s = [Activator]::CreateInstance([type]::GetTypeFromProgID('Schedule.Service')); "
-        "$s.Connect(); "
-        "try { "
-        f"$t = $s.GetFolder('\\').GetTask('{quoted_name}'); "
-        # TASK_STATE values are stable, unlike localized schtasks.exe output.
-        "@('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$t.State] "
-        "} catch { "
-        "$e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; "
-        "if ($e.HResult -in @(-2147024894, -2147024893)) { 'MISSING' } else { throw } "
-        "}"
-    )
-    try:
-        powershell = shutil.which("powershell") or shutil.which("pwsh")
-        if powershell is None:
-            return None
-        # pythonw/console-less backend startup reaches this probe; powershell.exe is a
-        # console-subsystem binary and would flash a window per spawn (#117781).
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        result = subprocess.run(
-            [powershell, "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=10,
-            creationflags=windows_hide_flags(),
-            check=False,
-        )
-        if result.returncode != 0:
-            return None
-        return (result.stdout or "").strip() or None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-
-def _windows_scheduled_task_supervises(task_name: str) -> bool:
-    """True when Task Scheduler still owns this profile's gateway (Ready counts: the task is Ready, not
-    Running, after bootstrap exits). Any failure returns False so callers fall back to pidfile / parent-chain.
-
-    Used to treat Task Scheduler as a gateway supervisor on Windows: the orphan-reap sweep must not kill a
-    gateway that a scheduled task launched and left detached. After the bootstrap exits the task is Ready,
-    not Running; a Running-only check still writes the planned-stop marker, the gateway exits cleanly with
-    code 0, and the scheduler never restarts it — silently killing A2A/messaging on every desktop-app launch
-    (#86098, #87001).
-    """
-    return _windows_scheduled_task_state(task_name) in _WINDOWS_TASK_SUPERVISOR_STATES
 
 
 def _gateway_detached_env() -> bool:
@@ -2817,8 +2715,6 @@ def get_systemd_linger_status(username: str | None = None) -> tuple[bool | None,
     configured target user, so querying the caller would validate the wrong
     user manager.
     """
-    if is_termux():
-        return None, "not supported in Termux"
     if not is_linux():
         return None, "not supported on this platform"
     if not shutil.which("loginctl"):
@@ -3412,7 +3308,7 @@ def _ensure_linger_enabled(username: str | None = None, *, system: bool = False)
     --scope`` — every restart-safe cron/Kanban worker — connects to (#104893). Returns True only
     when linger was enabled by this call.
     """
-    if is_termux() or not is_linux():
+    if not is_linux():
         return False
 
     if username is None:
@@ -4788,15 +4684,13 @@ def _print_indented(text: str, emit=print) -> None:
         emit(f"  {line}")
 
 
-def _service_backend(*, windows: bool = True) -> str | None:
-    """Host service manager: ``"systemd"`` / ``"launchd"`` / ``"windows"`` / None, in the canonical
-    predicate order every subcommand routes on. ``windows=False`` never probes ``is_windows()``."""
+def _service_backend() -> str | None:
+    """Host service manager: ``"systemd"`` / ``"launchd"`` / None, in the canonical predicate order
+    every subcommand routes on."""
     if supports_systemd_services():
         return "systemd"
     if is_macos():
         return "launchd"
-    if windows and is_windows():
-        return "windows"
     return None
 
 
@@ -4804,8 +4698,6 @@ def _service_call(backend: str, verb: str, system: bool | None = False) -> None:
     """Run ``verb`` (start/stop/restart/uninstall) on ``backend``. Names resolve at call time so tests
     can monkeypatch them; only systemd takes a scope, and ``system=None`` omits it (wizard restart).
     Each systemd/launchd verb refuses a definition pinning another HERMES_HOME itself."""
-    if backend == "windows":
-        return getattr(_gw_windows(), verb)()
     if backend == "launchd":
         return globals()[f"launchd_{verb}"]()
     fn = globals()[f"systemd_{verb}"]
@@ -4978,23 +4870,18 @@ def _block_until_terminated() -> None:
         threading.Event().wait()
 
 
-def _installed_service_kind_for(windows) -> str | None:
-    """``"systemd"`` / ``"launchd"`` when the unit/plist exists, else ``"windows"`` iff ``windows()``
-    (a thunk so it runs last, like every caller's original ladder), else None."""
+def _installed_service_kind() -> str | None:
+    """``"systemd"`` / ``"launchd"`` when the unit/plist exists, else None; stricter than
+    ``_service_backend``."""
     if _systemd_unit_installed():
         return "systemd"
     if is_macos() and get_launchd_plist_path().exists():
         return "launchd"
-    return "windows" if windows() else None
-
-
-def _installed_service_kind() -> str | None:
-    """Installed service kind; stricter than ``_service_backend`` (unit/plist/task must exist)."""
-    return _installed_service_kind_for(lambda: is_windows() and _gw_windows().is_installed())
+    return None
 
 
 def _stop_installed_service(system: bool) -> bool:
-    """Stop the installed systemd/launchd/Windows service. Returns True if one was stopped."""
+    """Stop the installed systemd/launchd service. Returns True if one was stopped."""
     kind = _installed_service_kind()
     if kind is None:
         return False
@@ -5002,7 +4889,7 @@ def _stop_installed_service(system: bool) -> bool:
     try:
         _service_call(kind, "stop", system)
         return True
-    except (subprocess.CalledProcessError, *((RuntimeError,) if kind == "windows" else ())):
+    except subprocess.CalledProcessError:
         return False
 
 
@@ -5055,11 +4942,9 @@ _WSL_FOREGROUND_HINT = (
     "  nohup lina gateway run > {home}/logs/gateway.log 2>&1 &  # background",
 )
 # ``(exit_code, *lines)`` when a subcommand has no service backend, keyed by (subcommand, reason).
-# Reasons in check order: "termux", "wsl" (no operational systemd), "s6" / "container", "unsupported".
+# Reasons in check order: "wsl" (no operational systemd), "s6" / "container", "unsupported".
 # ``None`` exit code means plain return.
 _NO_BACKEND_MESSAGES = {
-    ("install", "termux"): (1,
-        "Gateway service installation is not supported on Termux.", "Run manually: lina gateway"),
     ("install", "wsl"): (1,
         "WSL detected but systemd is not running.",
         "Either enable systemd (add systemd=true to /etc/wsl.conf and restart WSL)",
@@ -5077,9 +4962,6 @@ _NO_BACKEND_MESSAGES = {
         "To run the gateway: lina gateway run"),
     ("install", "unsupported"): (1,
         "Service installation not supported on this platform.", "Run manually: lina gateway run"),
-    ("uninstall", "termux"): (1,
-        "Gateway service uninstall is not supported on Termux because there is no managed service to remove.",
-        "Stop manual runs with: lina gateway stop"),
     ("uninstall", "s6"): (None,
         "Per-profile gateways are auto-unregistered when you delete the profile.", "",
         "  hermes profile delete <name>     # tears down the s6 service slot",
@@ -5090,11 +4972,8 @@ _NO_BACKEND_MESSAGES = {
         "  docker stop <container>", "  docker rm <container>"),
     ("uninstall", "unsupported"): (1,
         "Running the gateway as a background service is not available on this platform "
-        "(no systemd, launchd or Scheduled Tasks), so there is nothing to uninstall.",
+        "(no systemd or launchd), so there is nothing to uninstall.",
         "Stop a manually started gateway with: lina gateway stop"),
-    ("start", "termux"): (1,
-        "Gateway service start is not supported on Termux because there is no system service manager.",
-        "Run manually: lina gateway"),
     ("start", "wsl"): (1,
         "WSL detected but systemd is not available.",
         "Run the gateway in foreground mode instead:", *_WSL_FOREGROUND_HINT, "",
@@ -5107,7 +4986,7 @@ _NO_BACKEND_MESSAGES = {
         "Or run the gateway directly: lina gateway run"),
     ("start", "unsupported"): (1,
         "Running the gateway as a background service is not available on this platform "
-        "(no systemd, launchd or Scheduled Tasks).",
+        "(no systemd or launchd).",
         "Run it directly with: lina gateway run"),
 }
 
@@ -5117,29 +4996,6 @@ def _no_backend_exit(subcommand: str, reason: str) -> None:
     _print_lines(*lines)
     if code is not None:
         sys.exit(code)
-
-
-def _is_apt_termux_install() -> bool:
-    """True when this install is a sealed ``apt-termux`` tree.
-
-    A Termux APT package is a sealed tree owned by the package manager with
-    no service manager behind it. Keyed on the steward stamp
-    (``sealed_steward``), never a platform probe, so the refusal follows the
-    INSTALL PROVENANCE (our apt distribution's own stamp) rather than the
-    ambient environment; the platform-shaped ``is_termux()`` lanes stay
-    for generic on-device installs. Foreground process management (stop/
-    status via the PID registry) is NOT gated: it works on every install.
-    """
-    from hermes_cli.steward import STEWARD_APT_TERMUX, sealed_steward
-
-    return sealed_steward(PROJECT_ROOT) == STEWARD_APT_TERMUX
-
-
-def _service_mgmt_blocked() -> bool:
-    """Service lanes are unavailable: a Termux device (platform probe) or a
-    sealed apt-termux install (provenance probe). One predicate so a fourth
-    service gate cannot forget the disjunction."""
-    return is_termux() or _is_apt_termux_install()
 
 
 def _handle_no_backend(subcommand: str, *, wsl: bool, s6: bool) -> None:
@@ -5195,8 +5051,6 @@ def _cmd_install(args):
     _guard_named_profile_under_multiplexer(force=force)
     system = getattr(args, "system", False)
     run_as_user = getattr(args, "run_as_user", None)
-    if _service_mgmt_blocked():
-        _no_backend_exit("install", "termux")
     backend = _service_backend()
     if backend == "systemd":
         if refuses_container_user_scope_install(system):
@@ -5205,13 +5059,6 @@ def _cmd_install(args):
     elif backend == "launchd":
         launchd_install(force, start_now=getattr(args, "start_now", None) is not False,
                         force_unit_path=getattr(args, "force_unit_path", False))
-    elif backend == "windows":
-        _gw_windows().install(
-            force=force,
-            start_now=getattr(args, 'start_now', None),
-            start_on_login=getattr(args, 'start_on_login', None),
-            elevated_handoff=getattr(args, 'elevated_handoff', False),
-        )
     else:
         _handle_no_backend("install", wsl=True, s6=True)
     if backend is not None and _is_service_installed():
@@ -5225,8 +5072,6 @@ def _cmd_uninstall(args):
         managed_error("uninstall gateway service")
         return
     system = getattr(args, "system", False)
-    if _service_mgmt_blocked():
-        _no_backend_exit("uninstall", "termux")
     backend = _service_backend()
     if backend is not None:
         _service_call(backend, "uninstall", system)
@@ -5303,8 +5148,6 @@ def _cmd_start(args):
                 print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
                 _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
                 _wait_for_api_server_port_free()
-        if _service_mgmt_blocked():
-            _no_backend_exit("start", "termux")
         backend = _service_backend()
         if backend is not None:
             _service_call(backend, "start", system)
@@ -5417,8 +5260,7 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
     owe_online_notice()  # old host gone, new one not started: only the new boot can see it
 
     print("Starting gateway...")
-    # Even without a registered task, gateway_windows.start() uses the detached launcher.
-    kind = _installed_service_kind_for(is_windows)
+    kind = _installed_service_kind()
     if kind is not None:
         _service_call(kind, "start", system)
         return
@@ -5470,15 +5312,12 @@ def _cmd_restart(args):
     except Exception as exc:
         logger.debug("orphan reap before gateway restart failed: %s", exc)
 
-    # The Windows restart path handles both registered installs and detached restarts.
-    kind = _installed_service_kind_for(is_windows)
-    service_configured = kind is not None and (kind != "windows" or _gw_windows().is_installed())
+    kind = _installed_service_kind()
     if kind is not None:
-        swallow = (RuntimeError, OSError) if kind == "windows" else ()
         try:
             _service_call(kind, "restart", system)
             return
-        except (subprocess.CalledProcessError, *swallow):
+        except subprocess.CalledProcessError:
             pass
 
     # Linger only explains a FAILED systemd unit restart. Without an installed unit the
@@ -5496,7 +5335,7 @@ def _cmd_restart(args):
             )
             return
 
-    if service_configured:
+    if kind is not None:
         _print_lines(
             "", "✗ Gateway service restart failed.",
             "  The service definition exists, but the service manager did not recover it.",
@@ -5529,25 +5368,19 @@ def _cmd_restart(args):
 
 # ``hermes gateway status`` hints for a manually-run / stopped gateway, keyed by host kind.
 _STATUS_RUNNING_HINTS = {
-    "termux": ("Termux note:", "  Android may stop background jobs when Termux is suspended"),
     "wsl": (
         "WSL note:", "  The gateway is running in foreground/manual mode (recommended for WSL).",
         "  Use tmux or screen for persistence across terminal closes.",
     ),
-    "windows": ("To install as a Windows Scheduled Task (auto-start on login):", "  lina gateway install"),
     "other": (
         "To install as a service:", "  lina gateway install", "  sudo lina gateway install --system",
     ),
 }
 _STATUS_STOPPED_HINTS = {
-    "termux": (
-        "  nohup lina gateway run > {home}/logs/gateway.log 2>&1 &  # Best-effort background start",
-    ),
     "wsl": (
         "  tmux new -s lina 'lina gateway run'         # persistent via tmux",
         "  nohup lina gateway run > {home}/logs/gateway.log 2>&1 &  # background",
     ),
-    "windows": ("  lina gateway install  # Install as Windows Scheduled Task (auto-start on login)",),
     "other": (
         "  lina gateway install  # Install as user service",
         "  sudo lina gateway install --system  # Install as boot-time system service",
@@ -5556,11 +5389,7 @@ _STATUS_STOPPED_HINTS = {
 
 
 def _status_host_kind() -> str:
-    if is_termux():
-        return "termux"
-    if is_wsl():
-        return "wsl"
-    return "windows" if is_windows() else "other"
+    return "wsl" if is_wsl() else "other"
 
 
 def _cmd_status(args):
@@ -5582,20 +5411,17 @@ def _cmd_status(args):
         from hermes_cli.gateway_multiplex_mode import STANDALONE_DEPRECATION_NOTICE
         print("standalone by config (gateway.standalone: true) — temporary compatibility shim")
         print(f"  {STANDALONE_DEPRECATION_NOTICE}")
-    _windows_service_installed = is_windows() and _gw_windows().is_installed()
     if not active_standalone and not snapshot.running and named_profile_served_by_running_multiplexer():
         # Satellite profile: the default multiplexer is the live inbound process for it.
         print("✓ Gateway is running via the default-profile multiplexer")
         print("  Manage it from the default profile: lina gateway status")
         _print_served_ingress_urls(get_active_profile_name())
         _print_unserved_shared_ingress(get_active_profile_name())
-    elif (kind := _installed_service_kind_for(lambda: _windows_service_installed)) is not None:
+    elif (kind := _installed_service_kind()) is not None:
         if kind == "systemd":
             systemd_status(deep, system=system, full=full)
-        elif kind == "launchd":
-            launchd_status(deep)
         else:
-            _gw_windows().status(deep=deep)
+            launchd_status(deep)
         _print_gateway_process_mismatch(snapshot)
         report_incompatible_owner(())
         _print_multiplex_standalone_reason()

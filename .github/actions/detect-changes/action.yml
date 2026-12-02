@@ -54,18 +54,12 @@ outputs:
   bootstrap:
     description: Run the bootstrap installer lane (install.sh sandbox + stamp verification).
     value: ${{ steps.classify.outputs.bootstrap }}
-  desktop_updater:
-    description: Run the Windows desktop-update hand-off (windows.ps1) integration tests.
-    value: ${{ steps.classify.outputs.desktop_updater }}
   rust:
     description: Run `cargo test` for the Tauri bootstrap installer.
     value: ${{ steps.classify.outputs.rust }}
   remote_backends:
     description: Run the SSH and Docker terminal backends against a real sshd and Docker daemon.
     value: ${{ steps.classify.outputs.remote_backends }}
-  catalog:
-    description: Run the plugin-catalog tests (catalog-only diffs run these instead of the Python suite).
-    value: ${{ steps.classify.outputs.catalog }}
   helper:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}

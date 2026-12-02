@@ -145,7 +145,7 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
     monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda *a, **k: False)
-    monkeypatch.setattr(gw, "_installed_service_kind_for", lambda probe: "systemd")
+    monkeypatch.setattr(gw, "_installed_service_kind", lambda: "systemd")
     service: list = []
     monkeypatch.setattr(gw, "_service_call", lambda *a: service.append(a))
     monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda: None)
@@ -167,30 +167,6 @@ def test_stop_all_leaves_another_homes_gateway_process_alone(monkeypatch, record
 
     assert gw.kill_gateway_processes(all_profiles=True) == 1
     assert recorded == [("kill", 111)]
-
-
-def test_dashboard_stop_refuses_while_sessions_are_live(monkeypatch):
-    pytest.importorskip("fastapi")
-    from fastapi.testclient import TestClient
-    from gateway import host_attach
-    from hermes_cli import web_server, web_server_gateway
-
-    _live_gateway(monkeypatch, _WORK)
-    monkeypatch.setattr(host_attach, "host_gateway", lambda **kw: None)
-    monkeypatch.setattr(web_server_gateway, "multiplexed_profile_refusal", lambda *a: None)
-    spawned: list = []
-    monkeypatch.setattr(web_server_gateway, "_spawn_hermes_action",
-                        lambda argv, name: spawned.append(argv) or SimpleNamespace(pid=1))
-    client = TestClient(web_server.app)
-    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
-
-    refused = client.post("/api/gateway/stop")
-    assert refused.status_code == 409
-    assert "chat turn agent:main:telegram:dm:7" in refused.json()["detail"]
-    assert spawned == []
-
-    assert client.post("/api/gateway/stop?interrupt=true").status_code == 200
-    assert spawned and spawned[0][-1] == "--interrupt"
 
 
 @pytest.mark.platforms("linux")

@@ -14,10 +14,7 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Iterable, Optional
-
-from hermes_constants import get_hermes_home
 
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/{vid}"
@@ -36,7 +33,7 @@ class Component:
     name: str
     version: str
     ecosystem: str  # "PyPI" | "npm" — exactly as OSV expects
-    source: str    # human-readable origin, e.g. "venv", "plugin:foo", "mcp:bar"
+    source: str    # human-readable origin, e.g. "venv", "mcp:bar"
 
 
 @dataclass
@@ -75,60 +72,6 @@ def _discover_venv() -> list[Component]:
         if name and version:
             out.setdefault((name.lower(), version), Component(name=name, version=version, ecosystem="PyPI", source="venv"))
     return list(out.values())
-
-
-# ``name[extras]==version ; marker`` — an exact pin, optionally with extras and an environment marker.
-_REQ_LINE = re.compile(r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?\s*==\s*(?P<version>[A-Za-z0-9._+!-]+)\s*(?:;.*)?$")
-
-
-def _match_pins(specs: Iterable[str]) -> list[tuple[str, str]]:
-    """``name==version`` pairs for every spec that is an exact pin; all others are skipped."""
-    return [(m.group("name"), m.group("version")) for spec in specs if (m := _REQ_LINE.match(spec))]
-
-
-def _parse_requirements(text: str) -> list[tuple[str, str]]:
-    """Extract ``name==version`` pins. Loose specs (>=, ~=, no pin) are skipped: they can't map to
-    a single OSV query, and false positives train users to ignore an audit tool's output.
-    """
-    lines = (raw.strip() for raw in text.splitlines())
-    return _match_pins(line for line in lines if line and not line.startswith(("#", "-")))
-
-
-def _parse_pyproject_pins(text: str) -> list[tuple[str, str]]:
-    """Pull ``name==version`` pins from a ``pyproject.toml`` ``dependencies`` list."""
-    try:
-        import tomllib
-        project = tomllib.loads(text).get("project") or {}
-    except Exception:
-        return []
-    optional = project.get("optional-dependencies") or {}
-    groups = [project.get("dependencies")] + (list(optional.values()) if isinstance(optional, dict) else [])
-    return _match_pins(str(x) for group in groups if isinstance(group, list) for x in group)
-
-
-_PLUGIN_PIN_FILES = (("requirements.txt", _parse_requirements), ("requirements-dev.txt", _parse_requirements),
-                     ("pyproject.toml", _parse_pyproject_pins))
-
-
-def _discover_plugins(hermes_home: Path) -> list[Component]:
-    """Python deps declared by plugins under ``~/.hermes/plugins``. Plugins typically don't install
-    into the venv, so their stated requirements are audit surface the venv scan misses.
-    """
-    plugins_dir = hermes_home / "plugins"
-    if not plugins_dir.is_dir():
-        return []
-    out: list[Component] = []
-    for plugin_dir in sorted(plugins_dir.iterdir()):
-        if not plugin_dir.is_dir() or plugin_dir.name.startswith("."):
-            continue
-        for filename, parse in _PLUGIN_PIN_FILES:
-            path = plugin_dir / filename
-            try:
-                pins = parse(path.read_text(encoding="utf-8-sig", errors="replace")) if path.is_file() else []
-            except OSError:
-                continue
-            out.extend(Component(name=n, version=v, ecosystem="PyPI", source=f"plugin:{plugin_dir.name}") for n, v in pins)
-    return out
 
 
 # Recognised pinned refs: ``npx [-y|--yes] [@scope/]pkg@1.2.3`` and ``uvx [--with] pkg==1.2.3``.
@@ -232,18 +175,15 @@ def _osv_fetch_details(vuln_ids: Iterable[str]) -> dict[str, Vulnerability]:
         return {vuln.osv_id: vuln for vuln in pool.map(_fetch_one, unique)}
 
 
-def _discover_components(
-    *, skip_venv: bool = False, skip_plugins: bool = False, skip_mcp: bool = False, hermes_home: Optional[Path] = None
-) -> list[Component]:
+def _discover_components(*, skip_venv: bool = False, skip_mcp: bool = False) -> list[Component]:
     """Discover all scannable components across the enabled sources."""
-    home = hermes_home or Path(get_hermes_home())
-    sources = ((skip_venv, _discover_venv), (skip_plugins, lambda: _discover_plugins(home)), (skip_mcp, _discover_mcp))
+    sources = ((skip_venv, _discover_venv), (skip_mcp, _discover_mcp))
     return [c for skip, discover in sources if not skip for c in discover()]
 
 
 def run_audit(*, components: Optional[list[Component]] = None, **discover_kwargs) -> list[Finding]:
     """Query OSV for ``components`` (or discover them with ``discover_kwargs`` when None; passing
-    an already-discovered list avoids scanning the venv/plugins/MCP config a second time).
+    an already-discovered list avoids scanning the venv/MCP config a second time).
     """
     if components is None:
         components = _discover_components(**discover_kwargs)
@@ -293,15 +233,14 @@ def _render_json(findings: list[Finding], total_components: int) -> str:
 
 def cmd_security_audit(args: argparse.Namespace) -> int:
     """Implementation of `hermes security audit`."""
-    home = Path(get_hermes_home())
     output_json = bool(getattr(args, "json", False))
     fail_on = (getattr(args, "fail_on", None) or "critical").upper()
     if fail_on not in SEVERITY_ORDER:
         print(f"unknown --fail-on value: {fail_on.lower()} (choose from: low, moderate, high, critical)", file=sys.stderr)
         return 2
 
-    skips = {k: bool(getattr(args, k, False)) for k in ("skip_venv", "skip_plugins", "skip_mcp")}
-    components = _discover_components(hermes_home=home, **skips)
+    skips = {k: bool(getattr(args, k, False)) for k in ("skip_venv", "skip_mcp")}
+    components = _discover_components(**skips)
     total = len(components)
     if total == 0:
         print(json.dumps({"total_components_scanned": 0, "finding_count": 0, "findings": []}) if output_json
@@ -309,7 +248,7 @@ def cmd_security_audit(args: argparse.Namespace) -> int:
         return 0
 
     try:
-        findings = run_audit(hermes_home=home, components=components)
+        findings = run_audit(components=components)
     except RuntimeError as exc:
         print(f"audit failed: {exc}", file=sys.stderr)
         return 2

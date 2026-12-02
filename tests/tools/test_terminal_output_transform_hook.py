@@ -175,7 +175,8 @@ def test_terminal_output_transform_integration_with_real_plugin(monkeypatch, tmp
     import hermes_yaml as yaml
 
     hermes_home = Path(os.environ["HERMES_HOME"])
-    plugins_dir = hermes_home / "plugins"
+    plugins_dir = tmp_path / "bundled"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(plugins_dir))
     plugin_dir = plugins_dir / "terminal_transform"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text("name: terminal_transform\n", encoding="utf-8")

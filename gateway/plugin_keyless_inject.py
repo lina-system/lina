@@ -1,7 +1,7 @@
 """Where a key-less ``PluginContext.inject_message(text)`` goes when plugin code runs for the gateway.
 
 Before the one-gateway runtime each classic CLI loaded its own plugins, so a key-less inject meant that
-CLI's own chat. The gateway's copy of a plugin (or its plugin host's) serves every session of its
+CLI's own chat. The gateway's copy of a plugin serves every session of its
 profile, so the target is picked here, in order:
 
 1. The local session the call is working for: the session bound in the calling context (its slash
