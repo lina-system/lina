@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from "@testing-library/preact";
+import { act, render } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { LIVE_SETTLE_MS } from "./data/live";
@@ -27,20 +27,6 @@ function wordsOf(view: ReturnType<typeof render>): string[] {
   }).observe(view.container, { subtree: true, childList: true, characterData: true });
   return words;
 }
-
-// Item 1: at 390 상태 had no 메뉴, and 설정 was only the screen's last line.
-test("at 390 the 상태 tab opens the same 메뉴 from its header, with 설정 in it", async () => {
-  setWide(false);
-  window.history.replaceState(null, "", "/app/#/status");
-  const view = render(<App store={new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }))} />);
-  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  fireEvent.click(view.getByRole("button", { name: "메뉴" }));
-  const menu = view.getByRole("dialog", { name: "메뉴" });
-  for (const id of ["nav-today", "nav-inbox", "nav-goals", "nav-settings"]) expect(menu.querySelector(`[data-testid=${id}]`), id).toBeTruthy();
-  fireEvent.click(menu.querySelector("[data-testid=nav-settings] a")!);
-  await waitFor(() => expect(window.location.hash).toBe("#/settings"));
-  expect(view.queryByRole("dialog", { name: "메뉴" })).toBeNull();
-});
 
 // Item 2: the live hub's stream opened a few seconds after the first read (the 대화 rows held the browser's connections),
 // and the head read 갱신 지연 for a stream that had never been open.

@@ -15,8 +15,8 @@ async function talk(page: Page, message: string): Promise<void> {
 // `clock`: the page's timers run only when the capture says, so a streaming reply is caught between two frames.
 // `line`: the freshness line the screen is ready at (empty once the change stream is open, lina-app#187).
 const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; clock?: boolean; open?: (page: Page) => Promise<void> }[] = [
-  { id: "menu", hash: "#/", phoneOnly: true },
-  // The three tabs: 대화 with its agents, one agent's window with its card, and 오늘 under 작업.
+  { id: "menu", hash: "#/talk/ag-1", phoneOnly: true, open: async (page) => void (await page.getByRole("button", { name: "메뉴" }).click()) },
+  // `#/talk` opens the first agent's chat; one agent's window with its card, and 오늘.
   { id: "talk-agents", hash: "#/talk" },
   { id: "talk-agent", hash: "#/talk/ag-1", open: async (page) => void (await page.getByTestId("talk-mine").first().waitFor()) },
   { id: "today", hash: "#/today" },

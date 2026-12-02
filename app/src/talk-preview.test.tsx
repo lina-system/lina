@@ -41,8 +41,9 @@ function open(hash: string, wide: boolean, source: SyntheticSource) {
 
 test("the agent rows read their histories at most 2 at a time and every row still gets its line (lina-app#162)", async () => {
   const source = new HeldHistory();
-  const view = open("#/talk", false, source);
-  await waitFor(() => expect(view.getAllByTestId(/^talk-agent-/)).toHaveLength(9));
+  // A screen with the sidebar and no chat window, whose own read would not queue.
+  const view = open("#/todos", true, source);
+  await waitFor(() => expect(view.getAllByTestId(/^nav-talk-/)).toHaveLength(9));
   await waitFor(() => expect(source.started).toHaveLength(2));
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(source.started).toHaveLength(2);
@@ -123,11 +124,12 @@ async function sendHeld(wide: boolean) {
   fireEvent.keyDown(field, { key: "Enter" });
   // The first piece of the reply is in its bubble: the reply is streaming.
   await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("네, "));
+  // On a phone the rows are in the sidebar the menu opens.
   if (!wide) {
-    view.getByTestId("back").click();
-    await waitFor(() => expect(view.getByTestId("talk-agents")).toBeTruthy());
+    view.getByRole("button", { name: "메뉴" }).click();
+    await waitFor(() => expect(view.getByTestId("sidebar")).toBeTruthy());
   }
-  const preview = () => view.getByTestId(wide ? "nav-talk-0" : "talk-agent-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
   return { source, preview, view };
 }
 
@@ -150,12 +152,12 @@ test.each([
   source.finish(true);
   await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
   if (wide) return;
-  // The phone's list reads the history again, which holds the owner's message last: the turn that broke off is read.
-  view.getByTestId("talk-agent-0").querySelector("a")!.click();
-  await waitFor(() => expect(view.queryByTestId("talk-agents")).toBeNull());
+  // The phone's sidebar, opened again, reads the history, which holds the owner's message last: the turn that broke off is read.
+  view.getByTestId("nav-talk-0").querySelector("a")!.click();
+  await waitFor(() => expect(view.queryByTestId("sidebar")).toBeNull());
   const before = source.started;
-  view.getByTestId("back").click();
-  await waitFor(() => expect(Boolean(view.queryByTestId("talk-agents")) && source.started > before && source.pending === 0).toBe(true));
+  view.getByRole("button", { name: "메뉴" }).click();
+  await waitFor(() => expect(Boolean(view.queryByTestId("sidebar")) && source.started > before && source.pending === 0).toBe(true));
   expect(preview()).toBe("하나 더 알려 주세요");
 });
 
@@ -175,8 +177,8 @@ test.each([
   fireEvent.input(field);
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(talk.getAllByTestId("talk-mine").at(-1)!.getAttribute("data-state")).toBe("sending"));
-  if (!wide) view.getByTestId("back").click();
-  const preview = () => view.getByTestId(wide ? "nav-talk-0" : "talk-agent-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
+  const preview = () => view.getByTestId("nav-talk-0")?.querySelector("[data-testid=talk-preview]")?.textContent;
   await waitFor(() => expect(preview()).toBe("답하는 중"));
 });
 
@@ -194,8 +196,9 @@ test.each([
       return result;
     }
   }
-  const view = open("#/talk", wide, new OtherDeviceTurn({ now: Math.floor(Date.now() / 1000) }));
-  const preview = (index: number) => view.getByTestId(wide ? `nav-talk-${index}` : `talk-agent-${index}`).querySelector("[data-testid=talk-preview]")?.textContent;
+  const view = open("#/talk/ag-3", wide, new OtherDeviceTurn({ now: Math.floor(Date.now() / 1000) }));
+  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
+  const preview = (index: number) => view.getByTestId(`nav-talk-${index}`).querySelector("[data-testid=talk-preview]")?.textContent;
   await waitFor(() => expect(preview(0)).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
   await waitFor(() => expect(preview(1)).toBe("아직 나눈 대화 없음"));
 });

@@ -263,6 +263,10 @@ export interface Model {
   readonly ready: boolean;
   readonly agents: readonly Agent[];
   readonly names: ReadonlyMap<string, string>;
+  /** The person's open to-dos: how many, and since when the oldest of each agent's has waited. */
+  readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number> };
+  /** The agent that keeps each row of the record, by the row's id. */
+  readonly keepers: ReadonlyMap<string, string>;
   readonly inbox: { readonly sections: readonly Section<InboxRow>[]; readonly rows: readonly InboxRow[] };
   readonly running: { readonly sections: readonly Section<CardRow>[]; readonly rows: readonly CardRow[] };
   readonly due: { readonly sections: readonly Section<DueRow>[]; readonly rows: readonly DueRow[] };
@@ -587,6 +591,23 @@ export function isRetryRequest(comment: Pick<WorkCardDetail["comments"][number],
   return (comment.author === "owner" || comment.author === ownerId) && comment.body === W.retryText;
 }
 
+/** The agent for glasses and voice, whose chat the app opens on. The contract names none: it is the core's first. */
+export function firstChat(model: Pick<Model, "agents">): string | null {
+  return model.agents[0]?.id ?? null;
+}
+
+/** The agent whose chat holds a row (an item or a card); null when the record or the agent list does not say. */
+export function chatHolding(model: Pick<Model, "agents" | "keepers">, id: string): string | null {
+  const keeper = model.keepers.get(id);
+  return model.agents.some((agent) => agent.id === keeper) ? (keeper ?? null) : null;
+}
+
+/** The agents as the sidebar lists them: who waits on the person first, the oldest wait first; the rest in core order. */
+export function sidebarAgents(model: Pick<Model, "agents" | "todos">): readonly Agent[] {
+  const since = (agent: Agent) => model.todos.waitingSince.get(agent.id) ?? Number.MAX_SAFE_INTEGER;
+  return [...model.agents].sort((a, b) => since(a) - since(b));
+}
+
 export function buildModel(input: ModelInput, now: number): Model {
   const { items, goals: goalList, cards, inbox: workInbox } = input.record ?? {};
   const today = localDay(now);
@@ -601,6 +622,8 @@ export function buildModel(input: ModelInput, now: number): Model {
     href: href({ name: "agent", id: person.id }),
   }));
   const names = new Map<string, string>(agents.map((agent) => [agent.id, agent.name]));
+  const waitingSince = new Map<string, number>();
+  for (const todo of input.record?.todos ?? []) waitingSince.set(todo.owner, Math.min(todo.since, waitingSince.get(todo.owner) ?? todo.since));
   if (items?.owner) names.set(items.owner.id, items.owner.name);
   const itemMap = new Map<string, ItemSummary>((items?.items ?? []).map((item) => [item.id, item]));
 
@@ -890,6 +913,8 @@ export function buildModel(input: ModelInput, now: number): Model {
       waiting: section("waiting", STATE_WORD.waiting, waiting.filter((card) => !reviewRows.some((row) => row.type === "review" && row.card.id === card.id))),
       finished: { ...section("finished", W.done, finished), count: finishedCount },
     },
+    todos: { open: input.record?.todos?.length ?? 0, waitingSince },
+    keepers: input.record?.keepers ?? new Map(),
     summariesStopped: false,
     goals,
     cards: cardMap,

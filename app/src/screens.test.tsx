@@ -208,35 +208,14 @@ describe("machines, quota and checks", () => {
 });
 
 describe("every count equals the length of the list it labels", () => {
-  test("sidebar rows and their screens", async () => {
-    const pairs: [string, string][] = [
-      ["nav-inbox", "#/inbox"],
-      ["nav-running", "#/running"],
-      ["nav-due", "#/due"],
-      ["nav-done", "#/done"],
-      ["nav-goals", "#/goals"],
-    ];
-    for (const [nav, hash] of pairs) {
-      const view = await open(hash, { wide: true });
-      const shown = count(view.getByTestId(nav).querySelector("[data-testid=nav-count]"));
-      const red = count(view.getByTestId(nav).querySelector("[data-testid=nav-stopped]"));
-      // The home lists the running cards and the stopped ones in their own lists; waiting and finished cards follow.
-      const list = nav === "nav-running" ? view.container.querySelector('.list-pane [aria-label="진행 중인 작업"]') : view.container.querySelector(".list-pane .list");
-      const stopped = nav === "nav-running" ? view.container.querySelector('.list-pane [aria-label="중단됨"]') : list;
-      expect(shown).toBeGreaterThan(0);
-      expect(red).toBe(stoppedRows(stopped));
-      expect(rowsIn(list) - stoppedRows(list)).toBe(shown);
-      view.unmount();
-    }
-  });
-
   test("agent rows count their running cards, hidden at 0", async () => {
     for (const index of [0, 1, 2]) {
       const view = await open(`#/agents/ag-${index + 1}`, { wide: true });
-      const nav = view.getByTestId(`nav-agent-${index}`);
+      const nav = view.getByTestId(`nav-talk-${index}`);
       const running = view.queryByTestId("section-running");
-      expect(rowsIn(running) - stoppedRows(running)).toBe(count(nav.querySelector("[data-testid=nav-count]")));
-      expect(stoppedRows(running)).toBe(count(nav.querySelector("[data-testid=nav-stopped]")));
+      const said = (id: string) => Number(nav.querySelector(`[data-testid=${id}]`)?.textContent?.match(/\d+/)?.[0] ?? 0);
+      expect(rowsIn(running) - stoppedRows(running)).toBe(said("talk-running"));
+      expect(stoppedRows(running)).toBe(said("talk-stopped"));
       for (const id of ["running", "review", "goals"]) {
         const head = view.getByTestId(`agent-count-${id}`);
         const section = view.queryByTestId(`section-${id}`);
@@ -317,14 +296,11 @@ describe("freshness", () => {
 });
 
 describe("phone navigation", () => {
-  test("a row pushes the next screen and back names the screen it returns to; a detail rises as a sheet over its list", async () => {
-    const view = await open("#/", { wide: false });
-    fireEvent.click(view.getByRole("button", { name: "메뉴" }));
-    expect(within(view.getByTestId("sidebar")).getByText("수신함")).toBeTruthy();
-    fireEvent.click(view.getByTestId("nav-running").querySelector("a") as HTMLElement);
-    await waitFor(() => expect(view.getByTestId("screen-title").textContent).toBe("작업"));
-    expect(window.location.hash).toBe("#/running");
-    expect(view.getByTestId("back").textContent).toBe("작업");
+  test("a list's back names the first chat it returns to; a detail rises as a sheet over its list", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const view = await open("#/running", { wide: false, source });
+    expect(view.getByTestId("screen-title").textContent).toBe("작업");
+    expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
     const row = view.getByTestId("screen-running").querySelector("[data-testid=row] a") as HTMLElement;
     fireEvent.click(row);
     await waitFor(() => expect(view.container.querySelector("[data-testid=detail-frame] :is([data-testid=screen-card], [data-testid=screen-run])")).not.toBeNull());
@@ -333,7 +309,7 @@ describe("phone navigation", () => {
     expect(view.getByTestId("screen-title").textContent).toBe("작업");
     // While the sheet is open, back reads the screen it returns to: the list under it, by the one name 작업 (lina-app#148).
     expect(view.getByTestId("back").textContent).toBe("작업");
-    expect((window.history.state as { stack: string[] }).stack).toEqual(["#/", "#/running", window.location.hash]);
+    expect((window.history.state as { stack: string[] }).stack).toEqual(["#/running", window.location.hash]);
     await act(async () => {
       window.history.back();
       await new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
@@ -361,10 +337,9 @@ describe("wide split view", () => {
 describe("counts", () => {
   test("the sidebar, section headings and the agent head draw counts with one component", async () => {
     const view = await open("#/agents/ag-2", { wide: true });
-    const counts = [...view.container.querySelectorAll("[data-testid=nav-count], [data-testid=nav-stopped], [data-testid=count], [data-testid=stopped-count], .agent-counts .count")];
+    const counts = [...view.container.querySelectorAll("[data-testid=nav-count], [data-testid=count], [data-testid=stopped-count], .agent-counts .count")];
     expect(counts.length).toBeGreaterThan(0);
-    // 진행 중인 작업 says its stopped cards in words (lina-app#156); every other number is the one component.
-    for (const element of counts) expect(element.closest(".count-pair") ?? element.closest("[data-testid=nav-stopped-mark]")?.closest("[data-testid=nav-running]") ?? null).not.toBeNull();
+    for (const element of counts) expect(element.closest(".count-pair")).not.toBeNull();
     expect(view.getByTestId("agent-counts").querySelectorAll(".count-pair .is-stopped-count")).toHaveLength(1);
   });
 });
@@ -498,55 +473,15 @@ describe("lists while a write is in flight", () => {
     const rows = view.getByRole("list", { name: "중단됨" }).querySelectorAll("[data-testid=row]");
     expect(rows).toHaveLength(2);
     expect(rows[0].classList.contains("is-stopped")).toBe(true);
-    expect(view.getByTestId("nav-running").querySelector("[data-testid=nav-stopped]")?.textContent).toBe("2");
   });
 });
 
-describe("tabs", () => {
-  test("대화 · 작업 · 상태 sit at the top on both widths; each opens its own screens and sidebar", async () => {
-    for (const wide of [true, false]) {
-      for (const [hash, tab] of [["#/talk", "talk"], ["#/", "work"], ["#/status", "status"]] as const) {
-        const view = await open(hash, { wide });
-        const tabs = view.getByTestId("tabs");
-        expect([...tabs.querySelectorAll("a")].map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
-          ["대화", "#/talk"],
-          ["작업", "#/"],
-          ["상태", "#/status"],
-        ]);
-        expect(tabs.querySelector("[aria-current=page]")?.getAttribute("data-testid")).toBe(`tab-${tab}`);
-        if (!wide) expect(view.queryByTestId("back")).toBeNull();
-        if (tab === "talk") expect(view.container.querySelectorAll(wide ? "[data-testid^=nav-talk-]" : "[data-testid^=talk-agent-]")).toHaveLength(3);
-        if (tab === "work") {
-          // On a phone the first screen is the lines; the menu opens from the header (lina-app#124).
-          if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
-          const rows = [...view.getByTestId("sidebar").querySelectorAll("li[data-testid^=nav-]")].map((row) => row.getAttribute("data-testid"));
-          expect(rows.slice(0, 5)).toEqual(["nav-today", "nav-inbox", "nav-running", "nav-due", "nav-done"]);
-          expect(rows).not.toContain("nav-status");
-        }
-        if (tab === "status") {
-          expect(view.getByTestId("screen-status")).toBeTruthy();
-          expect(view.getByTestId("nav-settings")).toBeTruthy();
-        }
-        view.unmount();
-      }
-    }
-  });
-
-  test("choosing a tab opens its first screen", async () => {
-    const view = await open("#/inbox", { wide: true });
-    fireEvent.click(view.getByTestId("tab-talk"));
-    await waitFor(() => expect(view.getByTestId("pick-agent")).toBeTruthy());
-    expect(window.location.hash).toBe("#/talk");
-    fireEvent.click(view.getByTestId("tab-status"));
-    await waitFor(() => expect(view.getByTestId("screen-status")).toBeTruthy());
-    expect(window.location.hash).toBe("#/status");
-  });
-
+describe("today", () => {
   test("오늘 under 작업 reads the counts of the lists it links to", async () => {
     const view = await open("#/today", { wide: true });
     const screen = view.getByTestId("screen-today");
     expect(within(screen).getByTestId("today-decide").querySelector("a")?.getAttribute("href")).toBe("#/inbox");
-    expect(within(screen).getByTestId("today-running").textContent).toBe(`진행 중 ${count(view.getByTestId("nav-running").querySelector("[data-testid=nav-count]"))} · 중단됨 ${count(view.getByTestId("nav-running").querySelector("[data-testid=nav-stopped]"))}`);
+    expect(within(screen).getByTestId("today-running").textContent).toBe(`진행 중 ${SCENE_COUNTS.running} · 중단됨 ${SCENE_COUNTS.stopped}`);
     expect(within(screen).getByTestId("today-decide").textContent).toMatch(/^결정 필요 [1-9]/);
   });
 });
@@ -597,7 +532,8 @@ describe("agent talk", () => {
   test("on a phone the card sits folded above a window with no turns yet, and opens to the goals", async () => {
     const view = await open("#/talk/ag-2", { wide: false });
     await waitFor(() => expect(view.getByTestId("no-turns").textContent).toBe("아직 나눈 대화 없음"));
-    expect(view.getByTestId("back").getAttribute("aria-label")).toBe("대화");
+    expect(view.queryByTestId("back")).toBeNull();
+    expect(view.getByRole("button", { name: "메뉴" })).toBeTruthy();
     // The phone's window has a screen title like every other screen: the agent's name, in the bar (lina-app#191).
     expect(view.getAllByTestId("screen-title").map((title) => title.textContent)).toEqual([view.getByTestId("agent-talk-name").textContent]);
     const card = view.getByTestId("agent-card");
@@ -619,7 +555,6 @@ describe("agent talk", () => {
     expect(view.getByTestId("card-pane").querySelector("[data-testid=detail-frame]")?.getAttribute("data-frame")).toBe("panel");
     expect(view.container.querySelector("[data-testid=screen-goals]")).toBeNull();
     expect(view.getByTestId("screen-title").textContent).toBe(title);
-    expect(view.getByTestId("tabs").querySelector("[aria-current=page]")?.getAttribute("data-testid")).toBe("tab-talk");
     expect(view.getByTestId("agent-talk")).toBeTruthy();
     expect(view.getByTestId("card-pane").querySelector(".detail-title")?.textContent).toBe("릴리스 노트 정리");
     const back = within(view.getByTestId("card-pane")).getByTestId("back");
@@ -658,8 +593,9 @@ describe("agent talk", () => {
       }
     }
     for (const wide of [true, false]) {
-      const view = await open("#/talk", { wide, source: new Multiline() });
-      const row = (index: number) => view.getByTestId(wide ? `nav-talk-${index}` : `talk-agent-${index}`);
+      const view = await open("#/talk/ag-1", { wide, source: new Multiline() });
+      if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+      const row = (index: number) => view.getByTestId(`nav-talk-${index}`);
       await waitFor(() => expect(row(0).querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
       await waitFor(() => expect(row(1).querySelector("[data-testid=talk-preview]")?.textContent).toBe("아직 나눈 대화 없음"));
       await waitFor(() => expect(row(2).querySelector("[data-testid=talk-preview]")?.textContent).toBe("아직 나눈 대화 없음"));
@@ -696,12 +632,13 @@ describe("agent talk", () => {
     expect(sidebar.flat()).toContain("중단됨 2");
     for (const index of [0, 1, 2]) named(wide.getByTestId(`nav-talk-${index}`));
     wide.unmount();
-    const phone = await open("#/talk", { wide: false });
-    expect([0, 1, 2].map((index) => marker(phone.getByTestId(`talk-agent-${index}`)))).toEqual(sidebar);
-    for (const index of [0, 1, 2]) named(phone.getByTestId(`talk-agent-${index}`));
+    const phone = await open("#/talk/ag-1", { wide: false });
+    fireEvent.click(phone.getByRole("button", { name: "메뉴" }));
+    expect([0, 1, 2].map((index) => marker(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
+    for (const index of [0, 1, 2]) named(phone.getByTestId(`nav-talk-${index}`));
   });
 
-  test("no sidebar shows the build string, under any tab (lina-app#207)", async () => {
+  test("no sidebar shows the build string, on any screen (lina-app#207)", async () => {
     for (const hash of ["#/inbox", "#/talk", "#/status"]) {
       const view = await open(hash, { wide: true });
       expect(view.getByTestId("sidebar").textContent).not.toContain(APP_VERSION);
@@ -1710,7 +1647,7 @@ describe("live updates", () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
       expect(view.queryByRole("link", { name: /복구 연습에 쓸 두 시간/ })).toBeNull();
-      expect(view.getByTestId("nav-inbox").textContent).toContain(String(SCENE_COUNTS.waits - 1));
+      expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.waits - 1));
       // Only the routes an answer touches were read, not every snapshot.
       expect([...new Set(read.mock.calls.map(([name, id]) => (id ? `${name}:${id}` : name)))].sort()).toEqual(["items", "items:final:50"]);
       read.mockRestore();
@@ -1727,7 +1664,7 @@ describe("live updates", () => {
         await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
       });
       expect(core.stream.at(-1)).toMatchObject({ first: "missed", missed: 1, open: true });
-      await waitFor(() => expect(view.getByTestId("nav-inbox").textContent).toContain(String(SCENE_COUNTS.waits - 2)));
+      await waitFor(() => expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.waits - 2)));
       expect(view.getByTestId("freshness-line").textContent).toBe("");
 
       expect(view.getByTestId("screen-inbox")).toBe(screen);
@@ -1810,30 +1747,14 @@ describe("#13 audit, round 7", () => {
   });
 });
 
-describe("the work tab's first screen (lina-app#124)", () => {
-  test("at 390 the first screen is the lines: the first running row reads without a tap, and the menu opens from the header", async () => {
-    const view = await open("#/", { wide: false });
-    const running = within(view.getByTestId("screen-running")).getByRole("list", { name: "진행 중인 작업" });
-    expect(running.querySelector("[data-testid=row] .title")?.textContent).toBeTruthy();
-    expect(view.queryByTestId("sidebar")).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "메뉴" }));
-    const menu = view.getByRole("dialog", { name: "메뉴" });
-    for (const id of ["nav-today", "nav-inbox", "nav-due", "nav-done", "nav-goals"]) expect(within(menu).getByTestId(id)).toBeTruthy();
-    expect(within(menu).getByRole("list", { name: "에이전트" })).toBeTruthy();
-    fireEvent.click(within(menu).getByTestId("nav-done").querySelector("a") as HTMLElement);
-    await waitFor(() => expect(view.getByTestId("screen-title").textContent).toBe("완료"));
-    expect(view.queryByRole("dialog", { name: "메뉴" })).toBeNull();
-    expect(view.getByTestId("back").textContent).toBe("작업");
-  });
-
+describe("할 일 추가 on the work list", () => {
   describe.each([
     ["1280", true],
     ["390", false],
   ])("at %s", (_width, wide) => {
-
     test("할 일 추가 in the 내 할 일 head opens one line and a date in place; saving lists the to-do there at once (lina-app#95)", async () => {
       const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-      const view = await open("#/", { wide, source });
+      const view = await open("#/running", { wide, source });
       const mine = view.getByTestId("home-mine");
       expect(within(mine).queryByRole("textbox", { name: "할 일" })).toBeNull();
       fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
@@ -1863,7 +1784,7 @@ describe("the work tab's first screen (lina-app#124)", () => {
         scene: { ...scene, rows: [] },
       });
       Element.prototype.scrollIntoView = () => {}; // jsdom has none; the field scrolls itself into view on focus
-      const view = await open("#/", { wide, source: empty });
+      const view = await open("#/running", { wide, source: empty });
       const mine = view.getByTestId("home-mine");
       expect(view.container.querySelector("p.empty")).not.toBeNull();
       fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
@@ -1877,7 +1798,7 @@ describe("the work tab's first screen (lina-app#124)", () => {
         }
       }
       Element.prototype.scrollIntoView = () => {}; // jsdom has none; the field scrolls itself into view on focus
-      const view = await open("#/", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
+      const view = await open("#/running", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
       fireEvent.click(within(view.getByTestId("home-mine")).getByRole("button", { name: "할 일 추가" }));
       const field = within(view.getByTestId("home-mine")).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
       field.value = "영수증 정리";
@@ -1891,7 +1812,7 @@ describe("the work tab's first screen (lina-app#124)", () => {
         window.history.back();
         await new Promise((resolve) => setTimeout(resolve, 100));
       });
-      await waitFor(() => expect(window.location.hash).toBe("#/"));
+      await waitFor(() => expect(window.location.hash).toBe("#/running"));
       await waitFor(() => expect(view.getByTestId("home-mine")).toBeTruthy());
       expect(view.queryByTestId("write-error")).toBeNull();
     });
@@ -1902,7 +1823,7 @@ describe("the work tab's first screen (lina-app#124)", () => {
           return { ok: false as const, status: 409, detail: "기록이 읽기 전용이다" };
         }
       }
-      const view = await open("#/", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
+      const view = await open("#/running", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
       const mine = view.getByTestId("home-mine");
       fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
       const field = within(mine).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;

@@ -103,10 +103,7 @@ button:disabled {
   min-height: 0;
 }
 
-/*
- * Title, tabs, tools: the two sides share what the tabs leave, so the tabs stand in the middle whatever the title or the
- * tools hold. Between them (flex) the tabs moved by half the difference when an agent's name filled the title (lina-app#223).
- */
+/* Title and tools; a work-only build keeps its third column. */
 .toolbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -116,6 +113,10 @@ button:disabled {
   border-bottom: var(--line) solid var(--separator);
   background: var(--bar);
   min-width: 0;
+}
+
+.split[data-lina-mode="full"] .toolbar {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .toolbar-title {
@@ -335,22 +336,6 @@ button:disabled {
   font-size: var(--text-body);
 }
 
-/* 진행 중인 작업's stopped cards in words under its label, never a lone red number by its count (lina-app#156). */
-.nav-stopped-mark {
-  width: max-content;
-  color: var(--red-text);
-  font-size: var(--text-small);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.split .nav-row.is-current .nav-stopped-mark {
-  color: #ffffff;
-  background: var(--red-fill);
-  border-radius: 8px;
-  padding: 0 5px;
-}
-
 /*
  * An agent row's counts in words at the right of its name line, never a bare number by its last message, which has the
  * line under it at the row's whole width (lina-app#207, #219). The name gives way first.
@@ -409,6 +394,50 @@ button:disabled {
   color: var(--on-accent);
 }
 
+/* The sidebar (lina-app#294): its rows scroll, and the footer under them stays. */
+.sidebar:has(> .app-sidebar),
+.stack .menu-sheet:has(> .app-sidebar) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sidebar-foot {
+  flex: none;
+  padding-top: 8px;
+  border-top: var(--line) solid var(--separator);
+}
+
+.sidebar-foot > .nav-group {
+  margin-bottom: 0;
+}
+
+.person-face {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--row-dense);
+  padding: 0 10px;
+}
+
+.stack .person-face {
+  padding: 0 calc(var(--inset) + 12px);
+}
+
 /* Agent mark: a colour dot with the first letter. */
 
 .mark {
@@ -427,6 +456,11 @@ button:disabled {
 
 .mark-none {
   background: var(--fill);
+}
+
+.mark-person {
+  background: var(--fill);
+  color: var(--label);
 }
 
 /* The agent's picture over its letter circle (lina-app#191): the circle keeps its size, and shows when it fails. */
@@ -3268,58 +3302,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 
 .stack .stepper button {
   min-height: var(--hit, 32px);
-}
-
-/* The three tabs at the top: a segmented control in the wide toolbar, full width under a phone's large title. */
-
-.tabs {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--tab-track);
-}
-
-.tab {
-  min-width: 64px;
-  padding: 3px 14px;
-  border-radius: 7px;
-  color: var(--label);
-  font-size: var(--text-small);
-  font-weight: 500;
-  text-align: center;
-  transition: background-color var(--motion);
-}
-
-/* One selected look at every width; on a dark phone it was the page's grey on a grey track (lina-app#143). */
-.tab.is-current {
-  background: var(--tab-current);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
-  font-weight: 600;
-}
-
-.stack .tabs {
-  display: flex;
-  margin: 0 var(--inset) 16px;
-}
-
-.stack .tab {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--hit);
-  font-size: 15px;
-}
-
-.stack .tab:active {
-  opacity: 0.4;
-  transition: none;
-}
-
-.stack .status-more {
-  margin-top: 22px;
 }
 
 /* 대화 on a wide window: the agent's window in the middle and its card on the right, side by side. */

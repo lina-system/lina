@@ -41,26 +41,6 @@ afterEach(() => {
 });
 
 describe("the settings screen", () => {
-  test("설정 is one line right under the machines line in 상태's sidebar, and under the machines on the phone's 상태", async () => {
-    for (const wide of [true, false]) {
-      setWide(wide);
-      window.history.replaceState(null, "", "/app/#/status");
-      const view = render(<App store={new Store(source())} />);
-      await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-      if (wide) {
-        const rows = [...view.getByTestId("sidebar").querySelectorAll("li[data-testid^=nav-]")].map((row) => row.getAttribute("data-testid"));
-        expect(rows).toEqual(["nav-status", "nav-settings"]);
-      } else {
-        const main = view.container.querySelector(".phone-main") as HTMLElement;
-        expect(main.lastElementChild?.contains(view.getByTestId("nav-settings"))).toBe(true);
-        expect(main.querySelector("[data-testid=screen-status]")?.compareDocumentPosition(view.getByTestId("nav-settings"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      }
-      expect(view.getByTestId("nav-settings").querySelector("a")?.getAttribute("href")).toBe("#/settings");
-      expect(view.getByTestId("nav-settings").textContent).toContain(W.settings);
-      view.unmount();
-    }
-  });
-
   test("the groups come in order: warnings, 기본값, 실행기, 배정 규칙, 기기, 모델, 기록; runners read 실행기 n and the revision is not drawn", async () => {
     const { view } = await open("#/settings");
     const screen = view.getByTestId("screen-settings");

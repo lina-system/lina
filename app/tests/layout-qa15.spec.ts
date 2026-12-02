@@ -105,30 +105,6 @@ for (const colorScheme of ["light", "dark"] as const) {
 test.describe("wide", () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 900, "wide layout only");
 
-  test("the status tab draws 상태 once, the pressed tab, and nothing in the sidebar overlaps the tabs", async ({ page }, info) => {
-    await open(page, "#/status");
-    await expect(page.getByTestId("device-line")).toBeVisible();
-    const look = await page.evaluate(() => {
-      const shown = (element: Element) => {
-        const box = element.getBoundingClientRect();
-        return box.width > 1 && box.height > 1 && getComputedStyle(element).visibility !== "hidden";
-      };
-      const named = [...document.querySelectorAll("body *")].filter((element) => shown(element) && [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === "상태"));
-      const tabs = document.querySelector("[data-testid=tabs]")!.getBoundingClientRect();
-      const sidebar = [...document.querySelectorAll(".sidebar *")].filter((element) => shown(element) && element.children.length === 0 && element.textContent?.trim());
-      const overlaps = sidebar.filter((element) => {
-        const box = element.getBoundingClientRect();
-        return box.left < tabs.right && box.right > tabs.left && box.top < tabs.bottom && box.bottom > tabs.top;
-      });
-      return { named: named.map((element) => element.getAttribute("data-testid") ?? element.className), overlaps: overlaps.length };
-    });
-    await page.screenshot({ path: info.outputPath(`status-head-1280-${info.project.name}.png`) });
-    expect(look.named).toEqual(["tab-status"]);
-    expect(look.overlaps).toBe(0);
-    // The machines and 설정 stay one list named 상태.
-    await expect(page.getByRole("list", { name: "상태" })).toBeVisible();
-  });
-
   test("the conversation head picture is 36 px, centred in the toolbar", async ({ page }, info) => {
     await open(page, "#/talk/ag-1");
     const toolbar = (await page.locator(".toolbar").boundingBox())!;

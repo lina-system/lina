@@ -34,8 +34,6 @@ async function goBack() {
   });
 }
 
-const currentTab = (view: ReturnType<typeof render>) => view.getByTestId("tabs").querySelector("[aria-current=page]")?.getAttribute("data-testid");
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -44,10 +42,10 @@ describe.each([
   ["1280", true, "panel"],
   ["390", false, "sheet"],
 ] as const)("the detail frame at %s", (_width, wide, kind) => {
-  test("a to-do on the home opens in the frame; the tab, the header and the list stay", async () => {
-    const view = await open("#/", { wide });
+  test("a to-do on the work list opens in the frame; the header and the list stay", async () => {
+    const view = await open("#/running", { wide });
     const title = view.getByTestId("screen-title").textContent;
-    // The owner's first to-dos read on the home without a tap (lina-app#152).
+    // The owner's first to-dos read on the work list without a tap (lina-app#152).
     await waitFor(() => expect(view.getByTestId("screen-running").querySelector("a[href^='#/items/']")).not.toBeNull());
     const todo = view.getByTestId("screen-running").querySelector("a[href^='#/items/']") as HTMLElement;
     fireEvent.click(todo);
@@ -56,7 +54,6 @@ describe.each([
     expect(view.getByTestId("screen-title").textContent).toBe(title);
     expect(view.container.querySelector("[data-testid=screen-running]")).not.toBeNull();
     expect(view.container.querySelector("[data-testid=screen-inbox]")).toBeNull();
-    expect(currentTab(view)).toBe("tab-work");
   });
 
   test("a goal opens in the frame over 목표; back closes the frame and the tapped row stays highlighted", async () => {
@@ -84,7 +81,6 @@ test("a goal chosen on an agent's card in 대화 opens in the frame and keeps �
   const shown = await frame(view);
   expect(shown.getAttribute("data-frame")).toBe("panel");
   expect(window.location.hash).toMatch(/^#\/talk\/ag-1\?goal=/);
-  expect(currentTab(view)).toBe("tab-talk");
   expect(view.container.querySelector(".talk-pane")).not.toBeNull();
   await goBack();
   await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());

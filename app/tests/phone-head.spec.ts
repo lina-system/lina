@@ -1,12 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // lina-app#202: a phone's head is a chat app's: 56-60 px above the safe area, the same on the conversation window and
-// on the first screen of each tab (대화, 작업, 상태), so switching tabs moves nothing. The window's picture is 36-40 px
+// on the screens the sidebar opens, so going between them moves nothing. The window's picture is 36-40 px
 // with room above and below it, its name one type step over the body, and the 에이전트 · 목표 n strip under the bar
 // stands apart from it. At 390 light and dark.
 test.use({ serviceWorkers: "block" });
 
-const screens = ["#/talk/ag-1", "#/talk", "#/", "#/status"];
+const screens = ["#/talk/ag-1", "#/todos", "#/desk", "#/status"];
 
 async function open(page: Page, hash: string) {
   await page.goto(`/app/?source=synthetic${hash}`);
@@ -28,20 +28,17 @@ for (const colorScheme of ["light", "dark"] as const) {
     test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
     test.use({ colorScheme });
 
-    test("the conversation window and the three tab roots have one head height, 56-60 px, and the tabs stay put", async ({ page }) => {
+    test("the conversation window and the screens the sidebar opens have one head height, 56-60 px", async ({ page }) => {
       const heights: number[] = [];
-      const tabs: number[] = [];
       for (const hash of screens) {
         await open(page, hash);
         heights.push((await bar(page)).height);
-        if (hash !== "#/talk/ag-1") tabs.push((await page.getByTestId("tabs").boundingBox())!.y);
       }
       for (const height of heights) {
         expect(height).toBeGreaterThanOrEqual(56);
         expect(height).toBeLessThanOrEqual(60);
       }
       expect(new Set(heights).size).toBe(1);
-      expect(new Set(tabs).size).toBe(1);
     });
 
     test("the window's picture is 36-40 px with room above and below it, and the name is one step over the body", async ({ page }) => {

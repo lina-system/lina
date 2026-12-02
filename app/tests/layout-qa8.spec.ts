@@ -126,7 +126,6 @@ test.describe("at 1280", () => {
     await serveCore(page);
     const cut: string[] = [];
     for (const [list, hash] of [
-      ["home", "#/"],
       ["goals", "#/goals"],
       ["due", "#/due"],
       ["running", "#/running"],
@@ -186,18 +185,16 @@ test.describe("at 390", () => {
     expect(await cutText(page)).toEqual([]);
   });
 
-  test("the 대화 list has the 메뉴 the 작업 tab has", async ({ page }, info) => {
+  test("a chat's 메뉴 opens the sidebar over it, and a row there goes and closes it", async ({ page }, info) => {
     await serveCore(page);
-    await page.goto("/app/#/");
-    await expect(page.getByRole("button", { name: "메뉴" })).toBeVisible();
-    await page.goto("/app/#/talk");
-    await expect(page.getByTestId("talk-agents")).toBeVisible();
-    await page.screenshot({ path: info.outputPath("talk-list-390.png") });
+    await page.goto("/app/#/talk/ag-1");
     await page.getByRole("button", { name: "메뉴" }).click();
     const menu = page.getByRole("dialog", { name: "메뉴" });
-    await expect(menu.getByTestId("nav-inbox")).toBeVisible();
+    await expect(menu.getByTestId("nav-todos")).toBeVisible();
+    await expect(menu.getByTestId("nav-settings")).toBeInViewport();
     await page.screenshot({ path: info.outputPath("talk-menu-open-390.png") });
-    await menu.getByTestId("nav-inbox").click();
-    await expect(page).toHaveURL(/#\/inbox$/);
+    await menu.getByTestId("nav-todos").getByRole("link").click();
+    await expect(page).toHaveURL(/#\/todos$/);
+    await expect(menu).toHaveCount(0);
   });
 });

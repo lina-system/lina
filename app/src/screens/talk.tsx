@@ -1154,29 +1154,3 @@ export function AgentCard({ agent, folded = false }: { agent: string; folded?: b
     </div>
   );
 }
-
-/** The agents to talk with: one row each. There is no window on all of them at once. */
-export function TalkAgents() {
-  const { model, selected } = useApp();
-  if (!model.agents.length) return <p class="empty">{W.pickAgent}</p>;
-  return (
-    <ul class="rows" aria-label={W.agents} data-testid="talk-agents">
-      {model.agents.map((agent) => {
-        const target = href({ name: "talk", id: agent.id });
-        const { running = 0, stopped = 0 } = model.counts.agents[agent.id] ?? {};
-        return (
-          <li key={agent.id} class="row" data-testid={`talk-agent-${agent.index}`}>
-            <Link href={target} label={talkRowName(agent.name, running, stopped)} current={selected === target}>
-              <AgentMark id={agent.id} />
-              <span class="lines">
-                <TalkNameLine name={agent.name} nameClass="title" running={running} stopped={stopped} />
-                <TalkPreview agent={agent.id} />
-              </span>
-              <Disclosure />
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}

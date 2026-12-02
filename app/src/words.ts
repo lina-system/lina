@@ -98,7 +98,6 @@ export const W = {
 
   devices: "기기",
   quota: "쿼터",
-  deviceLine: (all: number, ok: number, warn: number, down: number) => ({ all: `기기 ${all}`, ok: `정상 ${ok}`, warn: `경고 ${warn}`, down: `꺼짐 ${down}` }),
   stoppedCount: (n: number) => `중단됨 ${n}`,
   machineState: { ok: "정상", warn: "경고", down: "꺼짐" } as Record<string, string>,
   load: (running: number | null, cap: number) => `작업 ${running ?? NONE}/${cap}`,
@@ -263,10 +262,12 @@ export const W = {
   agentCard: "에이전트",
   cardGoals: (n: number) => `에이전트 · 목표 ${n}`,
 
-  tabs: "탭",
-  tabTalk: "대화",
   tabWork: "작업",
-  tabStatus: "상태",
+  /** The person, in the sidebar's footer: the contract carries no name for them. */
+  me: "나",
+  desk: "데스크",
+  /** The one line of a screen that is not built yet (the to-do list, the Desk). */
+  soon: "준비 중",
   today: "오늘",
   todayDecide: (n: number) => `결정 필요 ${n}`,
   todayRunning: (n: number) => `진행 중 ${n}`,

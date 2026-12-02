@@ -54,21 +54,3 @@ test("a goal's wrapped done condition is no defect for the driver, and a cut one
   await conditions.first().evaluate((sub) => Object.assign((sub as HTMLElement).style, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }));
   expect((await rowLines(page)).filter((line) => line.endsWith("(cut)"))).toHaveLength(1);
 });
-
-test("상태 opens the 메뉴 the other tabs have, and 설정 is in it", async ({ page }, info) => {
-  await serveCore(page);
-  await page.goto("/app/#/status");
-  await expect(page.getByTestId("section-machines").getByRole("list", { name: "기기", exact: true })).toBeVisible();
-  const menuButton = page.getByRole("button", { name: "메뉴" });
-  await expect(menuButton).toBeVisible();
-  const box = await menuButton.boundingBox();
-  expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44);
-  await page.screenshot({ path: info.outputPath("status-head-390.png") });
-  await menuButton.click();
-  const menu = page.getByRole("dialog", { name: "메뉴" });
-  await expect(menu.getByTestId("nav-inbox")).toBeVisible();
-  await expect(menu.getByTestId("nav-settings")).toBeVisible();
-  await page.screenshot({ path: info.outputPath("status-menu-390.png") });
-  await menu.getByTestId("nav-settings").getByRole("link").click();
-  await expect(page).toHaveURL(/#\/settings$/);
-});

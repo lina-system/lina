@@ -7,12 +7,12 @@ import { stripTop } from "./strip";
 const APP = "/app/?source=synthetic";
 const HEIGHT = 280;
 
-// `prepare` readies the list (the home shows the owner's first to-dos and folds the rest, lina-app#152).
+// `prepare` readies the list (the work list shows the owner's first to-dos and folds the rest, lina-app#152).
 const KINDS: readonly { kind: string; list: string; row: string; prepare?: (page: Page) => Promise<void> }[] = [
   { kind: "work card", list: "#/running", row: "[data-testid=screen-running] [data-testid=row] > a[href^='#/cards/']" },
   {
     kind: "to-do",
-    list: "#/",
+    list: "#/running",
     row: "[data-testid=screen-running] [data-testid=row] > a[href^='#/items/']",
     prepare: async (page) => {
       const fold = page.getByRole("button", { name: /^내 할 일/ });
@@ -30,7 +30,7 @@ async function ready(page: Page, hash: string) {
 }
 
 // A row brought into view (a tap, a focus move, a find) stops above the bottom bar on a phone, never under it.
-for (const hash of ["#/", "#/inbox"]) {
+for (const hash of ["#/running", "#/inbox"]) {
   test(`on a phone the bottom bar never covers the last row of ${hash} brought into view`, async ({ page }, info) => {
     test.skip(info.project.name !== "phone", "phone layout only");
     await page.setViewportSize({ width: 390, height: 480 });

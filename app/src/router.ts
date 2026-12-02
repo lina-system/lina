@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
 
-export type ListName = "inbox" | "running" | "due" | "done" | "goals" | "status" | "settings" | "today" | "talks";
+export type ListName = "inbox" | "running" | "due" | "done" | "goals" | "status" | "settings" | "today" | "talks" | "todos" | "desk";
 export type Route =
   | { readonly name: "home" }
   | { readonly name: Exclude<ListName, "done"> }
@@ -24,7 +24,7 @@ export type Route =
   /** A report in the viewer (`#/reports/<id>`), or one earlier version of it (`?v=<n>`, lina-app#50). */
   | { readonly name: "report"; readonly id: string; readonly version?: number };
 
-const LISTS: readonly ListName[] = ["inbox", "running", "due", "done", "goals", "status", "settings", "today", "talks"];
+const LISTS: readonly ListName[] = ["inbox", "running", "due", "done", "goals", "status", "settings", "today", "talks", "todos", "desk"];
 const PATHS: Record<string, Route["name"]> = { agents: "agent", goals: "goal", items: "item", cards: "card", talk: "talk" };
 const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: "items", card: "cards", talk: "talk" };
 
@@ -32,16 +32,15 @@ const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: 
  * Talk, status, agent-ops and worker-card routes: a work-only build has no screens for them, so their addresses
  * open the work home. Default builds never pass this set.
  */
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "todos", "desk"]);
 
 /** Whether a route is gone from a work-only install (talk, status, running cards, worker runs). */
 export function isHiddenInWork(name: Route["name"]): boolean {
   return HIDDEN_IN_WORK.has(name);
 }
 
-/** The three tabs at the top: 대화, 작업 and 상태. Every screen belongs to one. */
+/** The area a screen belongs to: it picks the wide window's layout and which list stands beside a detail. */
 export type Tab = "talk" | "work" | "status";
-export const TABS: readonly Tab[] = ["talk", "work", "status"];
 
 export function tabOf(route: Route): Tab {
   switch (route.name) {
@@ -57,19 +56,14 @@ export function tabOf(route: Route): Tab {
   }
 }
 
-/** The screen a tab opens on: the agents to talk with, the work menu, the machines and quota. */
-export function tabRoot(tab: Tab): Route {
-  if (tab === "talk") return { name: "talks" };
-  if (tab === "status") return { name: "status" };
-  return { name: "home" };
-}
-
 export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
-  if (hash === "") return { name: workOnly ? "home" : "talks" };
+  // Only a work-only build has a home; the default build's empty, `#/` and unknown addresses open a chat.
+  const root: Route = { name: workOnly ? "home" : "talks" };
+  if (hash === "") return root;
   const [path, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
-  let route: Route = { name: "home" };
-  if (parts.length === 0) route = { name: "home" };
+  let route: Route = root;
+  if (parts.length === 0) route = root;
   else if (parts.length === 1 && parts[0] === "done") {
     const agent = new URLSearchParams(query).get("agent");
     route = agent ? { name: "done", agent } : { name: "done" };

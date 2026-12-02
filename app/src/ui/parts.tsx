@@ -68,6 +68,21 @@ export function AgentMark({ id }: { id: string | null | undefined }) {
   );
 }
 
+/**
+ * The person's own face and name: a letter mark that is no agent's. The contract carries no name for the person; a
+ * later field replaces the word here.
+ */
+export function PersonFace() {
+  return (
+    <div class="person-face" data-testid="person">
+      <span class="mark mark-person" aria-hidden="true">
+        {Array.from(W.me)[0]}
+      </span>
+      <span class="one-line">{W.me}</span>
+    </div>
+  );
+}
+
 /** The agent's picture, on the core's address like every other read. */
 function agentAvatarPath(id: string): string {
   return `${BOARD_BASE}/agents/${encodeURIComponent(id)}/avatar`;
