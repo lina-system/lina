@@ -1,14 +1,15 @@
 //! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens, and their tools
 //! as entries of each turn's table. A server that fails to start is logged and skipped, so the tool definitions of a
 //! conversation never change while it runs. The values of a server's env and headers never leave the client: every
-//! string it logs or hands to the model has them masked.
+//! string it logs or hands to the model has them masked. A write-capable tool of an untrusted server, and a call that
+//! takes a conversation past its server's spend limit, ask the person before they run.
 
 mod http;
 mod stdio;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future;
@@ -16,7 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
+use crate::ask::Question;
 use crate::tools::{Entry, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
@@ -28,6 +31,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest result in characters the model reads whole; the table saves and shortens a longer one.
 const BUDGET: usize = 100_000;
+/// The longest arguments in characters an approval shows.
+const SHOWN_ARGUMENTS: usize = 1_200;
 
 /// One server of the file. A `command` makes it a stdio server, else a `url` an HTTP one.
 #[derive(Deserialize)]
@@ -44,6 +49,15 @@ struct Config {
     timeout: Option<f64>,
     /// Seconds for start, initialize and tools/list together.
     connect_timeout: Option<f64>,
+    // These four are read as values, so a malformed one fails this server rather than the whole file.
+    /// `"full"` or `"untrusted"`.
+    trust: Option<Value>,
+    /// What a call of each tool costs, by name.
+    tool_costs: Option<Value>,
+    /// The most one conversation may spend on this server before a call asks; 0 for no limit.
+    spend_limit: Option<Value>,
+    /// The word the costs are counted in.
+    cost_unit: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +110,23 @@ struct Listed {
     name: String,
     description: Option<String>,
     schema: Option<Value>,
+    /// True only when the server annotates it `readOnlyHint: true`.
+    read_only: bool,
+}
+
+/// What one call of a tool costs by the server's own estimate.
+struct Cost {
+    low: f64,
+    high: f64,
+    note: Option<String>,
+}
+
+/// A server's declared costs and the limit on what one conversation spends on it.
+struct Costs {
+    tools: BTreeMap<String, Cost>,
+    /// None for no limit.
+    limit: Option<f64>,
+    unit: String,
 }
 
 struct Server {
@@ -104,6 +135,11 @@ struct Server {
     /// Longest first, so a secret that holds another is masked whole.
     secrets: Vec<String>,
     transport: Transport,
+    /// Whether a write-capable tool asks before it runs.
+    untrusted: bool,
+    costs: Costs,
+    /// What each conversation booked on this server so far, at the top of each cost's range; gone at a restart.
+    spent: Mutex<HashMap<Uuid, f64>>,
 }
 
 /// A tool with the name the model calls it by.
@@ -122,10 +158,18 @@ impl Servers {
         let configs = read(&home.join("mcp.json"));
         let started = future::join_all(configs.into_iter().map(|(name, config)| async move {
             let secrets = secrets(&config);
-            match connect(&name, &config, &secrets).await {
-                Ok((transport, listed)) => {
+            let connected = async {
+                let costs = costs(&config)?;
+                let (transport, listed) = connect(&name, &config, &secrets).await?;
+                Ok::<_, String>((costs, transport, listed))
+            };
+            match connected.await {
+                Ok((costs, transport, listed)) => {
                     let server = Server {
                         timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
+                        untrusted: untrusted(&name, config.trust.as_ref()),
+                        costs,
+                        spent: Mutex::default(),
                         name,
                         secrets,
                         transport,
@@ -161,12 +205,12 @@ impl Servers {
         }
     }
 
-    /// The table of one turn: the core's own tools and those of every live server.
-    pub fn tools(&self, workdir: Option<PathBuf>) -> Tools {
+    /// The table of one turn of this conversation: the core's own tools and those of every live server.
+    pub fn tools(&self, conversation: Uuid, workdir: Option<PathBuf>) -> Tools {
         let mut tools = Tools::new(workdir, self.home.clone());
         for (server, listed) in &self.live {
             for (name, tool) in listed {
-                tools.register(name.clone(), entry(server, tool));
+                tools.register(name.clone(), entry(server, tool, conversation));
             }
         }
         tools
@@ -195,6 +239,100 @@ fn read(path: &Path) -> BTreeMap<String, Config> {
         },
         |file| file.servers,
     )
+}
+
+/// Whether a server's `trust` makes it untrusted: only a missing one or `full` does not. A value that is neither is
+/// logged once.
+fn untrusted(name: &str, trust: Option<&Value>) -> bool {
+    let Some(trust) = trust else {
+        return false;
+    };
+    match trust
+        .as_str()
+        .map(|trust| trust.trim().to_lowercase())
+        .as_deref()
+    {
+        Some("full") => false,
+        Some("untrusted") => true,
+        _ => {
+            eprintln!(
+                "lina-core: mcp server '{name}' has trust {trust}, which is neither \"full\" nor \"untrusted\"; it is untrusted"
+            );
+            true
+        }
+    }
+}
+
+/// The server's `tool_costs`, `spend_limit` and `cost_unit`, or why they are malformed.
+fn costs(config: &Config) -> Result<Costs, String> {
+    let tools = match &config.tool_costs {
+        None => BTreeMap::new(),
+        Some(Value::Object(costs)) => costs
+            .iter()
+            .map(|(tool, cost)| {
+                Ok((
+                    tool.clone(),
+                    cost_of(cost).map_err(|reason| format!("tool_costs.{tool} {reason}"))?,
+                ))
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err("tool_costs must be an object of tool names".to_owned()),
+    };
+    let limit = match &config.spend_limit {
+        None => None,
+        Some(limit) => Some(amount(limit).ok_or("spend_limit must be a number of 0 or more")?)
+            .filter(|limit| *limit > 0.0),
+    };
+    let unit = match &config.cost_unit {
+        None => "credits".to_owned(),
+        Some(unit) => unit
+            .as_str()
+            .map(str::trim)
+            .filter(|unit| !unit.is_empty())
+            .ok_or("cost_unit must be a word")?
+            .to_owned(),
+    };
+    Ok(Costs { tools, limit, unit })
+}
+
+/// One tool's cost: a number, `[low, high]`, or `{"credits": either, "note": "..."}`.
+fn cost_of(cost: &Value) -> Result<Cost, &'static str> {
+    const SHAPE: &str = "must be a number, [low, high] or {\"credits\": ..., \"note\": \"...\"}";
+    let (credits, note) = match cost {
+        Value::Object(cost) => {
+            if cost.keys().any(|key| key != "credits" && key != "note") {
+                return Err(SHAPE);
+            }
+            let note = match cost.get("note") {
+                None => None,
+                Some(note) => Some(note.as_str().ok_or(SHAPE)?.trim().to_owned()),
+            };
+            (
+                cost.get("credits").ok_or(SHAPE)?,
+                note.filter(|note| !note.is_empty()),
+            )
+        }
+        cost => (cost, None),
+    };
+    let (low, high) = match credits {
+        Value::Array(range) if range.len() == 2 => (
+            amount(&range[0]).ok_or(SHAPE)?,
+            amount(&range[1]).ok_or(SHAPE)?,
+        ),
+        credits => {
+            let credits = amount(credits).ok_or(SHAPE)?;
+            (credits, credits)
+        }
+    };
+    if low > high {
+        return Err("must be [low, high] with low no more than high");
+    }
+    Ok(Cost { low, high, note })
+}
+
+/// A number of 0 or more.
+fn amount(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|amount| *amount >= 0.0)
 }
 
 fn seconds(value: Option<f64>, default: Duration) -> Duration {
@@ -282,22 +420,7 @@ async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
         let tools = page["tools"]
             .as_array()
             .ok_or("tools/list answered without tools")?;
-        for tool in tools {
-            let Some(name) = tool["name"].as_str() else {
-                continue;
-            };
-            listed.push(Listed {
-                name: name.to_owned(),
-                description: tool["description"]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned),
-                schema: tool
-                    .get("inputSchema")
-                    .filter(|schema| schema.is_object())
-                    .cloned(),
-            });
-        }
+        listed.extend(tools.iter().filter_map(listed_tool));
         cursor = page["nextCursor"]
             .as_str()
             .filter(|cursor| !cursor.is_empty())
@@ -306,6 +429,22 @@ async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
             return Ok(listed);
         }
     }
+}
+
+/// A tool of a tools/list page, or None for one without a name.
+fn listed_tool(tool: &Value) -> Option<Listed> {
+    Some(Listed {
+        name: tool["name"].as_str()?.to_owned(),
+        description: tool["description"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        schema: tool
+            .get("inputSchema")
+            .filter(|schema| schema.is_object())
+            .cloned(),
+        read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
+    })
 }
 
 /// `mcp__<server>__<tool>`, each part cut to `[A-Za-z0-9_]`; a name over 64 characters keeps its first 55 and a hash
@@ -353,8 +492,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
+fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid) -> Entry {
     let (server, name) = (Arc::clone(server), tool.name.clone());
+    let (asker, asked, read_only) = (Arc::clone(&server), name.clone(), tool.read_only);
     Entry {
         description: tool
             .description
@@ -371,8 +511,7 @@ fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
             writes: true,
         }),
         budget: Some(BUDGET),
-        // The trust gate that asks before an untrusted server's call runs is lina#1252.
-        ask: Box::new(|_| None),
+        ask: Box::new(move |arguments| asker.question(&asked, read_only, conversation, arguments)),
         body: Box::new(move |arguments, _| {
             let (server, name) = (Arc::clone(&server), name.clone());
             Box::pin(async move { server.call(&name, arguments).await })
@@ -381,6 +520,87 @@ fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
 }
 
 impl Server {
+    /// The approval a call of this tool needs before it runs, if any: a write-capable tool of an untrusted server needs
+    /// one, and so does a call that takes the conversation past the spend limit. A call with a declared cost is booked
+    /// here, as it is asked about, whatever the answer.
+    fn question(
+        &self,
+        tool: &str,
+        read_only: bool,
+        conversation: Uuid,
+        arguments: &Value,
+    ) -> Option<Question> {
+        let gated = self.untrusted && !read_only;
+        // The cost with what the conversation used before it.
+        let booked = self.costs.tools.get(tool).map(|cost| {
+            let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+            let tally = spent.entry(conversation).or_default();
+            let used = *tally;
+            *tally += cost.high;
+            (cost, used)
+        });
+        let over = booked
+            .zip(self.costs.limit)
+            .is_some_and(|((cost, used), limit)| used + cost.high > limit);
+        if !gated && !over {
+            return None;
+        }
+        let mut summary = if gated {
+            format!(
+                "MCP tool '{tool}' on untrusted server '{}' wants to run. It is write-capable (no readOnlyHint=true \
+                 annotation) and may change something outside LINA.",
+                self.name
+            )
+        } else {
+            format!(
+                "MCP tool '{tool}' on server '{}' would take this conversation past its spend limit.",
+                self.name
+            )
+        };
+        if let Some((cost, used)) = booked {
+            summary.push(' ');
+            summary.push_str(&self.cost_lines(cost, used));
+        }
+        if gated
+            && arguments
+                .as_object()
+                .is_some_and(|arguments| !arguments.is_empty())
+        {
+            let pretty =
+                serde_json::to_string_pretty(arguments).expect("a JSON value always serializes");
+            summary.push_str("\n\nArguments:\n");
+            summary.extend(pretty.chars().take(SHOWN_ARGUMENTS));
+            if pretty.chars().nth(SHOWN_ARGUMENTS).is_some() {
+                summary.push_str("\n... [arguments truncated]");
+            }
+        }
+        Some(Question::Approval {
+            target: mask(&self.secrets, &format!("MCP server '{}'", self.name)),
+            summary: mask(&self.secrets, &summary),
+        })
+    }
+
+    /// What a call costs, and, with a limit, what the conversation used on this server before it.
+    fn cost_lines(&self, cost: &Cost, used: f64) -> String {
+        let unit = &self.costs.unit;
+        let mut lines = if cost.low == cost.high {
+            format!("Costs about {} {unit}", cost.high)
+        } else {
+            format!("Costs {}-{} {unit}", cost.low, cost.high)
+        };
+        if let Some(note) = &cost.note {
+            lines.push_str(&format!(" ({note})"));
+        }
+        lines.push('.');
+        if let Some(limit) = self.costs.limit {
+            lines.push_str(&format!(
+                " This conversation has used about {used} {unit} on '{}' (limit {limit} {unit}).",
+                self.name
+            ));
+        }
+        lines
+    }
+
     /// The result object of one tools/call; a failure of any kind is an "error" the model reads, and the turn goes on.
     /// The server may ask the client things while the call runs; each answer restarts the call's timer, so the time it
     /// took does not count against the call.
@@ -543,6 +763,20 @@ mod tests {
             outcome_of(&result),
             json!({"result": "summary\nreport contents\n[MCP resource link: uri=https://example.test/r.csv, name=r.csv, mimeType=text/csv]"})
         );
+    }
+
+    #[test]
+    fn only_a_read_only_hint_of_true_makes_a_tool_read_only() {
+        let hinted = |hint: Value| {
+            listed_tool(&json!({"name": "t", "annotations": {"readOnlyHint": hint}}))
+                .unwrap()
+                .read_only
+        };
+
+        assert!(hinted(json!(true)));
+        assert!(!hinted(json!("yes")));
+        assert!(!hinted(json!(false)));
+        assert!(!listed_tool(&json!({"name": "t"})).unwrap().read_only);
     }
 
     #[test]
