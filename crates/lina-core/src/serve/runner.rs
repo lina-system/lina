@@ -3,7 +3,7 @@
 //! not the app token. And the lost-machine rule, which its own tick applies to a run whose lease ran out.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -117,12 +117,15 @@ struct Report {
     exit_code: Option<i32>,
     memo: Option<String>,
     head: Option<String>,
+    /// When the tool's usage limit resets, in epoch seconds: the run hit it, and waits for the reset to run again.
+    #[serde(default)]
+    limit_until: Option<i64>,
 }
 
 /// How big a run's file may be.
 const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 
-/// How often the lapsed leases are looked for, and the checking runs judged.
+/// How often the lapsed leases are looked for, and the plain subagent's queued runs started.
 const TICK: Duration = Duration::from_secs(10);
 
 fn unauthorized() -> Refusal {
@@ -262,21 +265,31 @@ async fn end(
             if work::machine_by_token(transaction, token).await?.is_none() {
                 return Ok(None);
             }
+            let (run, claim) = (RunId(run), Claim(report.claim));
+            if let Some(until) = report.limit_until {
+                // A reset in the past lets the run go again at once.
+                let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
+                return Ok(Some(
+                    work::run_limited(transaction, run, claim, until).await?,
+                ));
+            }
             let end = End {
                 cause: report.cause.as_str(),
                 exit_code: report.exit_code,
                 memo: report.memo.as_deref(),
                 head: report.head.as_deref(),
             };
-            Ok(Some(
-                work::run_end(transaction, RunId(run), Claim(report.claim), end).await?,
-            ))
+            Ok(Some(work::run_end(transaction, run, claim, end).await?))
         })
         .await
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
     if !ended {
         return Err(stale_claim());
+    }
+    // A run that waits for its tool's reset ended nothing to judge.
+    if report.limit_until.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
     }
     // So the report does not wait for the tick.
     let store = app.services.store.clone();
@@ -380,8 +393,8 @@ pub(super) async fn leases(app: Arc<App>) {
     }
 }
 
-/// Starts the queued runs of the plain subagent and judges the runs that are checking, at once and then every TICK, so
-/// a run whose judgement or report failed, or whose core went down after its end, is tried again.
+/// Starts the queued runs of the plain subagent, at once and then every TICK. The runs that are checking are judged by
+/// the goals' rules (crate::drive).
 pub(super) async fn judging(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
@@ -390,7 +403,6 @@ pub(super) async fn judging(app: Arc<App>) {
             let app = Arc::clone(&app);
             tokio::spawn(async move { subagent::run(&app.services, claimed, app.lease).await });
         }
-        judge::drive(&app.services.store).await;
     }
 }
 

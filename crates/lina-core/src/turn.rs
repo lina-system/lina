@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -19,9 +19,10 @@ use uuid::Uuid;
 use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
+use crate::goal;
 use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
-use crate::point::Pointer;
+use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
@@ -66,7 +67,8 @@ const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
             $7)";
 
 const REQUEST: &str =
-    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir, agents.timezone
+    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir,
+        agents.timezone, conversations.kind
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -74,7 +76,8 @@ const REQUEST: &str =
 /// Every user row of the conversation, and every row of a complete or interrupted turn or of the running turn `$2`. A
 /// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
-/// stops at its own turn: the message of a later turn that waits behind it is not in it.
+/// stops at its own turn: the message of a later turn that waits behind it is not in it. A turn that stands alone
+/// (`$3`, a goal's) carries the rows of its own turn only.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
         messages.native->'parts' AS parts
@@ -82,22 +85,25 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
         AND turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2)
+        AND (NOT $3::boolean OR turns.turn_id = $2)
     ORDER BY turns.seq, messages.message_id";
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
-/// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
-/// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
-/// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
-/// `message_id`, while the owner's message of a waiting turn is stored early and does not count.
+/// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
+/// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
+/// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
+/// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
+/// count.
 const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+            coalesce(messages.native ? 'note', false) AS note,
             coalesce(turns.seq,
                      max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                      0) AS place
         FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
         WHERE messages.agent_id = $1 AND messages.session_id = $2) AS conversation
-    WHERE role = 'user' OR turn_id IS NULL
+    WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
         OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
     ORDER BY place, message_id";
 
@@ -156,6 +162,21 @@ pub enum Admission {
     UnknownAgent,
 }
 
+/// The kind of a turn's conversation: the person's conversation with the agent, or a goal's, whose turns stand alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    App,
+    Goal,
+}
+
+/// Where a message of the person's opens its turn, and the item it points at.
+#[derive(Clone, Copy)]
+pub struct Target {
+    /// None for the agent's app conversation, made when it has none.
+    pub conversation: Option<Uuid>,
+    pub item: Option<Uuid>,
+}
+
 /// An admitted turn: its row is `queued` and the owner's message is stored.
 pub struct Turn {
     pub agent: AgentId,
@@ -185,8 +206,9 @@ struct Context {
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
-    /// The agent's time zone, for the first line of a steer the turn takes.
+    /// The agent's time zone, for the first line of a steer or a note the turn takes.
     timezone: String,
+    kind: Kind,
 }
 
 /// A committed turn: every message with text it said in any round, its last message, and the usage of its last call.
@@ -204,10 +226,10 @@ pub struct History {
 }
 
 #[derive(Serialize)]
-struct Entry {
+pub(crate) struct Entry {
     id: String,
-    role: String,
-    content: String,
+    pub(crate) role: String,
+    pub(crate) content: String,
     timestamp: f64,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pointer: Option<Pointer>,
@@ -268,11 +290,14 @@ pub async fn app_conversation(
         .get(0))
 }
 
-/// Who a turn's first message is from: the label of its first line and its speaker.
+/// Who a turn's message is from: the label of its first line and its speaker. The core writes a goal turn's digest and
+/// a note into a running turn.
 #[derive(Clone, Copy)]
 pub enum Opener {
     Owner,
     Schedule,
+    Goal,
+    Note,
 }
 
 impl Opener {
@@ -280,15 +305,56 @@ impl Opener {
         match self {
             Opener::Owner => "[LINA app]",
             Opener::Schedule => "[LINA schedule]",
+            Opener::Goal => "[LINA goal]",
+            Opener::Note => "[LINA note]",
         }
     }
 
     pub(crate) fn speaker(self) -> &'static str {
         match self {
             Opener::Owner => "owner",
-            Opener::Schedule => "gateway",
+            Opener::Schedule | Opener::Goal | Opener::Note => "gateway",
         }
     }
+}
+
+/// The native members of a message that points at `item`.
+pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
+    item.map(|item| {
+        json!({"ref": Pointer {
+            kind: PointerKind::Item,
+            id: item.to_string(),
+        }})
+    })
+}
+
+/// Queues a turn at the end of `conversation` with no message yet; its first message goes under `Turn.message`. Locks
+/// the conversation row.
+pub async fn queue_turn(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+) -> Result<Turn, StoreError> {
+    transaction
+        .execute(LOCK_CONVERSATION, &[&conversation])
+        .await?;
+    let model: &str = row.get("model");
+    let effort: &str = row.get("reasoning_effort");
+    transaction
+        .execute(
+            QUEUE_TURN,
+            &[&id, &agent.as_str(), &conversation, &model, &effort],
+        )
+        .await?;
+    Ok(Turn {
+        agent: agent.clone(),
+        conversation,
+        id,
+        message: opening(agent, id),
+        content: String::new(),
+    })
 }
 
 /// Queues a turn at the end of `conversation` with its first message. Locks the conversation row.
@@ -306,24 +372,7 @@ pub async fn queue(
     words: &str,
     images: &[String],
 ) -> Result<Turn, StoreError> {
-    transaction
-        .execute(LOCK_CONVERSATION, &[&conversation])
-        .await?;
-    let model: &str = row.get("model");
-    let effort: &str = row.get("reasoning_effort");
-    transaction
-        .execute(
-            QUEUE_TURN,
-            &[&id, &agent.as_str(), &conversation, &model, &effort],
-        )
-        .await?;
-    let mut turn = Turn {
-        agent: agent.clone(),
-        conversation,
-        id,
-        message: opening(agent, id),
-        content: String::new(),
-    };
+    let mut turn = queue_turn(transaction, agent, row, conversation, id).await?;
     turn.content = insert_message(
         transaction,
         &turn,
@@ -332,13 +381,19 @@ pub async fn queue(
         opener,
         words,
         images,
+        None,
     )
     .await?;
     Ok(turn)
 }
 
 /// Stores a message of `turn` under `uid`: the words under a first line that names who sent them and tells the model
-/// the date in the agent's time zone, with the images sent with them. Returns its stored content.
+/// the date in the agent's time zone, with the images sent with them and the caller's `native` members beside their
+/// parts. Returns its stored content.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a message's turn, uid and first line, then its words, images and native members"
+)]
 pub async fn insert_message(
     transaction: &Transaction<'_>,
     turn: &Turn,
@@ -347,12 +402,20 @@ pub async fn insert_message(
     opener: Opener,
     words: &str,
     images: &[String],
+    native: Option<Value>,
 ) -> Result<String, StoreError> {
     let first: String = transaction
         .query_one(FIRST_LINE, &[&opener.label(), &timezone])
         .await?
         .get(0);
-    let (content, native) = with_images(format!("{first}\n\n{words}"), images.to_vec());
+    let (content, parts) = with_images(format!("{first}\n\n{words}"), images.to_vec());
+    let native = match (parts, native) {
+        (Some(Value::Object(mut parts)), Some(Value::Object(members))) => {
+            parts.extend(members);
+            Some(Value::Object(parts))
+        }
+        (parts, native) => parts.or(native),
+    };
     transaction
         .execute(
             USER_MESSAGE,
@@ -370,10 +433,13 @@ pub async fn insert_message(
     Ok(content)
 }
 
-/// Admits a turn of the owner's under `id`, its message with the images sent with it, as data URLs.
+/// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
+/// with it, as data URLs, pointing at the target's item. In a goal's conversation the turn opens with its digest
+/// (crate::goal).
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
+    target: Target,
     id: Uuid,
     words: &str,
     images: &[String],
@@ -383,16 +449,26 @@ pub async fn admit(
             let Some(row) = self::agent(transaction, agent).await? else {
                 return Ok(Admission::UnknownAgent);
             };
-            let conversation = app_conversation(transaction, agent, &row).await?;
-            let turn = queue(
+            let conversation = match target.conversation {
+                Some(conversation) => conversation,
+                None => app_conversation(transaction, agent, &row).await?,
+            };
+            if let Some(goal) = goal::of_conversation(transaction, conversation).await? {
+                let turn =
+                    goal::admit_words(transaction, &goal, &row, id, words, images, target.item)
+                        .await?;
+                return Ok(Admission::Admitted(turn));
+            }
+            let mut turn = queue_turn(transaction, agent, &row, conversation, id).await?;
+            turn.content = insert_message(
                 transaction,
-                agent,
-                &row,
-                conversation,
-                id,
+                &turn,
+                &turn.message,
+                row.get("timezone"),
                 Opener::Owner,
                 words,
                 images,
+                pointing(target.item),
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -505,6 +581,10 @@ async fn answer(
                 effort: row.get(2),
                 workdir: row.get::<_, Option<String>>(3).map(PathBuf::from),
                 timezone: row.get(4),
+                kind: match row.get(5) {
+                    "goal" => Kind::Goal,
+                    _ => Kind::App,
+                },
             })
         })
         .await
@@ -513,6 +593,7 @@ async fn answer(
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
+        kind: context.kind,
         services,
         turn,
         workdir: context.workdir.clone(),
@@ -521,8 +602,10 @@ async fn answer(
     let mut round = Round::new(tools);
     let mut said = Vec::new();
     loop {
-        // A step boundary: the steers that wait join the turn, after every call before them has its result.
+        // A step boundary: the steers that wait join the turn, after every call before them has its result, and then
+        // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
+        goal::note(services, turn, context.kind, &context.timezone).await?;
         let mut reply = call(services, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
             let halt = match round.take(services, turn, &mut reply, frames, open).await? {
@@ -576,7 +659,10 @@ async fn call(
         .store
         .scoped(&turn.agent, async |transaction| {
             Ok(transaction
-                .query(TRANSCRIPT, &[&turn.conversation, &turn.id])
+                .query(
+                    TRANSCRIPT,
+                    &[&turn.conversation, &turn.id, &(context.kind == Kind::Goal)],
+                )
                 .await?
                 .iter()
                 .map(message)
@@ -831,20 +917,7 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .await?
                 .map(|row| row.get(0));
             let session_id = conversation.map(|id| id.to_string());
-            let messages = transaction
-                .query(HISTORY, &[&agent.as_str(), &session_id])
-                .await?
-                .iter()
-                .map(|row| Entry {
-                    id: row.get("uid"),
-                    role: row.get("role"),
-                    content: row.get("content"),
-                    timestamp: row.get("ts"),
-                    pointer: row
-                        .get::<_, Option<Json<Pointer>>>("pointer")
-                        .map(|Json(pointer)| pointer),
-                })
-                .collect();
+            let messages = entries(transaction, agent, session_id.as_deref()).await?;
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
@@ -852,4 +925,45 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
             }))
         })
         .await
+}
+
+/// The messages of one conversation of the agent, as [`history`] gives the app conversation's.
+pub async fn history_of(
+    store: &Store,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<History, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            let session_id = conversation.to_string();
+            let messages = entries(transaction, agent, Some(&session_id)).await?;
+            Ok(History {
+                agent: agent.as_str().to_owned(),
+                session_id: Some(session_id),
+                messages,
+            })
+        })
+        .await
+}
+
+/// The history's messages of the conversation `session_id`, in order; none for no conversation.
+pub(crate) async fn entries(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session_id: Option<&str>,
+) -> Result<Vec<Entry>, StoreError> {
+    Ok(transaction
+        .query(HISTORY, &[&agent.as_str(), &session_id])
+        .await?
+        .iter()
+        .map(|row| Entry {
+            id: row.get("uid"),
+            role: row.get("role"),
+            content: row.get("content"),
+            timestamp: row.get("ts"),
+            pointer: row
+                .get::<_, Option<Json<Pointer>>>("pointer")
+                .map(|Json(pointer)| pointer),
+        })
+        .collect())
 }

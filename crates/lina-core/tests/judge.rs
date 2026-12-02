@@ -379,7 +379,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     let named = "result: done\nstands: It shipped.\nartifacts: notes.md\n\nSee the file.";
 
     // A memo that names a file the run never uploaded is rejected.
-    let (_, _, run) = queued(&store).await;
+    let (_, task, run) = queued(&store).await;
     let claimed = claim(&store, machine).await;
     end(&store, &claimed, named).await;
     until("the run is not rejected", async || {
@@ -395,10 +395,26 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     .await;
     assert_eq!(cause, "exit: notes.md was not uploaded");
 
-    // The file of another run goes up: a wrong hash is refused and stages nothing, a right one is stored, a name that
-    // leaves the folder and a claim that holds nothing are refused.
-    let (_, _, run) = queued(&store).await;
+    // The core follows the rejected run up once by itself. The file of that run goes up: a wrong hash is refused and
+    // stages nothing, a right one is stored, a name that leaves the folder and a claim that holds nothing are refused.
+    let mut follow_up = None;
+    until("the rejected run has no follow-up", async || {
+        follow_up = shared(&store, async |transaction| {
+            Ok(transaction
+                .query_opt(
+                    "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'queued'",
+                    &[&task.0],
+                )
+                .await?
+                .map(|row| RunId(row.get(0))))
+        })
+        .await;
+        follow_up.is_some()
+    })
+    .await;
+    let run = follow_up.unwrap();
     let claimed = claim(&store, machine).await;
+    assert_eq!(claimed.run, run);
     let claim_token = claimed.claim.0.to_string();
     let bytes: &'static [u8] = b"the notes of the run";
     let wrong = put(run, "notes.md", &claim_token, &sha256(b"other"), bytes).await;
