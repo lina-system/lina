@@ -502,6 +502,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             fails: Some(Call::to("/agents/nobody/talk")),
         },
         Row {
+            file: "talk",
+            operation: "POST /agents/{agent}/talk/stop",
+            succeeds: Call::to("/agents/alpha/talk/stop"),
+            // It takes any agent and no body, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
             file: "work",
             operation: "GET /work/items",
             succeeds: Call::to(format!("/work/items?conversation={conversation}")),
