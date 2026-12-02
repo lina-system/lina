@@ -74,8 +74,8 @@ on the paths above is answered 404. The turn does not hold on to it.
 - The turn ends as `complete` with one message, `I am waiting for your answer to: <question>`, streamed and stored
   as its final answer.
 
-In the transaction that stores the round's results, the question becomes the person's to-do: an open wait of the
-work record ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
+In the transaction that stores the round's results, the question becomes the person's to-do: an open row of
+`work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
 keeps its words and choices but not its `recommend`; an approval keeps its `action_summary`, masked as the app was
 shown it, with the options `approve` and `reject`. Its `once_key` is
 `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice in one

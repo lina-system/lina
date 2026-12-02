@@ -175,7 +175,6 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
         brief: "write it".to_owned(),
         skills: Vec::new(),
         tool: None,
-        reviewer: None,
         after: Vec::new(),
     };
     store

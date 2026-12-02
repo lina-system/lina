@@ -124,11 +124,11 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
         "{ended}"
     );
     assert_eq!(data(&frames, "assistant.completed")[0]["content"], WAITING);
-    assert_eq!(todo["kind"], "wait");
+    assert_eq!(todo["kind"], "todo");
     assert_eq!(todo["state"], "waiting");
     assert_eq!(todo["title"], "Which day?");
-    assert_eq!(todo["owner"], "alpha");
-    assert_eq!(todo["wait"]["options"], json!(["Monday", "Friday"]));
+    assert_eq!(todo["agent"], "alpha");
+    assert_eq!(todo["todo"]["options"], json!(["Monday", "Friday"]));
     let id = data(&frames, "clarify.request")[0]["request_id"]
         .as_str()
         .unwrap()
@@ -160,8 +160,8 @@ async fn answering_the_todo_starts_a_turn_that_carries_the_answer() {
     );
     let done = item(&core, &todo["id"]).await;
     assert_eq!(done["state"], "done");
-    assert_eq!(done["wait"]["answer"], "Friday");
-    assert_eq!(done["wait"]["answered_by"], "person");
+    assert_eq!(done["todo"]["answer"], "Friday");
+    assert_eq!(done["todo"]["answered_by"], "person");
 }
 
 #[tokio::test]
@@ -181,8 +181,8 @@ async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
     assert!(last_said(&sent[1]).ends_with("\n\nFriday, please."));
     let done = item(&core, &todo["id"]).await;
     assert_eq!(done["state"], "done");
-    assert_eq!(done["wait"]["answer"], "Friday, please.");
-    assert_eq!(done["wait"]["answered_by"], "person");
+    assert_eq!(done["todo"]["answer"], "Friday, please.");
+    assert_eq!(done["todo"]["answered_by"], "person");
 }
 
 #[tokio::test]
@@ -215,7 +215,7 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     let todos = on_person(&core).await;
     assert_eq!(todos.len(), 1);
     assert_eq!(todos[0]["title"], "Send the weekly report.");
-    assert_eq!(todos[0]["wait"]["options"], json!(["approve", "reject"]));
+    assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
     assert_eq!(runs(&log), 0);
 
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;

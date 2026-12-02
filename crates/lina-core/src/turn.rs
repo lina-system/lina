@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -141,6 +142,8 @@ pub struct Services {
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
+    /// Wakes the refine loop (crate::refine) when a turn ends; nothing waits for what it does.
+    pub refine: Notify,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
@@ -387,8 +390,8 @@ pub async fn admit(
             };
             let conversation = app_conversation(transaction, agent, &row).await?;
             // Before the conversation's row lock: a work change takes the events lock first.
-            for wait in work::waits_raised(transaction, &todo::prefix(conversation)).await? {
-                work::wait_close(transaction, wait, words, EndedBy::Person).await?;
+            for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
+                work::todo_close(transaction, raised, words, EndedBy::Person).await?;
             }
             let turn = queue(
                 transaction,

@@ -1,4 +1,4 @@
-//! A question whose wait ran out becomes the person's to-do: a wait of the work record with no goal and no task, kept
+//! A question whose wait ran out becomes the person's to-do: a to-do of the work record with no goal and no task, kept
 //! by the agent whose turn asked. Its once_key, `question:<conversation>:<approval|clarify>:<content version>`, ties
 //! a later answer back to the conversation and the call that asked, so the same call left unanswered twice in one
 //! conversation is one open to-do.
@@ -11,7 +11,7 @@ use super::Question;
 use crate::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::tools::guard::canonical;
-use crate::work::{self, NewWait};
+use crate::work::{self, NewTodo};
 
 /// The option that approves an approval's to-do.
 pub const APPROVE: &str = "approve";
@@ -124,7 +124,7 @@ impl Todo {
         keeper: &AgentId,
     ) -> Result<(), StoreError> {
         let once_key = self.key.once_key();
-        let new = NewWait {
+        let new = NewTodo {
             goal: None,
             task: None,
             what: &self.what,
@@ -136,7 +136,7 @@ impl Todo {
             options: &self.options,
             due: None,
         };
-        work::wait_open(transaction, keeper, new).await?;
+        work::todo_open(transaction, keeper, new).await?;
         Ok(())
     }
 }
