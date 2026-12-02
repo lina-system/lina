@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2_0_11::Sha256;
+use uuid::Uuid;
 
 use crate::magpie::Magpie;
+use crate::server::Core;
 use crate::support;
 
 use super::hooks::{answers, configure, home};
@@ -102,18 +104,26 @@ async fn a_post_llm_call_target_gets_one_post_per_completed_turn_signed_over_its
     alpha(&database);
     let home = home(name);
     let target = Target::start(204, Duration::ZERO);
+    let secret = Uuid::new_v4().simple().to_string();
     configure(
         &home,
         json!({"hooks": {"outbound": [{
             "url": target.url(),
             "events": ["post_llm_call"],
             "name": "audit",
-            "secret": "webhook-secret",
+            "secret_env": "AUDIT_SECRET",
         }]}}),
         &[],
     );
     let magpie = Magpie::start(vec![answers()]);
-    let core = core(&database, &magpie, &home);
+    let core = Core::start_with(
+        &database,
+        &magpie,
+        &[
+            ("LINA_HOME", home.to_str().unwrap()),
+            ("AUDIT_SECRET", &secret),
+        ],
+    );
 
     post(&core, "alpha", "Say hello.").await;
 
@@ -123,7 +133,7 @@ async fn a_post_llm_call_target_gets_one_post_per_completed_turn_signed_over_its
     let [(headers, body)] = &taken[..] else {
         panic!("{} requests", taken.len())
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(b"webhook-secret").unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(body);
     let digest: String = mac
         .finalize()
