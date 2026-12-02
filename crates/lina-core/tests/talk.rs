@@ -16,6 +16,8 @@ mod read_file;
 mod round;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/telegram.rs"]
+mod telegram;
 #[path = "talk/turn.rs"]
 mod turn;
 
