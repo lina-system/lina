@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, GoalId, NewRun, NewTask, NewWait, Reading, StartedBy, TaskId, TaskKind, WaitId,
+    self, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId, TaskKind, TodoId,
 };
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
@@ -334,18 +334,18 @@ async fn store(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 1).await.unwrap()
 }
 
-/// An open goal of `owner` in a new conversation of kind goal, which no core function makes yet, and that
+/// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
 /// conversation.
-async fn goal(store: &Store, owner: &str, title: &str) -> (GoalId, Uuid) {
-    let owner = AgentId::new(owner);
+async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
+    let agent = AgentId::new(agent);
     let conversation: Uuid = store
-        .scoped(&owner, async |transaction| {
+        .scoped(&agent, async |transaction| {
             Ok(transaction
                 .query_one(
                     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
                      VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
                      RETURNING conversation_id",
-                    &[&owner.as_str()],
+                    &[&agent.as_str()],
                 )
                 .await?
                 .get(0))
@@ -354,7 +354,7 @@ async fn goal(store: &Store, owner: &str, title: &str) -> (GoalId, Uuid) {
         .unwrap();
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+            work::goal_open(transaction, &agent, conversation, title, "do it", None).await
         })
         .await
         .unwrap();
@@ -371,7 +371,6 @@ fn task(title: &str, doer: Option<&str>) -> NewTask {
         brief: format!("do {title}"),
         skills: Vec::new(),
         tool: None,
-        reviewer: None,
         after: Vec::new(),
     }
 }
@@ -383,12 +382,12 @@ async fn plan(store: &Store, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
         .unwrap()
 }
 
-/// An open wait on the person, kept by `keeper`.
-async fn wait(store: &Store, keeper: &str, goal: Option<GoalId>, what: &str) -> WaitId {
+/// An open to-do on the person, kept by `keeper`.
+async fn todo(store: &Store, keeper: &str, goal: Option<GoalId>, what: &str) -> TodoId {
     ask(store, keeper, goal, what, "", &[], "").await
 }
 
-/// An open wait that offers `options` and recommends one of them, or none when `recommend` is empty.
+/// An open to-do that offers `options` and recommends one of them, or none when `recommend` is empty.
 async fn ask(
     store: &Store,
     keeper: &str,
@@ -397,9 +396,9 @@ async fn ask(
     why: &str,
     options: &[&str],
     recommend: &str,
-) -> WaitId {
+) -> TodoId {
     let options: Vec<String> = options.iter().map(|option| (*option).to_owned()).collect();
-    let new = NewWait {
+    let new = NewTodo {
         goal,
         task: None,
         what,
@@ -412,7 +411,7 @@ async fn ask(
         due: None,
     };
     store
-        .shared(async |transaction| work::wait_open(transaction, &AgentId::new(keeper), new).await)
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new(keeper), new).await)
         .await
         .unwrap()
         .unwrap()
@@ -514,7 +513,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let store = store(&database).await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
-    let open_wait = wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     store::report(
         &store,
         "alpha",
@@ -730,7 +729,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "work",
             operation: "POST /work/items/{id}/answer",
             succeeds: Call::with(
-                format!("/work/items/{}/answer", open_wait.0),
+                format!("/work/items/{}/answer", open_todo.0),
                 json!({"text": "Tuesday"}),
             ),
             fails: Some(Call::with(
@@ -826,7 +825,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             // No If-Match.
             fails: Some(Call::to("/work/settings/rollback")),
         },
-        // The device is removed by the next row, before any wait changes, so the sender has nothing to send it.
+        // The device is removed by the next row, before any to-do changes, so the sender has nothing to send it.
         Row {
             file: "push",
             operation: "POST /push/subscriptions",
@@ -941,7 +940,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                     .collect();
                 assert_eq!(
                     kinds,
-                    BTreeSet::from(["goal", "task", "wait"].map(String::from))
+                    BTreeSet::from(["goal", "task", "todo"].map(String::from))
                 );
             }
             answers.push(answer);
@@ -1050,7 +1049,7 @@ async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own
         .await
         .into_iter()
         .filter(|item| item["kind"] == "goal")
-        .map(|item| (item["id"].clone(), item["owner"].clone()))
+        .map(|item| (item["id"].clone(), item["agent"].clone()))
         .collect();
     assert_eq!(
         goals,
@@ -1094,14 +1093,14 @@ async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
     assert_eq!(
         answer.json(),
         json!({"agents": [
-            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "reviewer": false},
-            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "reviewer": false},
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar."},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code."},
         ]})
     );
 }
 
 #[tokio::test]
-async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
+async fn a_task_handed_to_another_agent_shows_its_agent_and_its_doer() {
     let database = support::database("contract_doer");
     agents(&database);
     let store = store(&database).await;
@@ -1116,12 +1115,12 @@ async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
     let read = item(&core, handed.0).await;
 
     assert_eq!(read["kind"], "task");
-    assert_eq!(read["owner"], "alpha");
+    assert_eq!(read["agent"], "alpha");
     assert_eq!(read["doer"], "beta");
 }
 
 #[tokio::test]
-async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
+async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
     let database = support::database("contract_task_since");
     agents(&database);
     let store = store(&database).await;
@@ -1130,7 +1129,7 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
         .await
         .try_into()
         .unwrap();
-    // The task was planned an hour ago, so the time of the wait is not the task's own.
+    // The task was planned an hour ago, so the time of the to-do is not the task's own.
     store
         .shared(async |transaction| {
             Ok(transaction
@@ -1142,7 +1141,7 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
         })
         .await
         .unwrap();
-    let new = NewWait {
+    let new = NewTodo {
         goal: None,
         task: Some(planned),
         what: "Which class?",
@@ -1155,7 +1154,7 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
         due: None,
     };
     let asked = store
-        .shared(async |transaction| work::wait_open(transaction, &AgentId::new("alpha"), new).await)
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
         .await
         .unwrap()
         .unwrap();
@@ -1170,12 +1169,12 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
 }
 
 #[tokio::test]
-async fn the_person_s_list_holds_each_agent_s_open_wait_under_its_owner() {
+async fn the_person_s_list_holds_each_agent_s_open_to_do_under_its_agent() {
     let database = support::database("contract_person");
     agents(&database);
     let store = store(&database).await;
-    let alpha_wait = wait(&store, "alpha", None, "Sign the lease.").await;
-    let beta_wait = wait(&store, "beta", None, "Approve the budget.").await;
+    let alpha_todo = todo(&store, "alpha", None, "Sign the lease.").await;
+    let beta_todo = todo(&store, "beta", None, "Approve the budget.").await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
 
@@ -1185,7 +1184,7 @@ async fn the_person_s_list_holds_each_agent_s_open_wait_under_its_owner() {
         .map(|item| {
             (
                 item["id"].clone(),
-                item["owner"].clone(),
+                item["agent"].clone(),
                 item["on_person"].clone(),
             )
         })
@@ -1194,8 +1193,8 @@ async fn the_person_s_list_holds_each_agent_s_open_wait_under_its_owner() {
     assert_eq!(
         held,
         [
-            (json!(alpha_wait.0.to_string()), json!("alpha"), json!(true)),
-            (json!(beta_wait.0.to_string()), json!("beta"), json!(true)),
+            (json!(alpha_todo.0.to_string()), json!("alpha"), json!(true)),
+            (json!(beta_todo.0.to_string()), json!("beta"), json!(true)),
         ]
     );
 }
@@ -1230,7 +1229,7 @@ async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and
     read("running", "Working out a plan.").await;
 
     plan(&store, goal, &[task("Book the train", None)]).await;
-    wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     line("Waiting on the day.").await;
     let waiting = read("waiting", "Waiting on the day.").await;
     assert_ne!(waiting["detail"], json!([]));
@@ -1349,9 +1348,9 @@ fn changes(batch: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The `work` event of a wait.
-fn wait_event(id: impl std::fmt::Display) -> Value {
-    json!({"source": "work", "kind": "wait", "id": id.to_string()})
+/// The `work` event of a to-do.
+fn todo_event(id: impl std::fmt::Display) -> Value {
+    json!({"source": "work", "kind": "todo", "id": id.to_string()})
 }
 
 /// How many rows of `memory.events` the store holds after `cursor`.
@@ -1371,11 +1370,11 @@ async fn an_added_item_and_its_answer_each_reach_an_open_socket_once_and_a_recon
 
     let added = add(&core, "Buy milk").await["id"].clone();
     let batch = next_change(&mut socket).await;
-    assert_eq!(changes(&batch), [wait_event(added.as_str().unwrap())]);
+    assert_eq!(changes(&batch), [todo_event(added.as_str().unwrap())]);
 
     answer(&core, added.as_str().unwrap(), json!({"text": ""})).await;
     let batch = next_change(&mut socket).await;
-    assert_eq!(changes(&batch), [wait_event(added.as_str().unwrap())]);
+    assert_eq!(changes(&batch), [todo_event(added.as_str().unwrap())]);
     drop(socket);
 
     let first = add(&core, "Call the bank").await["id"].clone();
@@ -1385,8 +1384,8 @@ async fn an_added_item_and_its_answer_each_reach_an_open_socket_once_and_a_recon
     assert_eq!(
         changes(&replayed),
         [
-            wait_event(first.as_str().unwrap()),
-            wait_event(second.as_str().unwrap())
+            todo_event(first.as_str().unwrap()),
+            todo_event(second.as_str().unwrap())
         ]
     );
 }
@@ -1407,14 +1406,14 @@ async fn one_added_item_is_one_new_event_that_a_socket_at_the_old_cursor_gets_an
     let mut socket = connect(&core, Some(&cursor.to_string())).await;
     assert_eq!(
         changes(&next_change(&mut socket).await),
-        [wait_event(added.as_str().unwrap())]
+        [todo_event(added.as_str().unwrap())]
     );
     let held = items(&core, "?on_person=true").await;
     assert_eq!(ids(&held), [added.as_str().unwrap()]);
 }
 
 #[tokio::test]
-async fn each_write_path_appends_one_event_for_each_wait_it_changes() {
+async fn each_write_path_appends_one_event_for_each_to_do_it_changes() {
     let database = support::database("contract_write_counts");
     agents(&database);
     let store = store(&database).await;
@@ -1439,7 +1438,7 @@ async fn each_write_path_appends_one_event_for_each_wait_it_changes() {
         "Large",
     )
     .await;
-    let day = wait(&store, "alpha", None, "Which day?").await;
+    let day = todo(&store, "alpha", None, "Which day?").await;
     let note = ask(&store, "alpha", None, "Pick one.", "", &["A", "B"], "").await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
@@ -1468,7 +1467,7 @@ async fn each_write_path_appends_one_event_for_each_wait_it_changes() {
 }
 
 #[tokio::test]
-async fn an_answered_wait_reads_as_done_with_the_answer_and_the_person_as_who_answered() {
+async fn an_answered_to_do_reads_as_done_with_the_answer_and_the_person_as_who_answered() {
     let database = support::database("contract_write_answered");
     agents(&database);
     let magpie = Magpie::start(Vec::new());
@@ -1484,13 +1483,13 @@ async fn an_answered_wait_reads_as_done_with_the_answer_and_the_person_as_who_an
     assert_eq!(done.status, 200, "{}", done.body);
     let read = item(&core, added.parse().unwrap()).await;
     assert_eq!(read["state"], "done");
-    assert_eq!(read["wait"]["answer"], "Tuesday");
-    assert_eq!(read["wait"]["answered_by"], "person");
+    assert_eq!(read["todo"]["answer"], "Tuesday");
+    assert_eq!(read["todo"]["answered_by"], "person");
     assert_eq!(read["on_person"], false);
 }
 
 #[tokio::test]
-async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_recommended() {
+async fn a_to_do_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_recommended() {
     let database = support::database("contract_write_options");
     agents(&database);
     let store = store(&database).await;
@@ -1530,9 +1529,9 @@ async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_
     let core = Core::start(&database, &magpie);
 
     let read = item(&core, train.0).await;
-    assert_eq!(read["wait"]["options"], json!(["Train", "Plane"]));
-    assert_eq!(read["wait"]["recommend"], "Train");
-    assert_eq!(read["wait"]["reason"], reason);
+    assert_eq!(read["todo"]["options"], json!(["Train", "Plane"]));
+    assert_eq!(read["todo"]["recommend"], "Train");
+    assert_eq!(read["todo"]["reason"], reason);
 
     let unknown = answer(&core, train.0, json!({"option": "nope"})).await;
     assert_eq!(
@@ -1571,8 +1570,8 @@ async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_
         (200, vec![hotel.0.to_string()])
     );
 
-    assert_eq!(item(&core, train.0).await["wait"]["answer"], "Plane");
-    assert_eq!(item(&core, hotel.0).await["wait"]["answer"], "Inn");
+    assert_eq!(item(&core, train.0).await["todo"]["answer"], "Plane");
+    assert_eq!(item(&core, hotel.0).await["todo"]["answer"], "Inn");
     assert_eq!(item(&core, visa.0).await["state"], "waiting");
     let again = answer(&core, train.0, json!({"option": "Train"})).await;
     assert_eq!(
@@ -1582,7 +1581,7 @@ async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_
 }
 
 #[tokio::test]
-async fn a_revised_wait_keeps_its_id_and_card_one_event_arrives_and_a_new_option_ends_it() {
+async fn a_revised_to_do_keeps_its_id_and_card_one_event_arrives_and_a_new_option_ends_it() {
     let database = support::database("contract_write_revise");
     agents(&database);
     let store = store(&database).await;
@@ -1632,20 +1631,20 @@ async fn a_revised_wait_keeps_its_id_and_card_one_event_arrives_and_a_new_option
         options: &options,
     };
     let revised = store
-        .shared(async |transaction| work::wait_revise(transaction, asked, revision).await)
+        .shared(async |transaction| work::todo_revise(transaction, asked, revision).await)
         .await
         .unwrap();
     assert!(revised);
 
     assert_eq!(
         changes(&next_change(&mut socket).await),
-        [wait_event(asked.0)]
+        [todo_event(asked.0)]
     );
     let read = item(&core, asked.0).await;
     assert_eq!(read["id"], asked.0.to_string());
     assert_eq!(read["state"], "waiting");
-    assert_eq!(read["wait"]["options"], json!(["Thu", "Fri"]));
-    assert_eq!(read["wait"]["answer"], Value::Null);
+    assert_eq!(read["todo"]["options"], json!(["Thu", "Fri"]));
+    assert_eq!(read["todo"]["answer"], Value::Null);
     let ended = answer(&core, asked.0, json!({"option": "Fri"})).await;
     assert_eq!(
         (ended.status, answered(&ended)),
