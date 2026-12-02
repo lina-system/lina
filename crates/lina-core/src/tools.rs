@@ -3,6 +3,8 @@
 mod budget;
 mod file_policy;
 pub mod guard;
+#[cfg(feature = "test-tools")]
+mod probe;
 mod read_file;
 
 use std::collections::BTreeMap;
@@ -60,6 +62,10 @@ impl Tools {
             home: home.clone(),
         };
         tools.register("read_file", read_file::entry(workdir, home));
+        #[cfg(feature = "test-tools")]
+        if std::env::var_os("LINA_CORE_PROBE").is_some() {
+            tools.register("probe", probe::entry());
+        }
         tools
     }
 
@@ -126,6 +132,12 @@ impl Tools {
             results.extend(future::join_all(started).await);
         }
         results
+    }
+
+    /// Whether a call may have had an effect once it started; a call the table refuses never runs.
+    pub fn writes(&self, name: &str, arguments: &Value) -> bool {
+        self.check(name, arguments)
+            .is_ok_and(|entry| (entry.sharing)(arguments).writes)
     }
 
     /// The call's entry, or the refusal the model reads instead of a result.
