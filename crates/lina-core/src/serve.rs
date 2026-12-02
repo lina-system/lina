@@ -78,6 +78,12 @@ enum Refusal {
     UnknownAgent(AgentId),
     InvalidFilter,
     UnknownItem,
+    EmptyText,
+    InvalidDue,
+    InvalidAnswer,
+    NotAnOption,
+    NoRecommendation,
+    NotOpen,
     Store,
 }
 
@@ -121,6 +127,36 @@ impl IntoResponse for Refusal {
                 "unknown_item",
                 "no goal, task or wait has this id".to_owned(),
             ),
+            Self::EmptyText => (
+                StatusCode::BAD_REQUEST,
+                "empty_text",
+                "text is empty".to_owned(),
+            ),
+            Self::InvalidDue => (
+                StatusCode::BAD_REQUEST,
+                "invalid_due",
+                "due must be a date as YYYY-MM-DD".to_owned(),
+            ),
+            Self::InvalidAnswer => (
+                StatusCode::BAD_REQUEST,
+                "invalid_answer",
+                "the body holds exactly one of option, text and rest: as_recommended".to_owned(),
+            ),
+            Self::NotAnOption => (
+                StatusCode::BAD_REQUEST,
+                "not_an_option",
+                "the wait offers no such option".to_owned(),
+            ),
+            Self::NoRecommendation => (
+                StatusCode::BAD_REQUEST,
+                "no_recommendation",
+                "the wait has no recommendation".to_owned(),
+            ),
+            Self::NotOpen => (
+                StatusCode::CONFLICT,
+                "not_open",
+                "the item is not an open wait".to_owned(),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -152,8 +188,9 @@ pub async fn serve(
         .route("/agents", get(items::agents))
         .route("/agents/{agent}/talk", post(talk).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
-        .route("/work/items", get(items::list))
+        .route("/work/items", get(items::list).post(items::add))
         .route("/work/items/{id}", get(items::one))
+        .route("/work/items/{id}/answer", post(items::answer))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(

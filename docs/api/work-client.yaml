@@ -1,17 +1,20 @@
-# The work view the app reads (lina#1365, design on lina#1099): one list of items, where a goal, a task and a wait on
-# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items and GET /work/items/{id},
-# and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
-# of the Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
-# tests/hermes_cli/test_lina_reports_api.py validate served JSON against them.
+# The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
+# task and a wait on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
+# GET /work/items/{id}, POST /work/items and POST /work/items/{id}/answer, and crates/lina-core/tests/contract.rs
+# validates what it serves against this file. The other paths and the schemas of the Python work API below stay until
+# their tests go: tests/hermes_cli/test_kanban_work_api.py and tests/hermes_cli/test_lina_reports_api.py validate
+# served JSON against them.
 openapi: 3.0.3
 info:
   title: LINA work API
   version: 0.1.0
   description: >
     The work view as data. A goal, a task and a wait on the person are each one Item, and every view is a filter over
-    the one list. Each item read needs the token in X-Hermes-Session-Token, answers an ETag, and answers 304 when it
+    the one list. Each item path needs the token in X-Hermes-Session-Token, answers an ETag, and answers 304 when it
     comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
-    seconds. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
+    seconds. The person adds an item with POST /work/items and answers a wait with POST /work/items/{id}/answer; the
+    core serves both, and every change they make is one event on the events socket. The schemas of the Python work
+    API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
 paths:
@@ -89,6 +92,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    post:
+      operationId: addItem
+      summary: Add an item of the person's own, a wait that an agent keeps.
+      description: >
+        Opens a wait with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store
+        wakes every events socket with one `work` event of kind `wait`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewItem"
+      responses:
+        "201":
+          description: The new item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: "`empty_text`: the text is empty after trimming. `invalid_due`: `due` is not a date as YYYY-MM-DD."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`: the core serves no agent with this id."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items/{id}:
     get:
       operationId: getItem
@@ -126,30 +172,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /work/inbox/{id}/answer:
+  /work/items/{id}/answer:
     post:
-      operationId: answerWorkInboxItem
-      summary: Comment on the card as the owner; unblock it when it is blocked for input.
+      operationId: answerItem
+      summary: The person answers an open wait.
+      description: >
+        The body holds exactly one of `option`, `text` and `rest`. An option ends the wait with that option, which the
+        wait must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest`
+        ends this wait and every other open wait of the same goal that has a recommendation, each with its own
+        recommendation; a wait without one stays open. The core writes `answered_by` as `person`. It answers the
+        items it changed, the wait in the path first, and each change is one `work` event.
       parameters:
         - $ref: "#/components/parameters/Id"
-        - $ref: "#/components/parameters/Board"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AnswerRequest"
+              $ref: "#/components/schemas/Answer"
       responses:
         "200":
-          description: The answer was recorded.
+          description: The items the answer ended.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AnswerResult"
+                $ref: "#/components/schemas/Items"
         "400":
-          description: Empty text, or the author is the card's assignee.
+          description: >
+            `invalid_answer`: the body is not one of the three. `not_an_option`: the wait offers no such option.
+            `no_recommendation`: `rest` on a wait with no recommendation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: No such card.
+          description: "`unknown_item`: the id is not a uuid, or no goal, task or wait has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_open`: the item is a goal, a task or a wait that has ended."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   # Reports (lina#263): served by hermes_cli/web_routers/lina_reports.py under /api/lina, behind the same dashboard
   # auth gate. tests/hermes_cli/test_lina_reports_api.py validates served JSON against these schemas. An update is
   # announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent).
@@ -870,17 +949,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InboxQuestion"
-    AnswerRequest:
-      type: object
-      additionalProperties: false
-      required: [text]
-      properties:
-        text:
-          type: string
-          minLength: 1
-        author:
-          type: string
-          default: owner
     ReportSummary:
       type: object
       additionalProperties: false
@@ -1029,6 +1097,44 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Item"
+    NewItem:
+      type: object
+      additionalProperties: false
+      required: [agent, text]
+      properties:
+        agent:
+          type: string
+          description: The agent that keeps the item.
+        text:
+          type: string
+          description: What is asked, one sentence; trimmed, and not empty.
+        due:
+          type: string
+          format: date
+          nullable: true
+          description: YYYY-MM-DD.
+    Answer:
+      description: Exactly one of an option, the person's words, or the rest as recommended.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [option]
+          properties:
+            option:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [text]
+          properties:
+            text:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [rest]
+          properties:
+            rest:
+              type: string
+              enum: [as_recommended]
     Item:
       description: >
         One row of the work record: a goal, a task or a wait on the person. The person holds it while `on_person` is
