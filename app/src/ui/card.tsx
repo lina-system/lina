@@ -1,13 +1,17 @@
 import { useEffect } from "preact/hooks";
 import { finalItems, type Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
-import { navigate } from "../router";
+import { navigate, openTodoPanel, parse } from "../router";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
 
-/** A tap on a card's row. Today the detail the app has for that kind of row; the card's own detail is lina-app#96's. */
+/**
+ * A tap on a card's row. Today the detail the app has for that kind of row; the card's own detail is lina-app#96's. In
+ * the to-do list the main area never switches: the detail opens in its panel (lina-app#295).
+ */
 export function openDetail(item: Item): void {
+  if (parse(window.location.hash).name === "todos") return openTodoPanel({ kind: "detail", id: item.id });
   navigate({ name: item.kind === "goal" ? "goal" : item.kind === "task" ? "card" : "item", id: item.id });
 }
 

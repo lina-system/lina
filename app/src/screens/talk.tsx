@@ -323,9 +323,10 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * A window's messages: the owner's on the right, plain text; the agent's on the left under its mark and name, its
  * markdown drawn; a date between days. A new message keeps the window at the bottom, and the owner's own always goes
  * there; read up, the window stays put and 맨 아래로 counts what came in (lina-app#187). `after` draws one line under
- * the group that holds the message it names.
+ * the group that holds the message it names. `mark` names the item whose card the window opens at, brought into view
+ * and marked briefly once it is drawn (lina-app#295).
  */
-function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren } }) {
+function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -368,6 +369,21 @@ function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: 
     if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
     else if (lines.length > before.count) setUnseen((count) => count + lines.length - before.count);
   }, [lines.length, last?.key, last?.text, lastMine]);
+
+  // After the move to the end above: the card the window opens at, once, when its message is drawn.
+  const marked = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // Opened with no card (an agent's heading), the window forgets the last one, so that card can be opened at again.
+    if (!mark) marked.current = null;
+    if (!mark || marked.current === mark) return;
+    const card = [...(list.current?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
+    if (!card) return;
+    marked.current = mark;
+    card.scrollIntoView?.({ block: "center" });
+    card.classList.remove("is-marked");
+    void card.offsetWidth;
+    card.classList.add("is-marked");
+  }, [mark, lines.length]);
 
   return (
     <>
@@ -983,9 +999,9 @@ export function TalkHead({ agent }: { agent: string }) {
 /**
  * The owner's own window on one agent (lina#482): the earlier turns read from the core, then this page's turns, the
  * reply streaming in under the agent's mark. It is the agent's app conversation, not its messenger chat. Its head is
- * TalkHead, in the bar above it.
+ * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295).
  */
-export function AgentTalk({ agent, children }: { agent: string; children?: ComponentChildren }) {
+export function AgentTalk({ agent, card, children }: { agent: string; card?: string; children?: ComponentChildren }) {
   const { model, store } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
@@ -1221,7 +1237,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
           </p>
         ) : null}
         {shown.length ? (
-          <Thread lines={shown} agent={agent} />
+          <Thread lines={shown} agent={agent} mark={card} />
         ) : lines === null ? null : (
           <p class="empty" data-testid="no-turns">
             {historyError ? W.historyFailed : W.noTurns}

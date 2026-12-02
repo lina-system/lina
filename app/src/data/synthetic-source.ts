@@ -412,6 +412,8 @@ export class SyntheticSource implements Source {
   private readonly talkRefusal: TalkRefusal | null;
   /** `&reports=demo`: the first agent's window holds the lines that sent the synthetic reports. */
   private readonly reportsDemo: boolean;
+  /** `&todos=list`: each agent's window holds the card of each of its open goals and to-dos, as the core writes them (lina-app#295). */
+  private readonly todoCards: boolean;
   /** `&cards=demo`: the card rows, their cards in the first agent's window, and a typed line answers its open question. */
   private readonly cardsDemo: boolean;
   /** The owner's window on each agent, as its gateway keeps it: the first agent has two earlier turns, the rest none. */
@@ -449,8 +451,9 @@ export class SyntheticSource implements Source {
   private readonly signing = new Set<string>();
 
   /** `scene` shares another source's copy, like a second device reading the same core. */
-  constructor(options: { seed?: number; now?: number; checksError?: boolean; noRunning?: boolean; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; checksError?: boolean; noRunning?: boolean; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false;
+    this.todoCards = options.todoList ?? false;
     this.cardsDemo = options.cards ?? false;
     this.staleNext = options.settings === "stale";
     this.raceNext = options.settings === "race";
@@ -468,6 +471,7 @@ export class SyntheticSource implements Source {
         manyTodos: options.manyTodos,
         delegatedTodos: options.delegatedTodos,
         manyFinished: options.manyFinished,
+        todoList: options.todoList,
         cards: this.cardsDemo,
         settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
       });
@@ -765,6 +769,13 @@ export class SyntheticSource implements Source {
               ...(this.cardsDemo ? cardMessages(agent, day + 180) : []),
             ]
           : [];
+      // A card is a message the core writes with an item `ref` and no words, when the item is made.
+      if (this.todoCards) {
+        const cards = this.scene.rows
+          .filter((row) => row.agent === agent && row.state !== "done" && row.state !== "dropped" && (row.kind === "goal" || (row.kind === "todo" && row.on_person)))
+          .map((row) => ({ id: `card-${row.id}`, role: "assistant" as const, content: "", ref: { kind: "item" as const, id: row.id }, timestamp: row.since }));
+        kept = [...cards, ...kept].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+      }
       this.agentTalks.set(agent, kept);
     }
     return kept;

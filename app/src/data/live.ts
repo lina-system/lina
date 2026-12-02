@@ -1,4 +1,4 @@
-import { finalItems, SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/client";
+import { SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/client";
 import type { ChangeSocket } from "./source";
 import type { Store, Want } from "./store";
 
@@ -31,8 +31,8 @@ export const SETTINGS_ROUTES: Want = [["settings"], ["settingsHistory", SETTINGS
 export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
 
 /**
- * The routes one change touches. work: the record's rows (the open and final lists, and the item); settings: a new
- * revision of the work settings (the settings, their history and the model list). talk: a turn added to an agent's app
+ * The routes one change touches. work: the record's rows (the open list, the final one as far as it was read, and the
+ * item); settings: a new revision of the work settings (the settings, their history and the model list). talk: a turn added to an agent's app
  * conversation names no snapshot route; the stream tells the store, and the agent's row and open window read it again
  * (talkAgents). reports: a report written or given a new version (lina#263): the report and each of its versions a
  * screen read (`<id>@<n>`, whose history and newest move too, lina-app#274), read again only where a screen read them, and
@@ -43,7 +43,8 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
   for (const event of events) {
     switch (event.source) {
       case "work":
-        routes.push(["items"], ["items", finalItems()], ["item", event.id]);
+        // The final rows as far as they were paged (lina-app#295): a change never drops a page already read.
+        routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id]);
         break;
       case "settings":
         routes.push(...SETTINGS_REVISED);

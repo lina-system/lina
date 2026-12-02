@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ago, duration, total, until } from "./time";
+import { ago, duration, until } from "./time";
 import * as words from "./words";
 
 // The phrases the owner's table rules out (lina-app#92, #123, #125), as they can appear inside a longer line.
@@ -23,7 +23,7 @@ function strings(value: unknown): string[] {
 
 test("words.ts and the time line builders carry no banned phrase", () => {
   const { BANNED_WORDS: _list, ...shown } = words;
-  const lines = [...strings(shown), ...[30, 59 * 60, 3 * 3600, 2 * 86400].flatMap((seconds) => [duration(seconds), ago(seconds), total(seconds), until(seconds)])];
+  const lines = [...strings(shown), ...[30, 59 * 60, 3 * 3600, 2 * 86400].flatMap((seconds) => [duration(seconds), ago(seconds), until(seconds)])];
   expect(lines.length).toBeGreaterThan(300);
   const found = lines.filter((line) => BANNED.some((word) => (typeof word === "string" ? line.includes(word) : word.test(line))));
   expect([...new Set(found)]).toEqual([]);

@@ -11,7 +11,7 @@ const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race
 /**
  * The core by default, on the origin the app is served from. `?source=synthetic` or the build flag
  * `VITE_LINA_SOURCE=synthetic` selects the synthetic scene (tests, captures, verify.mjs), whose variants are the query
- * options read below: `&error=checks`, `&running=none`, `&todos=many|delegated`, `&finished=many`, `&talk=`, `&live=`,
+ * options read below: `&error=checks`, `&running=none`, `&todos=many|delegated|list`, `&finished=many`, `&talk=`, `&live=`,
  * `&push=off`, `&settings=`, `&reports=demo` and `&cards=demo`.
  */
 export function chooseSource(location: Pick<Location, "search"> = window.location, flag: string | undefined = import.meta.env.VITE_LINA_SOURCE): Source {
@@ -27,6 +27,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       manyTodos: params.get("todos") === "many",
       delegatedTodos: params.get("todos") === "delegated",
       manyFinished: params.get("finished") === "many",
+      todoList: params.get("todos") === "list",
       talk: talk && TALK_REFUSALS.includes(talk) ? (talk as TalkRefusal) : null,
       live: live && STREAM_SCRIPTS.includes(live) ? (live as StreamScript) : "ok",
       pushOff: params.get("push") === "off",
