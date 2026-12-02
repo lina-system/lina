@@ -598,7 +598,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .chain(answers.iter().map(Answer::text));
     for text in searched {
         for secret in [TOKEN, KEY] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+            // A fixed message, so a failure does not print the secret it found.
+            assert!(
+                !text.contains(secret),
+                "the token or the model key is in the core's output, an event or an answer"
+            );
         }
     }
 }
@@ -735,6 +739,52 @@ async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
     assert_eq!(read["kind"], "task");
     assert_eq!(read["owner"], "alpha");
     assert_eq!(read["doer"], "beta");
+}
+
+#[tokio::test]
+async fn a_wait_on_a_task_moves_the_task_s_time() {
+    let database = support::database("contract_task_since");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let [planned] = plan(&store, goal, &[task("Book the train", None)])
+        .await
+        .try_into()
+        .unwrap();
+    // The task was planned an hour ago, so the time of the wait is not the task's own.
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .execute(
+                    "UPDATE work.tasks SET state_at = state_at - interval '1 hour' WHERE task_id = $1",
+                    &[&planned.0],
+                )
+                .await?)
+        })
+        .await
+        .unwrap();
+    let new = NewWait {
+        goal: None,
+        task: Some(planned),
+        what: "Which class?",
+        why: "",
+        recommend: "",
+        material: "",
+        awaited: None,
+        once_key: None,
+    };
+    let asked = store
+        .shared(async |transaction| work::wait_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let read = item(&core, planned.0).await;
+
+    assert_eq!(read["state"], "waiting");
+    assert_eq!(read["since"], item(&core, asked.0).await["since"]);
 }
 
 #[tokio::test]
