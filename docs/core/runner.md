@@ -16,6 +16,13 @@ tools the machine names and the time it was seen.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes.
 
+The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
+`SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
+answer carries the files of the task's skills and of the skills those call, with one version of the whole folder. When a
+named or called skill is not there, the run ends `unjudged` with cause `skills: ...` and waits for the owner. The runner
+writes each skill as `lina-<name>` under the tool's skills folder in `work/` (`work/skills/` for a tool with none),
+excludes it from the checkout and names it in the brief. Nothing is written outside the task's folder.
+
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 Every 10 seconds the core rejects each `running` run whose lease ran out with cause `lost` and queues its task's next
 attempt for any machine, in one commit. The first time is one lease after the core started: the leases ran on while

@@ -11,6 +11,7 @@ mod prompt;
 mod redact;
 mod references;
 mod round;
+pub mod run_skills;
 pub mod schedule;
 pub mod serve;
 mod split;

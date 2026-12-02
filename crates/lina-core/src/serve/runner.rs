@@ -2,6 +2,7 @@
 //! the leases of the runs it holds, and reports each run's end under its claim. It authenticates by its machine token,
 //! not the app token. And the lost-machine rule, which its own tick applies to a run whose lease ran out.
 
+use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use uuid::Uuid;
 
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
+use crate::run_skills::{self, Skills};
+use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
 use crate::{judge, subagent};
@@ -76,20 +79,38 @@ struct Given {
     brief: String,
     repo: Option<String>,
     base: Option<String>,
+    /// The files of the task's skills; None for a task that names none.
+    skills: Option<Skills>,
 }
 
-impl From<Claimed> for Given {
-    fn from(claimed: Claimed) -> Self {
-        Given {
-            run: claimed.run.0,
-            claim: claimed.claim.0,
-            task: claimed.task.0,
-            tool: claimed.tool,
-            brief: claimed.brief,
-            repo: claimed.repo,
-            base: claimed.base,
+/// The claimed run with its skills. A run whose skills cannot be read is not given: it ends unjudged.
+async fn give(
+    transaction: &Transaction<'_>,
+    home: &FsPath,
+    claimed: Claimed,
+) -> Result<Option<Given>, StoreError> {
+    let skills = if claimed.skills.is_empty() {
+        None
+    } else {
+        match run_skills::gather(&home.join("skills"), &claimed.skills) {
+            Ok(skills) => Some(skills),
+            Err(error) => {
+                let cause = format!("skills: {error}");
+                work::run_unstarted(transaction, claimed.run, claimed.claim, &cause).await?;
+                return Ok(None);
+            }
         }
-    }
+    };
+    Ok(Some(Given {
+        run: claimed.run.0,
+        claim: claimed.claim.0,
+        task: claimed.task.0,
+        tool: claimed.tool,
+        brief: claimed.brief,
+        repo: claimed.repo,
+        base: claimed.base,
+        skills,
+    }))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -204,7 +225,7 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> Result<Json<Answer>, Refusal> {
     let token = bearer(&headers)?;
-    let (stop, claimed) = app
+    let (stop, run) = app
         .services
         .store
         .shared(async |transaction| {
@@ -236,13 +257,17 @@ async fn poll(
             } else {
                 None
             };
-            Ok(Some((stop, claimed)))
+            let run = match claimed {
+                Some(claimed) => give(transaction, &app.services.home, claimed).await?,
+                None => None,
+            };
+            Ok(Some((stop, run)))
         })
         .await
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
     Ok(Json(Answer {
-        run: claimed.map(Given::from),
+        run,
         stop,
         lease: app.lease.as_secs_f64(),
     }))
