@@ -139,7 +139,7 @@ pub fn round(
             proof: kept.proof.clone(),
             update,
             every,
-            folder: folder.join("proof").join(kept.tool.name),
+            folder: folder.join(format!("proof-{}", kept.tool.name)),
         };
         tokio::spawn(check(index, job, notes.clone()));
     }
@@ -151,7 +151,8 @@ struct Job {
     proof: Option<Proof>,
     update: bool,
     every: Every,
-    /// The empty folder of the proof run.
+    /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
+    /// for the person the wait asks.
     folder: PathBuf,
 }
 
@@ -280,6 +281,7 @@ async fn prove(job: &Job) -> Result<(), String> {
         .map_err(|error| format!("the proof run could not be set up: {error}"))?;
     let written = fs::read_to_string(job.folder.join("proof.txt"));
     if written.is_ok_and(|text| text.trim() == token) {
+        let _ = fs::remove_dir_all(&job.folder);
         return Ok(());
     }
     let output = fs::read(job.folder.join("output.log")).unwrap_or_default();

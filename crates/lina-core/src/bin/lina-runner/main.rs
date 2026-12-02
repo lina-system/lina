@@ -1,6 +1,6 @@
 //! `lina-runner`, the work machine's half of the runner protocol (build 3 design on lina#1306): it polls the core for
 //! runs, drives each in its task's folder with a coding tool, holds their leases with its polls and reports each end.
-//! It reads only its folder: state.json, which the join writes, and tasks/.
+//! It reads only its folder: state.json, which the join writes, tasks/, and the proof-<tool>/ of a proof that failed.
 
 mod drive;
 mod folder;
