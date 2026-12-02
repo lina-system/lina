@@ -2,6 +2,8 @@
 //! call that takes a conversation past a server's spend limit, wait for the person's approval before the server hears
 //! of them.
 
+use std::time::Instant;
+
 use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
@@ -9,10 +11,11 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 
 use super::mcp::{call, called, core, home, log, parsed, stdio};
-use super::{Frame, alpha, client, data, events, frames, read, send, stop, turns};
+use super::{Frame, WAIT, alpha, client, data, events, frames, more, read, send, stop, turns};
 
 /// Reads the stream until a whole approval.request frame arrived, and returns the frames so far.
 async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Vec<Frame> {
+    let deadline = Instant::now() + WAIT;
     loop {
         let whole = body
             .find("event: approval.request\n")
@@ -20,12 +23,10 @@ async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Vec<Frame> 
         if let Some(end) = whole {
             return frames(&body[..end]);
         }
-        let chunk = stream
-            .chunk()
-            .await
-            .unwrap()
-            .unwrap_or_else(|| panic!("the stream ended with no approval.request: {body}"));
-        body.push_str(&String::from_utf8_lossy(&chunk));
+        assert!(
+            more(stream, body, deadline, "a whole approval.request").await,
+            "the stream ended with no approval.request: {body}"
+        );
     }
 }
 
