@@ -1,6 +1,8 @@
 pub mod artifacts;
 mod ask;
+mod compress;
 mod events;
+pub mod forge;
 mod frames;
 pub mod judge;
 pub mod mcp;

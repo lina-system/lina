@@ -13,9 +13,10 @@ agent's rows.
 
 ## How a turn is stored
 
-The system prompt is assembled when the conversation is created and never changes after: the base text
-(`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
-prompt plus the stored messages of the conversation up to the turn's own, in order: every owner's message, every row
+The system prompt is assembled when the conversation is created and changes only at a compression
+([compress.md](compress.md)): the base text (`crates/lina-core/src/base.md`), then the agent's name, its field and its
+persona. Each request to magpie is that prompt, then the conversation's summary block when it has one, plus the
+stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's message, every row
 of a complete or interrupted turn, and every row of the turn that is running. A call with no stored result is left
 out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn

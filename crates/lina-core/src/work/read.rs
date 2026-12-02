@@ -24,8 +24,15 @@ macro_rules! item_select {
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
-                WHEN 'goal' THEN (SELECT json_build_object('direction', g.direction, 'decided', g.decided)
-                                  FROM work.goals g WHERE g.goal_id = i.item_id)
+                WHEN 'goal' THEN (SELECT json_build_object(
+                        'direction', g.direction, 'decided', g.decided,
+                        'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
+                        'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END)
+                    FROM work.goals g
+                    CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
+                            count(*) FILTER (WHERE state <> 'dropped') AS planned
+                        FROM work.tasks WHERE goal_id = g.goal_id) n
+                    WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'attempt', r.attempt, 'state', r.state, 'cause', r.cause, 'machine', m.name,
