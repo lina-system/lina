@@ -19,10 +19,12 @@ use super::{
 const OFFERED: &[&str] = &[
     "checklist",
     "clarify",
+    "open",
     "patch",
     "read_file",
     "report",
     "routine_set",
+    "search",
     "search_files",
     "terminal",
     "write_file",

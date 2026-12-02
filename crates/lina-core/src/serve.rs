@@ -56,7 +56,7 @@ pub struct Core {
     pub model: Magpie,
     /// Who may write through the app.
     pub owner: Owner,
-    /// The MCP servers started before the core listened; every turn offers their tools.
+    /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.

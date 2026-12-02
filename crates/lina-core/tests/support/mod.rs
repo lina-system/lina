@@ -5,11 +5,15 @@
 use std::env;
 use std::ffi::OsStr;
 use std::net::TcpListener;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustix::io::Errno;
+use rustix::process::{Pid, setpgid, test_kill_process};
 
 const OWNER_PASSWORD: &str = "owner";
 const APP_PASSWORD: &str = "app";
@@ -27,7 +31,7 @@ enum Postgres {
 struct Store {
     postgres: Postgres,
     port: String,
-    // The pipe to its stdin closes when this process ends, however it ends; the watchdog then removes the store.
+    // The pipe closes when this process ends, and that is what wakes the child.
     _watchdog: Child,
 }
 
@@ -92,9 +96,58 @@ fn watchdog<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Child {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // A terminal interrupt or a job kill signals this process's whole group. The child that removes the
+    // store has to be outside that group, or it dies before the removal and the store stays up.
+    unsafe {
+        // SAFETY: setpgid is a plain syscall on integers, safe between fork and exec.
+        watchdog.pre_exec(|| Ok(setpgid(None, None)?));
+    }
     watchdog
         .spawn()
         .unwrap_or_else(|error| panic!("could not run {watchdog:?}: {error}"))
+}
+
+/// The pid recorded in a container name this helper minted (`lina-core-test-<pid>-<nanos>`).
+fn test_container_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("lina-core-test-")?;
+    let (pid, started) = rest.split_once('-')?;
+    if started.is_empty() || !started.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// `ESRCH` is the only answer that means the owner is gone. A permission error means the pid exists
+/// and may belong to a live run, so that container stays.
+fn owner_is_dead(pid: u32) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(pid) = Pid::from_raw(raw) else {
+        return false;
+    };
+    matches!(test_kill_process(pid), Err(Errno::SRCH))
+}
+
+/// Removes containers a dead run left. A name that carries this process's own id is one too: this runs
+/// before the run starts its container, so that name can only be a pid reused from a dead run.
+fn reap_dead_containers() {
+    let listed = run(&mut docker(&[
+        "ps",
+        "--all",
+        "--filter",
+        "name=^lina-core-test-",
+        "--format",
+        "{{.Names}}",
+    ]));
+    for name in listed.lines() {
+        let Some(pid) = test_container_pid(name) else {
+            continue;
+        };
+        if pid == process::id() || owner_is_dead(pid) {
+            output(&mut docker(&["rm", "--force", name]));
+        }
+    }
 }
 
 /// The bin directory of the Postgres on PATH, when that Postgres has the vector extension; the rule of the Python
@@ -186,6 +239,7 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
 }
 
 fn start_container(name: String) -> Store {
+    reap_dead_containers();
     let watchdog = watchdog(r#"cat >/dev/null; docker rm --force "$1""#, &[&name]);
 
     run(docker(&["run", "--detach", "--rm", "--name", &name])
