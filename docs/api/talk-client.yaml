@@ -116,16 +116,17 @@ paths:
             `talk.started` comes at once, then `done` alone once the running turn took the message at its next step,
             or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message
             waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a
-            question to the person is open in the conversation, the message is the answer to that question, and its
-            frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names
-            no turn. Each `message.started` opens one message of the reply, and a turn can carry several;
+            question to the person is open in the conversation, a message without images is the answer to that
+            question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows
+            `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can
+            carry several;
             `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
             `preview`, all before the messages of the final answer. Once the turn is stored, one
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
             `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
-            waited has no `run.started`. A message the core writes during the turn that points at an item or a report
+            waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report
             is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it
             is stored when it is written, so it stays when the turn fails or is stopped.
           content:
@@ -145,7 +146,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "413":
-          description: The message is longer than 4000 characters (`message_too_long`).
+          description: >
+            The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger
+            than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context
+            window (`references_too_large`).
           content:
             application/json:
               schema:
@@ -195,7 +199,9 @@ paths:
       summary: Stop the agent's turns in the owner's app window. The core only.
       description: >
         Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as
-        interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays:
+        interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message
+        opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and
+        `done`. What a stopped turn had stored stays:
         the owner's message, and each tool call with its result. The text of a reply that was still streaming is not
         stored. A tool that was running is ended; a call that may have had an effect is stored with an
         `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests.
@@ -204,8 +210,9 @@ paths:
       responses:
         "204":
           description: >
-            The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing.
-            It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+            The stop was taken, whether or not a turn was running. With none running, none waiting, and no message
+            still fetching a reference, it changes nothing. It does not wait for the turn to end. The turn's own
+            stream says so with `run.cancelled`.
         "401":
           description: The session token is missing or wrong (`unauthorized`).
           content:
@@ -232,12 +239,23 @@ components:
           type: string
           minLength: 1
           maxLength: 4000
-          description: The owner's words; surrounding whitespace is dropped.
+          description: >
+            The owner's words; surrounding whitespace is dropped. The core only: it expands the `@file:` and `@url:`
+            references in it before the message is stored (docs/core/talk.md, References in a message).
         after_this:
           type: boolean
           default: false
           description: >
             The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
+        images:
+          type: array
+          items:
+            type: string
+          default: []
+          description: >
+            The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in
+            order. Together they are at most 20 MiB; more is refused with 413 `image_too_large` and nothing is
+            stored.
     Error:
       type: object
       required: [error]

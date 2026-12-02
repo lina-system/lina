@@ -246,11 +246,6 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-def _resolve_api_mode(agent, api_mode, base_url):
-    """Set ``agent.api_mode``: chat completions is the only transport."""
-    agent.api_mode = "chat_completions"
-
-
 def _set_defaults(agent, table: dict[str, Any]) -> None:
     """Assign each ``name -> value`` on ``agent``; callables are factories (fresh per agent)."""
     for name, value in table.items():
@@ -1682,7 +1677,7 @@ def init_agent(
         key: value for key, value in (capabilities or {}).items()
         if isinstance(key, str) and isinstance(value, bool)
     }
-    _resolve_api_mode(agent, api_mode, base_url)
+    agent.api_mode = "chat_completions"
 
     # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:

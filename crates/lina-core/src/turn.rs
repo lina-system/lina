@@ -6,6 +6,7 @@
 use std::error::Error as _;
 use std::iter;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,7 +20,7 @@ use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
 use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -29,7 +30,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
 
 /// An agent the core serves: a row with a model that is not deleted.
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
+const AGENT: &str =
+    "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir,
+        context_window
     FROM memory.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 
 const CREATE_CONVERSATION: &str =
@@ -51,14 +54,16 @@ const QUEUE_TURN: &str =
 const START_TURN: &str =
     "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
-/// The turn's words under a first line that names who opened it and tells the model the date in the agent's time zone.
-pub(crate) const FIRST_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
-                                 role, speaker, scope, content, content_sha256, ts)
-    SELECT $1, 'agent', $2, $3, $3, $4, 'user', $7, 'agent', content,
-           encode(sha256(convert_to(content, 'UTF8')), 'hex'), now()
-    FROM (SELECT $6::text || ' ' || to_char(now() AT TIME ZONE $5::text, 'YYYY-MM-DD HH24:MI') || ' ' || $5
-                 || E'\n\n' || $8 AS content) AS first
-    RETURNING content";
+/// The first line of a message that opens or steers a turn: who sent it, and the date in the agent's time zone by the
+/// store's clock.
+const FIRST_LINE: &str =
+    "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI')
+    || ' ' || $2";
+
+const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                 role, speaker, scope, content, content_sha256, ts, native)
+    VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
+            $7)";
 
 const REQUEST: &str =
     "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir, agents.timezone
@@ -134,7 +139,7 @@ pub struct Services {
     pub home: PathBuf,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
-    pub questions: Questions,
+    pub questions: Arc<Questions>,
     /// The MCP servers started before the core listened; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
@@ -287,6 +292,10 @@ impl Opener {
 }
 
 /// Queues a turn at the end of `conversation` with its first message. Locks the conversation row.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a turn's identity, its agent row and its message"
+)]
 pub async fn queue(
     transaction: &Transaction<'_>,
     agent: &AgentId,
@@ -295,6 +304,7 @@ pub async fn queue(
     id: Uuid,
     opener: Opener,
     words: &str,
+    images: &[String],
 ) -> Result<Turn, StoreError> {
     transaction
         .execute(LOCK_CONVERSATION, &[&conversation])
@@ -307,39 +317,66 @@ pub async fn queue(
             &[&id, &agent.as_str(), &conversation, &model, &effort],
         )
         .await?;
-    let message = opening(agent, id);
-    let timezone: &str = row.get("timezone");
-    let content: String = transaction
-        .query_one(
-            FIRST_MESSAGE,
-            &[
-                &message,
-                &agent.as_str(),
-                &conversation.to_string(),
-                &id,
-                &timezone,
-                &opener.label(),
-                &opener.speaker(),
-                &words,
-            ],
-        )
-        .await?
-        .get(0);
-    Ok(Turn {
+    let mut turn = Turn {
         agent: agent.clone(),
         conversation,
         id,
-        message,
-        content,
-    })
+        message: opening(agent, id),
+        content: String::new(),
+    };
+    turn.content = insert_message(
+        transaction,
+        &turn,
+        &turn.message,
+        row.get("timezone"),
+        opener,
+        words,
+        images,
+    )
+    .await?;
+    Ok(turn)
 }
 
-/// Admits a turn of the owner's under `id`.
+/// Stores a message of `turn` under `uid`: the words under a first line that names who sent them and tells the model
+/// the date in the agent's time zone, with the images sent with them. Returns its stored content.
+pub async fn insert_message(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    uid: &str,
+    timezone: &str,
+    opener: Opener,
+    words: &str,
+    images: &[String],
+) -> Result<String, StoreError> {
+    let first: String = transaction
+        .query_one(FIRST_LINE, &[&opener.label(), &timezone])
+        .await?
+        .get(0);
+    let (content, native) = with_images(format!("{first}\n\n{words}"), images.to_vec());
+    transaction
+        .execute(
+            USER_MESSAGE,
+            &[
+                &uid,
+                &turn.agent.as_str(),
+                &turn.conversation.to_string(),
+                &turn.id,
+                &opener.speaker(),
+                &content,
+                &native,
+            ],
+        )
+        .await?;
+    Ok(content)
+}
+
+/// Admits a turn of the owner's under `id`, its message with the images sent with it, as data URLs.
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
     id: Uuid,
     words: &str,
+    images: &[String],
 ) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |transaction| {
@@ -355,6 +392,7 @@ pub async fn admit(
                 id,
                 Opener::Owner,
                 words,
+                images,
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -374,6 +412,23 @@ pub async fn conversation(store: &Store, agent: &AgentId) -> Result<Option<Uuid>
         .await
 }
 
+/// What the references of a message expand against: the agent's working folder and its context window in tokens; None
+/// when the core serves no such agent. A window below zero leaves no room.
+pub async fn workspace(
+    store: &Store,
+    agent: &AgentId,
+) -> Result<Option<(Option<PathBuf>, usize)>, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            Ok(self::agent(transaction, agent).await?.map(|row| {
+                let workdir = row.get::<_, Option<String>>("workdir").map(PathBuf::from);
+                let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
+                (workdir, window)
+            }))
+        })
+        .await
+}
+
 /// Runs an admitted turn to its end, sending its frames from `run.started` to `done`. When `stop` resolves first, the
 /// turn is dropped where it waits and ends as interrupted; one stopped before it started sends no `run.started`.
 pub async fn run(
@@ -382,7 +437,7 @@ pub async fn run(
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
 ) {
-    // The calls of the round that runs now that may have had an effect and whose results are not stored yet.
+    // The calls of the round that runs now whose results are not stored yet, each with the result a stop stores for it.
     let mut open = Vec::new();
     let ended = tokio::select! {
         biased;
@@ -437,7 +492,7 @@ async fn answer(
     services: &Services,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
-    open: &mut Vec<Call>,
+    open: &mut Vec<(Call, &'static str)>,
 ) -> Result<Answer, String> {
     let context = services
         .store
@@ -454,14 +509,16 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(Tools::offered(&Needs {
+    let tools = Tools::offered(&Needs {
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
         services,
         turn,
         workdir: context.workdir.clone(),
-    }));
+    })
+    .await;
+    let mut round = Round::new(tools);
     let mut said = Vec::new();
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.
@@ -573,14 +630,19 @@ async fn call(
 
 fn message(row: &Row) -> Message {
     let content = row.get("content");
+    let parts = || {
+        row.get::<_, Option<Json<Vec<Part>>>>("parts")
+            .map_or_else(Vec::new, |Json(parts)| parts)
+    };
     match row.get("role") {
-        "user" => Message::User(content),
+        "user" => Message::User {
+            content,
+            parts: parts(),
+        },
         "tool" => Message::Tool {
             call: row.get("tool_call_id"),
             content,
-            parts: row
-                .get::<_, Option<Json<Vec<Part>>>>("parts")
-                .map_or_else(Vec::new, |Json(parts)| parts),
+            parts: parts(),
         },
         _ => Message::Assistant {
             content,
@@ -612,7 +674,7 @@ fn answered(messages: Vec<Message>) -> Vec<Message> {
                     kept.push(Message::Assistant { content, calls });
                 }
             }
-            Message::User(_) => {
+            Message::User { .. } => {
                 results.clear();
                 kept.push(message);
             }
@@ -730,9 +792,9 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 }
 
 /// Ends a stopped turn as interrupted and returns its last message that is stored. Its rows stay, `open` gets
-/// outcome_unknown results (crate::round), and the reply that was streaming is not stored. A turn that already ended
+/// their results (crate::round), and the reply that was streaming is not stored. A turn that already ended
 /// another way keeps its state. A store error leaves the owner's message as the last.
-async fn interrupt(store: &Store, turn: &Turn, open: &[Call]) -> String {
+async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) -> String {
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
             if transaction.execute(INTERRUPT, &[&turn.id]).await? == 1 {

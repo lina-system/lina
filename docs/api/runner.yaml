@@ -213,9 +213,28 @@ components:
           description: The runner's free slots. With none, or with no tools, it gets no new run.
         tools:
           type: array
+          description: The tools that passed their proof run. Only these take runs.
           items:
             type: string
           example: [claude]
+        failing:
+          type: array
+          description: >
+            The tools that failed their proof run. A failing tool takes no runs. The core raises one wait on the person
+            for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
+            again. Left out, it is empty.
+          items:
+            type: object
+            required: [tool, why, recommend]
+            properties:
+              tool:
+                type: string
+              why:
+                type: string
+                description: What failed, in plain text.
+              recommend:
+                type: string
+                description: The next step for the person.
         claims:
           type: array
           description: The runs the runner holds, each with its claim.

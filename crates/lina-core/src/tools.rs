@@ -2,15 +2,22 @@
 
 mod budget;
 mod checklist;
+mod checkpoint;
 mod clarify;
-mod file_policy;
+pub(crate) mod file_policy;
+mod fuzzy;
 pub mod guard;
+mod patch;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
 mod report;
+mod schedule_set;
 mod search_files;
 mod terminal;
+mod v4a;
+mod write_file;
+mod write_policy;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -23,12 +30,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-pub use terminal::Shells;
+pub use terminal::{Shells, end_terminals};
 
 use crate::ask::Question;
 use crate::frames::Frame;
 use crate::store::AgentId;
 use crate::turn::{Services, Turn};
+use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
 /// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
@@ -82,8 +90,9 @@ pub enum Progress {
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
     pub agent: &'a AgentId,
+    /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
     pub conversation: Uuid,
-    /// The turn's stream, for a tool that sends a message of its own.
+    /// The turn's frames, where an MCP call asks the person a server's questions.
     pub frames: &'a UnboundedSender<Frame>,
     pub services: &'a Services,
     pub turn: &'a Turn,
@@ -94,7 +103,8 @@ pub struct Needs<'a> {
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
     home: PathBuf,
-    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it.
+    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it;
+    /// the wait for a form an MCP server sends during its call is.
     limit: Duration,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,
@@ -112,18 +122,26 @@ impl Tools {
 
     /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
     /// name order.
-    pub fn offered(needs: &Needs) -> Self {
+    pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
+        // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
+        let checkpoint = Arc::new(Checkpoint::new(
+            needs.workdir.clone(),
+            needs.services.home.clone(),
+        ));
         checklist::register(&mut tools, needs);
         clarify::register(&mut tools);
+        patch::register(&mut tools, needs, &checkpoint);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
         report::register(&mut tools, needs);
+        schedule_set::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
+        write_file::register(&mut tools, needs, checkpoint);
         // The servers' tools go in after the core's own.
-        needs.services.servers.register(&mut tools);
+        needs.services.servers.register(&mut tools, needs).await;
         tools
     }
 

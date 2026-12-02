@@ -1,11 +1,12 @@
 //! The stdio transport: a child process that speaks newline-delimited JSON-RPC on its stdin and stdout. One task reads
-//! its stdout and hands each response to the call that waits for it; when the child's stdout ends, every waiting call
-//! fails and later calls fail at once. The child's stdin is the MCP pipe, so it reads EOF and exits when the core dies.
+//! its stdout and hands each response to the call that waits for it, and each request of the server to the latest call
+//! that can answer it, and notes a change of its tool list; when the child's stdout ends, every waiting call fails and
+//! later calls fail at once. The child's stdin is the MCP pipe, so it reads EOF and exits when the core dies.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::process::Stdio as Pipe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, oneshot};
 
-use super::{is_response, mask, outcome, reply_to};
+use super::{Asked, LIST_CHANGED, hand, is_response, mask, outcome, reply_to};
 
 const CLOSED: &str = "the server closed the connection";
 /// The only variables a server inherits: the core's own hold store DSNs and API keys.
@@ -21,9 +22,12 @@ const INHERITED: [&str; 7] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"
 
 type Answer = Result<Value, String>;
 
+/// A call that waits: where its response goes, and where a request of the server goes while it waits.
+type Call = (oneshot::Sender<Answer>, Option<Asked>);
+
 #[derive(Default)]
 struct Pending {
-    calls: HashMap<u64, oneshot::Sender<Answer>>,
+    calls: HashMap<u64, Call>,
     closed: bool,
 }
 
@@ -58,6 +62,7 @@ impl Stdio {
         args: &[String],
         env: &BTreeMap<String, String>,
         secrets: &[String],
+        changed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let mut child = Command::new(command)
             .args(args)
@@ -81,7 +86,12 @@ impl Stdio {
         };
         let stdin = Arc::new(Mutex::new(stdin));
         let pending = Arc::new(StdMutex::new(Pending::default()));
-        tokio::spawn(read(stdout, Arc::clone(&stdin), Arc::clone(&pending)));
+        tokio::spawn(read(
+            stdout,
+            Arc::clone(&stdin),
+            Arc::clone(&pending),
+            changed,
+        ));
         tokio::spawn(forward(stderr, name.to_owned(), secrets.to_vec()));
         Ok(Self {
             stdin,
@@ -91,7 +101,12 @@ impl Stdio {
         })
     }
 
-    pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        asked: Option<&Asked>,
+    ) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         {
@@ -99,7 +114,7 @@ impl Stdio {
             if pending.closed {
                 return Err(CLOSED.to_owned());
             }
-            pending.calls.insert(id, sender);
+            pending.calls.insert(id, (sender, asked.cloned()));
         }
         let _waiting = Waiting {
             pending: &self.pending,
@@ -115,6 +130,10 @@ impl Stdio {
 
     pub async fn notify(&self, method: &str) -> Result<(), String> {
         send(&self.stdin, &json!({"jsonrpc": "2.0", "method": method})).await
+    }
+
+    pub async fn respond(&self, response: &Value) -> Result<(), String> {
+        send(&self.stdin, response).await
     }
 }
 
@@ -146,8 +165,15 @@ async fn next_line(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<Str
     }
 }
 
-/// Routes each response to its call. A request of the server gets [`reply_to`]'s answer; notifications are dropped. At the end of the stream every call that waits fails.
-async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<StdMutex<Pending>>) {
+/// Routes each response to its call, and each request of the server to the waiting call with the greatest id that can
+/// answer it; when no call takes it, the request gets [`reply_to`]'s answer. A tool list change sets `changed`; other
+/// notifications are dropped. At the end of the stream every call that waits fails.
+async fn read(
+    stdout: ChildStdout,
+    stdin: Arc<Mutex<ChildStdin>>,
+    pending: Arc<StdMutex<Pending>>,
+    changed: Arc<AtomicBool>,
+) {
     let mut reader = BufReader::new(stdout);
     while let Some(line) = next_line(&mut reader).await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -155,20 +181,30 @@ async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<S
         };
         if message.get("method").is_some() {
             if let Some(reply) = reply_to(&message) {
-                let _ = send(&stdin, &reply).await;
+                let asked = locked(&pending)
+                    .calls
+                    .iter()
+                    .filter_map(|(id, (_, asked))| Some((*id, asked.as_ref()?)))
+                    .max_by_key(|(id, _)| *id)
+                    .map(|(_, asked)| asked.clone());
+                if hand(asked.as_ref(), message).is_some() {
+                    let _ = send(&stdin, &reply).await;
+                }
+            } else if message["method"] == LIST_CHANGED {
+                changed.store(true, Ordering::Relaxed);
             }
         } else if is_response(&message) {
-            let sender = message["id"]
+            let call = message["id"]
                 .as_u64()
                 .and_then(|id| locked(&pending).calls.remove(&id));
-            if let Some(sender) = sender {
+            if let Some((sender, _)) = call {
                 let _ = sender.send(outcome(&message));
             }
         }
     }
     let mut pending = locked(&pending);
     pending.closed = true;
-    for (_, sender) in pending.calls.drain() {
+    for (_, (sender, _)) in pending.calls.drain() {
         let _ = sender.send(Err(CLOSED.to_owned()));
     }
 }

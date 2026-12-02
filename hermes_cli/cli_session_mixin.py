@@ -92,7 +92,7 @@ def _reset_model_to_config_default(cli, silent: bool) -> None:
         if cli.agent and not getattr(cli, "_gateway_session_open", False):
             cli.agent.switch_model(
                 new_model=r.new_model, new_provider=r.target_provider, api_key=r.api_key,
-                base_url=r.base_url, api_mode=r.api_mode)
+                base_url=r.base_url)
         cli.model = r.new_model
         cli.provider = r.target_provider
         cli.requested_provider = r.target_provider

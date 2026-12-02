@@ -131,7 +131,10 @@ async fn converse(
     };
     let session = claimed.run.0.to_string();
     let tools = definitions();
-    let mut messages = vec![Message::User(claimed.brief.clone())];
+    let mut messages = vec![Message::User {
+        content: claimed.brief.clone(),
+        parts: Vec::new(),
+    }];
     for _ in 0..REPLIES {
         let request = Request {
             model: &model,

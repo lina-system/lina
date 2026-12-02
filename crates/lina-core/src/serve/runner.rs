@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::turn;
-use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
+use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
 use crate::{judge, subagent};
 
 #[derive(Deserialize)]
@@ -37,8 +37,19 @@ struct Joined {
 struct Poll {
     /// The runner's free slots; with none it takes no run.
     room: u32,
+    /// The tools that passed their proof run.
     tools: Vec<String>,
     claims: Vec<Held>,
+    /// The tools that failed it. They take no runs, and an older runner sends none.
+    #[serde(default)]
+    failing: Vec<Failing>,
+}
+
+#[derive(Deserialize)]
+struct Failing {
+    tool: String,
+    why: String,
+    recommend: String,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +212,16 @@ async fn poll(
                 return Ok(None);
             };
             work::machine_seen(transaction, machine, &poll.tools).await?;
+            let failing: Vec<_> = poll
+                .failing
+                .iter()
+                .map(|failed| FailingTool {
+                    tool: &failed.tool,
+                    why: &failed.why,
+                    recommend: &failed.recommend,
+                })
+                .collect();
+            work::machine_tools(transaction, machine, &poll.tools, &failing).await?;
             let mut stop = Vec::new();
             for held in &poll.claims {
                 let renewed =

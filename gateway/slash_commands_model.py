@@ -192,7 +192,7 @@ class GatewayModelCommandsMixin:
         try:
             cached_agent.switch_model(
                 new_model=result.new_model, new_provider=result.target_provider,
-                api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
+                api_key=result.api_key, base_url=result.base_url,
             )
         except Exception as exc:
             logger.warning(

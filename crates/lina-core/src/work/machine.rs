@@ -1,12 +1,34 @@
 //! A work machine: invited with a join code, joined when its runner trades the code for a token, seen at each poll,
-//! then removed. The store holds only the sha256 of the code and of the token.
+//! then removed. The store holds only the sha256 of the code and of the token. The owner may ask it for a restart of
+//! one of its services or a sign-in of one of its runners: the core cannot reach a machine, so the ask is a row its
+//! own runner carries out and ends.
 
 use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::{Kind, MachineId, event, lock};
+use super::{EndedBy, Kind, MachineId, NewWait, WaitId, event, lock, wait_close, wait_open};
 use crate::store::{AgentId, StoreError, Transaction};
+
+/// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`. A `tools`
+/// that is not an object is no list of runners.
+const ASKED_OF: &str = "SELECT m.machine_id,
+        EXISTS (SELECT 1 FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
+        jsonb_typeof(m.tools) = 'object' AND m.tools ? $2
+    FROM work.machines m WHERE m.name = $1 AND m.removed_at IS NULL";
+
+/// The conflict on machine_asks_one_open refuses a second open ask for the same thing.
+const ASK: &str =
+    "INSERT INTO work.machine_asks (ask_id, machine_id, action, target) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (machine_id, action, target) WHERE ended_at IS NULL DO NOTHING";
+
+/// A state that is not one lower-case word, or is `started`, matches no row instead of failing the table's checks: the
+/// store's error would quote the whole row, so a sign-in address or code ended with would reach the log.
+const END: &str = "UPDATE work.machine_asks a SET state = $4, ended_at = now()
+    FROM work.machines m
+    WHERE m.machine_id = a.machine_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
+      AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
+    RETURNING a.machine_id";
 
 const INVITE: &str =
     "INSERT INTO work.machines (machine_id, name, keeper, join_code_sha256, join_until)
@@ -24,12 +46,50 @@ const SEEN: &str = "UPDATE work.machines
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
     WHERE machine_id = $1";
 
+const KEEPER: &str = "SELECT keeper, name FROM work.machines WHERE machine_id = $1";
+
+const OPEN_TOOL_WAITS: &str =
+    "SELECT wait_id FROM work.waits WHERE once_key = ANY($1) AND state = 'open'";
+
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE machine_id = $1 AND removed_at IS NULL";
 
 const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
+
+/// What the owner asks of a machine.
+#[derive(Clone, Copy, Debug)]
+pub enum Ask<'a> {
+    /// A restart of one of its services.
+    Restart { service: &'a str },
+    /// A sign-in of one of the runners its `tools` names.
+    SignIn { runner: &'a str },
+}
+
+impl<'a> Ask<'a> {
+    /// The row's `action` and `target`.
+    fn row(self) -> (&'static str, &'a str) {
+        match self {
+            Ask::Restart { service } => ("restart", service),
+            Ask::SignIn { runner } => ("sign-in", runner),
+        }
+    }
+}
+
+/// What came of an ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Started,
+    /// The same ask is open already; nothing was recorded.
+    Open,
+    /// No machine of that name that is not removed.
+    NoMachine,
+    /// A restart while a run of the machine is running.
+    RunActive,
+    /// A sign-in of a runner the machine does not report.
+    NoRunner,
+}
 
 /// A machine named `name`, kept by `keeper`, that may join with `code` for `valid`.
 pub async fn machine_invite(
@@ -87,6 +147,58 @@ pub async fn machine_seen(
     Ok(())
 }
 
+/// A tool whose proof run failed on the machine, with what failed and the next step for the person.
+#[derive(Clone, Copy, Debug)]
+pub struct FailingTool<'a> {
+    pub tool: &'a str,
+    pub why: &'a str,
+    pub recommend: &'a str,
+}
+
+/// The key of the one wait a failing tool holds on a machine.
+fn tool_key(machine: MachineId, tool: &str) -> String {
+    format!("tool:{}:{tool}", machine.0)
+}
+
+/// Keeps the person's waits on the machine's tools. A failing tool opens one wait, kept by the machine's keeper; the
+/// open key makes a repeated poll open no second. A tool that passed its proof ends its wait itself.
+pub async fn machine_tools(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    passing: &[String],
+    failing: &[FailingTool<'_>],
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    if !failing.is_empty() {
+        let row = transaction.query_one(KEEPER, &[&machine.0]).await?;
+        let keeper = AgentId::new(row.get::<_, String>(0));
+        let name: String = row.get(1);
+        for failed in failing {
+            let what = format!("{} on machine {name} failed its proof run", failed.tool);
+            let key = tool_key(machine, failed.tool);
+            let new = NewWait {
+                goal: None,
+                task: None,
+                what: &what,
+                why: failed.why,
+                recommend: failed.recommend,
+                material: "",
+                awaited: None,
+                once_key: Some(&key),
+                options: &[],
+                due: None,
+            };
+            wait_open(transaction, &keeper, new).await?;
+        }
+    }
+    let keys: Vec<String> = passing.iter().map(|tool| tool_key(machine, tool)).collect();
+    for row in transaction.query(OPEN_TOOL_WAITS, &[&keys]).await? {
+        let answer = "the tool passed its proof run";
+        wait_close(transaction, WaitId(row.get(0)), answer, EndedBy::Core).await?;
+    }
+    Ok(())
+}
+
 /// Removes a machine; its code and token stop working.
 pub async fn machine_remove(
     transaction: &Transaction<'_>,
@@ -107,4 +219,51 @@ pub async fn machine_by_token(
 ) -> Result<Option<MachineId>, StoreError> {
     let row = transaction.query_opt(BY_TOKEN, &[&token]).await?;
     Ok(row.map(|row| MachineId(row.get(0))))
+}
+
+/// Records what the owner asked of the machine named `name`.
+pub async fn machine_ask(
+    transaction: &Transaction<'_>,
+    name: &str,
+    ask: Ask<'_>,
+) -> Result<Asked, StoreError> {
+    lock(transaction).await?;
+    let (action, target) = ask.row();
+    let Some(row) = transaction.query_opt(ASKED_OF, &[&name, &target]).await? else {
+        return Ok(Asked::NoMachine);
+    };
+    let (machine, running, reported): (Uuid, bool, bool) = (row.get(0), row.get(1), row.get(2));
+    match ask {
+        Ask::Restart { .. } if running => return Ok(Asked::RunActive),
+        Ask::SignIn { .. } if !reported => return Ok(Asked::NoRunner),
+        _ => {}
+    }
+    let inserted = transaction
+        .execute(ASK, &[&Uuid::new_v4(), &machine, &action, &target])
+        .await?;
+    if inserted == 0 {
+        return Ok(Asked::Open);
+    }
+    event(transaction, Kind::Machine, machine).await?;
+    Ok(Asked::Started)
+}
+
+/// Ends the open ask with `state`, one word such as `done`, `signed_in`, `failed` or `needs_person`; false when no such
+/// ask is open or `state` is not one lower-case word (`^[a-z_]{1,32}$`, never `started`).
+pub async fn machine_ask_end(
+    transaction: &Transaction<'_>,
+    name: &str,
+    ask: Ask<'_>,
+    state: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let (action, target) = ask.row();
+    let Some(row) = transaction
+        .query_opt(END, &[&name, &action, &target, &state])
+        .await?
+    else {
+        return Ok(false);
+    };
+    event(transaction, Kind::Machine, row.get(0)).await?;
+    Ok(true)
 }

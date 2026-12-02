@@ -12,9 +12,10 @@ use std::{env, iter};
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
-use lina_core::serve::Core;
+use lina_core::serve::{Core, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
 
 const USAGE: &str = "usage: lina-core migrate
@@ -24,7 +25,9 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
-       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>] [--tool-limit <seconds>]";
+       lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
+                       [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]
+                       [--tool-limit <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -79,13 +82,28 @@ fn required(name: &'static str) -> Result<String, Error> {
 struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
+    owner: Owner,
     ticket_life: Duration,
     tool_limit: Duration,
+}
+
+/// The device names of a comma-separated list, lower-cased as whois's are.
+fn names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
+    let mut owner = Owner {
+        agents: Vec::new(),
+        devices: Vec::new(),
+        login: String::new(),
+        tailscale: "tailscale".to_owned(),
+    };
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     for pair in flags.chunks(2) {
@@ -102,6 +120,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
+            "--owner-agents" => owner.agents = names(value),
+            "--owner-devices" => owner.devices = names(value),
+            "--owner-login" => value.clone_into(&mut owner.login),
+            "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 ticket_life = Duration::from_secs(seconds);
@@ -116,9 +138,20 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     Ok(ServeFlags {
         lease,
         listen: listen.ok_or(Error::Usage)?,
+        owner,
         ticket_life,
         tool_limit,
     })
+}
+
+/// A shut-down core ends every terminal command with its process group: they are its children, and a default
+/// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
+async fn end_terminals() -> Result<(), Error> {
+    // The call blocks while the groups end, so it keeps a thread of its own.
+    tokio::task::spawn_blocking(lina_core::serve::end_terminals)
+        .await
+        .map_err(std::io::Error::other)?;
+    Ok(())
 }
 
 async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
@@ -135,13 +168,19 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    lina_core::web::seed(&home)?;
     let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
+    // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
+    // action, which would leave the commands of the terminal running.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
         lease: flags.lease,
         model,
+        owner: flags.owner,
         servers,
         store,
         ticket_life: flags.ticket_life,
@@ -151,6 +190,8 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     tokio::select! {
         served = lina_core::serve::serve(listener, core) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
+        _ = terminate.recv() => end_terminals().await,
+        _ = interrupt.recv() => end_terminals().await,
     }
 }
 
