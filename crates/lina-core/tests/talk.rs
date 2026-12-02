@@ -22,6 +22,8 @@ mod parts;
 mod queue;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/references.rs"]
+mod references;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]

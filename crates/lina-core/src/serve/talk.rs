@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::{App, Refusal};
 use crate::frames::{Delivery, Envelope, Frame};
+use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::tick;
@@ -89,6 +90,16 @@ fn too_large() -> Refusal {
     )
 }
 
+fn references_too_large(TooLarge { limit }: TooLarge) -> Refusal {
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "references_too_large",
+        format!(
+            "the references in the message hold more than half of the model's context window, {limit} tokens"
+        ),
+    )
+}
+
 async fn talk(
     State(app): State<Arc<App>>,
     Path(agent): Path<String>,
@@ -108,14 +119,10 @@ async fn talk(
     if request.images.iter().map(String::len).sum::<usize>() > MAX_IMAGE_BYTES {
         return Err(too_large());
     }
-    let (receiver, envelope) = enqueue(
-        &app,
-        AgentId::new(agent),
-        words,
-        request.images,
-        request.after_this,
-    )
-    .await?;
+    let agent = AgentId::new(agent);
+    let words = expand(&app, &agent, words).await?;
+    let (receiver, envelope) =
+        enqueue(&app, agent, &words, request.images, request.after_this).await?;
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
@@ -132,6 +139,26 @@ async fn talk(
         Sse::new(events).keep_alive(keepalive),
     )
         .into_response())
+}
+
+/// The words with their references expanded (crate::references), before any lock is taken, since a fetch may be slow.
+/// Words without a reference make no store call.
+async fn expand(app: &App, agent: &AgentId, words: &str) -> Result<String, Refusal> {
+    if references::parse(words).is_empty() {
+        return Ok(words.to_owned());
+    }
+    let (workdir, window) = turn::workspace(&app.services.store, agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(agent))?;
+    let scope = Scope {
+        home: &app.services.home,
+        workdir,
+        window,
+    };
+    references::expand(words, &scope)
+        .await
+        .map_err(references_too_large)
 }
 
 /// Tells every turn of the agent, running or waiting, to stop, and answers at once: it takes no lock and makes no store

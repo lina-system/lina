@@ -146,7 +146,8 @@ paths:
         "413":
           description: >
             The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger
-            than 20 MiB together (`image_too_large`).
+            than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context
+            window (`references_too_large`).
           content:
             application/json:
               schema:
@@ -232,7 +233,9 @@ components:
           type: string
           minLength: 1
           maxLength: 4000
-          description: The owner's words; surrounding whitespace is dropped.
+          description: >
+            The owner's words; surrounding whitespace is dropped. The core only: it expands the `@file:` and `@url:`
+            references in it before the message is stored (docs/core/talk.md, References in a message).
         after_this:
           type: boolean
           default: false

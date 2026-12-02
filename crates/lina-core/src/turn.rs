@@ -28,7 +28,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
 
 /// An agent the core serves: a row with a model that is not deleted.
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
+const AGENT: &str =
+    "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir,
+        context_window
     FROM memory.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 
 const CREATE_CONVERSATION: &str =
@@ -385,6 +387,23 @@ pub async fn conversation(store: &Store, agent: &AgentId) -> Result<Option<Uuid>
                 return Ok(None);
             };
             Ok(Some(app_conversation(transaction, agent, &row).await?))
+        })
+        .await
+}
+
+/// What the references of a message expand against: the agent's working folder and its context window in tokens; None
+/// when the core serves no such agent. A window below zero leaves no room.
+pub async fn workspace(
+    store: &Store,
+    agent: &AgentId,
+) -> Result<Option<(Option<PathBuf>, usize)>, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            Ok(self::agent(transaction, agent).await?.map(|row| {
+                let workdir = row.get::<_, Option<String>>("workdir").map(PathBuf::from);
+                let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
+                (workdir, window)
+            }))
         })
         .await
 }
