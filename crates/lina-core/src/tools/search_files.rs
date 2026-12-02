@@ -10,7 +10,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStderr, Command};
 
 use super::file_policy;
@@ -282,12 +282,18 @@ async fn search(
         .args(rg_args(&query, &root.arg, &excluded, multiline))
         .current_dir(&root.dir);
     let bound = query.offset.saturating_add(query.limit).saturating_add(1);
-    let run = run(command, |line| parse(&query.target, line), bound, time)
-        .await
-        .map_err(|error| match error.kind() {
-            ErrorKind::NotFound => missing_rg(),
-            _ => json!({"error": format!("Search failed: {error}")}),
-        })?;
+    let run = run(
+        command,
+        |line| parse(&query.target, line),
+        framing(&query.target),
+        bound,
+        time,
+    )
+    .await
+    .map_err(|error| match error.kind() {
+        ErrorKind::NotFound => missing_rg(),
+        _ => json!({"error": format!("Search failed: {error}")}),
+    })?;
     let mut warnings = diagnostics(&run, &root)?;
     if !protected.is_empty() {
         let names: Vec<&str> = protected.iter().map(|(name, _)| *name).collect();
@@ -352,6 +358,8 @@ fn rg_args(query: &Query, path: &str, excluded: &[String], multiline: bool) -> V
     match &query.target {
         Target::Files { order } => {
             args.push("--files".into());
+            // A file name may contain a newline. `--null` ends each path at a NUL, which a name cannot contain.
+            args.push("--null".into());
             args.push(match order {
                 Order::Path => "--sort=path".into(),
                 Order::Modified => "--sortr=modified".into(),
@@ -389,7 +397,7 @@ fn rg_args(query: &Query, path: &str, excluded: &[String], multiline: bool) -> V
                     }
                 }
                 Mode::Count => args.extend(owned(&["--null", "-c"])),
-                Mode::FilesOnly => args.push("-l".into()),
+                Mode::FilesOnly => args.extend(owned(&["-l", "--null"])),
             }
             if multiline {
                 args.push("--multiline".into());
@@ -405,7 +413,7 @@ fn rg_args(query: &Query, path: &str, excluded: &[String], multiline: bool) -> V
     args
 }
 
-/// The entry one line of rg's output holds, if any: the `--` separator and a binary-file notice hold none.
+/// The entry one rg record holds, if any.
 fn parse(target: &Target, line: &str) -> Option<Found> {
     let relative = |path: &str| path.strip_prefix("./").unwrap_or(path).to_owned();
     match target {
@@ -443,6 +451,29 @@ fn parse(target: &Target, line: &str) -> Option<Found> {
     }
 }
 
+/// Where one rg record ends. A file name may contain a newline, so the path ends at the NUL `--null` writes
+/// after it. Reading to the next newline cuts the name in two, and the read-policy check then sees the tail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    /// Newline-ended text. The runner's own tests use this.
+    Line,
+    /// `--files` and a list of matching files: each path ends at a NUL.
+    Nul,
+    /// A content row or a count: the path ends at a NUL and the rest of the record ends at a newline.
+    NulThenLine,
+}
+
+fn framing(target: &Target) -> Framing {
+    match target {
+        Target::Files { .. }
+        | Target::Content {
+            mode: Mode::FilesOnly,
+            ..
+        } => Framing::Nul,
+        Target::Content { .. } => Framing::NulThenLine,
+    }
+}
+
 /// How a run of rg ended.
 #[derive(Debug)]
 enum End {
@@ -460,11 +491,12 @@ struct Run<T> {
     end: End,
 }
 
-/// Runs `command`, keeping what `parse` finds in its output lines until `bound` are kept or `limit` passes, then
-/// stops it. The process ends with the run, and with its future when that is dropped.
+/// Runs `command`, keeping what `parse` finds in its output records until `bound` are kept or `limit` passes,
+/// then stops it. The process ends with the run, and with its future when that is dropped.
 async fn run<T>(
     mut command: Command,
     parse: impl Fn(&str) -> Option<T>,
+    framing: Framing,
     bound: usize,
     limit: Duration,
 ) -> io::Result<Run<T>> {
@@ -478,13 +510,10 @@ async fn run<T>(
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
     let mut found = Vec::new();
     let read = async {
-        let mut line = Vec::new();
         while found.len() < bound {
-            line.clear();
-            if stdout.read_until(b'\n', &mut line).await? == 0 {
+            let Some(text) = read_record(&mut stdout, framing).await? else {
                 return Ok(false);
-            }
-            let text = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
+            };
             found.extend(parse(&text));
         }
         io::Result::Ok(true)
@@ -504,6 +533,53 @@ async fn run<T>(
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         end,
     })
+}
+
+/// One record, or the end of `stdout`. A content record is `path\0rest\n` and a file list is `path\0`, so a
+/// newline inside the path stays part of the path.
+async fn read_record<R: AsyncBufRead + Unpin>(
+    stdout: &mut R,
+    framing: Framing,
+) -> io::Result<Option<String>> {
+    if framing == Framing::Line {
+        let mut line = Vec::new();
+        if stdout.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(None);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+    }
+    let Some(mut path) = read_path(stdout).await? else {
+        return Ok(None);
+    };
+    if framing == Framing::NulThenLine {
+        let mut rest = Vec::new();
+        stdout.read_until(b'\n', &mut rest).await?;
+        if rest.last() == Some(&b'\n') {
+            rest.pop();
+        }
+        path.push(0);
+        path.extend_from_slice(&rest);
+    }
+    Ok(Some(String::from_utf8_lossy(&path).into_owned()))
+}
+
+/// The path bytes up to the NUL `--null` writes after them. rg prints a `--` line between context groups, and
+/// that line has no NUL, so it arrives in front of the next path.
+async fn read_path<R: AsyncBufRead + Unpin>(stdout: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut raw = Vec::new();
+    if stdout.read_until(0, &mut raw).await? == 0 {
+        return Ok(None);
+    }
+    if raw.last() == Some(&0) {
+        raw.pop();
+    }
+    while raw.starts_with(b"--\n") {
+        raw.drain(..3);
+    }
+    Ok((!raw.is_empty()).then_some(raw))
 }
 
 /// Reads a pipe to its end so rg never blocks on it, keeping the first STDERR_BYTES in whole lines.
@@ -752,6 +828,7 @@ mod tests {
         let run = run(
             command,
             |line| Some(line.to_owned()),
+            Framing::Line,
             5,
             Duration::from_secs(30),
         )
@@ -770,6 +847,7 @@ mod tests {
         let run = run(
             command,
             |line| Some(line.to_owned()),
+            Framing::Line,
             5,
             Duration::from_millis(200),
         )
