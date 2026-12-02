@@ -7,17 +7,17 @@ import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
 
 /**
- * A tap on a card's row. Today the detail the app has for that kind of row; the card's own detail is lina-app#96's. In
- * the to-do list the main area never switches: the detail opens in its panel (lina-app#295).
+ * Opens an item's detail by its id (lina-app#96): the one entry for a card's row, a link in a detail and the to-do list.
+ * In the to-do list the main area never switches: the detail opens in its panel (lina-app#295).
  */
-export function openDetail(item: Item): void {
-  if (parse(window.location.hash).name === "todos") return openTodoPanel({ kind: "detail", id: item.id });
-  navigate({ name: item.kind === "goal" ? "goal" : item.kind === "task" ? "card" : "item", id: item.id });
+export function openDetail(id: string): void {
+  if (parse(window.location.hash).name === "todos") return openTodoPanel({ kind: "detail", id });
+  navigate({ name: "item", id });
 }
 
 /** A tap on a done card's file strip. Today the card's detail; the file view is lina-app#40's. */
 export function openFile(item: Item, _name: string): void {
-  openDetail(item);
+  openDetail(item.id);
 }
 
 /**
@@ -70,7 +70,7 @@ export function ItemCard({ id }: { id: string }) {
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">
-          <button type="button" class="item-card-title" onClick={() => openDetail(item)}>
+          <button type="button" class="item-card-title" onClick={() => openDetail(item.id)}>
             {card.title}
           </button>
           {card.folded ? (

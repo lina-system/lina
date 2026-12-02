@@ -175,13 +175,13 @@ const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts }): G
   return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], ...counts } };
 };
 
-const taskRow = (fields: Fields & { n: number; doneWhen: string; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: [], runs: fields.runs } });
+const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
 
 /** An open wait on the person: a question with its options, or a to-do of their own (no options). */
-const waitRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string }): TodoItem => ({
+const waitRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
-  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: "", awaited: "person", answer: null, answered_by: null },
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", awaited: "person", answer: null, answered_by: null },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
@@ -195,7 +195,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
 
   // A task's run: its last state change `at`, on the machine it ran on.
-  const run = (attempt: number, state: Run["state"], at: number, machine: string, cause = ""): Run => ({ attempt, state, cause, machine, tool: null, at: Math.round(at), pull_request: null, artifacts: [] });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string, cause = "", tool = "글결", artifacts: string[] = []): Run => ({ attempt, state, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
@@ -252,9 +252,9 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       doneWhen: "실패 화면 검토를 마침",
       runs: [run(1, "unverified", now - 3 * HOUR, machines[0])],
     }),
-    taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1])] }),
+    taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1], "", "탐색", ["백업 기록 요약"])] }),
     // Just created and not started: 예정, no run yet.
-    taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
+    taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, after: [1], doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
     taskRow({ id: "T10", goal: "G4", owner: agentId(0), doer: agentId(0), title: "가이드 초안 쓰기", state: "done", since: now - DAY, line: "새 가이드를 문서 사이트에 올리고 첫 화면에 연결함", n: 1, doneWhen: "초안이 검토를 통과함", runs: [run(1, "accepted", now - DAY - 20 * MIN, machines[1])] }),
     taskRow({ id: "T11", goal: "G5", owner: agentId(1), doer: agentId(1), title: "색인 구조 비교", state: "stuck", since: now - 5 * HOUR, detail: ["두 색인 구조의 속도를 비교하지 못했어요"], n: 1, doneWhen: "두 색인 구조의 속도를 비교함", runs: [run(1, "rejected", now - 5 * HOUR, machines[0], "실패")] }),
   ];
@@ -262,7 +262,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
   const waits: TodoItem[] = [
     waitRow({ id: "T2", goal: "G1", owner: delegate ?? agentId(0), title: "배포를 금요일 오후에 할지 결정 필요", since: now - 3 * DAY, options: ["금요일 오후", "월요일 오전"], recommend: "금요일 오후", reason: "금요일 오후가 사용량이 가장 적어요." }),
-    waitRow({ id: "G3-ask", goal: "G3", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * DAY }),
+    // Raised by the closed task k-105, which k-106 follows: the one to-do the person is to check.
+    waitRow({ id: "G3-ask", goal: "G3", task: "k-105", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * HOUR, material: "이번 주 후보 시간 두 개를 골라 둠" }),
     waitRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY }),
     waitRow({ id: "k-102-ask", goal: "G2", task: "k-102", owner: agentId(1), title: "카드 번호를 앞 여섯 자리까지 표시할지 결정 필요", since: now - DAY - 4 * HOUR }),
     waitRow({ id: "T3", owner: agentId(0), title: "공지 문구 확인", since: now - DAY, due: day(now, weekOffset) }),

@@ -1,8 +1,7 @@
 import { expect, test } from "vitest";
 import type { RecordRound, RunRecord } from "../api/client";
-import type { ItemDetail } from "../api/client";
 import { wholeText } from "./fold";
-import { commentHistory, goalHistory, historyLines, isMachineNotice, outcomeOf, timelineBlocks } from "./timeline";
+import { commentHistory, historyLines, isMachineNotice, outcomeOf, timelineBlocks } from "./timeline";
 
 const round = (fields: Partial<RecordRound>): RecordRound => ({ run: 1, startedAt: 100, endedAt: null, endKnown: false, startUnknown: false, result: null, verdict: null, stopped: false, rows: [], ...fields });
 
@@ -180,30 +179,6 @@ test("history lines read newest first, and a run of entries with nothing left to
     [250, "중간 문장.", 0],
     [200, null, 1],
     [100, "첫 문장.", 0],
-  ]);
-});
-
-test("a goal's history: comments, its question, its runs, the merge and the close, one row each in time order", () => {
-  const detail = {
-    state: "done",
-    stateSince: 900,
-    ownerDone: null,
-    comments: [
-      { cid: "c1", by: "owner", at: 200, text: "첫 화면 문구는 짧게 해 주세요. 자세한 건 docs/guide.md 참고", status: "resolved", kind: "comment", replies: [{ by: "ag-1", at: 300, text: "짧게 고쳤어요.", result: null }] },
-    ],
-    decision: { text: "가이드를 첫 화면에 걸지 결정 필요", kind: "ask", at: 400, answered: true, choices: [], recommended: null, cid: null },
-    runs: [{ id: "r1", title: "guide", state: "done", reason: null, startedAt: 450, endedAt: 600 }],
-  } as unknown as ItemDetail;
-  const rows = goalHistory(detail, [{ at: 700, text: "새 가이드를 문서 사이트에 올림 (3f2a1c9)" }]);
-  // Newest first, as every history (lina-app#149).
-  expect(rows.map((row) => [row.at, row.kind, row.text])).toEqual([
-    [900, "close", "완료"],
-    [700, "merge", "새 가이드를 문서 사이트에 올림"],
-    [600, "run", "완료"],
-    [400, "question", "질문: 가이드를 첫 화면에 걸지 결정 필요"],
-    [300, "comment", "짧게 고쳤어요."],
-    // The owner's comment is drawn as saved (lina-app#226).
-    [200, "comment", "첫 화면 문구는 짧게 해 주세요. 자세한 건 docs/guide.md 참고"],
   ]);
 });
 

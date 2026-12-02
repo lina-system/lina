@@ -133,7 +133,7 @@ function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {
     <li class="row todo-row" data-testid="goal-row" data-id={goal.id}>
       <div class="todo-line">
         <CardMark card={card} />
-        <button type="button" class="row-button" onClick={() => openDetail(goal.item)}>
+        <button type="button" class="row-button" onClick={() => openDetail(goal.item.id)}>
           <span class="lines">
             <span class="title wrap-line">{goal.title}</span>
           </span>
@@ -188,7 +188,7 @@ function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
     <li class="row todo-row" data-testid="finished-row" data-id={row.id}>
       <div class="todo-line">
         <CardMark card={card} />
-        <button type="button" class="row-button" onClick={() => openDetail(row.item)}>
+        <button type="button" class="row-button" onClick={() => openDetail(row.item.id)}>
           <span class="lines">
             <span class="title wrap-line">{row.title}</span>
           </span>

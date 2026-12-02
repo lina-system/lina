@@ -92,7 +92,9 @@ export const W = {
   agentGoals: "목표",
   doneToday: (n: number) => `완료 · 오늘 ${n}`,
 
-  doneCondition: "완료 조건",
+  why: "왜",
+  follows: "이어서",
+  raised: "등록",
   ownerWords: "내 말",
   todos: "할 일",
   cards: "작업",
@@ -202,7 +204,6 @@ export const W = {
   recommended: "추천",
   waitingOn: (titles: string) => `진행 대기: ${titles}`,
   answered: "답함",
-  markedDone: "완료로 표시함",
   undo: "되돌리기",
   isDone: (title: string) => `${title} 완료됨`,
   withOpenQuestion: (n: number) => `열린 할 일 ${n}개도 함께 완료할까요?`,
@@ -438,8 +439,18 @@ export const W = {
   // lina-app#153: the detail frame, UI QA round 5.
   /** An answered decision's slot: its question and the owner's answer (`질문 · 답`). */
   answer: "답",
-  /** The history line of an answered decision, by its kind word (질문에 답함). */
-  answeredWhat: (kind: string) => `${kind}에 답함`,
+};
+
+/** The words of a run's state (work-client.yaml Run.state). */
+export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
+  queued: STATE_WORD.planned,
+  running: STATE_WORD.in_progress,
+  checking: STATE_WORD.in_progress,
+  unverified: W.outcome.ended,
+  proven: W.outcome.ended,
+  accepted: W.outcome.accepted,
+  rejected: W.outcome.rejected,
+  cancelled: W.outcome.stopped,
 };
 
 /** The report viewer, its card and its blocks (lina-app#50, #83, #114). */
@@ -645,8 +656,6 @@ export const DETAIL_WORD = {
   noReason: "이유 없음",
   /** The owner decided after the card stopped, and the card has not moved since. */
   decidedSinceStop: "결정 기록 있음 · 상태는 아직 중단됨",
-  /** Lines of a history that are not comments and have no sentence a person may read. */
-  earlierRecords: (n: number) => `이전 기록 ${n}건`,
   /** A card's record from before the core kept its history (G138): one fold, closed, that holds it whole. */
   earlier: "이전 기록",
   /** A card's worker runs no line of its steps links: one fold, closed, that opens to their rows (G138). */
