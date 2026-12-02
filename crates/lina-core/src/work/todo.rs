@@ -1,45 +1,45 @@
-//! A wait is what a character waits for, on the person or on an outside party: open until someone ends it.
+//! A to-do is what a character waits for, from the person or from an outside party: open until someone ends it.
 
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, TaskId, WaitId, event, lock, touch};
+use super::{GoalId, Kind, TaskId, TodoId, event, lock, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// A wait on a task belongs to the task's goal, whatever goal the caller named; the conflict on waits_once refuses a
-/// second open wait with its key.
-const OPEN: &str = "INSERT INTO work.waits (wait_id, keeper, goal_id, task_id, what, why, recommend, material,
+/// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
+/// second open to-do with its key.
+const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
                                            awaited, once_key, options, due)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
             $11, $12::text::date)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
-/// A wait the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
+/// A to-do the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
 const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
 
 const CLOSE: &str =
-    "UPDATE work.waits SET state = 'done', answer = $2, ended_by = $3, state_at = now()
-    WHERE wait_id = $1 AND state = 'open'
+    "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
+    WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id";
 
 const REVISE: &str =
-    "UPDATE work.waits SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
+    "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         state = 'open', answer = NULL, ended_by = NULL, state_at = now()
-    WHERE wait_id = $1
+    WHERE todo_id = $1
     RETURNING goal_id";
 
-const STATE: &str = "SELECT state, options, recommend, goal_id FROM work.waits WHERE wait_id = $1";
+const STATE: &str = "SELECT state, options, recommend, goal_id FROM work.todos WHERE todo_id = $1";
 
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM work.items WHERE item_id = $1)";
 
-/// The other open waits of a goal that carry a recommendation, oldest first.
-const RECOMMENDED: &str = "SELECT wait_id, recommend FROM work.waits
-    WHERE goal_id = $1 AND wait_id <> $2 AND state = 'open' AND recommend <> ''
-    ORDER BY created_at, wait_id";
+/// The other open to-dos of a goal that carry a recommendation, oldest first.
+const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
+    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> ''
+    ORDER BY created_at, todo_id";
 
 #[derive(Clone, Copy, Debug)]
-pub struct NewWait<'a> {
+pub struct NewTodo<'a> {
     pub goal: Option<GoalId>,
     pub task: Option<TaskId>,
     pub what: &'a str,
@@ -48,7 +48,7 @@ pub struct NewWait<'a> {
     pub material: &'a str,
     /// Who is awaited: the person when None, else an outside party the person tracks.
     pub awaited: Option<&'a str>,
-    /// The core's key for a wait it raises, so it never holds two open for one cause.
+    /// The core's key for a to-do it raises, so it never holds two open for one cause.
     pub once_key: Option<&'a str>,
     /// The answers the agent offers; empty for a plain to-do. `recommend` must be one of them when both are set.
     pub options: &'a [String],
@@ -65,7 +65,7 @@ pub struct Revision<'a> {
     pub options: &'a [String],
 }
 
-/// The person's answer to a wait: one of its options, their own words, or every recommendation of its goal.
+/// The person's answer to a to-do: one of its options, their own words, or every recommendation of its goal.
 #[derive(Clone, Copy, Debug)]
 pub enum Answer<'a> {
     Option(&'a str),
@@ -75,15 +75,15 @@ pub enum Answer<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answered {
-    /// The waits it ended, the one in the path first.
-    Ended(Vec<WaitId>),
-    /// No goal, task or wait has the id.
+    /// The to-dos it ended, the one in the path first.
+    Ended(Vec<TodoId>),
+    /// No goal, task or to-do has the id.
     Unknown,
-    /// The id is a goal, a task or a wait that has ended.
+    /// The id is a goal, a task or a to-do that has ended.
     NotOpen,
-    /// The option is not one the wait offers.
+    /// The option is not one the to-do offers.
     NotAnOption,
-    /// `Rest` on a wait with no recommendation.
+    /// `Rest` on a to-do with no recommendation.
     NoRecommendation,
 }
 
@@ -104,19 +104,19 @@ impl EndedBy {
     }
 }
 
-/// Opens a wait kept by `keeper`; None when an open wait already holds its `once_key`.
-pub async fn wait_open(
+/// Opens a to-do kept by `keeper`; None when an open to-do already holds its `once_key`.
+pub async fn todo_open(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
-    new: NewWait<'_>,
-) -> Result<Option<WaitId>, StoreError> {
+    new: NewTodo<'_>,
+) -> Result<Option<TodoId>, StoreError> {
     lock(transaction).await?;
-    let wait = WaitId(Uuid::new_v4());
+    let todo = TodoId(Uuid::new_v4());
     let Some(row) = transaction
         .query_opt(
             OPEN,
             &[
-                &wait.0,
+                &todo.0,
                 &keeper.as_str(),
                 &new.goal.map(|goal| goal.0),
                 &new.task.map(|task| task.0),
@@ -134,7 +134,7 @@ pub async fn wait_open(
     else {
         return Ok(None);
     };
-    event(transaction, Kind::Wait, wait.0).await?;
+    event(transaction, Kind::Todo, todo.0).await?;
     match (row.get::<_, Option<Uuid>>(0), new.once_key) {
         (Some(goal), None) => touch(transaction, GoalId(goal)).await?,
         (Some(goal), Some(_)) => {
@@ -142,35 +142,35 @@ pub async fn wait_open(
         }
         (None, _) => {}
     }
-    Ok(Some(wait))
+    Ok(Some(todo))
 }
 
-/// Ends an open wait with the answer and who ended it.
-pub async fn wait_close(
+/// Ends an open to-do with the answer and who ended it.
+pub async fn todo_close(
     transaction: &Transaction<'_>,
-    wait: WaitId,
+    todo: TodoId,
     answer: &str,
     ended_by: EndedBy,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(CLOSE, &[&wait.0, &answer, &ended_by.as_str()])
+        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str()])
         .await?
     else {
         return Ok(false);
     };
-    event(transaction, Kind::Wait, wait.0).await?;
+    event(transaction, Kind::Todo, todo.0).await?;
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         touch(transaction, GoalId(goal)).await?;
     }
     Ok(true)
 }
 
-/// Changes the wait in place and leaves it open, so its id and its card stay; an ended wait opens again with no answer.
-/// False when no wait has the id.
-pub async fn wait_revise(
+/// Changes the to-do in place and leaves it open, so its id and its card stay; an ended to-do opens again with no answer.
+/// False when no to-do has the id.
+pub async fn todo_revise(
     transaction: &Transaction<'_>,
-    wait: WaitId,
+    todo: TodoId,
     revision: Revision<'_>,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
@@ -178,7 +178,7 @@ pub async fn wait_revise(
         .query_opt(
             REVISE,
             &[
-                &wait.0,
+                &todo.0,
                 &revision.what,
                 &revision.why,
                 &revision.recommend,
@@ -190,23 +190,23 @@ pub async fn wait_revise(
     else {
         return Ok(false);
     };
-    event(transaction, Kind::Wait, wait.0).await?;
+    event(transaction, Kind::Todo, todo.0).await?;
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         touch(transaction, GoalId(goal)).await?;
     }
     Ok(true)
 }
 
-/// Ends the open wait with the person's answer, each wait it ends as the person's. `Rest` also ends every other open
-/// wait of the goal that has a recommendation, each with its own, so the answer to one wait can release others.
-pub async fn wait_answer(
+/// Ends the open to-do with the person's answer, each to-do it ends as the person's. `Rest` also ends every other open
+/// to-do of the goal that has a recommendation, each with its own, so the answer to one to-do can release others.
+pub async fn todo_answer(
     transaction: &Transaction<'_>,
-    wait: WaitId,
+    todo: TodoId,
     answer: Answer<'_>,
 ) -> Result<Answered, StoreError> {
     lock(transaction).await?;
-    let Some(row) = transaction.query_opt(STATE, &[&wait.0]).await? else {
-        let known: bool = transaction.query_one(IS_ITEM, &[&wait.0]).await?.get(0);
+    let Some(row) = transaction.query_opt(STATE, &[&todo.0]).await? else {
+        let known: bool = transaction.query_one(IS_ITEM, &[&todo.0]).await?.get(0);
         return Ok(if known {
             Answered::NotOpen
         } else {
@@ -225,13 +225,13 @@ pub async fn wait_answer(
         Answer::Option(words) | Answer::Text(words) => words,
         Answer::Rest => recommend,
     };
-    wait_close(transaction, wait, closing, EndedBy::Person).await?;
-    let mut ended = vec![wait];
+    todo_close(transaction, todo, closing, EndedBy::Person).await?;
+    let mut ended = vec![todo];
     if let (Answer::Rest, Some(goal)) = (answer, row.get::<_, Option<Uuid>>(3)) {
-        for other in transaction.query(RECOMMENDED, &[&goal, &wait.0]).await? {
-            let other_wait = WaitId(other.get(0));
-            wait_close(transaction, other_wait, other.get(1), EndedBy::Person).await?;
-            ended.push(other_wait);
+        for other in transaction.query(RECOMMENDED, &[&goal, &todo.0]).await? {
+            let other_todo = TodoId(other.get(0));
+            todo_close(transaction, other_todo, other.get(1), EndedBy::Person).await?;
+            ended.push(other_todo);
         }
     }
     Ok(Answered::Ended(ended))

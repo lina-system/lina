@@ -12,7 +12,7 @@ use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind};
-use crate::work::{self, NewWait};
+use crate::work::{self, NewTodo};
 
 /// Every result is a to-do id or one short refusal.
 const BUDGET: usize = 1_000;
@@ -140,7 +140,7 @@ async fn open(
         },
         _ => None,
     };
-    let new = NewWait {
+    let new = NewTodo {
         goal: goal.as_ref().map(|goal| goal.id),
         task,
         what: &arguments.what,
@@ -152,7 +152,7 @@ async fn open(
         options: &arguments.options,
         due,
     };
-    let wait = work::wait_open(transaction, agent, new)
+    let wait = work::todo_open(transaction, agent, new)
         .await?
         .expect("a to-do with no once key always opens");
     let card = point::card(transaction, chat, wait.0).await?;

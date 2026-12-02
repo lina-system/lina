@@ -17,7 +17,7 @@ use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
 /// Every result is the task's number or one short refusal.
 const BUDGET: usize = 1_000;
 
-const UNJUDGED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unjudged'";
+const UNJUDGED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unverified'";
 
 /// A lost machine's run is no attempt of the task's.
 const ATTEMPTS: &str = "SELECT count(*) FROM work.runs WHERE task_id = $1 AND cause <> 'lost'";

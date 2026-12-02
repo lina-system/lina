@@ -10,10 +10,10 @@ use crate::judge;
 use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Turn};
-use crate::work::{self, GoalId, NewRun, NewWait, Reading, StartedBy, TaskId};
+use crate::work::{self, GoalId, NewRun, NewTodo, Reading, StartedBy, TaskId};
 
 /// The goals a pass drives, oldest first.
-const GOALS: &str = "SELECT goal_id, owner, conversation_id, title, state, wakes FROM work.goals
+const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, wakes FROM work.goals
     WHERE state IN ('open', 'stopped')
     ORDER BY created_at, goal_id";
 
@@ -48,11 +48,11 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned'
       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM work.waits w WHERE w.task_id = t.task_id AND w.state = 'open')
+      AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
     ORDER BY t.n";
 
 /// A to-do of the goal the person ended since its session's last turn was admitted.
-const ANSWERED: &str = "SELECT EXISTS (SELECT FROM work.waits w
+const ANSWERED: &str = "SELECT EXISTS (SELECT FROM work.todos w
     WHERE w.goal_id = $1 AND w.state = 'done' AND w.ended_by = 'person'
       AND w.state_at > coalesce((SELECT max(created_at) FROM memory.turns WHERE conversation_id = $2),
                                 '-infinity'))";
@@ -63,9 +63,9 @@ const FAILED: &str =
     ORDER BY seq DESC LIMIT 1";
 
 /// The person's answers on a task: its to-dos that are done.
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.waits
+const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
     WHERE task_id = $1 AND state = 'done'
-    ORDER BY created_at, wait_id";
+    ORDER BY created_at, todo_id";
 
 const SAID: &str = "the person said something about this goal";
 
@@ -324,7 +324,7 @@ async fn ask(
     recommend: &str,
     key: &str,
 ) -> Result<(), StoreError> {
-    let new = NewWait {
+    let new = NewTodo {
         goal: Some(goal.id),
         task: None,
         what,
@@ -336,7 +336,7 @@ async fn ask(
         options: &[],
         due: None,
     };
-    if let Some(wait) = work::wait_open(transaction, &goal.owner, new).await? {
+    if let Some(wait) = work::todo_open(transaction, &goal.owner, new).await? {
         let chat = turn::app_conversation(transaction, &goal.owner, row).await?;
         point::card(transaction, chat, wait.0).await?;
     }

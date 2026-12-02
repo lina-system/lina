@@ -1,5 +1,5 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a wait.
+//! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{App, Refusal, query};
 use crate::store::AgentId;
-use crate::work::{self, Answer, Answered, Filter, NewWait, WaitId};
+use crate::work::{self, Answer, Answered, Filter, NewTodo, TodoId};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -43,7 +43,7 @@ pub(super) fn unknown_item() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
         "unknown_item",
-        "no goal, task or wait has this id",
+        "no goal, task or to-do has this id",
     )
 }
 
@@ -57,13 +57,13 @@ fn refused(answered: Answered) -> Refusal {
         Answered::NotOpen => Refusal::new(
             StatusCode::CONFLICT,
             "not_open",
-            "the item is not an open wait",
+            "the item is not an open to-do",
         ),
-        Answered::NotAnOption => bad_request("not_an_option", "the wait offers no such option"),
+        Answered::NotAnOption => bad_request("not_an_option", "the to-do offers no such option"),
         Answered::NoRecommendation => {
-            bad_request("no_recommendation", "the wait has no recommendation")
+            bad_request("no_recommendation", "the to-do has no recommendation")
         }
-        Answered::Ended(_) => unreachable!("an answer that ended waits is not refused"),
+        Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
 
@@ -198,7 +198,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
             if !work::agent_served(transaction, &agent).await? {
                 return Ok(None);
             }
-            let new = NewWait {
+            let new = NewTodo {
                 goal: None,
                 task: None,
                 what: text,
@@ -210,10 +210,10 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 options: &[],
                 due,
             };
-            let wait = work::wait_open(transaction, &agent, new)
+            let todo = work::todo_open(transaction, &agent, new)
                 .await?
-                .expect("a wait with no once_key always opens");
-            work::item(transaction, wait.0).await
+                .expect("a to-do with no once_key always opens");
+            work::item(transaction, todo.0).await
         })
         .await
         .map_err(Refusal::store)?;
@@ -238,16 +238,16 @@ async fn answer(
         .services
         .store
         .shared(async |transaction| {
-            let waits = match work::wait_answer(transaction, WaitId(id), answer).await? {
-                Answered::Ended(waits) => waits,
+            let todos = match work::todo_answer(transaction, TodoId(id), answer).await? {
+                Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
             let mut items = Vec::new();
-            for wait in waits {
+            for todo in todos {
                 items.push(
-                    work::item(transaction, wait.0)
+                    work::item(transaction, todo.0)
                         .await?
-                        .expect("a wait it ended is an item"),
+                        .expect("a to-do it ended is an item"),
                 );
             }
             Ok(Ok(items))

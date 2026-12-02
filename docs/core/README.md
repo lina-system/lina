@@ -58,6 +58,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [point.md](point.md): messages that point at a work item or a report, and who writes them
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
+- [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
 - [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick

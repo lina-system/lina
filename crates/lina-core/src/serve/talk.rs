@@ -45,7 +45,7 @@ const TICK: Duration = Duration::from_secs(10);
 const GAP: Duration = Duration::from_millis(300);
 
 /// Where talk about an item goes: the owner and conversation of its goal, else the keeper of a to-do with no goal.
-const PLACE: &str = "SELECT coalesce(g.owner, i.owner), g.conversation_id
+const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
     FROM work.items i LEFT JOIN work.goals g ON g.conversation_id = i.conversation_id
     WHERE i.item_id = $1";
 
@@ -414,6 +414,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
         turn::run(&app.services, turn, frames, stop).await;
+        // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
+        app.services.refine.notify_one();
     }
 }
 

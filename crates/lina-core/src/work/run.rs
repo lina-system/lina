@@ -16,7 +16,7 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM work.runs WHERE task_id = t.task_id), $3, $4, $5
     FROM work.tasks t JOIN work.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND g.state = 'open'
-    ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','reviewing','unjudged') DO NOTHING
+    ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
 /// The oldest queued run this machine may take: the design's claim statement.
@@ -73,10 +73,6 @@ const LIMITED: &str =
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
     RETURNING t.goal_id";
 
-const REVIEWED: &str =
-    "SELECT t.reviewer IS NOT NULL FROM work.runs r JOIN work.tasks t USING (task_id)
-    WHERE r.run_id = $1";
-
 const TASK_DONE: &str = "UPDATE work.tasks SET state = 'done', state_at = now()
     WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
 
@@ -85,8 +81,7 @@ enum State {
     Queued,
     Running,
     Checking,
-    Reviewing,
-    Unjudged,
+    Unverified,
     Proven,
     Accepted,
     Rejected,
@@ -99,8 +94,7 @@ impl State {
             State::Queued => "queued",
             State::Running => "running",
             State::Checking => "checking",
-            State::Reviewing => "reviewing",
-            State::Unjudged => "unjudged",
+            State::Unverified => "unverified",
             State::Proven => "proven",
             State::Accepted => "accepted",
             State::Rejected => "rejected",
@@ -173,7 +167,7 @@ pub struct End<'a> {
 pub enum Check<'a> {
     Proven,
     Rejected(&'a str),
-    Unjudged(&'a str),
+    Unverified(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,8 +409,8 @@ pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool,
     Ok(move_run(transaction, run, change).await?.is_some())
 }
 
-/// Applies the core's check: a proven run goes to its task's reviewer, or with none is proven and its task done; a
-/// rejected one is rejected; an unjudged one, checked or reviewed, waits for the owner.
+/// Applies the core's check: a proven run makes its task done; a rejected one is rejected; an unverified one waits for
+/// the goal's agent.
 pub async fn run_check(
     transaction: &Transaction<'_>,
     run: RunId,
@@ -424,28 +418,18 @@ pub async fn run_check(
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let change = match check {
-        Check::Proven => {
-            let reviewed = transaction
-                .query_opt(REVIEWED, &[&run.0])
-                .await?
-                .is_some_and(|row| row.get(0));
-            if reviewed {
-                Move::new(&[State::Checking], State::Reviewing)
-            } else {
-                Move {
-                    judged_by: Some(CORE),
-                    ..Move::new(&[State::Checking], State::Proven)
-                }
-            }
-        }
+        Check::Proven => Move {
+            judged_by: Some(CORE),
+            ..Move::new(&[State::Checking], State::Proven)
+        },
         Check::Rejected(cause) => Move {
             cause: Some(cause),
             judged_by: Some(CORE),
             ..Move::new(&[State::Checking], State::Rejected)
         },
-        Check::Unjudged(cause) => Move {
+        Check::Unverified(cause) => Move {
             cause: Some(cause),
-            ..Move::new(&[State::Checking, State::Reviewing], State::Unjudged)
+            ..Move::new(&[State::Checking], State::Unverified)
         },
     };
     let proven = change.enters == State::Proven;
@@ -458,7 +442,7 @@ pub async fn run_check(
     Ok(true)
 }
 
-/// A reviewer's or the owner's verdict on a reviewing or unjudged run, with a note; accepted makes its task done.
+/// The agent's verdict on an unverified run, with a note; accepted makes its task done.
 pub async fn run_verdict(
     transaction: &Transaction<'_>,
     run: RunId,
@@ -474,7 +458,7 @@ pub async fn run_verdict(
     let change = Move {
         cause: Some(note),
         judged_by: Some(by.as_str()),
-        ..Move::new(&[State::Reviewing, State::Unjudged], enters)
+        ..Move::new(&[State::Unverified], enters)
     };
     let Some(task) = move_run(transaction, run, change).await? else {
         return Ok(false);

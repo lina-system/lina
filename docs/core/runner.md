@@ -26,12 +26,12 @@ the core was down, so a runner gets a whole lease to poll again.
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token` and `room`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
-beside the polls. The memo is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other than 0, or
-with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a 429,
-"usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
+than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
+429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
 when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,
-else one hour from now. A later run of a task in a folder the machine
-already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
+else one hour from now. A later run of a task in a folder the machine already has first fetches the task's branch, and
+starts from a new clone when the folder cannot fast-forward to it.
 
 `lina-runner join <url> <code> [--room <n>] [--folder <path>]` is the one command on a new machine. It trades the code
 for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by default, and goes on as

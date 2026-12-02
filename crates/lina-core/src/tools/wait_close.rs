@@ -6,12 +6,12 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::turn;
-use crate::work::{self, EndedBy, WaitId};
+use crate::work::{self, EndedBy, TodoId};
 
 /// Every result is a to-do id or one short refusal.
 const BUDGET: usize = 1_000;
 
-const KEEPER: &str = "SELECT FROM work.waits WHERE wait_id = $1 AND keeper = $2";
+const KEEPER: &str = "SELECT FROM work.todos WHERE todo_id = $1 AND keeper = $2";
 
 const NOT_KEPT: &str = "no open to-do you keep has that id";
 
@@ -57,7 +57,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 .await?
                                 .is_some();
                             // The close is guarded by state, so of two calls on one to-do only the first closes it.
-                            if !kept || !work::wait_close(transaction, WaitId(wait), answer, EndedBy::Agent).await? {
+                            if !kept || !work::todo_close(transaction, TodoId(wait), answer, EndedBy::Agent).await? {
                                 return Ok(json!({"error": NOT_KEPT}));
                             }
                             Ok(json!({"closed": wait}))

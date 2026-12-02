@@ -205,7 +205,6 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 brief: task.brief.clone(),
                 skills: Vec::new(),
                 tool: task.tool.clone(),
-                reviewer: None,
                 after: task.after.clone(),
             })
         })
