@@ -16,8 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_prune_list import is_pruned, load
-
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "classify_changes.py"
 _spec = importlib.util.spec_from_file_location("classify_changes", _PATH)
 if _spec is None or _spec.loader is None:
@@ -46,7 +44,6 @@ DEFAULT = {
     "bootstrap": True,
     "rust": True,
     "remote_backends": True,
-    "catalog": True,
     "helper": True,
     "macos": True,
 }
@@ -54,7 +51,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, helper=False, macos=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, helper=False, macos=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -80,7 +77,6 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "bootstrap": bootstrap,
         "rust": rust,
         "remote_backends": remote_backends,
-        "catalog": catalog,
         "helper": helper,
         "macos": macos,
     }
@@ -361,19 +357,6 @@ CASES = {
         ["tests/docker/test_image_smoke.py"],
         _lanes(python=True, python_prod=False, scan=True, docker=True),
     ),
-    # Catalog entry data runs the catalog tests INSTEAD of the Python suite.
-    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True)),
-    "catalog entry + email map → catalog only": (
-        ["plugin-catalog/foo.yaml", "contributors/emails/a@example.com"],
-        _lanes(catalog=True),
-    ),
-    # The rules README is mirrored by a docs-page test, so it keeps the suite.
-    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True)),
-    # Any code next to the entry brings the full suite back.
-    "catalog entry + code → python and catalog": (
-        ["plugin-catalog/foo.yaml", "agent/display.py"],
-        _lanes(python=True, scan=True, catalog=True),
-    ),
     "LINA Helper source → helper": (
         ["helper/macos/app/Sources/HelperApp/main.swift"], _lanes(python=True, helper=True)),
     "LINA Helper Linux checks → not helper": (
@@ -401,6 +384,25 @@ def test_run_e2e_label_turns_every_slow_lane_on_and_nothing_else(files):
         {k: v for k, v in unlabelled.items() if k not in SLOW_LANES}
 
 
+# The slow-lane tables still name these paths, and this tree does not carry
+# them. Every other prefix has to match a tracked file.
+_ABSENT_SLOW_LANE_ROOTS = (
+    "apps/desktop/",
+    "apps/shared/",
+    "docker/",
+    "nix/",
+    "tests/docker/",
+)
+_ABSENT_SLOW_LANE_FILES = frozenset({
+    "Dockerfile",
+    "flake.lock",
+    "flake.nix",
+    "package-lock.json",
+    "package.json",
+    "tests/tools/test_docker_backend_real.py",
+})
+
+
 def test_every_slow_lane_path_matches_a_tracked_file():
     """A renamed file silently stops starting its lane on pull requests.
 
@@ -415,12 +417,12 @@ def test_every_slow_lane_path_matches_a_tracked_file():
     files = tracked.stdout.splitlines()
     tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
               "remote_backends": _mod._REMOTE_BACKEND_PATHS}
-    rules = load(_REPO)
     dead = {
         (lane, prefix)
         for lane, prefixes in tables.items()
         for prefix in prefixes
-        if not is_pruned(rules, prefix.rstrip("/"))
+        if prefix not in _ABSENT_SLOW_LANE_FILES
+        and not prefix.startswith(_ABSENT_SLOW_LANE_ROOTS)
         and not any(f.startswith(prefix) for f in files)
     }
     assert dead == set()
@@ -557,13 +559,3 @@ def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp
     monkeypatch.setattr(_mod.subprocess, "run", lambda *a, **k: failed)
     event.write_text(json.dumps({"pull_request": {"number": 7, "labels": [{"name": "run-e2e"}]}}), encoding="utf-8")
     assert pull_request_labels() == ["run-e2e"]
-
-
-def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
-    """A catalog-only PR runs only the lane's discovered files, so a test that
-    reads the real ``plugin-catalog/`` must be among them."""
-    spec = importlib.util.spec_from_file_location("catalog_test_files", _REPO / "scripts/ci/catalog_test_files.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    files = set(mod.catalog_test_files())
-    assert "tests/hermes_cli/test_plugin_catalog.py" in files

@@ -44,11 +44,7 @@
 
 ## Hermes에 추가하는 방법
 
-LINA에서는 플러그인이 아니라 코어 도구(`mac_unlock*`)로 쓴다. 대상 Mac을 `devices.macs`에 넣고 `unlock: true`를 켠다. 아래 플러그인 설치 명령은 옛 Hermes 기록이다.
-
-```sh
-hermes plugins install thisisjun786/hermes-macos-unlock --ref FULL_COMMIT_SHA --enable
-```
+LINA에서는 플러그인이 아니라 코어 도구(`mac_unlock*`)로 쓴다. 대상 Mac을 `devices.macs`에 넣고 `unlock: true`를 켠다. 플러그인으로 설치하던 옛 Hermes 방식은 LINA에 없다(사용자 플러그인은 로드되지 않는다).
 
 등록되는 도구:
 
