@@ -106,8 +106,10 @@ before it.
 ## The stop path
 
 `POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
-`interrupted`; it answers 204 at once, whether or not a turn was running. The handler takes no lock and makes no
-store call: it tells the turns of that agent, and each ends itself. A stopped turn is dropped where it waits, on the
+`interrupted`; it answers 204 at once, whether or not a turn was running. A stop sent while a message is still
+fetching a reference is kept. The turn that message opens ends as interrupted before the model is called, and its
+stream has no `run.started`. The handler takes no lock and makes no store call: it tells the turns of that
+agent, and each ends itself. A stopped turn is dropped where it waits, on the
 model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
 whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
 so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same

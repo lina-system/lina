@@ -69,8 +69,8 @@ struct App {
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
-    /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
-    /// it is queued, so the stop path takes no lock.
+    /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
+    /// is fetched, and a schedule's turn from when it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
     tickets: events::Tickets,
