@@ -10,7 +10,7 @@ import { agentView, foldTitle, itemWords, todoItemLine } from "../model";
 import { href, linkClick } from "../router";
 import { clock } from "../time";
 import { AgentMark, agentName, Box, Disclosure, ErrorLine, Link, ListSection, useApp } from "../ui/parts";
-import { SEP, W } from "../words";
+import { SEP, STATE_WORD, W } from "../words";
 import { GoalLine, goalProgress } from "./lists";
 
 /**
@@ -50,10 +50,20 @@ function bubblesDone(bubbles: readonly TalkBubble[]): boolean {
   return bubbles.length > 0 && bubbles.every((bubble) => !bubble.open);
 }
 
-/** A bubble still taking deltas types. A closed one is done, unless the turn broke off. */
-function shownState(open: boolean, turnState: "sending" | "streaming" | "done" | "failed"): ThreadLine["state"] {
+/** A bubble still taking deltas types. A closed one is done, unless the turn broke off or the owner stopped it. */
+function shownState(open: boolean, turnState: "sending" | "streaming" | "queued" | "done" | "failed" | "stopped"): ThreadLine["state"] {
+  if (turnState === "stopped") return "stopped";
   if (open && turnState === "streaming") return "streaming";
   return turnState === "failed" ? "failed" : "done";
+}
+
+type TalkDelivery = "steered" | "queued" | "answered";
+
+/** `delivery` on `talk.started`, when the core sent one. Item talk's generated event has no field for it. */
+function deliveryOf(event: TalkEvent | AgentTalkEvent): TalkDelivery | undefined {
+  if (event.event !== "talk.started" || !("delivery" in event.data)) return undefined;
+  const delivery = event.data.delivery;
+  return delivery === "steered" || delivery === "queued" || delivery === "answered" ? delivery : undefined;
 }
 
 interface Turn {
@@ -61,7 +71,7 @@ interface Turn {
   readonly mine: string;
   readonly bubbles: readonly TalkBubble[];
   readonly agent: string | null;
-  readonly state: "streaming" | "done" | "failed";
+  readonly state: "streaming" | "queued" | "done" | "failed" | "stopped";
   /** When the message went out and when its reply last moved, in seconds. */
   readonly at: number;
   readonly replyAt: number;
@@ -102,7 +112,7 @@ export interface ThreadLine {
   readonly mine: boolean;
   readonly text: string;
   readonly at: number | null;
-  readonly state: "kept" | "sending" | "streaming" | "done" | "failed";
+  readonly state: "kept" | "sending" | "streaming" | "done" | "failed" | "stopped";
   /** Who wrote an agent line, when one window holds lines of more than one agent; else the window's agent. */
   readonly agent?: string;
   /** The core's id of a history line (lina#753); an older core sends none. */
@@ -182,12 +192,73 @@ function UpIcon() {
   );
 }
 
-/** 보내기 as a round icon, dim while there is nothing to send or a turn is going (lina-app#187). */
+/** 보내기 as a round icon, dim while there is nothing to send or a post is still in flight (lina-app#187). */
 function SendButton({ disabled, onSend }: { disabled: boolean; onSend: () => void }) {
   return (
     <button type="button" class="talk-send" aria-label={W.send} disabled={disabled} onClick={onSend}>
       <UpIcon />
     </button>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * The field, 보내기, and, while a turn is in flight, 중단. 이 다음에 shows only once a reply is streaming and the
+ * field has text: the next send steers unless it is pressed.
+ */
+function TalkField({
+  className,
+  text,
+  onText,
+  onEnter,
+  posting,
+  streaming,
+  open,
+  afterThis,
+  onAfterThis,
+  onSend,
+  onStop,
+  children,
+}: {
+  className?: string;
+  text: string;
+  onText: (value: string) => void;
+  onEnter: () => void;
+  posting: boolean;
+  streaming: boolean;
+  /** A turn is in flight: posting, streaming, or waiting behind one. */
+  open: boolean;
+  afterThis: boolean;
+  onAfterThis: () => void;
+  onSend: () => void;
+  onStop: () => void;
+  children?: ComponentChildren;
+}) {
+  const canSteer = streaming && !posting && text.trim().length > 0;
+  return (
+    <div class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
+      <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
+      <SendWhy replying={streaming && !canSteer} sending={posting} />
+      {canSteer ? (
+        <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>
+          {W.afterThis}
+        </button>
+      ) : null}
+      {open ? (
+        <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}>
+          <StopIcon />
+        </button>
+      ) : null}
+      <SendButton disabled={posting || !text.trim()} onSend={onSend} />
+      {children}
+    </div>
   );
 }
 
@@ -306,8 +377,13 @@ function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: 
                 )}
                 {part.lines.map((line) =>
                   line.mine ? (
-                    <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-state={line.state === "sending" ? "sending" : undefined}>
+                    <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-state={line.state === "sending" || line.state === "stopped" ? line.state : undefined}>
                       <div class="talk-bubble">{line.text}</div>
+                      {line.state === "stopped" ? (
+                        <span class="sub" data-testid="talk-stopped-turn">
+                          {STATE_WORD.stopped}
+                        </span>
+                      ) : null}
                     </div>
                   ) : (
                     <div key={line.key} class="talk-turn is-agent" data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
@@ -348,27 +424,41 @@ export function Talk({ detail }: { detail: ItemDetail }) {
   const { model, store } = useApp();
   const [text, setText] = useState("");
   const [turns, setTurns] = useState<readonly Turn[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [afterThis, setAfterThis] = useState(false);
   const [carried, setCarried] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nextKey = useRef(1);
-  const running = useRef<AbortController | null>(null);
+  const readers = useRef<AbortController[]>([]);
+  const postingRef = useRef(false);
 
-  useEffect(() => () => running.current?.abort(), []);
+  useEffect(
+    () => () => {
+      for (const reader of readers.current) reader.abort();
+    },
+    [],
+  );
 
   const send = async () => {
     const sent = text;
     const message = sent.trim();
-    if (!message || busy) return;
+    const queue = afterThis;
+    if (!message || postingRef.current) return;
     const controller = new AbortController();
-    running.current = controller;
-    setBusy(true);
+    readers.current.push(controller);
+    postingRef.current = true;
+    setPosting(true);
+    setAfterThis(false);
     setError(null);
     setCarried(null);
-    const result = await store.source.talk(detail.id, { message, after_this: false, images: [] }, controller.signal);
-    if (controller.signal.aborted) return;
+    const result = await store.source.talk(detail.id, { message, after_this: queue, images: [] }, controller.signal);
+    if (controller.signal.aborted) {
+      postingRef.current = false;
+      return;
+    }
+    postingRef.current = false;
+    setPosting(false);
     if (!result.ok) {
-      setBusy(false);
       setError(talkError(result));
       return;
     }
@@ -380,13 +470,21 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     setTurns((all) => [...all, { key, mine: message, bubbles: [OPEN_BUBBLE], agent: detail.agent, state: "streaming", at: sentAt, replyAt: sentAt }]);
     let completed = false;
     let failed = false;
+    let cancelled = false;
+    let delivery: TalkDelivery | undefined;
     // The core's own words for how the turn failed: the message of its `error` frame.
     let reason: string | null = null;
+    const openReply = () => update((turn) => (turn.bubbles.length ? {} : { state: "streaming", bubbles: [OPEN_BUBBLE] }));
     try {
       for await (const event of result.events) {
         switch (event.event) {
           case "talk.started":
-            update(() => ({ agent: event.data.agent }));
+            delivery = deliveryOf(event);
+            update(() => ({ agent: event.data.agent, ...(delivery === "steered" ? { state: "done" as const, bubbles: [] } : delivery === "queued" ? { state: "queued" as const, bubbles: [] } : {}) }));
+            if (!delivery) openReply();
+            break;
+          case "run.started":
+            if (delivery === "queued") openReply();
             break;
           case "message.started":
           case "assistant.delta":
@@ -394,8 +492,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
             if (event.event === "assistant.completed") completed = true;
             const replyAt = Date.now() / 1000;
             update((turn) => {
-              const bubbles = applyAssistantFrame(turn.bubbles, event);
-              return bubblesDone(bubbles) ? { bubbles, state: "done", replyAt } : { bubbles, replyAt };
+              const bubbles = applyAssistantFrame(turn.bubbles.length ? turn.bubbles : [OPEN_BUBBLE], event);
+              return bubblesDone(bubbles) ? { bubbles, state: "done", replyAt } : { bubbles, state: "streaming", replyAt };
             });
             break;
           }
@@ -407,8 +505,10 @@ export function Talk({ detail }: { detail: ItemDetail }) {
             reason = event.data.message || reason;
             break;
           case "run.failed":
-          case "run.cancelled":
             failed = true;
+            break;
+          case "run.cancelled":
+            cancelled = true;
             break;
         }
       }
@@ -416,18 +516,25 @@ export function Talk({ detail }: { detail: ItemDetail }) {
       if (controller.signal.aborted) return;
       failed = true;
       console.warn("talk stream ended early", cause);
+    } finally {
+      readers.current = readers.current.filter((reader) => reader !== controller);
     }
-    if (!completed || failed) {
+    if (cancelled) update((turn) => ({ state: "stopped", bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })) }));
+    else if (delivery === "steered") update(() => ({ state: "done", bubbles: [] }));
+    else if (!completed || failed) {
       update(() => ({ state: "failed" }));
       setError(reason ?? W.talkFailed);
     }
-    setBusy(false);
+  };
+
+  const stop = () => {
+    if (detail.agent) void store.source.stopAgentTalk(detail.agent);
   };
 
   const last = turns.at(-1);
   const replyKey = (turn: Turn, index: number) => (turn.bubbles.length === 1 ? `${turn.key}-reply` : `${turn.key}-reply-${turn.bubbles[index].id ?? index}`);
   const lines = turns.flatMap((turn): ThreadLine[] => [
-    { key: `${turn.key}-mine`, mine: true, text: turn.mine, at: turn.at, state: "done" },
+    { key: `${turn.key}-mine`, mine: true, text: turn.mine, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
     ...turn.bubbles.flatMap((bubble, index) =>
       bubble.text || (bubble.open && turn.state === "streaming")
         ? [{ key: replyKey(turn, index), mine: false as const, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), agent: turn.agent ?? undefined }]
@@ -455,11 +562,18 @@ export function Talk({ detail }: { detail: ItemDetail }) {
           }
         />
       ) : null}
-      <div class="comment-form talk-form">
-        <KoreanInput label={W.talkField} value={text} onValue={setText} onEnter={() => void send()} inline multiline />
-        <SendWhy replying={last?.state === "streaming"} sending={busy} />
-        <SendButton disabled={busy || !text.trim()} onSend={() => void send()} />
-      </div>
+      <TalkField
+        text={text}
+        onText={setText}
+        onEnter={() => void send()}
+        posting={posting}
+        streaming={turns.some((turn) => turn.state === "streaming")}
+        open={posting || turns.some((turn) => turn.state === "streaming" || turn.state === "queued")}
+        afterThis={afterThis}
+        onAfterThis={() => setAfterThis((on) => !on)}
+        onSend={() => void send()}
+        onStop={stop}
+      />
       <ErrorLine line={error ?? undefined} />
     </Box>
   );
@@ -611,7 +725,7 @@ export function TalkPreview({ agent }: { agent: string }) {
     };
   }, [agent, store, changes]);
   const line = lastLinesOf(store.source).get(agent);
-  const going = outboxes.get(store.source)?.get(agent)?.turns.some((turn) => turn.state === "sending" || turn.state === "streaming");
+  const going = outboxes.get(store.source)?.get(agent)?.turns.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued");
   if (line === undefined && !going) return null;
   return (
     <span class="sub one-line talk-preview" data-testid="talk-preview">
@@ -633,8 +747,8 @@ export interface Sent {
   error?: string;
   /** The agent's messages, in arrival order. Empty until the send is answered; then one bubble, more when the core opens them. */
   bubbles: readonly TalkBubble[];
-  /** `sending` until the core answers the send (lina-app#154): the message shows at once, the reply after. */
-  state: "sending" | "streaming" | "done" | "failed";
+  /** `sending` until the core answers the send (lina-app#154): the message shows at once, the reply after. `queued` waits behind the running turn. */
+  state: "sending" | "streaming" | "queued" | "done" | "failed" | "stopped";
   /** The id the owner's message has in the history, from the send's `talk.started` (null: an older core, or not sent yet). */
   id: string | null;
   /** The id of the newest history line this page had applied when the turn went out (null: none, or an older core). */
@@ -707,7 +821,7 @@ function outbox(source: Source, agent: string): Outbox {
 function sentLines(turn: Sent): ThreadLine[] {
   if (turn.state === "sending") return [{ key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: "sending" }];
   return [
-    { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: "done" },
+    { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
     ...turn.bubbles.map((bubble, index) => ({
       key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`,
       mine: false as const,
@@ -794,7 +908,7 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     if (!held) continue;
     for (const index of held) used.add(index);
     const assistants = held.length - 1;
-    if (turn.bubbles.length > 0 && assistants >= turn.bubbles.length && turn.state !== "sending" && turn.state !== "streaming") confirmed.push(turn);
+    if (turn.bubbles.length > 0 && assistants >= turn.bubbles.length && turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped") confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -857,6 +971,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [text, setText] = useState("");
+  const [afterThis, setAfterThis] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [, redraw] = useState(0);
   /** The stream's count of changes to this conversation that the newest read began at (lina-app#205). */
@@ -869,7 +984,8 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
   const opened = useRef(0);
   const name = agentName(model, agent) || agent;
   const box = outbox(store.source, agent);
-  const sending = box.turns.some((turn) => turn.state === "sending" || turn.state === "streaming");
+  const posting = box.turns.some((turn) => turn.state === "sending");
+  const streaming = box.turns.some((turn) => turn.state === "streaming");
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
 
@@ -947,20 +1063,24 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending) return;
+    const queue = afterThis;
+    const boxNow = outbox(store.source, agent);
+    if (!message || boxNow.turns.some((turn) => turn.state === "sending")) return;
     setError(null);
     setText("");
+    setAfterThis(false);
     // The turn is in the outbox before anything is awaited, so a window opened meanwhile sees it going and does not
-    // offer a second send. It goes out at once, not behind the history read (a gateway that does not answer holds
-    // that read for 30 s, lina-app#154); a read still out may then hold it, which `withTurns` finds.
-    const box = outbox(store.source, agent);
+    // offer a second send while this post is in flight. It goes out at once, not behind the history read (a gateway
+    // that does not answer holds that read for 30 s, lina-app#154); a read still out may then hold it, which
+    // `withTurns` finds.
+    const box = boxNow;
     const sentAt = Date.now() / 1000;
     const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     box.turns.push(turn);
     box.window?.redraw();
     const before = lastLinesOf(store.source).get(agent);
     keepLastLine(store.source, agent, firstLine(message));
-    const result = await store.source.agentTalk(agent, { message, after_this: false, images: [] });
+    const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
       // A refused turn is not the last message: the row goes back to what it showed before the send.
@@ -971,22 +1091,44 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
       box.window?.redraw();
       return;
     }
-    turn.state = "streaming";
-    turn.bubbles = [OPEN_BUBBLE];
-    // The core holds the message from here: the next read to begin can show it.
+    // The core holds the message from here. A turn of its own shows the reply placeholder at once, as it did before
+    // a follow-up could be sent (lina-app#154). A steer or a queue has no reply yet, so it waits for the first frame.
     turn.from = box.started + 1;
+    if (!box.turns.some((other) => other !== turn && (other.state === "streaming" || other.state === "queued"))) {
+      turn.state = "streaming";
+      turn.bubbles = [OPEN_BUBBLE];
+    }
     box.window?.reread();
-    box.window?.redraw();
     let failed = false;
+    let cancelled = false;
+    let delivery: TalkDelivery | undefined;
+    const openReply = () => {
+      if (turn.bubbles.length === 0) turn.bubbles = [OPEN_BUBBLE];
+      if (turn.state !== "done" && turn.state !== "stopped") turn.state = "streaming";
+    };
     try {
       for await (const event of result.events) {
         switch (event.event) {
           case "talk.started":
-            turn.id = event.data.message_id ?? null;
+            turn.id = event.data.message_id ?? turn.id;
+            delivery = deliveryOf(event);
+            if (delivery === "steered") {
+              turn.state = "done";
+              turn.bubbles = [];
+            } else if (delivery === "queued") {
+              turn.state = "queued";
+              turn.bubbles = [];
+            } else openReply();
+            box.window?.redraw();
+            break;
+          case "run.started":
+            if (delivery === "queued") openReply();
+            box.window?.redraw();
             break;
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
+            openReply();
             turn.bubbles = applyAssistantFrame(turn.bubbles, event);
             turn.replyAt = Date.now() / 1000;
             if (event.event === "assistant.completed" && bubblesDone(turn.bubbles)) {
@@ -1001,8 +1143,10 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
             turn.error = event.data.message || turn.error;
             break;
           case "run.failed":
-          case "run.cancelled":
             failed = true;
+            break;
+          case "run.cancelled":
+            cancelled = true;
             break;
         }
       }
@@ -1010,12 +1154,23 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
       failed = true;
       console.warn("agent talk stream ended early", reason);
     }
-    if (turn.state === "streaming") {
+    if (cancelled) {
+      turn.state = "stopped";
+      turn.bubbles = turn.bubbles.map((bubble) => ({ ...bubble, open: false }));
+      turn.told = true;
+      box.window?.redraw();
+      keepLastLine(store.source, agent, firstLine(message));
+    } else if (turn.state === "streaming" || turn.state === "sending") {
       turn.state = "failed";
       settle(box, turn);
       // The row's 답하는 중 goes; the owner's message is the last one.
       keepLastLine(store.source, agent, firstLine(message));
     } else if (failed) box.window?.failed(turn.error);
+    else box.window?.redraw();
+  };
+
+  const stop = () => {
+    void store.source.stopAgentTalk(agent);
   };
 
   // A reply that broke off before its first word leaves no bubble.
@@ -1052,13 +1207,22 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
           </p>
         )}
       </div>
-      <div class="comment-form talk-form agent-talk-form">
-        <KoreanInput label={W.talkField} value={text} onValue={setText} onEnter={() => void send()} inline multiline />
-        <SendWhy replying={box.turns.some((turn) => turn.state === "streaming")} sending={sending} />
-        <SendButton disabled={sending || !text.trim()} onSend={() => void send()} />
+      <TalkField
+        className="agent-talk-form"
+        text={text}
+        onText={setText}
+        onEnter={() => void send()}
+        posting={posting}
+        streaming={streaming}
+        open={posting || streaming || box.turns.some((turn) => turn.state === "queued")}
+        afterThis={afterThis}
+        onAfterThis={() => setAfterThis((on) => !on)}
+        onSend={() => void send()}
+        onStop={stop}
+      >
         {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
         <ErrorLine line={error ?? undefined} />
-      </div>
+      </TalkField>
     </section>
   );
 }

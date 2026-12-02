@@ -246,6 +246,10 @@ export const W = {
 
   talk: "대화",
   talkField: "메시지",
+  /** Ends the running turn. A round control beside 보내기 while a turn is in flight (lina-app#286). */
+  talkStop: "중단",
+  /** One quiet choice on the field while a reply streams: the next message waits until this turn ends (lina-app#286). */
+  afterThis: "이 다음에",
   /** The typing dots' name for a screen reader; nothing shows it as text (lina-app#187). */
   replying: "답하는 중",
   /** 맨 아래로, with how many messages came in while the owner read up (lina-app#187). */

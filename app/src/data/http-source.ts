@@ -1,4 +1,4 @@
-import { agentTalkPath, answerPath, BOARD_BASE, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { readToken } from "./token";
@@ -227,6 +227,31 @@ export class HttpSource implements Source {
 
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     return this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
+  }
+
+  /**
+   * POST with no body. 204 is success and has nothing to parse. `post` treats an empty success as a failure, so this
+   * does not use it.
+   */
+  async stopAgentTalk(agent: string): Promise<WriteResult<null>> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    const token = this.token();
+    if (token) headers["X-Hermes-Session-Token"] = token;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(agentTalkStopPath(agent), { method: "POST", headers, credentials: "same-origin", keepalive: true });
+    } catch {
+      return { ok: false, status: 0, detail: null };
+    }
+    if (response.status === 204) return { ok: true, data: null };
+    let json: unknown = null;
+    try {
+      json = await response.json();
+    } catch {
+      json = null;
+    }
+    const message = typeof json === "object" && json !== null ? (json as { error?: { message?: unknown } }).error?.message : undefined;
+    return { ok: false, status: response.ok ? 0 : response.status, detail: typeof message === "string" ? message : null };
   }
 
   /** Always a full read: a window that opens again has nothing to compare a 304 with. */

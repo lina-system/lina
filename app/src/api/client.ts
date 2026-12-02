@@ -198,6 +198,11 @@ export function agentTalkPath(agent: string): string {
   return `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
 }
 
+/** Stop the running turn in that window, and every turn waiting behind it. The core answers 204 with no body. */
+export function agentTalkStopPath(agent: string): string {
+  return `${agentTalkPath(agent)}/stop`;
+}
+
 /** The report route's id for one report, or for one earlier version of it. */
 export function reportKey(id: string, version?: number): string {
   return version === undefined ? id : `${id}@${version}`;

@@ -45,6 +45,11 @@ export interface Source {
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult>;
   /** One turn in the owner's own app window on `agent` (not its messenger chat); `signal` stops reading the reply. */
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
+  /**
+   * End the turn running in that window, and every turn waiting behind it. The core answers 204 either way, and does
+   * not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+   */
+  stopAgentTalk(agent: string): Promise<WriteResult<null>>;
   /** The earlier turns of that window, oldest first. */
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
   /** One connection to the core's change stream (a one-use ticket first), resuming after `since` (null: from the tail). */
