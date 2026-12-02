@@ -671,8 +671,8 @@ def load_hermes_dotenv(
     # Multiplex gateway: while a routed profile-home override is active, copying that profile's .env
     # into os.environ would expose its credentials to sibling turns and every spawned child. The launch
     # home's own .env is process configuration and still loads: the launch profile's scoped bodies bind
-    # an override naming the launch home too, and skipping it hid launch-only credentials such as a
-    # fallback_providers key from the process env (#125530). Both the load's target AND the active
+    # an override naming the launch home too, and skipping it hid launch-only credentials from the
+    # process env (#125530). Both the load's target AND the active
     # home must be the launch home: a launch-targeted load inside a FOREIGN turn re-bridges terminal.*
     # from the config the override resolves to, i.e. the routed profile's cwd into the shared env.
     # External sources still refresh against the profile mapping.

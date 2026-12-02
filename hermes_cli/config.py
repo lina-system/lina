@@ -926,7 +926,6 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
 # intentionally absent from DEFAULT_CONFIG (omitted when unused / alternate schema forms).
 _EXTRA_KNOWN_ROOT_KEYS = {
     "custom_providers",  # legacy list form; modern equivalent is providers: {}
-    "fallback_model",    # optional single dict or chain list; omitted when disabled
     "mcp_servers",       # MCP server definitions written by setup/tools flows
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
@@ -968,12 +967,6 @@ def _require_fields(
 _CP_REQUIRED_FIELDS = (
     ("name", "Add a name, e.g.: name: my-provider"),
     ("base_url", "Add the API endpoint URL, e.g.: base_url: https://api.example.com/v1"))
-_FB_REQUIRED_FIELDS = (
-    ("provider", "Add: provider: openrouter (or another provider)"),
-    ("model", "Add: model: <model-name>"))
-_FB_SINGLE_REQUIRED_FIELDS = (
-    ("provider", "Add: provider: openrouter (or another provider)"),
-    ("model", "Add: model: anthropic/claude-sonnet-4 (or another model)"))
 
 
 def _validate_entry_list(
@@ -1014,20 +1007,6 @@ def _validate_custom_providers(cp: Any, issues: list[ConfigIssue]) -> None:
                "legacy custom_providers entries are ignored until it is", _CP_LIST_HINT)
 
 
-def _validate_fallback_model(fb: Any, issues: list[ConfigIssue]) -> None:
-    """fallback_model: single dict OR list of dicts (chain)."""
-    if isinstance(fb, list):
-        _validate_entry_list(fb, "fallback_model", issues, _FB_REQUIRED_FIELDS, non_dict=(
-            "error", "fallback_model[{i}] should be a dict, got {type}", "Each entry needs provider + model"))
-    elif not isinstance(fb, dict):
-        _issue(issues, "error",
-               f"fallback_model should be a dict with 'provider' and 'model', got {type(fb).__name__}",
-               "Change to:\n  fallback_model:\n    provider: openrouter\n    model: anthropic/claude-sonnet-4")
-    elif fb:
-        _require_fields(issues, fb, "fallback_model", _FB_SINGLE_REQUIRED_FIELDS,
-                        suffix=" — fallback will be disabled")
-
-
 def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[ConfigIssue]:
     """Validate config.yaml structure and return detected issues (accepts a pre-loaded dict).
     Catches common YAML mistakes that otherwise surface as confusing runtime errors."""
@@ -1044,14 +1023,8 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
     _validate_voice(config, issues)
     _validate_timezone(config, issues)
     cp = config.get("custom_providers")
-    fb = config.get("fallback_model")
-    for value, validator in ((cp, _validate_custom_providers), (fb, _validate_fallback_model)):
-        if value is not None:
-            validator(value, issues)
-
-    if isinstance(cp, dict) and "fallback_model" not in config and "fallback_model" in (cp or {}):
-        _issue(issues, "error", "fallback_model appears inside custom_providers instead of at root level",
-               "Move fallback_model to the top level of config.yaml (no indentation)")
+    if cp is not None:
+        _validate_custom_providers(cp, issues)
 
     if cp and not config.get("model"):
         _issue(issues, "warning",
@@ -2291,29 +2264,6 @@ _SECURITY_COMMENT = """
 #   redact_secrets: true
 """
 
-_FALLBACK_COMMENT = """
-# ── Fallback Model ────────────────────────────────────────────────────
-# Automatic provider failover when primary is unavailable.
-# Uncomment and configure to enable. Triggers on rate limits (429),
-# overload (529), service errors (503), or connection failures.
-#
-# Supported providers:
-#   openrouter   (OPENROUTER_API_KEY)  — routes to any model
-#   nous         (OAuth — hermes auth) — Nous Portal
-#   zai          (ZAI_API_KEY)         — Z.AI / GLM
-#   kimi-coding  (KIMI_API_KEY)        — Kimi / Moonshot
-#   kimi-coding-cn (KIMI_CN_API_KEY)   — Kimi / Moonshot (China)
-#   minimax      (MINIMAX_API_KEY)     — MiniMax
-#   minimax-cn   (MINIMAX_CN_API_KEY)  — MiniMax (China)
-#
-# For custom OpenAI-compatible endpoints, add base_url and key_env.
-#
-# fallback_model:
-#   provider: openrouter
-#   model: anthropic/claude-sonnet-4
-"""
-
-
 def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
     """Drop every leaf the managed layer pins (bulk safety net; single-key ``config set``
     hard-rejects) and tell the user what was not saved."""
@@ -2333,10 +2283,6 @@ def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
     parts = []
     if (normalized.get("security") or {}).get("redact_secrets") is None:
         parts.append(_SECURITY_COMMENT)
-    fb = normalized.get("fallback_model", {})
-    fb_entries = fb if isinstance(fb, list) else [fb]
-    if not any(isinstance(e, dict) and e.get("provider") and e.get("model") for e in fb_entries):
-        parts.append(_FALLBACK_COMMENT)
     return "".join(parts) or None
 
 

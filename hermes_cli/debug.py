@@ -379,7 +379,7 @@ def _capture_default_log_snapshots(
 
 def _capture_dump(redact: bool = True) -> str:
     """Run ``hermes dump`` and return its stdout, force-redacted unless *redact* is False: the dump
-    is upload-bound and quotes config values (e.g. ``fallback_providers``), so URL credentials are
+    is upload-bound and quotes config values, so URL credentials are
     redacted too, as in the uploaded logs."""
     from hermes_cli.dump import run_dump
     capture = io.StringIO()

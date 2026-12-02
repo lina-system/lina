@@ -248,7 +248,7 @@ model:
 # Named provider overrides (optional)
 # Use this for per-provider request timeouts, non-stream stale timeouts,
 # and per-model exceptions.
-# Applies to the primary turn client, the fallback chain, and
+# Applies to the primary turn client and
 # client rebuilds during credential rotation.  For OpenAI-wire chat
 # completions (streaming and non-streaming) the configured value is also
 # used as the per-request ``timeout=`` kwarg so it wins over the legacy
@@ -696,7 +696,7 @@ compression:
   # Optional absolute token cap for the compression trigger (default: null = disabled).
   # When set, compression fires at the LOWER of the ratio-based threshold and this
   # absolute token count. Clamped to the model's context length at apply-time, so a
-  # cap above the window is a no-op. Survives model switches and fallback activations.
+  # cap above the window is a no-op. Survives model switches.
   # threshold_tokens: 200000
 
   # Fraction of the threshold to preserve as recent tail (default: 0.20 = 20%)
@@ -1253,12 +1253,11 @@ agent:
 
   # Max app-level retry attempts for API errors (connection drops, provider
   # timeouts, 5xx, etc.) before the agent surfaces the failure. Lower this
-  # to 1 if you use fallback providers and want fast failover on flaky
-  # primaries (default 3). The OpenAI SDK does its own low-level retries
+  # to surface errors sooner (default 3). The OpenAI SDK does its own low-level retries
   # underneath this wrapper — this is the Hermes-level loop.
   # api_max_retries: 3
 
-  # Once api_max_retries AND the fallback chain are spent on a transient outage
+  # Once api_max_retries are spent on a transient outage
   # (5xx, overloaded/529, connect/read timeouts) and nothing has been delivered
   # yet, Hermes waits and retries this many more cycles (jittered 15/30/60/60/60s;
   # a provider Retry-After wins, up to 120s) showing "Provider temporarily
@@ -1810,7 +1809,6 @@ delegation:
   #         model: "anthropic/claude-opus-5"
   #         reasoning_effort: "high"
   #         service_tier: "fast"              # optional: that task is refused when the route has no such tier
-  #         # fallback_providers: [...]         # optional; absent = delegation.fallback_providers, [] = none
   #     default: fast                         # optional: option for tasks that set none
   #   profile_routes:                         # backend: profile_routes (advanced-delegation). A listed
   #     profiles:                             # profile's subagents use ITS credentials, pool, SOUL.md and terminal policy.
@@ -1836,9 +1834,6 @@ delegation:
   #                                           # delegation.model to an inexpensive one — children carry the
   #                                           # vast majority of tokens, so this is where spend is cut while
   #                                           # planning quality stays with the frontier parent.
-  # fallback_providers:                       # Fallback chain for delegated children (same entry format as the
-  #   - provider: "openrouter"                # top-level list). Pinned children use only a declared child chain;
-  #     model: "deepseek/deepseek-chat"       # unpinned children inherit when unset. [] disables fallback (#65038).
 
 # =============================================================================
 # Honcho Integration (Cross-Session User Modeling)
@@ -1918,7 +1913,7 @@ display:
   # interim_assistant_messages: true
 
   # Opt-in: hide automatic warning/diagnostic notifications (compression, retry
-  # and fallback notices, credit/subagent failure lines, inactivity and watchdog
+  # notices, credit/subagent failure lines, inactivity and watchdog
   # stalls, media-delivery fallbacks, cron failure alerts) on this surface.
   # Requested results, approvals, clarifications and command outcomes are never
   # hidden, and nothing is removed from the logs. Per-platform override under
