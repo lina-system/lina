@@ -61,7 +61,9 @@ sends the server no answer to a request it left open.
   `{"action": "accept", "content": {...}}`, each with its property's type. An empty answer leaves out a property the
   form does not require. A form with no property asks the message once, with `accept` and `decline`. The person can
   also answer a form's question by writing to the conversation, as for any clarify question
-  ([questions.md](questions.md#an-answer-typed-on-the-talk-route)).
+  ([questions.md](questions.md#an-answer-typed-on-the-talk-route)). The words become that property's answer; words
+  that do not fit decline the form, and they are not kept as a message. Only one form is open in a conversation at
+  a time: a second call's form waits for the first.
 - The answer is `{"action": "decline"}` when an answer is empty for a required property or does not fit its type or
   its choices, when the elicitation is not a form (URL mode), and when nobody can see the question: the turn's stream
   is closed, or closes while the question waits.
