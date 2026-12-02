@@ -10,9 +10,16 @@ does not parse counts as none. A name the agent's folder holds hides the library
 folders of the same tier share is left out, as [`skill_view`](skill_view.md) refuses it. The folders are read on every
 call.
 
-The system prompt does not list skills, so it stays as the conversation was created. When a turn starts, the core
-stores one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one
-line and cut to 60 characters, every skill no earlier such row of the conversation listed; the first turn lists them
-all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the row as stored,
-and the history leaves it out. A turn of a goal's conversation stands alone and is offered no skill tool, so it gets no
-such row ([goal.md](../goal.md)).
+A skill's frontmatter may list `roles`, the roles that may start it. The list holds only the skills the agent's role may
+start: those with no `roles`, and those whose `roles` names the role. The role is the agent row's `role`
+([agents.md](../agents.md)), read when the turn starts; arguments to the call do not change it. `roles: []` marks a
+skill user-only: no role starts it, so no agent is offered it.
+`disable-model-invocation: true`, the mark the work-instruction skill set uses, reads as `roles: []`. A skill the role may not start still hides a lower tier's
+skill of its name.
+
+The system prompt does not list skills, so it stays as the conversation was created. When a turn starts, the core stores
+one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one line and cut
+to 60 characters, every skill the agent's role may start that no earlier such row of the conversation listed; the first
+turn lists them all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the
+row as stored, and the history leaves it out. A turn of a goal's conversation stands alone and is
+offered no skill tool, so it gets no such row ([goal.md](../goal.md)).

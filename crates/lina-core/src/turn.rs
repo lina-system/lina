@@ -77,7 +77,7 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        conversations.kind
+        conversations.kind, agents.role
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -232,6 +232,8 @@ struct Context {
     window: i64,
     /// The prompt tokens of the conversation's last answer before the turn.
     tokens: Option<i64>,
+    /// The agent's role, which decides the skills it is offered.
+    role: String,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -635,9 +637,10 @@ async fn answer(
                 "goal" => Kind::Goal,
                 _ => Kind::App,
             };
+            let role: String = row.get(7);
             // A goal turn stands alone and is offered no skill tool, so a note on skills would name tools it lacks.
             if kind == Kind::App {
-                skills::note(transaction, &services.home, turn).await?;
+                skills::note(transaction, &services.home, turn, &role).await?;
             }
             Ok(Context {
                 model: row.get(0),
@@ -647,6 +650,7 @@ async fn answer(
                 window: row.get::<_, i32>(4).into(),
                 tokens: row.get(5),
                 kind,
+                role,
             })
         })
         .await
@@ -656,6 +660,7 @@ async fn answer(
         conversation: turn.conversation,
         frames,
         kind: context.kind,
+        role: &context.role,
         services,
         turn,
         workdir: context.workdir.clone(),
