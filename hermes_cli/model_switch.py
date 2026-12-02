@@ -19,11 +19,35 @@ from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
-# Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
-from hermes_cli.model_switch_providers import list_authenticated_providers
 
 
 logger = logging.getLogger(__name__)
+
+
+def list_authenticated_providers(
+    current_provider: str = "", current_base_url: str = "", *, max_models: int | None = None,
+    current_model: str = "", **_unused_filters: Any,
+) -> list[dict]:
+    """The ``/model`` picker's one row: magpie and the models its ``/v1/models`` lists right now.
+
+    Callers still pass the old per-provider filters (custom/user providers, probe and cache flags,
+    exclusions); one magpie row has nothing to filter, so they are ignored. ``max_models=0`` asks
+    for names only and skips the fetch."""
+    from hermes_cli.config import get_env_value
+    from providers import get_provider_profile
+    profile = get_provider_profile("magpie")
+    is_current = normalize_provider(str(current_provider or "")) == "magpie"
+    base_url = (current_base_url if is_current else "") or get_env_value("MAGPIE_BASE_URL") or profile.base_url
+    models: list[str] = []
+    if max_models != 0:
+        models = profile.fetch_models(api_key=get_env_value("MAGPIE_API_KEY") or None, base_url=base_url) or []
+    if is_current and current_model and current_model not in models:
+        models = [current_model, *models]
+    return [{
+        "slug": "magpie", "name": profile.display_name or "magpie", "is_current": is_current,
+        "is_user_defined": False, "models": models[:max_models] if max_models else models,
+        "total_models": len(models), "source": "built-in", "api_url": base_url,
+    }]
 
 
 def _declared_model_ids(value: Any) -> list[str]:
@@ -70,8 +94,8 @@ def _entry_models_discovered(entry: Any) -> bool:
 def _models_config_is_allowlist(value: Any, discovered: bool = False) -> bool:
     """True when ``models:`` is an intentional ID allowlist.
 
-    A mapping like ``{model_id: {context_length: N}}`` is per-model *metadata* written by
-    ``_save_custom_provider`` / the wizard, not a catalog narrow (treating it as one made GUI
+    A mapping like ``{model_id: {context_length: N}}`` is per-model *metadata* (the old custom
+    endpoint wizard wrote it), not a catalog narrow (treating it as one made GUI
     pickers show only the saved default for keyless endpoints while the CLI live-probed). List and
     string shapes remain allowlists for no-key endpoints; pin a dict catalog with
     ``discover_models: false``. A catalog Hermes itself persisted (``discovered``) is never a pin."""
@@ -456,9 +480,6 @@ class ModelSwitchResult:
     request_overrides: Optional[dict] = None
     error_message: str = ""
     warning_message: str = ""
-    # Window plans only: the Large-model warning (display only, never a confirm). Empty for every other
-    # account and model, so their switch output is unchanged.
-    usage_notice: str = ""
     provider_label: str = ""
     resolved_via_alias: str = ""
     capabilities: Optional[ModelCapabilities] = None
@@ -831,8 +852,7 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
 def get_authenticated_provider_slugs(
     current_provider: str = "", user_providers: dict | None = None, custom_providers: list | None = None
 ) -> list[str]:
-    """Slugs of providers that have credentials (models.dev in-memory cache + disk catalog cache;
-    stale catalogs warm in the background, never in this call)."""
+    """Slugs of the providers the ``/model`` picker lists (magpie); never fetches."""
     try:
         return [p["slug"] for p in list_authenticated_providers(
             current_provider=current_provider, user_providers=user_providers,
@@ -1579,17 +1599,10 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
 
 def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     """COMMON PATH part 3: final base_url shaping, metadata, warnings."""
-    # OpenCode base URLs end with /v1 for OpenAI-compatible models (mirrors resolve_runtime_provider).
-    from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-    if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
-        st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
-
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
     model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
 
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
-    from hermes_cli.model_picker_usage import large_model_notice
-    usage_notice = large_model_notice(st.new_model, st.target_provider, fetch=True) or ""
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
@@ -1604,7 +1617,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         success=True, new_model=st.new_model, target_provider=st.target_provider,
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
+        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
 
 

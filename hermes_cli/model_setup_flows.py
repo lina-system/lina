@@ -1,658 +1,64 @@
-"""Per-provider model-selection wizard flows for ``hermes setup`` / ``hermes model``.
+"""The ``hermes model`` / setup-wizard model step: point LINA at magpie and pick a model.
 
-main / config / auth / models helpers are imported lazily inside bodies: avoids the main.py import
-cycle and lets tests patch ``hermes_cli.config.load_config`` etc. at call time. The shared skeleton
-lives in :mod:`hermes_cli.model_setup_flows_common`; the custom flows live in their own
-``model_setup_flows_*`` module.
+config / auth / models helpers are imported lazily inside bodies: avoids the main.py import cycle
+and lets tests patch ``hermes_cli.config.load_config`` etc. at call time. The shared skeleton lives
+in :mod:`hermes_cli.model_setup_flows_common`.
 """
 
 from __future__ import annotations
 
 import contextlib
-import argparse
-import os
 
-from hermes_cli.config import clear_model_endpoint_credentials
 from hermes_cli.model_setup_flows_common import (
-    _HTTP, _activate_provider_model, _ask, _commit_model_config, _curses_choice,
-    _ensure_flow_api_key, _finish_model,
-    _load_config_model_section, _models_dev_merged, _persist_model, _pick_model_or_prompt,
-    _print_numbered,
-    _note_setup_failure, _run_login, _say, _show_curated)
-from hermes_cli.model_setup_flows_custom import _model_flow_custom, _model_flow_named_custom
+    _HTTP, _ask, _ensure_flow_api_key, _finish_model, _pick_model_or_prompt, _say)
 
 
-def _env_base_url(base_url_env: str) -> str:
-    """Base-URL override from ``.env`` then the process environment ('' when unset)."""
+def _magpie_base_url(config) -> str:
+    """``model.base_url`` when magpie is the configured provider, else ``MAGPIE_BASE_URL``, else magpie's own port."""
     from hermes_cli.config import get_env_value
-    if not base_url_env:
-        return ""
-    return get_env_value(base_url_env) or os.getenv(base_url_env, "")
-
-
-def _prompt_base_url_override(effective_base: str, base_url_env: str, *, persist_env: bool = True) -> str:
-    """Optional ``Base URL [...]`` prompt; a valid override is saved to *base_url_env*."""
-    from hermes_cli.config import save_env_value
-    override = _ask(f"Base URL [{effective_base}]: ", cancel_msg="", on_cancel="")
-    if override and base_url_env:
-        if not override.startswith(_HTTP):
-            print("  Invalid URL — must start with http:// or https://. Keeping current value.")
-        else:
-            if persist_env:
-                save_env_value(base_url_env, override)
-            return override
-    return effective_base
-
-
-def _report_live_models(model_list, source: str) -> None:
-    if model_list:
-        print(f"  Found {len(model_list)} model(s) from {source}")
-
-
-def _model_flow_openrouter(config, current_model=""):
-    """OpenRouter provider: ensure API key, then pick model."""
-    from hermes_constants import OPENROUTER_BASE_URL
-    from hermes_cli.auth import ProviderConfig, _prompt_model_selection
-
-    # OpenRouter isn't in PROVIDER_REGISTRY so we synthesize a minimal pconfig.
-    pconfig = ProviderConfig(id="openrouter", name="OpenRouter", auth_type="api_key", api_key_env_vars=("OPENROUTER_API_KEY",))
-    existing_key, _resolved, abort = _ensure_flow_api_key(
-        "openrouter", pconfig, missing_hint=("Get one at: https://openrouter.ai/keys", ""))
-    if abort:
-        return
-
-    from hermes_cli.models import model_ids
-    from hermes_cli.models_pricing import get_pricing_for_provider
-    openrouter_models = model_ids(force_refresh=True)
-    # Live pricing is non-blocking — empty dict on failure.
-    pricing = get_pricing_for_provider("openrouter", force_refresh=True)
-    selected = _prompt_model_selection(
-        openrouter_models, current_model=current_model, pricing=pricing, confirm_provider="openrouter",
-        confirm_base_url=OPENROUTER_BASE_URL, confirm_api_key=_resolved or existing_key)
-    _finish_model(selected, "openrouter", f"Default model set to: {selected} (via OpenRouter)",
-                  base_url=OPENROUTER_BASE_URL, api_mode="chat_completions")
-
-
-def _model_flow_ai_gateway(config, current_model=""):
-    """Vercel AI Gateway provider: ensure API key, then pick model with pricing."""
-    from hermes_constants import AI_GATEWAY_BASE_URL
-    from hermes_cli.main_provider_setup import _prompt_api_key
-    from hermes_cli.auth import PROVIDER_REGISTRY, _prompt_model_selection
-    from hermes_cli.config import get_env_value
-    pconfig = PROVIDER_REGISTRY["ai-gateway"]
-    existing_key = get_env_value("AI_GATEWAY_API_KEY") or ""
-    if not existing_key:
-        _say("Create API key here: https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway&title=AI+Gateway",
-             "Add a payment method to get $5 in free credits.", "")
-    _resolved, abort = _prompt_api_key(pconfig, existing_key, provider_id="ai-gateway")
-    if abort:
-        return
-
-    from hermes_cli.models import ai_gateway_model_ids
-    from hermes_cli.models_pricing import get_pricing_for_provider
-    models_list = ai_gateway_model_ids(force_refresh=True)
-    pricing = get_pricing_for_provider("ai-gateway", force_refresh=True)
-    selected = _prompt_model_selection(models_list, current_model=current_model, pricing=pricing)
-    # Inline credentials are deliberately left untouched here (historical behavior).
-    _finish_model(selected, "ai-gateway", f"Default model set to: {selected} (via Vercel AI Gateway)",
-                  base_url=AI_GATEWAY_BASE_URL, api_mode="chat_completions", clear_creds=False)
-
-
-def _model_flow_moa(config, current_model=""):
-    """Mixture of Agents virtual provider: pick a preset (list always shown, even with one entry),
-    persist it, print the breakdown. No credential step — presets reference configured providers."""
-    from hermes_cli.auth import _save_model_choice
-    from hermes_cli.moa_config import normalize_moa_config
-    moa = normalize_moa_config(config.get("moa") if isinstance(config, dict) else {})
-    presets = moa.get("presets") or {}
-    if not presets:
-        print("No MoA presets configured. Run `hermes moa configure <name>` first.")
-        return
-
-    names = list(presets.keys())
-    default_name = moa.get("default_preset") or names[0]
-    # Rows show the aggregator as the acting/billed model so the picker is informative before drilling in.
-    rows = []
-    for n in names:
-        agg = presets[n].get("aggregator") or {}
-        agg_label = f"{agg.get('provider')}:{agg.get('model')}" if agg else ""
-        ref_count = len(presets[n].get("reference_models") or [])
-        suffix = "  ← default" if n == default_name else ""
-        rows.append(f"{n}  (acting: {agg_label}, {ref_count} refs){suffix}")
-    default_idx = names.index(default_name) if default_name in names else 0
-
-    title = "Select a Mixture of Agents preset:"
-    idx = _curses_choice(title, rows, default_idx)
-    if idx is None:
-        _print_numbered(title, rows, default_idx)
-        raw = _ask(f"  Choice [1-{len(rows)}]: ", raw=True, cancel_msg="No change.")
-        if raw is None:
-            return
-        try:
-            idx = default_idx if not raw else max(0, min(len(rows) - 1, int(raw) - 1))
-        except ValueError:
-            print("No change.")
-            return
-    if idx < 0:
-        print("No change.")
-        return
-
-    selected_name = names[idx]
-    cfg, model = _load_config_model_section()
-    model["default"] = selected_name
-    model["provider"] = "moa"
-    # Virtual local provider: drop stale endpoint credentials AND base_url (which
-    # clear_model_endpoint_credentials intentionally leaves alone).
-    clear_model_endpoint_credentials(model, clear_api_mode=True)
-    model.pop("base_url", None)
-    _commit_model_config(cfg)
-    _save_model_choice(selected_name)
-
-    preset = presets[selected_name]
-    _say(
-        "",
-        f"Default model set to: {selected_name} (via Mixture of Agents)",
-        f"  Preset: {selected_name}",
-        "  Reference models (advise once per user turn):",
-    )
-    for i, slot in enumerate(preset.get("reference_models") or [], start=1):
-        print(f"    {i}. {slot.get('provider')}:{slot.get('model')}")
-    agg = preset.get("aggregator") or {}
-    print(
-        f"  Aggregator:  {agg.get('provider')}:{agg.get('model')}  (acting model — runs every step and carries almost all of the cost)"
-    )
-
-
-def _nous_login_args(args) -> argparse.Namespace:
-    return argparse.Namespace(
-        portal_url=getattr(args, "portal_url", None), inference_url=getattr(args, "inference_url", None),
-        client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
-        no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None) or 15.0,
-        ca_bundle=getattr(args, "ca_bundle", None), insecure=bool(getattr(args, "insecure", False)))
-
-
-def _nous_model_catalog(free_tier: bool, portal_url: str, model_ids: list, pricing: dict):
-    """Free/paid-tier catalog for the Nous picker: ``(model_ids, pricing, unavailable_models,
-    unavailable_message, policy_narrowed)`` or None (message already printed) when nothing is selectable."""
-    from hermes_cli.models_pricing import nous_policy_allowed_ids, restrict_to_nous_policy
-    from hermes_cli.models import (
-        partition_nous_models_by_tier,
-        union_with_nous_on_sale_models,
-        union_with_portal_free_recommendations,
-        union_with_portal_paid_recommendations,
-    )
-
-    # Free users: union with the Portal's freeRecommendedModels (newly launched free models appear
-    # before the curated list catches up), then partition selectable/unavailable by Portal pricing.
-    # Paid users: paidRecommendedModels plus every model on sale right now, no partition. Org policy
-    # narrows BEFORE the tier split so a rescued id still has to pass the free/paid predicate.
-    unavailable_models: list[str] = []
-    unavailable_message = ""
-    _policy_allowed = nous_policy_allowed_ids()
-    if free_tier:
-        try:
-            from hermes_cli.nous_account import format_nous_portal_entitlement_message, get_nous_portal_account_info
-            _account_info = get_nous_portal_account_info(force_fresh=True)
-            unavailable_message = format_nous_portal_entitlement_message(_account_info, capability="paid Nous models") or ""
-        except Exception:
-            unavailable_message = ""
-        model_ids, pricing = union_with_portal_free_recommendations(model_ids, pricing, portal_url)
-    else:
-        model_ids, pricing = union_with_portal_paid_recommendations(model_ids, pricing, portal_url)
-        model_ids = union_with_nous_on_sale_models(model_ids, pricing)
-    _before_policy = model_ids
-    model_ids = restrict_to_nous_policy(model_ids, _policy_allowed, rescue_empty=True)
-    _policy_narrowed = model_ids != _before_policy
-    if free_tier:
-        model_ids, unavailable_models = partition_nous_models_by_tier(model_ids, pricing, free_tier=True)
-
-    if not model_ids and not unavailable_models:
-        print("No models available for Nous Portal after filtering.")
-        _note_setup_failure("no_models")
-        return None
-    if free_tier and not model_ids:
-        print("No free models currently available.")
-        if unavailable_models:
-            from hermes_cli.auth import DEFAULT_NOUS_PORTAL_URL
-            _url = (portal_url or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
-            print(unavailable_message or f"Upgrade at {_url} to access paid models.")
-        return None
-    return model_ids, pricing, unavailable_models, unavailable_message, _policy_narrowed
-
-
-def _nous_verified_credentials(creds_or_none=None):
-    """Resolve Nous runtime credentials; on failure print the diagnosis (re-login when the
-    session expired) and return None."""
-    from hermes_cli.auth import (
-        AuthError, PROVIDER_REGISTRY, _login_nous, format_auth_error, resolve_nous_runtime_credentials)
-
-    try:
-        return resolve_nous_runtime_credentials()
-    except Exception as exc:
-        relogin = isinstance(exc, AuthError) and exc.relogin_required
-        msg = format_auth_error(exc) if isinstance(exc, AuthError) else str(exc)
-        if relogin:
-            _say(f"Session expired: {msg}", "Re-authenticating with Nous Portal...\n")
-            try:
-                _login_nous(_nous_login_args(None), PROVIDER_REGISTRY["nous"])
-            except Exception as login_exc:
-                print(f"Re-login failed: {login_exc}")
-            _note_setup_failure("auth")
-            return None
-        print(f"Could not verify credentials: {msg}")
-        _note_setup_failure("auth")
-        return None
-
-
-def _nous_persist_selection(selected: str, creds: dict) -> dict:
-    """Nous persist step: model choice + provider state, then rewrite ``model`` on a fresh
-    config (the caller's may carry stale custom-provider fields) and clear a conflicting
-    OPENAI_BASE_URL / OPENAI_API_KEY. Returns the saved config."""
-    from hermes_cli.auth import _save_model_choice, _update_config_for_provider
-    from hermes_cli.config import get_env_value, load_config, save_config, save_env_value
-    _save_model_choice(selected)
-    inference_url = creds.get("base_url", "")
-    _update_config_for_provider("nous", inference_url)
-    config = load_config()
-    current_model_cfg = config.get("model")
-    if isinstance(current_model_cfg, dict):
-        model_cfg = dict(current_model_cfg)
-    elif isinstance(current_model_cfg, str) and current_model_cfg.strip():
-        model_cfg = {"default": current_model_cfg.strip()}
-    else:
-        model_cfg = {}
-    model_cfg["provider"] = "nous"
-    model_cfg["default"] = selected
-    if inference_url and inference_url.strip():
-        model_cfg["base_url"] = inference_url.rstrip("/")
-    else:
-        model_cfg.pop("base_url", None)
-    clear_model_endpoint_credentials(model_cfg)
-    config["model"] = model_cfg
-    if get_env_value("OPENAI_BASE_URL"):
-        save_env_value("OPENAI_BASE_URL", "")
-        save_env_value("OPENAI_API_KEY", "")
-    save_config(config)
-    return config
-
-
-def _model_flow_nous(config, current_model="", args=None):
-    """Nous Portal provider: ensure logged in, then pick model."""
-    from hermes_cli.auth import get_provider_auth_state, _prompt_model_selection, _login_nous, PROVIDER_REGISTRY
-    from hermes_cli.config import load_config
-    from hermes_cli.nous_subscription import prompt_enable_tool_gateway
-    state = get_provider_auth_state("nous")
-    from hermes_cli import anon_auth
-    # A free tier with no inference here signs in like no account; its apps move to the account after.
-    if not state or not state.get("access_token") or anon_auth.guest_without_free_tier(state):
-        _say("Not logged into Nous Portal. Starting login...", "")
-
-        def _login_then_offer_gateway(login_args, pconfig):
-            _login_nous(login_args, pconfig)
-            # Offer Tool Gateway enablement for paid subscribers
-            with contextlib.suppress(Exception):
-                prompt_enable_tool_gateway(load_config() or {})
-
-        # login_nous already handles model selection + config update
-        _run_login(_login_then_offer_gateway, _nous_login_args(args), PROVIDER_REGISTRY["nous"])
-        return
-
-    # Already logged in — the curated list (agentic models users know from OpenRouter)
-    # instead of the hundreds returned by the live /models endpoint.
-    from hermes_cli.models import check_nous_free_tier, get_curated_nous_model_ids
-    from hermes_cli.models_pricing import get_pricing_for_provider
-    model_ids = get_curated_nous_model_ids()
-    if not model_ids:
-        print("No curated models available for Nous Portal.")
-        return
-
-    # Verify credentials are still valid (catches expired sessions early)
-    creds = _nous_verified_credentials()
-    if creds is None:
-        return
-
-    pricing = get_pricing_for_provider("nous")
-    # Force fresh account data so recent credit purchases are reflected immediately.
-    free_tier = check_nous_free_tier(force_fresh=True)
-    if not free_tier:
-        from hermes_cli.auth import resolve_nous_runtime_credentials
-        try:
-            creds = resolve_nous_runtime_credentials(force_refresh=True) or creds
-        except Exception:
-            # Runtime inference has its own paid-entitlement recovery; don't block.
-            pass
-
-    # Portal URL is needed for upgrade links and the recommendations endpoints.
-    _nous_portal_url = ""
-    with contextlib.suppress(Exception):
-        _nous_portal_url = (get_provider_auth_state("nous") or {}).get("portal_base_url", "")
-
-    catalog = _nous_model_catalog(free_tier, _nous_portal_url, model_ids, pricing)
-    if catalog is None:
-        return
-    model_ids, pricing, unavailable_models, unavailable_message, _policy_narrowed = catalog
-
-    from hermes_cli.nous_account import nous_policy_notice
-    _policy_notice = nous_policy_notice(removed=_policy_narrowed)
-    if _policy_notice:
-        print(_policy_notice)
-    from hermes_cli.model_picker_usage import featured_first, nous_picker_usage
-    _usage = nous_picker_usage(warm=True)
-    # Window plans: every model is usable; the plan's featured picks lead the list.
-    if _usage is not None:
-        model_ids = featured_first(model_ids, _usage.featured_model_ids)
-    print(f'Showing {len(model_ids)} curated models — use "Enter custom model name" for others.')
-
-    selected = _prompt_model_selection(
-        model_ids, current_model=current_model, pricing=pricing, unavailable_models=unavailable_models,
-        portal_url=_nous_portal_url, unavailable_message=unavailable_message, confirm_provider="nous",
-        confirm_base_url=creds.get("base_url", ""), confirm_api_key=creds.get("api_key", ""),
-        usage=_usage)
-    if not selected:
-        print("No change.")
-        return
-    config = _nous_persist_selection(selected, creds)
-    print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
-    # Offer Tool Gateway enablement for paid subscribers
-    prompt_enable_tool_gateway(config)
-
-
-def _model_flow_qwen_oauth(_config, current_model=""):
-    """Qwen OAuth provider: reuse local Qwen CLI login, then pick model."""
-    from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
-    from hermes_cli.auth import (
-        get_qwen_auth_status, resolve_qwen_runtime_credentials, _prompt_model_selection, DEFAULT_QWEN_BASE_URL)
-    from hermes_cli.models import fetch_api_models
-    status = get_qwen_auth_status()
-    if not status.get("logged_in"):
-        _say("Not logged into Qwen CLI OAuth.", "Run: qwen auth qwen-oauth",
-             *([f"Expected credentials file: {status.get('auth_file')}"] if status.get("auth_file") else []),
-             *([f"Error: {status.get('error')}"] if status.get("error") else []))
-        return
-
-    # Try live model discovery, fall back to curated list.
-    models = None
-    with contextlib.suppress(Exception):
-        creds = resolve_qwen_runtime_credentials(refresh_if_expiring=True)
-        models = fetch_api_models(creds["api_key"], creds["base_url"])
-    if not models:
-        models = list(_DEFAULT_QWEN_PORTAL_MODELS)
-
-    default = current_model or (models[0] if models else "qwen3-coder-plus")
-    selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-oauth", confirm_base_url=DEFAULT_QWEN_BASE_URL)
-    _activate_provider_model(selected, "qwen-oauth", DEFAULT_QWEN_BASE_URL, f"Default model set to: {selected} (via Qwen OAuth)")
-
-
-def _model_flow_kimi(config, current_model=""):
-    """Kimi / Moonshot model selection; the endpoint is chosen by key prefix (no URL prompt):
-    ``sk-kimi-*`` → api.kimi.com/coding/v1 (Kimi Coding Plan), other keys → Moonshot."""
-    from hermes_cli.auth import PROVIDER_REGISTRY, KIMI_CODE_BASE_URL
-    from hermes_cli.config import get_env_value, save_env_value
-    from hermes_cli.models import _PROVIDER_MODELS
-    provider_id = "kimi-coding"
-    pconfig = PROVIDER_REGISTRY[provider_id]
-    base_url_env = pconfig.base_url_env_var or ""
-
-    _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
-    if abort:
-        return
-
-    is_coding_plan = existing_key.startswith("sk-kimi-")
-    if is_coding_plan:
-        effective_base = KIMI_CODE_BASE_URL
-        print(f"  Detected Kimi Coding Plan key → {effective_base}")
-    else:
-        effective_base = pconfig.inference_base_url
-        print(f"  Using Moonshot endpoint → {effective_base}")
-    # Clear any manual base URL override so auto-detection works at runtime
-    if base_url_env and get_env_value(base_url_env):
-        save_env_value(base_url_env, "")
-    print()
-
-    model_list = _PROVIDER_MODELS.get("kimi-coding" if is_coding_plan else "moonshot", [])
-    selected = _pick_model_or_prompt(
-        model_list, "Enter model name: ", current_model=current_model, confirm_provider=provider_id,
-        confirm_base_url=effective_base, confirm_api_key=existing_key)
-    # api_mode is dropped so the runtime auto-detects it from the URL.
-    _finish_model(selected, provider_id, f"Default model set to: {selected} (via {'Kimi Coding' if is_coding_plan else 'Moonshot'})",
-                  base_url=effective_base, drop_api_mode=True)
-
-
-def _model_flow_stepfun(config, current_model=""):
-    """StepFun Step Plan flow with region-specific endpoints."""
-    from hermes_cli.main_provider_setup import _infer_stepfun_region, _prompt_provider_choice, _stepfun_base_url_for_region
-    from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.config import save_env_value
-    from hermes_cli.models import _PROVIDER_MODELS, fetch_api_models, provider_model_ids
-    provider_id = "stepfun"
-    pconfig = PROVIDER_REGISTRY[provider_id]
-    base_url_env = pconfig.base_url_env_var or ""
-
-    _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
-    if abort:
-        return
-
-    current_base = _env_base_url(base_url_env)
-    if not current_base:
-        model_cfg = config.get("model")
-        if isinstance(model_cfg, dict):
-            current_base = str(model_cfg.get("base_url") or "").strip()
-    current_region = _infer_stepfun_region(current_base or pconfig.inference_base_url)
-
-    regions = [(key, f"{name} ({_stepfun_base_url_for_region(key)})") for key, name in
-               (("international", "International"), ("china", "China"))]
-    # Active region first, marked; then the other; then Cancel.
-    ordered_regions = ([(k, f"{label}  ← currently active") for k, label in regions if k == current_region]
-                       + [(k, label) for k, label in regions if k != current_region] + [("cancel", "Cancel")])
-
-    region_idx = _prompt_provider_choice([label for _, label in ordered_regions])
-    if region_idx is None or ordered_regions[region_idx][0] == "cancel":
-        print("No change.")
-        return
-    effective_base = _stepfun_base_url_for_region(ordered_regions[region_idx][0])
-    if base_url_env:
-        save_env_value(base_url_env, effective_base)
-
-    # Same live+curated merge as the picker (``_stepfun_catalog``): Step Plan /models omits
-    # Standard-API-only models, so the wizard must offer the same list /model shows (#41147).
-    model_list = provider_model_ids(provider_id) or fetch_api_models(existing_key, effective_base)
-    if model_list:
-        print(f"  Found {len(model_list)} model(s) from {pconfig.name} API")
-    else:
-        model_list = _PROVIDER_MODELS.get(provider_id, [])
-        if model_list:
-            print(f"  Could not auto-detect models from {pconfig.name} API — showing Step Plan fallback catalog.")
-
-    selected = _pick_model_or_prompt(
-        model_list, "Model name: ", current_model=current_model, confirm_provider=provider_id,
-        confirm_base_url=effective_base, confirm_api_key=existing_key)
-    model = _finish_model(selected, provider_id, f"Default model set to: {selected} (via {pconfig.name})",
-                          base_url=effective_base, drop_api_mode=True)
-    if model is not None:
-        # Sync the caller's config dict so the setup wizard's final save_config(config) preserves our model
-        # settings. Without this, the wizard overwrites model.provider/base_url with the stale values from
-        # its own config dict (#4172).
-        config["model"] = dict(model)
-
-
-def _select_zai_endpoint(current_base: str) -> str:
-    """Picker for the official Z.AI endpoints (``ZAI_ENDPOINTS`` in ``hermes_cli.auth``, kept in
-    sync with the probe list) plus a custom-proxy option. Returns the selected base URL;
-    *current_base* on cancel/error."""
-    from hermes_cli.main_provider_setup import _prompt_provider_choice
-    from hermes_cli.auth import ZAI_ENDPOINTS
-    options = [(label, url) for _, url, _, label in ZAI_ENDPOINTS]
-    normalized_current = (current_base or "").strip().rstrip("/")
-
-    # Default to the active endpoint when known; a custom URL defaults to "Custom proxy".
-    default_idx = next((idx for idx, (_, url) in enumerate(options) if normalized_current == url.rstrip("/")),
-                       len(options) if normalized_current else 0)
-    choices = [f"{label} ({url})" for label, url in options] + ["Custom proxy URL"]
-    selected = _prompt_provider_choice(choices, default=default_idx, title="Select Z.AI / GLM endpoint:")
-    if selected is None:
-        return current_base
-    if selected != len(options):
-        return options[selected][1].rstrip("/")
-    override = _ask(f"Custom base URL [{current_base}]: ", cancel_msg="")
-    if not override:
-        return current_base
-    if not override.startswith(_HTTP):
-        print("  Invalid URL — must start with http:// or https://. Keeping current value.")
-        return current_base
-    return override.rstrip("/")
-
-
-def _ollama_cloud_models(pconfig, curated, api_key, base_url):
-    """Ollama Cloud: forced live refresh so newly released models appear the moment the user
-    enters their key, not when the disk cache TTL expires."""
-    from hermes_cli.models import fetch_ollama_cloud_models
-    model_list = fetch_ollama_cloud_models(api_key=api_key, base_url=base_url, force_refresh=True)
-    _report_live_models(model_list, "Ollama Cloud")
-    return model_list
-
-
-def _novita_models(pconfig, curated, api_key, base_url):
-    """Novita: live first, then models.dev, then curated."""
-    from hermes_cli.models import fetch_api_models
-    live_models = fetch_api_models(api_key, base_url)
-    if live_models:
-        _report_live_models(live_models, f"{pconfig.name} API")
-        return live_models
-    model_list = _models_dev_merged("novita", curated)
-    if model_list:
-        _report_live_models(model_list, "models.dev registry")
-        return model_list
-    _show_curated(curated)
-    return curated
-
-
-# provider id -> (pconfig, curated, api_key_for_probe, effective_base) -> model list
-_SPECIAL_MODEL_LISTS = {
-    "ollama-cloud": _ollama_cloud_models,
-    "novita": _novita_models}
-
-
-def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, key_env: str, effective_base: str) -> list:
-    """Model list for an API-key provider: models.dev registry (cached, agentic/tool-capable filter)
-    → curated static list (offline insurance) → provider-owned catalog (``ProviderProfile.fetch_models``
-    merged with ``fallback_models`` exactly like the ``/model`` picker's
-    ``models._profile_live_catalog``; generic /models probe for unregistered providers).
-    Providers in ``_SPECIAL_MODEL_LISTS`` have their own resolution."""
-    from hermes_cli.config import get_env_value
-    from hermes_cli.models import _drop_delisted_opencode_models, fetch_api_models, probe_profile_catalog, static_catalog
-    curated = _drop_delisted_opencode_models(provider_id, static_catalog(provider_id))
-    api_key_for_probe = existing_key or (get_env_value(key_env) if key_env else "")
-
-    special = _SPECIAL_MODEL_LISTS.get(provider_id)
-    if special is not None:
-        return special(pconfig, curated, api_key_for_probe, effective_base)
-    # models.dev first (tool-capable, noise-filtered), merged with curated so newly added
-    # models still appear.
-    model_list = _drop_delisted_opencode_models(provider_id, _models_dev_merged(provider_id, curated))
-    if model_list:
-        _report_live_models(model_list, "models.dev registry")
-        return model_list
-    if curated and len(curated) >= 8:
-        # Substantial curated list — use it directly, skip live probe
-        _show_curated(curated)
-        return curated
     from providers import get_provider_profile
-    profile = get_provider_profile(provider_id)
-    if profile is not None:
-        # The profile owns endpoint (models_url), headers and response shape. Same probe as the
-        # ``/model`` picker; when neither live nor fallback_models yields rows, the curated
-        # ``_PROVIDER_MODELS`` row still applies (built-in providers with a short curated list).
-        model_list = probe_profile_catalog(provider_id, profile, api_key_for_probe, effective_base)
-        if model_list:
-            _report_live_models(model_list, f"{pconfig.name} catalog")
-            return model_list
-        _show_curated(curated)
-        return list(curated)
-    live_models = fetch_api_models(api_key_for_probe, effective_base)
-    if live_models and len(live_models) >= len(curated):
-        _report_live_models(live_models, f"{pconfig.name} API")
-        return live_models
-    _show_curated(curated)  # may be empty: falls through to raw input
-    return curated
+    model_cfg = config.get("model") if isinstance(config, dict) else None
+    if isinstance(model_cfg, dict) and str(model_cfg.get("provider") or "").strip().lower() == "magpie":
+        if base := str(model_cfg.get("base_url") or "").strip():
+            return base
+    return get_env_value("MAGPIE_BASE_URL") or get_provider_profile("magpie").base_url
 
 
-def _model_flow_api_key_provider(config, provider_id, current_model=""):
-    """Generic flow for API-key providers (z.ai, MiniMax, OpenCode, etc.)."""
+def _model_flow_magpie(config, current_model=""):
+    """magpie base URL, then ``MAGPIE_API_KEY`` (Enter = no key), then a model from magpie's ``/v1/models``."""
     from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.config import save_env_value, load_config
-    from hermes_cli.models import opencode_model_api_mode, normalize_opencode_model_id
-    pconfig = PROVIDER_REGISTRY[provider_id]
-    key_env = pconfig.api_key_env_vars[0] if pconfig.api_key_env_vars else ""
-    base_url_env = pconfig.base_url_env_var or ""
-    is_opencode = provider_id in {"opencode-zen", "opencode-go"}
+    from hermes_cli.models import fetch_api_models
+    base = _magpie_base_url(config)
+    answer = _ask(f"magpie URL [{base}]: ", cancel_msg="No change.")
+    if answer is None:
+        return
+    if answer and not answer.startswith(_HTTP):
+        print("  Invalid URL — must start with http:// or https://. Keeping current value.")
+    elif answer:
+        base = answer.rstrip("/")
 
-    _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
+    _, key, abort = _ensure_flow_api_key("magpie", PROVIDER_REGISTRY["magpie"])
     if abort:
         return
 
-    # Optional base URL override. Precedence: env var → config.yaml model.base_url → registry
-    # default; reading config.yaml keeps a saved remote URL from being overwritten with
-    # localhost when the user just presses Enter.
-    current_base = _env_base_url(base_url_env)
-    if not current_base:
-        with contextlib.suppress(Exception):
-            _m = load_config().get("model") or {}
-            if str(_m.get("provider") or "").strip().lower() == provider_id:
-                current_base = str(_m.get("base_url") or "").strip()
-    effective_base = current_base or pconfig.inference_base_url
-
-    if provider_id == "actual":
-        from hermes_cli.providers import normalize_provider
-        model_cfg = config.get("model") or {}
-        if isinstance(model_cfg, dict) and normalize_provider(str(model_cfg.get("provider") or "")) == provider_id:
-            effective_base = str(model_cfg.get("base_url") or "").strip() or effective_base
-
-    if provider_id == "zai":
-        # Four official endpoints with separate billing paths — a picker lets users match
-        # the endpoint to their key type.
-        chosen_base = _select_zai_endpoint(effective_base)
-        if chosen_base and chosen_base != effective_base and base_url_env:
-            save_env_value(base_url_env, chosen_base)
-        effective_base = chosen_base
+    models = fetch_api_models(key or None, base) or []
+    if models:
+        print(f"  Found {len(models)} model(s) from magpie")
     else:
-        effective_base = _prompt_base_url_override(effective_base, base_url_env, persist_env=provider_id != "actual")
-
-    model_list = _api_key_provider_model_list(provider_id, pconfig, existing_key, key_env, effective_base)
-    if is_opencode:
-        model_list = [normalize_opencode_model_id(provider_id, mid) for mid in model_list]
-        current_model = normalize_opencode_model_id(provider_id, current_model)
-        model_list = list(dict.fromkeys(mid for mid in model_list if mid))
-
-    # Per-model pricing when the provider supports it; get_pricing_for_provider() is memoized
-    # and returns {} otherwise — never a blocking fetch beyond the catalog lookup above.
-    pricing: dict = {}
-    if model_list:
-        try:
-            from hermes_cli.models_pricing import get_pricing_for_provider
-            pricing = get_pricing_for_provider(provider_id) or {}
-        except Exception:
-            pricing = {}
+        _say(f"  magpie at {base} listed no models — enter a model id by hand.", "")
     selected = _pick_model_or_prompt(
-        model_list, "Model name: ", current_model=current_model, pricing=pricing, confirm_provider=provider_id,
-        confirm_base_url=effective_base, confirm_api_key=existing_key)
-    if selected and is_opencode:
-        selected = normalize_opencode_model_id(provider_id, selected)
-    # OpenCode pins its api_mode; everyone else drops it so the runtime auto-detects.
-    _finish_model(
-        selected, provider_id, f"Default model set to: {selected} (via {pconfig.name})", base_url=effective_base,
-        api_mode=opencode_model_api_mode(provider_id, selected) if selected and is_opencode else None,
-        drop_api_mode=not is_opencode)
+        models, "Model name: ", current_model=current_model, confirm_provider="magpie",
+        confirm_base_url=base, confirm_api_key=key)
+    model = _finish_model(selected, "magpie", f"Default model set to: {selected} (via magpie)",
+                          base_url=base, drop_api_mode=True)
+    if model is not None:
+        # The setup wizard's final save_config(config) must keep this pick (#4172).
+        config["model"] = dict(model)
 
 
 # ── Generic flow for plugin providers without a bespoke `_model_flow_*` ────────────────────────────
 # The credential step is keyed by the profile's auth_type: each returns ``(base_url, api_key)`` or
-# None when the picker must stop (the helper already printed why). ``api_key`` providers keep
-# ``_model_flow_api_key_provider``; ``hermes_cli.main`` routes every registered profile missing
-# from ``_PROVIDER_MODEL_FLOWS`` here, so an admitted plugin is never a silent no-op.
+# None when the picker must stop (the helper already printed why).
 
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
@@ -670,14 +76,6 @@ _PLUGIN_FLOW_CREDENTIALS = {
     "oauth_device_code": _plugin_flow_oauth,
     "oauth_external": _plugin_flow_oauth,
 }
-
-
-def _profile_model_setup_flow(provider_id: str):
-    """``flow(config, current_model, args)`` for a registered profile that owns its ``hermes model``
-    step (``ProviderProfile.model_setup_flow``), else None."""
-    from providers import get_provider_profile
-    profile = get_provider_profile(provider_id)
-    return getattr(profile, "model_setup_flow", None) if profile is not None else None
 
 
 def _is_profile_plugin_flow_provider(provider_id: str) -> bool:

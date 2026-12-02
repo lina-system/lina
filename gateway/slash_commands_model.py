@@ -88,7 +88,6 @@ class _ModelSwitchContext:
     current_api_key: str = ""
     user_provs: Any = None
     custom_provs: Any = None
-    excluded_provs: list = dataclasses.field(default_factory=list)
 
     def read_config(self) -> None:
         """Fill the current route from ``config_path``; fail-open to the defaults."""
@@ -109,9 +108,6 @@ class _ModelSwitchContext:
                 self.custom_provs = get_compatible_custom_providers(cfg)
             except Exception:
                 self.custom_provs = cfg.get("custom_providers")
-            excl = cfg.get("model_catalog", {}).get("excluded_providers")
-            if isinstance(excl, list):
-                self.excluded_provs = excl
         except Exception:
             pass
 
@@ -342,8 +338,6 @@ class GatewayModelCommandsMixin:
             lines.append(t("gateway.model.prompt_caching_enabled"))
         if result.warning_message:
             lines.append(t("gateway.model.warning_prefix", warning=result.warning_message))
-        if getattr(result, "usage_notice", ""):
-            lines.append(f"⚠️ {result.usage_notice}")
         if ctx.persist_global and global_error is not None:
             # Never claim a clean global commit the disk did not take (#100314).
             lines.append(t("gateway.model.warning_prefix", warning=global_error))
@@ -462,11 +456,12 @@ class GatewayModelCommandsMixin:
     async def _send_model_picker(self, event: MessageEvent, source, adapter, session_key: str, listing_kwargs: dict, on_model_selected) -> bool:
         """Send the interactive /model picker; False when nothing was sent (text fallback). *source*
         is session-key-normalized so the picker's thread metadata lands where the next turn reads."""
-        from hermes_cli.model_switch_providers import list_picker_providers
-        try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
-            providers = await asyncio.to_thread(
-                list_picker_providers, max_models=50, include_moa=True, **listing_kwargs
-            )
+        from hermes_cli.inventory import _moa_provider_row
+        from hermes_cli.model_switch import list_authenticated_providers
+        try:  # off-loop: the magpie row fetches its live /v1/models
+            providers = await asyncio.to_thread(list_authenticated_providers, max_models=50, **listing_kwargs)
+            moa_row = _moa_provider_row(listing_kwargs["current_provider"])
+            providers = [p for p in ([moa_row] if moa_row else []) + providers if p.get("models")]
         except Exception:
             providers = []
         if not providers:
@@ -489,12 +484,7 @@ class GatewayModelCommandsMixin:
 
         listing_kwargs = dict(
             current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
-            current_model=ctx.current_model, user_providers=ctx.user_provs,
-            custom_providers=ctx.custom_provs, excluded_providers=ctx.excluded_provs,
-            # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
-            # in the background, and only the selected custom endpoint is probed live, so one
-            # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
-            non_blocking_catalogs=True, probe_custom_providers=False, probe_current_custom_provider=True,
+            current_model=ctx.current_model,
         )
         adapter = self._delivery_adapter_for(ctx.source)
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
@@ -517,7 +507,7 @@ class GatewayModelCommandsMixin:
 
         lines = [t("gateway.model.current_label", model=ctx.current_model or t("gateway.shared.unknown_value"),
                    provider=get_label(ctx.current_provider)), ""]
-        try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
+        try:  # off-loop: the magpie row fetches its live /v1/models
             providers = await asyncio.to_thread(list_authenticated_providers, max_models=_TEXT_LISTING_MODELS, **listing_kwargs)
             lines.extend(_model_provider_listing_lines(providers))
         except Exception:

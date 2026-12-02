@@ -1,4 +1,4 @@
-"""Shared skeleton for the ``_model_flow_*`` wizards: banner, credentials, model list, picker,
+"""Shared skeleton for the ``hermes model`` flow: banner, credentials, model list, picker,
 persist, confirmation — one copy of each step. Prompt strings and the config keys written (and
 their insertion order = config.yaml key order) are behavior; keep them byte-identical.
 
@@ -8,7 +8,6 @@ cycle) and tests patch ``hermes_cli.config.load_config`` etc. at call time.
 
 from __future__ import annotations
 
-import contextlib
 import subprocess
 from urllib.parse import urlparse
 
@@ -16,13 +15,6 @@ from hermes_cli.cli_output import line_input
 from hermes_cli.config import clear_model_endpoint_credentials
 
 _HTTP = ("http://", "https://")
-
-
-def _note_setup_failure(failure_class: str) -> None:
-    """Why a flow returns without a pick, for the provider-setup metric (no-op outside a tracked flow)."""
-    from hermes_cli.observability.shared_metrics_setup import note_provider_setup_failure
-
-    note_provider_setup_failure(failure_class)
 
 
 def _say(*lines: str) -> None:
@@ -53,17 +45,14 @@ def _existing_api_key_for_model_flow(provider_id: str, pconfig) -> tuple[str, st
     return _resolve_api_key_provider_secret(provider_id, pconfig)
 
 
-def _ensure_flow_api_key(provider_id: str, pconfig, *, missing_hint=()) -> tuple[str, str, bool]:
-    """Resolve the stored key, print *missing_hint* lines when none exists, then run
-    ``_prompt_api_key`` (users can replace a stale key in-flow via K/R/C).
+def _ensure_flow_api_key(provider_id: str, pconfig) -> tuple[str, str, bool]:
+    """Resolve the stored key, then run ``_prompt_api_key`` (users can replace a stale key
+    in-flow via K/R/C).
 
     Returns ``(existing_key, resolved_key, abort)``.
     """
     from hermes_cli.main_provider_setup import _prompt_api_key
     existing_key, _source = _existing_api_key_for_model_flow(provider_id, pconfig)
-    if not existing_key:
-        for line in missing_hint:
-            print(line)
     resolved, abort = _prompt_api_key(pconfig, existing_key, provider_id=provider_id)
     return existing_key, resolved, abort
 
@@ -132,29 +121,6 @@ def _finish_model(selected, provider: str, done: str, *, no_change: str = "No ch
     return model
 
 
-def _activate_provider_model(selected, provider_id: str, base_url: str, done: str,
-                             no_change: str | None = "No change.") -> None:
-    """OAuth-provider persist: model choice + ``_update_config_for_provider`` (which owns
-    the auth-state bookkeeping), then *done*; *no_change* (``None`` = silent) otherwise."""
-    from hermes_cli.auth import _save_model_choice, _update_config_for_provider
-    if not selected:
-        if no_change is not None:
-            print(no_change)
-        return
-    _save_model_choice(selected)
-    _update_config_for_provider(provider_id, base_url)
-    print(done)
-
-
-def _ensure_dict_section(cfg: dict, key: str) -> dict:
-    """Return ``cfg[key]`` as a dict, replacing a missing/non-dict value."""
-    section = cfg.get(key)
-    if not isinstance(section, dict):
-        section = {}
-    cfg[key] = section
-    return section
-
-
 def _pick_model_or_prompt(model_list, prompt: str, **kwargs):
     """Radio picker when *model_list* is non-empty, else a free-text ``line_input``
     (None on Ctrl-C/EOF)."""
@@ -207,42 +173,6 @@ def _run_login(login_fn, *args, **kwargs) -> bool:
     return True
 
 
-def _models_dev_merged(provider_id: str, curated) -> list:
-    """Curated ids first (our agentic picks lead, and models.dev lag can't hide new ones), then
-    models.dev agentic models not yet listed (case-insensitive; models.dev's spelling wins since
-    it comes from the provider). Live-first providers keep
-    models.dev order ahead of curated, matching ``_profile_live_catalog``. Empty list when
-    models.dev has nothing / is unavailable."""
-    from hermes_cli.models_catalog_static import _LIVE_FIRST_PICKER_PROVIDERS
-    mdev_models: list = []
-    with contextlib.suppress(Exception):
-        from agent.models_dev import list_agentic_models
-        mdev_models = list_agentic_models(provider_id)
-    if not mdev_models:
-        return []
-    primary, secondary = (mdev_models, curated) if provider_id in _LIVE_FIRST_PICKER_PROVIDERS else (curated, mdev_models)
-    canonical = {m.lower(): m for m in mdev_models}
-    merged: dict = {}
-    for m in [*primary, *secondary]:
-        merged.setdefault(m.lower(), canonical.get(m.lower(), m))
-    return list(merged.values())
-
-
-def _show_curated(model_list) -> None:
-    if model_list:
-        print(f'  Showing {len(model_list)} curated models — use "Enter custom model name" for others.')
-
-
-def _curses_choice(title: str, rows: list, default_idx: int):
-    """``_curses_prompt_choice`` index, or None when curses is unavailable (piped stdin,
-    non-TTY) so the caller can fall back to a numbered prompt."""
-    try:
-        from hermes_cli.setup import _curses_prompt_choice
-        return _curses_prompt_choice(title, rows, default_idx)
-    except Exception:
-        return None
-
-
 def _radiolist(title: str, items: list, default_idx: int = 0, **kw):
     """``curses_radiolist`` index (-1 = cancelled), or None when curses is unavailable so the
     caller can fall back to a numbered prompt."""
@@ -251,10 +181,3 @@ def _radiolist(title: str, items: list, default_idx: int = 0, **kw):
         return curses_radiolist(title, items, selected=default_idx, cancel_returns=-1, **kw)
     except (ImportError, NotImplementedError, OSError, subprocess.SubprocessError):
         return None
-
-
-def _print_numbered(title: str, rows: list, default_idx: int) -> None:
-    print(title)
-    for i, row in enumerate(rows, 1):
-        marker = "→" if (i - 1) == default_idx else " "
-        print(f"  {marker} {i}. {row}")
