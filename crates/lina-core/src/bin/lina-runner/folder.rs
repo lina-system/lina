@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use crate::protocol::Given;
 
+const LOG: &str = "log.txt";
+
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
     #[error(transparent)]
@@ -129,7 +131,7 @@ impl Folder {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(root.join("log.txt"))?;
+            .open(root.join(LOG))?;
         Ok(Self {
             work: root.join("work"),
             root,
@@ -139,6 +141,11 @@ impl Folder {
 
     pub fn brief(&self) -> PathBuf {
         self.root.join("brief.md")
+    }
+
+    /// The path of [`Folder::log`], to read what a run wrote there.
+    pub fn log_path(&self) -> PathBuf {
+        self.root.join(LOG)
     }
 
     /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale memo
