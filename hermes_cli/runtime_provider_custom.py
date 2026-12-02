@@ -37,6 +37,7 @@ def _iter_custom_entries(config: Optional[dict] = None):
             config = _rp()._FROZEN_RUNTIME_CONFIG.get() or load_config_readonly()
         custom_providers = get_compatible_custom_providers(config)
     except Exception:
+        logger.debug("Custom provider config unreadable; no custom entries", exc_info=True)
         return
     for entry in custom_providers or ():
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):

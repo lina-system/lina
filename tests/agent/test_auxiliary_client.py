@@ -3,7 +3,6 @@
 import base64
 import json
 import logging
-import time
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, AsyncMock
 
@@ -29,7 +28,6 @@ from agent.auxiliary_client import (
     _try_payment_fallback,
     _try_openrouter,
     _OPENROUTER_MODEL,
-    OPENROUTER_BASE_URL,
     _resolve_task_provider_model,
     _unwrap_data_envelope,
 )

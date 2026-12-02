@@ -11,11 +11,9 @@ dropped on the way out.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 from agent.conversation_loop import _billing_failure_result
-from agent.error_classifier import FailoverReason, classify_api_error
+from agent.error_classifier import classify_api_error
 
 
 class MockAPIError(Exception):

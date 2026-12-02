@@ -15,7 +15,6 @@ active config is corrupt. Explicit provider requests and valid-config
 env-sniff flows are untouched, and fixing the file in place clears the block.
 """
 
-import uuid
 
 import pytest
 

@@ -92,9 +92,9 @@ def test_child_is_built_and_converses_inside_the_target_profile_scope(two_profil
         return MagicMock(session_id="child-1")
 
     with patch("run_agent.AIAgent", side_effect=construct):
-        child = _build_child_agent(task_index=0, goal="work as coder", context=None, toolsets=None,
-                                   model=route.creds["model"], max_iterations=5, task_count=1,
-                                   parent_agent=parent, **_route_overrides(route))
+        _build_child_agent(task_index=0, goal="work as coder", context=None, toolsets=None,
+                           model=route.creds["model"], max_iterations=5, task_count=1,
+                           parent_agent=parent, **_route_overrides(route))
     assert seen["built"] == {"home": str(coder), "secret": "coder-secret", "model": "coder-model",
                              "base_url": "https://coder.invalid/v1", "api_key": "coder-key",
                              "soul": True}

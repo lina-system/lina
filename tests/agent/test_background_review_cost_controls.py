@@ -8,7 +8,6 @@ Covers the two behaviors this change adds:
 
 Pure-function / config-driven; no live model calls.
 """
-from typing import Any
 from unittest.mock import patch
 
 from agent import background_review as br
