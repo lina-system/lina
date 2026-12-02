@@ -105,10 +105,10 @@ async fn state(store: &Store, run: RunId) -> String {
     .await
 }
 
-/// Returns once the run ended, its tool having exited: checking, or unjudged once the core judged it with no RESULT.md.
+/// Returns once the run ended, its tool having exited: checking, or unverified once the core judged it with no RESULT.md.
 async fn reaches_checking(store: &Store, run: RunId) {
     eventually(async || {
-        matches!(state(store, run).await.as_str(), "checking" | "unjudged").then_some(())
+        matches!(state(store, run).await.as_str(), "checking" | "unverified").then_some(())
     })
     .await;
 }

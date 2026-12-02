@@ -1,4 +1,4 @@
-//! A goal's plan: its tasks, numbered in the goal, planned until a run proves them done or the owner drops them.
+//! A goal's plan: its tasks, numbered in the goal, planned until a run proves them done or its agent drops them.
 
 use uuid::Uuid;
 

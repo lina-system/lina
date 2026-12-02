@@ -45,7 +45,7 @@ const TABLES: [&str; 12] = [
 struct Record {
     database: Database,
     store: Store,
-    owner: AgentId,
+    agent: AgentId,
 }
 
 impl Record {
@@ -58,7 +58,7 @@ impl Record {
         Record {
             database,
             store,
-            owner: AgentId::new("alpha"),
+            agent: AgentId::new("alpha"),
         }
     }
 
@@ -73,7 +73,7 @@ impl Record {
     async fn goal(&self, title: &str) -> GoalId {
         let conversation: Uuid = self
             .store
-            .scoped(&self.owner, async |transaction| {
+            .scoped(&self.agent, async |transaction| {
                 Ok(transaction
                     .query_one(
                         "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
@@ -87,14 +87,14 @@ impl Record {
             .await
             .unwrap();
         self.shared(async |transaction| {
-            work::goal_open(transaction, &self.owner, conversation, title, "do it", None).await
+            work::goal_open(transaction, &self.agent, conversation, title, "do it", None).await
         })
         .await
     }
 
     async fn machine(&self, name: &str) -> MachineId {
         self.shared(async |transaction| {
-            work::machine_invite(transaction, name, &self.owner, name, LEASE).await
+            work::machine_invite(transaction, name, &self.agent, name, LEASE).await
         })
         .await
     }
@@ -298,7 +298,11 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     )
     .await;
 
-    assert!(record.check(run, Check::Unjudged("tests are flaky")).await);
+    assert!(
+        record
+            .check(run, Check::Unverified("tests are flaky"))
+            .await
+    );
     walk.step(&[event("run", run.0)], Reading::Running, &["judge: one"])
         .await;
 
@@ -313,7 +317,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
 
     let accepted = record
         .shared(async |transaction| {
-            work::run_verdict(transaction, run, &record.owner, Verdict::Accepted, "fine").await
+            work::run_verdict(transaction, run, &record.agent, Verdict::Accepted, "fine").await
         })
         .await;
     assert!(accepted);
@@ -341,7 +345,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
         .shared(async |transaction| {
             work::todo_open(
                 transaction,
-                &record.owner,
+                &record.agent,
                 todo(Some(goal), None, "pick a name"),
             )
             .await
@@ -498,7 +502,7 @@ async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
         .shared(async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT t.title, t.goal_id, t.repo, g.owner
+                    "SELECT t.title, t.goal_id, t.repo, g.agent
                      FROM work.tasks t JOIN work.goals g USING (goal_id) ORDER BY t.n",
                     &[],
                 )
@@ -510,9 +514,9 @@ async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
         })
         .await;
     assert_eq!(tasks.len(), 2 * CHANGES);
-    for (title, goal_id, repo, owner) in tasks {
+    for (title, goal_id, repo, agent) in tasks {
         assert_eq!(goal_id, goal.0);
-        assert_eq!(owner, "alpha");
+        assert_eq!(agent, "alpha");
         assert_eq!(repo.as_deref(), title.split_once(' ').map(|(repo, _)| repo));
     }
 }
@@ -564,7 +568,7 @@ async fn an_interrupted_hand_off_resumes_without_a_second_run() {
     let record = Record {
         store: Store::connect(&dsn, 2).await.unwrap(),
         database,
-        owner: AgentId::new("alpha"),
+        agent: AgentId::new("alpha"),
     };
 
     assert_eq!(record.queue(task, None).await, None);
@@ -594,7 +598,7 @@ async fn reading_the_record_changes_no_row() {
         .shared(async |transaction| {
             work::todo_open(
                 transaction,
-                &record.owner,
+                &record.agent,
                 todo(None, Some(tasks[1]), "which one"),
             )
             .await
@@ -634,7 +638,7 @@ enum Case {
     Queued,
     Running,
     Checking,
-    Unjudged,
+    Unverified,
     Proven,
     Accepted,
     RejectedByCheck,
@@ -653,7 +657,7 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
         (Queued, "queued", false),
         (Running, "running", false),
         (Checking, "checking", false),
-        (Unjudged, "unjudged", false),
+        (Unverified, "unverified", false),
         (Proven, "proven", false),
         (Accepted, "accepted", false),
         (RejectedByCheck, "rejected", true),
@@ -694,8 +698,8 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
         }
         let changed = match case {
             Proven => record.check(run, Check::Proven).await,
-            Unjudged | Accepted | RejectedByVerdict => {
-                record.check(run, Check::Unjudged("unclear")).await
+            Unverified | Accepted | RejectedByVerdict => {
+                record.check(run, Check::Unverified("unclear")).await
             }
             RejectedByCheck => record.check(run, Check::Rejected("tests fail")).await,
             Cancelled => {
@@ -717,7 +721,7 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             let judged = record
                 .shared(async |transaction| {
-                    work::run_verdict(transaction, run, &record.owner, verdict, "seen").await
+                    work::run_verdict(transaction, run, &record.agent, verdict, "seen").await
                 })
                 .await;
             assert!(judged, "{case:?}");
@@ -795,7 +799,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     record
         .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
         .await;
-    assert!(record.check(run, Check::Unjudged("unclear")).await);
+    assert!(record.check(run, Check::Unverified("unclear")).await);
     record
         .shared(async |transaction| {
             work::plan_change(transaction, goal, &[], &[(dropped, "not needed")]).await
@@ -804,7 +808,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     let cursor = record.store.last_event().await.unwrap();
     record
         .shared(async |transaction| {
-            work::run_verdict(transaction, run, &record.owner, Verdict::Accepted, "late").await
+            work::run_verdict(transaction, run, &record.agent, Verdict::Accepted, "late").await
         })
         .await;
     assert_eq!(record.events(cursor).await.0, [event("run", run.0)]);
@@ -816,7 +820,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
         .shared(async |transaction| {
             work::todo_open(
                 transaction,
-                &record.owner,
+                &record.agent,
                 todo(Some(other), Some(parked), "which colour"),
             )
             .await
@@ -874,7 +878,7 @@ async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
         .await;
     assert_eq!(tables, (true, true));
     let by_beta = open(&beta, "call the bank", Some("bank")).await.unwrap();
-    let by_alpha = open(&record.owner, "buy milk", None).await.unwrap();
+    let by_alpha = open(&record.agent, "buy milk", None).await.unwrap();
     assert_eq!(open(&beta, "call the bank again", Some("bank")).await, None);
 
     let todos = record
@@ -894,7 +898,7 @@ async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
     assert_eq!(
         listed,
         [
-            (by_alpha, record.owner.clone(), "buy milk", None),
+            (by_alpha, record.agent.clone(), "buy milk", None),
             (by_beta, beta.clone(), "call the bank", None),
         ]
     );
@@ -937,7 +941,7 @@ async fn the_store_refuses_a_state_outside_the_table() {
     let run = record.queue(task, None).await.unwrap();
     let todo = record
         .shared(async |transaction| {
-            work::todo_open(transaction, &record.owner, todo(Some(goal), None, "ok?")).await
+            work::todo_open(transaction, &record.agent, todo(Some(goal), None, "ok?")).await
         })
         .await
         .unwrap();
