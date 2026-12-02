@@ -121,7 +121,7 @@ async fn the_stop_path_takes_the_token_and_changes_nothing_when_no_turn_runs() {
 }
 
 /// A core that offers the probe tool beside the file tools.
-fn probing(database: &Database, magpie: &Magpie) -> Core {
+pub(super) fn probing(database: &Database, magpie: &Magpie) -> Core {
     Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
 }
 
@@ -135,7 +135,7 @@ fn probe(id: &str, log: &Path, writes: bool, hold: bool) -> (String, String, Val
 }
 
 /// How often the probe ran with this log.
-fn runs(log: &Path) -> usize {
+pub(super) fn runs(log: &Path) -> usize {
     fs::read_to_string(log)
         .unwrap()
         .lines()
