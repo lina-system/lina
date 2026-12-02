@@ -132,7 +132,7 @@ export function itemDetail(item: Item): ItemDetail {
     children: [],
     // An answered wait keeps the answer's words as the one comment the page reads them from (answerOf).
     comments: wait?.answer ? [{ at: item.since, by: wait.answered_by ?? "", cid: item.id, kind: "answer", replies: [], status: "resolved", text: wait.answer }] : [],
-    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: wait.options, cid: item.id, kind: "ask", recommended: wait.recommend || null, text: wait.reason || item.title } : null,
+    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: wait.options, cid: item.id, kind: "ask", recommended: wait.recommend || null, text: wait.reason } : null,
     links: [],
     ownerDone: null,
     runs: [],

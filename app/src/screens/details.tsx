@@ -220,7 +220,7 @@ function AnsweredDecision({ detail, headLine = null, sent = null }: { detail: It
   if (!detail.decision) return null;
   return (
     <Box title={[detail.decision.kind === "ask" ? W.ask : W.act, W.answer].join(SEP)} testid="decision-answered">
-      {headLine ? null : <p class="box-text">{plainText(detail.decision.text)}</p>}
+      {headLine || !detail.decision.text ? null : <p class="box-text">{plainText(detail.decision.text)}</p>}
       {answer ? <p class="box-text">{plainText(answer.text)}</p> : null}
       <span class="sub">{[agentName(model, detail.agent), W.answered, answer?.at ? ago(now - answer.at) : null].filter(Boolean).join(SEP)}</span>
     </Box>
