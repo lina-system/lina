@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -140,6 +141,8 @@ pub struct Services {
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
+    /// Wakes the refine loop (crate::refine) when a turn ends; nothing waits for what it does.
+    pub refine: Notify,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.

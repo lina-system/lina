@@ -1,4 +1,4 @@
-//! A goal's plan: its tasks, numbered in the goal, planned until a run proves them done or the owner drops them.
+//! A goal's plan: its tasks, numbered in the goal, planned until a run proves them done or its agent drops them.
 
 use uuid::Uuid;
 
@@ -7,9 +7,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
 const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, reviewer, after)
+                                           tool, doer, after)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM work.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
     FROM work.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
 
 const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
@@ -26,7 +26,6 @@ pub struct NewTask {
     pub brief: String,
     pub skills: Vec<String>,
     pub tool: Option<String>,
-    pub reviewer: Option<AgentId>,
     /// The `n` of each task of the goal that must be done first.
     pub after: Vec<i32>,
 }
@@ -56,7 +55,6 @@ pub async fn plan_change(
             TaskKind::Code { repo, base } => ("code", Some(repo.as_str()), base.as_deref(), None),
             TaskKind::Other { doer } => ("other", None, None, doer.as_ref().map(AgentId::as_str)),
         };
-        let reviewer = task.reviewer.as_ref().map(AgentId::as_str);
         let inserted = transaction
             .execute(
                 ADD,
@@ -72,7 +70,6 @@ pub async fn plan_change(
                     &task.skills,
                     &task.tool,
                     &doer,
-                    &reviewer,
                     &task.after,
                 ],
             )

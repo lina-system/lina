@@ -1,0 +1,115 @@
+//! The refine loop: one task that derives, off the turn path, what the stored rows hold for later. A refiner reads its
+//! next input from the rows in one scoped transaction, works on it with the model while no transaction is open, and
+//! stores what it made in a second. What is due is recomputed from the rows each time, so the loop keeps no queue and
+//! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
+//! each time a turn ends (`Services::refine`); no turn waits for it.
+
+mod summary;
+
+use crate::model::Model;
+use crate::store::{AgentId, StoreError, Transaction};
+use crate::turn::{self, Services};
+
+const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
+
+/// One kind of row the loop derives, for one agent at a time: every call runs in a transaction scoped to that agent.
+pub trait Refiner: Send + Sync {
+    /// Its name in `memory.refine_marks`; the loop names it when it reports an error.
+    const NAME: &'static str;
+    type Batch: Send;
+    type Output: Send;
+
+    /// The next input, or None. It reads raw rows only, never a summary as evidence.
+    fn next(
+        &self,
+        transaction: &Transaction<'_>,
+    ) -> impl Future<Output = Result<Option<Self::Batch>, StoreError>> + Send;
+
+    /// The model work. No transaction is open. A refiner decides itself what a failed call gives.
+    fn refine(
+        &self,
+        model: &impl Model,
+        batch: &Self::Batch,
+    ) -> impl Future<Output = Self::Output> + Send;
+
+    /// The output rows and the new mark, in one transaction.
+    fn store(
+        &self,
+        transaction: &Transaction<'_>,
+        batch: Self::Batch,
+        output: Self::Output,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// A pass at once, then one after each wake. A wake that comes during a pass is kept, so the pass after it sees the
+/// turn that woke it.
+pub async fn run(services: &Services) {
+    loop {
+        pass(services).await;
+        services.refine.notified().await;
+    }
+}
+
+/// Every refiner of every agent the core serves, until none has an input.
+async fn pass(services: &Services) {
+    let agents = services
+        .store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(AGENTS, &[])
+                .await?
+                .iter()
+                .map(|row| AgentId::new(row.get::<_, String>(0)))
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let agents = match agents {
+        Ok(agents) => agents,
+        Err(error) => return turn::report(&error),
+    };
+    for agent in &agents {
+        drain(services, agent, &summary::Summary).await;
+    }
+}
+
+/// Refines the agent's inputs of one refiner until it has none. A store error ends the agent's pass, so a store that
+/// fails is not asked again until the next wake.
+async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
+    loop {
+        match step(services, agent, refiner).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                eprintln!(
+                    "lina-core: the {} refiner stopped for agent {}",
+                    R::NAME,
+                    agent.as_str()
+                );
+                return turn::report(&error);
+            }
+        }
+    }
+}
+
+/// One input refined and stored; false when the refiner had none.
+async fn step<R: Refiner>(
+    services: &Services,
+    agent: &AgentId,
+    refiner: &R,
+) -> Result<bool, StoreError> {
+    let Some(batch) = services
+        .store
+        .scoped(agent, async |transaction| refiner.next(transaction).await)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let output = refiner.refine(&services.model, &batch).await;
+    services
+        .store
+        .scoped(agent, async move |transaction| {
+            refiner.store(transaction, batch, output).await
+        })
+        .await?;
+    Ok(true)
+}
