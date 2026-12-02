@@ -1,4 +1,4 @@
-//! schedule_set: the person's repeating task, set from the conversation. The schedule runs in the conversation that
+//! routine_set: a routine, set from the conversation. The routine runs in the conversation that
 //! set it, where the tick queues its prompt as a turn at each due slot.
 
 use std::time::SystemTime;
@@ -15,21 +15,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.conversation,
     );
     tools.register(
-        "schedule_set",
+        "routine_set",
         Entry {
-            description: "Create or change a schedule that runs a prompt in this conversation at the times a cron \
-                expression names. Use it when the person asks for a repeating task (\"every morning\", \"each \
-                Friday at 5\"). A new schedule needs cron, zone and prompt; to change one, give its name and only \
-                the fields that change. state 'off' pauses it and 'on' resumes it from the next slot."
+            description: "Create or change a routine that runs a prompt in this conversation at the times the cron \
+                field names. Use it when the person asks for a routine (\"every morning\", \"each Friday at 5\"). A new \
+                routine needs cron, zone and prompt; to change one, give its name and only the fields that change. \
+                state 'off' pauses it and 'on' resumes it from the next slot."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Short name of the schedule, e.g. 'morning-news'; the same name changes the same schedule"},
-                    "cron": {"type": "string", "description": "Five-field cron expression: minute hour day-of-month month day-of-week, e.g. '0 8 * * *' for 08:00 every day"},
+                    "name": {"type": "string", "description": "Short name of the routine, e.g. 'morning-news'; the same name changes the same routine"},
+                    "cron": {"type": "string", "description": "Five fields: minute hour day-of-month month day-of-week, e.g. '0 8 * * *' for 08:00 every day"},
                     "zone": {"type": "string", "description": "IANA time zone of the person's wall clock, e.g. 'Asia/Seoul'"},
                     "prompt": {"type": "string", "description": "What to do at each run, written as the instruction the run will read"},
-                    "state": {"type": "string", "enum": ["on", "off"], "description": "'off' pauses the schedule, 'on' resumes it; a new schedule starts on"}
+                    "state": {"type": "string", "enum": ["on", "off"], "description": "'off' pauses the routine, 'on' resumes it; a new routine starts on"}
                 },
                 "required": ["name"]
             }),
@@ -44,7 +44,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let Some(name) = args["name"].as_str() else {
-                        return json!({"error": "schedule_set needs a name"});
+                        return json!({"error": "routine_set needs a name"});
                     };
                     let field = |key: &str| args[key].as_str();
                     let change = ScheduleChange {

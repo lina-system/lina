@@ -13,7 +13,7 @@ mod patch;
 mod probe;
 mod read_file;
 mod report;
-mod schedule_set;
+mod routine_set;
 mod search;
 mod search_files;
 mod terminal;
@@ -139,7 +139,7 @@ impl Tools {
         open::register(&mut tools, needs);
         read_file::register(&mut tools, needs);
         report::register(&mut tools, needs);
-        schedule_set::register(&mut tools, needs);
+        routine_set::register(&mut tools, needs);
         search::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
