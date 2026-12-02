@@ -30,6 +30,7 @@ def list_authenticated_providers(
     Callers still pass the old per-provider filters (custom/user providers, probe and cache flags,
     exclusions); one magpie row has nothing to filter, so they are ignored. ``max_models=0`` asks
     for names only and skips the fetch."""
+    from hermes_cli.auth import resolve_api_key_provider_credentials
     from hermes_cli.config import get_env_value
     from providers import get_provider_profile
     profile = get_provider_profile("magpie")
@@ -37,7 +38,8 @@ def list_authenticated_providers(
     base_url = (current_base_url if is_current else "") or get_env_value("MAGPIE_BASE_URL") or profile.base_url
     models: list[str] = []
     if max_models != 0:
-        models = profile.fetch_models(api_key=get_env_value("MAGPIE_API_KEY") or None, base_url=base_url) or []
+        models = profile.fetch_models(api_key=resolve_api_key_provider_credentials("magpie")["api_key"] or None,
+                                      base_url=base_url) or []
     if is_current and current_model and current_model not in models:
         models = [current_model, *models]
     return [{

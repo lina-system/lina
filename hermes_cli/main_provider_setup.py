@@ -201,13 +201,10 @@ def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "") -> tuple:
         print(f"No {pconfig.name} API key configured.")
         if not key_env:
             return "", True
-        # magpie answers its own machine without a key, so Enter means "no key", not cancel.
-        new_key = _ask(f"{key_env} (Enter for none): ", secret=True, cancel_msg="Cancelled.")
-        if new_key is None:
-            return "", True
+        new_key = _prompt_new_key()
         if not new_key:
-            _say("No API key.", "")
-            return "", False
+            print("Cancelled.")
+            return "", True
         save_env_value(key_env, new_key)
         _say("API key saved.", "")
         return new_key, False

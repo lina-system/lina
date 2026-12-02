@@ -25,7 +25,7 @@ def _magpie_base_url(config) -> str:
 
 
 def _model_flow_magpie(config, current_model=""):
-    """magpie base URL, then ``MAGPIE_API_KEY`` (Enter = no key), then a model from magpie's ``/v1/models``."""
+    """magpie base URL, then ``MAGPIE_API_KEY``, then a model from magpie's ``/v1/models``."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.models import fetch_api_models
     base = _magpie_base_url(config)
