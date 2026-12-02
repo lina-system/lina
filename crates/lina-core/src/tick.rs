@@ -76,6 +76,7 @@ async fn fire_once(store: &Store, due: &Due, fire: Fire) -> Result<Option<Turn>,
                 fire.turn,
                 Opener::Schedule,
                 &due.prompt,
+                &[],
             )
             .await?;
             Ok(Some(turn))

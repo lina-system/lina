@@ -1,4 +1,7 @@
+use std::iter;
+
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// One content part of a message, in the chat-completions shape the store and the request share.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,4 +27,19 @@ pub fn summary(parts: &[Part]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A message row's content and native column, for a tool result and an owner's message alike. One with images is
+/// stored as its parts, the text then the images in order, with their summary as content, so no image data reaches the
+/// search indexes; any other is its text alone.
+pub fn with_images(text: String, images: Vec<String>) -> (String, Option<Value>) {
+    if images.is_empty() {
+        return (text, None);
+    }
+    let parts: Vec<Part> = iter::once(Part::Text { text })
+        .chain(images.into_iter().map(|url| Part::ImageUrl {
+            image_url: Image { url },
+        }))
+        .collect();
+    (summary(&parts), Some(json!({ "parts": parts })))
 }
