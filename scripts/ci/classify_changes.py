@@ -209,8 +209,7 @@ _DESKTOP_BUILD_ENTRY_POINTS = (
 )
 # What the Desktop build entry points import, outside the update_* family.
 _UPDATE_DEPENDENCIES = (
-    "hermes_cli/_subprocess_compat.py",  # update git env, process-tree kill, PM git exposure
-    "hermes_cli/local_runtime/processes.py",  # bounded probes' spawn_server/job custody
+    "hermes_cli/_subprocess_compat.py",  # update git env, process-tree kill, probe job custody
     "agent/deadline.py",  # bounded probes' process-tree timeout cleanup
     "agent/memory_provider.py",
     "pm/plugins_state.py",
