@@ -28,7 +28,7 @@ Two runs with different `VERIFY_RUN_ID`s run side by side; each has its own buil
 node .agents/skills/verify-lina-app/scripts/verify.mjs doctor
 ```
 
-Read-only. It prints JSON with `"healthy"`, `problems` and `notes`, and exits `1` when unhealthy. It checks that the recorded process is alive, `/app/` answers `200`, the version the sidebar carries (its `data-version`; the build string is no screen text, lina-app#207) equals `package.json`'s, and the sidebar and bell show the scene's counts (수신함 `7`, 진행 중인 작업 `2` with a red `중단됨 1`, 마감일 `5`, 완료 `1`, 목표 `5`, `알림 5`, `기기 4 · 정상 2 · 경고 1 · 꺼짐 1`), which is how it tells this run's fixture instance from any other page. A note says when the checkout has moved past the build's revision; relaunch to drive the current code. Run doctor before the first drive, after any failed drive, and whenever anything looks off.
+Read-only. It prints JSON with `"healthy"`, `problems` and `notes`, and exits `1` when unhealthy. It checks that the recorded process is alive, `/app/` answers `200`, the version the sidebar carries (its `data-version`; the build string is no screen text, lina-app#207) equals `package.json`'s, and the first screen shows the fixture (`할 일` `6`, agents `Pesk`, `Mirel`, `Quenna`). That is how it tells this run's fixture instance from any other page. A note says when the checkout has moved past the build's revision; relaunch to drive the current code. Run doctor before the first drive, after any failed drive, and whenever anything looks off.
 
 ## Drive
 
@@ -39,7 +39,7 @@ node .agents/skills/verify-lina-app/scripts/verify.mjs drive --all
 node .agents/skills/verify-lina-app/scripts/verify.mjs map
 ```
 
-`drive` runs the recipe of each named feature at 1280 and 390 wide in headless Chromium. Feature ids are the file names in [`features/`](features/README.md); each file's `Driving it with verify.mjs` section lists the steps and the result each one must show. Drivers find elements by role and accessible name (`getByRole("list", { name: "결정 필요" })`, `getByRole("checkbox", { name: "<title> 완료로 표시" })`, `getByRole("button", { name: "알림 5" })`, rows named by agent, sentence and state) and then by `data-testid` (`freshness-line`, `nav-inbox`, `device-line`, `screen-title`, `back`). It prints `ok` or `DEFECT` per feature and width, exits `1` on any defect, and after the drive lists map drift.
+`drive` runs the recipe of each named feature at 1280 and 390 wide in headless Chromium. Feature ids are the file names in [`features/`](features/README.md); each file's `Driving it with verify.mjs` section lists the steps and the result each one must show. `drive --all` skips the ids in `SKIPPED` in `scripts/verify.mjs` and prints each reason. `drive <id>` still runs one. Drivers find elements by role and accessible name and then by `data-testid`. It prints `ok` or `DEFECT` per feature and width, exits `1` on any defect, and after the drive lists map drift.
 
 `map` checks the map alone: every feature file is listed in the index, has a driver, and has the seven sections in order, and every driver has a file. It exits `1` on drift.
 
@@ -77,7 +77,7 @@ A pull request that changes what people see carries the `ui` label and gets one 
 4. Read each card screen as its reader (G138, lina-app#263). A count of lines or a line's shape proves nothing: from the top line of a running, waiting or stopped card alone, can you say within ten seconds what it is doing now? If you cannot, that card is a defect, whatever the line's shape. Run it on the hub's real cards as well as the synthetic scene: open at least three cards of each of the three states, at 1280 and 390, and keep the captures; a pass on synthetic data alone is not a pass. On the same real cards (lina-app#269): read the `기록` of the going cards and of five or more stopped cards from the top line down. Each line is `<time> · what was done in that step`, one sentence; `검토 통과` or `검토 필요` stands only as a small mark beside a line, never as a line or a sentence of its own; a card with no steps shows only a closed `이전 기록` fold. A line open on screen that does not say what was done is a defect. A stopped or waiting row whose detail has a `지금` sentence shows it as its second line.
 5. Clean up and check that the evidence is still there.
 
-The `UI QA` workflow (`.github/workflows/ui-qa.yml`) runs the scripted part on every push to a pull request labelled `ui`: it drives every feature, fails on a defect, writes defects and map drift to the job summary, and uploads the evidence. The agent's comment adds the confirmed Done when items and the suggestions.
+The `UI QA` workflow (`.github/workflows/ui-qa.yml`) runs the scripted part on every push to a pull request labelled `ui`: it drives every feature `drive --all` still runs, fails on a defect, writes defects and map drift to the job summary, and uploads the evidence. The agent's comment adds the confirmed Done when items and the suggestions.
 
 ## Keeping the map honest
 

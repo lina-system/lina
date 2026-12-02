@@ -11,7 +11,7 @@ Every item of the work record (a goal, the person's to-do, a question) shows as 
 ## Intended behavior
 
 - A history message with a reference to an item (`ref {kind: "item", id}`, empty content) is one card of its own between the bubble groups, never inside a bubble. A reference to a report (`ref {kind: "report"}`) is the report's row, with the message's content (the agent's line on what the person must do) on its status line.
-- Row: the card fills the chat column up to 460 px, with a 1 px border and 14 px corners. Inside, 13 px by 14 px of padding, the mark, 12 px, then a 17 px semibold title with one 14 px status line under it that starts with the agent's face at 18 px. A tap anywhere on the row opens the item's detail (today the goal's or the to-do's page; the card's own detail is lina-app#96's). No chevron.
+- Row: the card fills the chat column up to 460 px, with a 1 px border and 14 px corners. Inside, 13 px by 14 px of padding, the mark, 12 px, then a 17 px semibold title with one 14 px status line under it that starts with the agent's face at 18 px. A tap on the title opens the item's detail at `#/items/<id>`. No chevron.
 - Marks: the person's to-do with no options has a 26 px round checkbox with a 2 px solid border, the only mark that is a control. A question (a to-do with options) has a dashed circle of the checkbox's size, which is not a control and takes no focus. A goal has a 28 px ring, 4 px thick, in the agent's colour. A done goal or to-do and an answered question have the green check of the checkbox's size; a done card's title is struck through.
 - Ring: its filled part is the goal's `tasks_verified` out of `tasks_planned`; empty while the two are null (before a plan) and for a goal that has not started. A stuck goal keeps its ring where it stands and its status line reads `문제 생김 · <how it is being handled>`; no badge. No number stands beside the ring.
 - Checkbox: a tap shows the tick at once (the title struck). 2.5 s later the answer `{text: ""}` goes to `POST /work/items/<id>/answer` and the to-do is done; nothing reopens it. A second tap within the 2.5 s takes the tick back and nothing is sent. A refusal takes the tick back and shows the core's one-line error on the card.
@@ -51,7 +51,7 @@ Preconditions:
 - **Tile.** Tap `친구까지`: the record's answer is `친구까지` and the card folds in place to `가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지` at 15 px with the check; `c-ask-2` loses `나머지는 추천대로`.
 - **Typed answer.** Type `화요일 오전이 좋아요` in `메시지` and press Enter: `c-ask-3` is answered with that text and folds; no `write-error`, no `답을 받지 못함`.
 - **Picture tile.** Tap `산`: the answer is the `![산](…)` option and the card folds to `… · 산`.
-- **Taps.** A tap near the right edge of `G7`'s row opens `#/goals/G7`; the strip `이사 체크리스트.pdf` opens `#/goals/G9`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/reports/rep_5e1f0a7c2b90`.
+- **Taps.** A tap on `G7`'s title opens `#/items/G7`; the strip `이사 체크리스트.pdf` opens `#/items/G9`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/reports/rep_5e1f0a7c2b90`.
 - **Rest.** On a fresh load tap `나머지는 추천대로` under `c-ask-1`: `c-ask-1` is answered `가족만`, `c-ask-2` the `![바다](…)` option, both fold; `c-ask-3` (no goal) stays open.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/item-card/item-card-1280.{png,aria.yml,json}` and `item-card-390.{png,aria.yml,json}`.
 
@@ -64,7 +64,7 @@ Preconditions:
 
 ## Not goals
 
-- The card's own detail (lina-app#96) and the file view (lina-app#40): today both taps open the item's existing page.
+- The file view (lina-app#40). A tap on the file strip opens the item's detail.
 - An item shown as a row in a list with the same mark; the mark is ready for it, the lists are other issues'.
 - A task as a card in the chat: a task is a step inside its goal.
 - Showing the person's typed answer as a kept message after a reload.
