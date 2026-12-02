@@ -401,6 +401,7 @@ async fn answer(
         .await
         .map_err(stored)?;
     let mut round = Round::new(Tools::offered(&Needs {
+        agent: &turn.agent,
         services,
         workdir: context.workdir.clone(),
     }));
