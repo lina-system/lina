@@ -1,0 +1,35 @@
+//! The one sentence an agent writes for the state of an item.
+
+use uuid::Uuid;
+
+use super::{GoalId, Kind, event, lock, touch};
+use crate::store::{StoreError, Transaction};
+
+/// A goal, a task and a wait keep their line in their own table; at most one of the three holds the id.
+const SET: &str = "WITH g AS (UPDATE work.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
+         t AS (UPDATE work.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
+         w AS (UPDATE work.waits SET line = $2 WHERE wait_id = $1 RETURNING 'wait', goal_id)
+    SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
+
+/// Writes the one sentence the agent wrote for the item's state; false when no goal, task or wait has the id.
+pub async fn line_set(
+    transaction: &Transaction<'_>,
+    item: Uuid,
+    line: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction.query_opt(SET, &[&item, &line]).await? else {
+        return Ok(false);
+    };
+    let kind = match row.get::<_, &str>(0) {
+        "goal" => Kind::Goal,
+        "task" => Kind::Task,
+        "wait" => Kind::Wait,
+        other => unreachable!("the statement returns no kind {other}"),
+    };
+    event(transaction, kind, item).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(1) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(true)
+}

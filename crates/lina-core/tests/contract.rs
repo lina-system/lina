@@ -375,6 +375,8 @@ async fn wait(store: &Store, keeper: &str, goal: Option<GoalId>, what: &str) -> 
         material: "",
         awaited: None,
         once_key: None,
+        options: &[],
+        due: None,
     };
     store
         .shared(async |transaction| work::wait_open(transaction, &AgentId::new(keeper), new).await)
@@ -779,6 +781,8 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
         material: "",
         awaited: None,
         once_key: None,
+        options: &[],
+        due: None,
     };
     let asked = store
         .shared(async |transaction| work::wait_open(transaction, &AgentId::new("alpha"), new).await)

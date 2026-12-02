@@ -5,6 +5,7 @@
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod goal;
+mod line;
 mod machine;
 mod plan;
 mod read;
@@ -18,17 +19,21 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
+pub use line::line_set;
 pub use machine::{machine_invite, machine_join, machine_remove};
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use read::{
-    Agent, Filter, Item, PersonWait, Reading, Stand, agents, item, items, person_waits, stand,
+    Agent, Filter, Item, PersonWait, Reading, Stand, agent_served, agents, item, items,
+    person_waits, stand,
 };
 pub use run::{
     Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
     run_queue, run_verdict,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
-pub use wait::{EndedBy, NewWait, wait_close, wait_open};
+pub use wait::{
+    Answer, Answered, EndedBy, NewWait, Revision, wait_answer, wait_close, wait_open, wait_revise,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GoalId(pub Uuid);
