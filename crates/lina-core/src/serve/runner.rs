@@ -1,6 +1,6 @@
-//! The runner protocol (docs/api/runner.yaml): a work machine polls for a run, which renews the leases of the runs it
-//! holds, and reports each run's end under its claim. It authenticates by its machine token, not the app token. And
-//! the lost-machine rule, which its own tick applies to a run whose lease ran out.
+//! The runner protocol (docs/api/runner.yaml): a work machine joins with its join code, polls for a run, which renews
+//! the leases of the runs it holds, and reports each run's end under its claim. It authenticates by its machine token,
+//! not the app token. And the lost-machine rule, which its own tick applies to a run whose lease ran out.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +18,19 @@ use super::{App, Refusal};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
 use crate::{artifacts, judge, subagent};
+
+#[derive(Deserialize)]
+struct Join {
+    code: String,
+    /// The machine's slots.
+    room: u32,
+}
+
+#[derive(Serialize)]
+struct Joined {
+    machine: Uuid,
+    token: String,
+}
 
 #[derive(Deserialize)]
 struct Poll {
@@ -108,6 +121,14 @@ fn unauthorized() -> Refusal {
     )
 }
 
+fn bad_code() -> Refusal {
+    Refusal::new(
+        StatusCode::UNAUTHORIZED,
+        "bad_code",
+        "the join code is unknown, used or past its time",
+    )
+}
+
 /// The claim does not hold the run: it was cancelled, lost or ended.
 fn stale_claim() -> Refusal {
     Refusal::new(
@@ -120,6 +141,7 @@ fn stale_claim() -> Refusal {
 /// Under `/api/lina/runner`, outside the app's token check.
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
         .route(
@@ -136,6 +158,34 @@ fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
         .ok_or_else(unauthorized)
 }
 
+/// A new machine token: 32 random bytes, hex-encoded.
+fn mint() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system random source");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Trades a join code for the machine's token, which only this answer carries.
+async fn join(
+    State(app): State<Arc<App>>,
+    Json(join): Json<Join>,
+) -> Result<Json<Joined>, Refusal> {
+    let token = mint();
+    let machine = app
+        .services
+        .store
+        .shared(async |transaction| {
+            work::machine_join(transaction, &join.code, &token, join.room).await
+        })
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(bad_code)?;
+    Ok(Json(Joined {
+        machine: machine.0,
+        token,
+    }))
+}
+
 async fn poll(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -149,6 +199,7 @@ async fn poll(
             let Some(machine) = work::machine_by_token(transaction, token).await? else {
                 return Ok(None);
             };
+            work::machine_seen(transaction, machine, &poll.tools).await?;
             let mut stop = Vec::new();
             for held in &poll.claims {
                 let renewed =

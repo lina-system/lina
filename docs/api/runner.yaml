@@ -1,22 +1,49 @@
 # The runner protocol of a work machine (lina#1152, build 3 design on lina#1306). The Rust core serves it
 # (`lina-core serve`, crates/lina-core/src/serve/runner.rs) from the one work record. crates/lina-core/tests/runner.rs
-# drives both calls through the real `lina-core serve` (check W3), with scripted clients and with the real `lina-runner`
-# (crates/lina-core/src/bin/lina-runner), which is the client of this contract on a work machine.
+# drives the poll and the end report through the real `lina-core serve` (check W3), with scripted clients and with the
+# real `lina-runner` (crates/lina-core/src/bin/lina-runner), which is the client of this contract on a work machine.
+# crates/lina-core/tests/runner_join.rs drives the join (check W11).
 openapi: 3.0.3
 info:
   title: LINA runner API
   version: 0.1.0
   description: >
-    A work machine authenticates with its machine token as `Authorization: Bearer <token>`; the token of a machine that
-    is removed or never joined is refused. A claim token holds one run while the machine's lease lasts. Each poll
-    renews the lease of every claim the runner sends; the core's tick rejects a running run whose lease ran out with
-    cause `lost` and queues its task's next attempt for any machine. A report under a claim that does not hold the run
+    A work machine joins by trading its join code for a machine token, then authenticates with that token as
+    `Authorization: Bearer <token>`; the token of a machine that is removed or never joined is refused. A claim token
+    holds one run while the machine's lease lasts. Each poll renews the lease of every claim the runner sends; the
+    core's tick rejects a running run whose lease ran out with cause `lost` and queues its task's next attempt for any
+    machine. A report under a claim that does not hold the run
     changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is not the
     declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the token is
-    read. Join and inputs are not served yet.
+    read. Inputs are not served yet.
 servers:
   - url: /api/lina/runner
 paths:
+  /join:
+    post:
+      operationId: runnerJoin
+      summary: Trades a join code for the machine's token and records the machine's slots; it takes no bearer token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinRequest"
+      responses:
+        "200":
+          description: The machine joined. The code works no more.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinAnswer"
+        "401":
+          description: "`bad_code`: the join code is unknown, used or past its time. Nothing is stored."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /poll:
     post:
       operationId: runnerPoll
@@ -147,6 +174,29 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    JoinRequest:
+      type: object
+      required: [code, room]
+      properties:
+        code:
+          type: string
+          description: The code of the command `lina-core machine invite` printed.
+        room:
+          type: integer
+          minimum: 0
+          description: The machine's slots.
+    JoinAnswer:
+      type: object
+      required: [machine, token]
+      properties:
+        machine:
+          type: string
+          format: uuid
+        token:
+          type: string
+          description: >
+            32 random bytes as 64 lowercase hex characters. The core keeps only its sha256, so only this answer
+            carries it.
     PollRequest:
       type: object
       required: [room, tools, claims]

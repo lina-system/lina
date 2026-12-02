@@ -112,8 +112,13 @@ paths:
           description: >
             The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no
             `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a
-            turn of the conversation runs waits after `talk.started`, and `run.started` follows when the turns before
-            it have ended. Each `message.started` opens one message of the reply, and a turn can carry several;
+            turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so:
+            `talk.started` comes at once, then `done` alone once the running turn took the message at its next step,
+            or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message
+            waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a
+            question to the person is open in the conversation, the message is the answer to that question, and its
+            frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names
+            no turn. Each `message.started` opens one message of the reply, and a turn can carry several;
             `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
             `preview`, all before the messages of the final answer. Once the turn is stored, one
@@ -228,6 +233,11 @@ components:
           minLength: 1
           maxLength: 4000
           description: The owner's words; surrounding whitespace is dropped.
+        after_this:
+          type: boolean
+          default: false
+          description: >
+            The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
     Error:
       type: object
       required: [error]
@@ -285,8 +295,9 @@ components:
       description: >
         The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once it is stored (on the relay,
         the same id for a to-do's turn, which runs in the same app conversation). Sent once the turn was taken: the
-        core has stored the message by then, the relay sends it once the gateway took the turn. A turn whose message
-        never shows with this id in the history was not stored (it failed before the agent ran).
+        core has stored the message by then, the relay sends it once the gateway took the turn. A steering message
+        (`delivery` steered) is stored by the time its `done` or its `run.started` comes. A turn whose message never
+        shows with this id in the history was not stored (it failed before the agent ran).
     AgentTalkEvent:
       description: >
         One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a
@@ -312,7 +323,7 @@ components:
           enum: [talk.started]
         data:
           type: object
-          required: [agent, session_id, message_id]
+          required: [agent, session_id]
           additionalProperties: false
           properties:
             agent:
@@ -322,6 +333,15 @@ components:
               description: The agent's app conversation (the core's conversation id, the relay's gateway session).
             message_id:
               $ref: "#/components/schemas/SentMessageId"
+            delivery:
+              type: string
+              enum: [steered, queued, answered]
+              description: >
+                The core only, for a message sent while a turn of the conversation runs. `steered`: the running turn
+                takes it at its next step, or it opens the next turn when no step is left. `queued`: it was sent with
+                `after_this` and waits for the turns before it. `answered`: it is the answer to the question open in
+                the conversation, the result of the call that asked, so there is no `message_id`. Absent when the
+                message's turn starts at once, and always from the relay.
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]

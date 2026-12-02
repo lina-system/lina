@@ -1,13 +1,17 @@
 //! A stdio MCP server for tests/talk/mcp.rs: newline-delimited JSON-RPC on stdin and stdout. Its first argument names a file
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
-//! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call) and hang (never answers).
+//! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call), hang (never answers) and
+//! shot (a text block and a 1x1 PNG image block; the text is `chars` times "x" when that argument is given).
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, Write, stdin, stdout};
 use std::process::exit;
 
 use serde_json::{Value, json};
+
+/// The base64 of a 1x1 PNG.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 fn main() {
     let log = std::env::args()
@@ -52,6 +56,16 @@ fn main() {
                         std::env::var(params["arguments"]["name"].as_str().unwrap_or_default())
                             .unwrap_or_default(),
                     ),
+                    "shot" => {
+                        let text = params["arguments"]["chars"].as_u64().map_or_else(
+                            || "a screenshot".to_owned(),
+                            |chars| "x".repeat(chars as usize),
+                        );
+                        json!({"content": [
+                            {"type": "text", "text": text},
+                            {"type": "image", "data": PNG, "mimeType": "image/png"},
+                        ]})
+                    }
                     "crash" => exit(1),
                     // Never answers; the loop goes on reading, so the end of stdin still ends the process.
                     "hang" => continue,
@@ -90,5 +104,7 @@ fn tools() -> Value {
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
+        {"name": "shot", "description": "A screenshot: a text and a PNG.",
+            "inputSchema": schema(json!({"chars": {"type": "number"}}))},
     ])
 }

@@ -18,7 +18,9 @@ before any tool runs. A call id the conversation already has is not run again: o
 result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
 touches. A call still running at the limit, 60 seconds unless `lina-core serve --tool-limit <seconds>` sets another, is
 ended there; its result is an error that says it timed out, with what the call had so far. A question to the person is
-asked before the call starts, so its wait is not counted. One transaction stores every result as a row with role
+asked before the call starts, so its wait is not counted. When a message from the person waits to steer the turn
+([talk.md](talk.md#a-message-while-a-turn-runs)), the calls that have started finish under the limit, and each call
+that has not started gets an error result that says it was not run, with no question and no tool frame. One transaction stores every result as a row with role
 `tool`, its `tool_call_id`, `tool_name` and the result's JSON as content, in the order of the reply, and sets each
 staged call `done`. The next request is read from the
 store again, so it carries both. A result over its tool's budget, or the largest results of a round over 200,000
@@ -30,10 +32,26 @@ and the turn's usage is that of its last call. A turn that fails mid-round keeps
 later request carries them, and its staged calls become `unknown`; the history shows the owner's messages and the
 assistant rows with text of complete and interrupted turns, never a tool row.
 
+## Results with images
+
+A result object may have an `images` member, a list of data URLs; the image blocks of an MCP tool's answer become
+one. The round takes it out of the object, and the rest is the result's text, shortened by the budget like any other
+while each image is kept whole. The row keeps the content parts in `native.parts`, in the chat-completions shape: one
+`text` part, then one `image_url` part for each image. Its content is their summary, the text and an `[image]` line for
+each image, so no image data reaches the search indexes. A request sends such a result as its parts, the same ones
+after a restart.
+
+The core has no list of which models take images; magpie knows. When magpie refuses a request that carries image
+parts (a 4xx other than 408 and 429), the same request goes once more with each result's summary in place of its
+parts. When magpie takes that one, the model's later requests carry the summaries straight away until the core
+restarts. The rows keep their parts.
+
 ## The tools
 
 Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
 
+- [`checklist`](tools/checklist.md)
+- [`clarify`](tools/clarify.md)
 - [`read_file`](tools/read_file.md)
 - [`report`](tools/report.md)
 - [`search_files`](tools/search_files.md)

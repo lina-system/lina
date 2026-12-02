@@ -110,7 +110,7 @@ async fn machine(store: &Store) -> (MachineId, String) {
     let machine = shared(store, async |transaction| {
         let keeper = AgentId::new("alpha");
         work::machine_invite(transaction, "box", &keeper, "box", Duration::from_secs(600)).await?;
-        work::machine_join(transaction, "box", &token).await
+        work::machine_join(transaction, "box", &token, 1).await
     })
     .await
     .unwrap();
