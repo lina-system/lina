@@ -1,7 +1,7 @@
 # The work view the app reads (lina#1365, design on lina#1099): one list of items, where a goal, a task and a wait on
 # the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items and GET /work/items/{id},
 # and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
-# of the Python work API below stay until their tests go: tests/plugins/test_kanban_work_api.py and
+# of the Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them.
 openapi: 3.0.3
 info:
