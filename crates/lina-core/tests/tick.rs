@@ -505,12 +505,12 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
 }
 
 #[tokio::test]
-async fn a_schedule_set_in_a_conversation_fires_there_at_its_due_time() {
+async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     let database = alpha("tick_from_talk");
     let set =
         json!({"name": "morning", "cron": "0 8 * * *", "zone": "Asia/Seoul", "prompt": PROMPT});
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![("call_set".into(), "schedule_set".into(), set)]),
+        Reply::Calls(vec![("call_set".into(), "routine_set".into(), set)]),
         Reply::Stream(vec!["Every morning at 8.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);

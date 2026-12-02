@@ -21,7 +21,7 @@ const OFFERED: &[&str] = &[
     "clarify",
     "patch",
     "read_file",
-    "schedule_set",
+    "routine_set",
     "search_files",
     "terminal",
     "write_file",
