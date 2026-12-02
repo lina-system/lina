@@ -80,7 +80,7 @@ fn unquote(word: &str) -> String {
 }
 
 /// `NAME=value`: an assignment before the command, not the command.
-fn is_assignment(word: &str) -> bool {
+pub(super) fn is_assignment(word: &str) -> bool {
     let name_len = word
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
@@ -92,7 +92,7 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// Length of a redirection operator at the start of `text` (`2>`, `>>`, `<&`, ...).
-fn redirection_len(text: &str) -> Option<usize> {
+pub(super) fn redirection_len(text: &str) -> Option<usize> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let rest = &text[digits..];
     let op = [">>", "<<", "<>", ">&", "<&", ">|"]
