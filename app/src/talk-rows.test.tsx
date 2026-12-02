@@ -21,9 +21,9 @@ afterEach(() => {
 /** The hub's shape: one agent with one card in progress, six stopped, and no turn yet. */
 function hubShaped(): SyntheticSource {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-  const cards = source.scene.cards.cards;
-  const stopped = cards.find((card) => card.agent === "ag-2" && card.state === "stopped")!;
-  for (let index = 0; index < 5; index += 1) cards.push({ ...stopped, id: `k-2${index}` });
+  const rows = source.scene.rows;
+  const stopped = rows.find((row) => row.kind === "task" && row.state === "stopped")!;
+  for (let index = 0; index < 4; index += 1) rows.push({ ...stopped, id: `k-2${index}` });
   return source;
 }
 

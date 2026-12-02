@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer" | "done" | "undo" | "retry" | "read" | "device";
+export type WriteKind = "comment" | "answer" | "device";
 
 /**
  * A text the writing guide refuses (lina-app#183). `lina work` ends that refusal with `Guide: <path> · work fields
@@ -47,8 +47,6 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
 
 /** A 409 the core words in a way this table does not know yet still reads by the action that got it. */
 const CONFLICT: Partial<Record<WriteKind, string>> = {
-  done: W.errOpenTodos,
-  undo: W.errUndoExpired,
   answer: W.errNoDecision,
 };
 

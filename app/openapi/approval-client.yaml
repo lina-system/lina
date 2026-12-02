@@ -1,0 +1,165 @@
+openapi: 3.0.3
+info:
+  title: LINA app approvals
+  version: 0.1.0
+  description: >
+    Both operations require a signed-in dashboard session. Pending approvals live in the agent's
+    gateway memory and can be listed after the chat stream closes. The approvals.biometric preference
+    defaults to false. The app button still approves and the gateway records check_method button. WebAuthn is tracked in #880.
+
+    The Rust core (`lina-core serve`, crates/lina-core) also serves these paths, and the clarify answer path
+    (`/clarify/{request_id}`) next to them, with the same `X-Hermes-Session-Token` as the talk paths. Its pending
+    requests and questions live in the core's memory for as long as their turn waits, and are asked on the talk
+    stream as `approval.request` and `clarify.request` (docs/api/talk-client.yaml). Its errors have the shape
+    {error: {code, message}}, as in talk-client.yaml. The 410, 501, 502 and 503 statuses are the gateway relay's.
+servers:
+  - url: /api/lina
+paths:
+  /approvals:
+    get:
+      operationId: listPendingApprovals
+      summary: List pending requests from configured agents with supported gateways.
+      responses:
+        "200":
+          description: >
+            Pending requests visible at the time of the lookup. The core lists its pending requests in the order they
+            were asked, with biometric false; a request stays listed while its turn waits and is withdrawn when the
+            turn is stopped.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [approvals, biometric]
+                properties:
+                  biometric: {type: boolean, description: Stored preference for optional biometric confirmation.}
+                  approvals:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Approval"
+        "401":
+          description: A signed-in dashboard session is required.
+        "501":
+          description: All configured gateways use an unsupported approval authority.
+        "502":
+          description: A gateway could not provide its queue.
+        "503":
+          description: The agent configuration is unavailable.
+  /approvals/{request_id}:
+    post:
+      operationId: resolvePendingApproval
+      summary: Approve once or reject the exact content shown to the owner.
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, content_version]
+              properties:
+                decision:
+                  type: string
+                  enum: [approve, reject]
+                content_version:
+                  $ref: "#/components/schemas/ContentVersion"
+      responses:
+        "200":
+          description: The gateway accepted the decision for one pending request; from the core, run_id is the turn's run id.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, run_id, choice, resolved]
+                properties:
+                  request_id: {type: string}
+                  run_id: {type: string}
+                  choice: {type: string, enum: [once, deny]}
+                  resolved: {type: integer, enum: [1]}
+        "401":
+          description: A signed-in dashboard session is required.
+        "404":
+          description: >
+            The request is no longer listed. From the core: no such request is pending (answered, withdrawn by a stop,
+            or never asked).
+        "409":
+          description: >
+            The request is ambiguous, changed, expired or already settled. From the core: content_version differs from
+            the pending request, which stays pending, and nothing runs.
+        "410":
+          description: The gateway refused an expired request.
+        "422":
+          description: Invalid decision or content version; from the core, an invalid body.
+        "501":
+          description: The gateway does not support app approvals.
+        "502":
+          description: Lookup or confirmation failed. Refresh the list before trying again.
+        "503":
+          description: The agent configuration is unavailable.
+  /clarify/{request_id}:
+    post:
+      operationId: answerClarify
+      summary: Answer a tool's question to the owner. The core only.
+      description: >
+        The answer becomes the result of the tool call that asked (`clarify.request` on the talk stream). It may be
+        the owner's own words whatever choices were offered.
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [answer]
+              properties:
+                answer: {type: string}
+      responses:
+        "200":
+          description: The waiting tool call took the answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, resolved]
+                properties:
+                  request_id: {type: string}
+                  resolved: {type: integer, enum: [1]}
+        "401":
+          description: The session token is missing or wrong.
+        "404":
+          description: No such question is pending (answered, withdrawn by a stop, or never asked).
+        "422":
+          description: Invalid body.
+components:
+  schemas:
+    ContentVersion:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: SHA-256 of the original command or canonical tool input. Return this value unchanged.
+    Approval:
+      type: object
+      required: [agent, request_id, target, action_summary, content_version, expires_at, state]
+      properties:
+        agent: {type: string}
+        request_id: {type: string}
+        target: {type: string}
+        action_summary: {type: string}
+        content_version:
+          $ref: "#/components/schemas/ContentVersion"
+        expires_at:
+          type: number
+          description: >
+            Absolute deadline in Unix epoch seconds. A request from the core waits with no time limit and carries
+            253402300799, the last second of the year 9999.
+        state: {type: string, enum: [pending]}

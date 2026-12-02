@@ -30,7 +30,6 @@ function flakyCore(options: { denied?: boolean; only?: string[] } = {}) {
     if (core.failing && (!options.only || options.only.includes(name))) return Promise.resolve({ kind: "failed", offline: false, at: nowSeconds(), denied: options.denied });
     return read(name, id);
   }) as Source["read"];
-  if (options.denied) source.renewCredential = () => Promise.resolve("none");
   return core;
 }
 
@@ -82,7 +81,7 @@ test("an open whose reads all failed fills by itself once the core answers, then
   await vi.advanceTimersByTimeAsync(15_000);
   core.failing = false;
   await vi.advanceTimersByTimeAsync(60_000);
-  for (const list of ["board", "items", "goals", "cards", "inbox"] as const) expect(store.status(list), list).toBe("ok");
+  for (const list of ["items", "agents"] as const) expect(store.status(list), list).toBe("ok");
   expect(store.get("items")?.items.length).toBeGreaterThan(0);
 
   // Healthy now: a still page reads nothing.
@@ -198,22 +197,3 @@ for (const wide of [false, true]) {
     expect(view.queryByTestId("read-failed")).toBeNull();
   });
 }
-
-test("the to-dos follow the board's read: a failed items read still shows them, a failed board read hides them (lina-app#199)", async () => {
-  setWide(true);
-  window.history.replaceState(null, "", "/app/#/");
-  const items = flakyCore({ only: ["items"] });
-  const first = render(<App store={new Store(items.source)} />);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1_000);
-  });
-  expect(first.queryByTestId("home-mine")).not.toBeNull();
-  first.unmount();
-
-  const board = flakyCore({ only: ["board"] });
-  const second = render(<App store={new Store(board.source)} />);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1_000);
-  });
-  expect(second.queryByTestId("home-mine")).toBeNull();
-});

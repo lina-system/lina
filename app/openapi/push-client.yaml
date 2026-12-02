@@ -1,22 +1,20 @@
-# Copied unchanged from lina-system/lina docs/api/push-client.yaml at dev commit 26329780c7d679feb7782d0d191dddc32a0b5e5f.
-# Web Push to the owner's devices (lina#244). Served by hermes_cli/web_routers/lina_push.py behind the dashboard auth
-# gate (session token), like the other client routes; the sender is hermes_cli/lina_push_watch.py.
-# tests/hermes_cli/test_lina_push_api.py validates every served body against these schemas, and
-# tests/hermes_cli/test_lina_push_watch.py every decrypted push message against PushMessage, so a shape change here and
-# in the code land together.
+# Web Push to the owner's devices (lina#244, lina#1107). `lina-core serve` (crates/lina-core, docs/core/push.md) serves
+# every path behind the token check of /api/lina, and its sender pushes. crates/lina-core/tests/contract.rs checks the
+# served answers against these schemas, and crates/lina-core/tests/push.rs every decrypted push message against
+# PushMessage, so a shape change here and in the code land together.
 openapi: 3.0.3
 info:
   title: LINA push API
   version: 0.1.0
   description: >
-    The core pushes to the owner's subscribed devices for exactly three things: a decision to make (`ask`), an agent's
-    reply to his comment (`reply`), and a work card stopped for him (`blocked` waiting for him, or an open `question`).
-    Progress, finished runs, reviews and the owner's own to-dos never push. There are no quiet hours: a message goes
-    out when the item appears or changes; the device's Focus and Do Not Disturb decide when to stay silent. Every
-    message is encrypted per RFC 8291 (aes128gcm) and signed with the core's VAPID key (RFC 8292); the service worker
-    receives one PushMessage as JSON. One notification per item: its tag is the item's key, a changed item is sent
-    again under the same tag (replace it), and when the item leaves the set (answered, read-marked, unblocked,
-    resolved) a `close` message names the tag to close.
+    The core pushes to the owner's subscribed devices for one thing: a question to the person (`ask`), which is an
+    open wait of the work record. Nothing else pushes. There are no quiet hours: a message goes out when the wait opens
+    or changes; the device's Focus and Do Not Disturb decide when to stay silent. Every message is encrypted per
+    RFC 8291 (aes128gcm) and signed with the core's VAPID key (RFC 8292); the service worker receives one PushMessage
+    as JSON. One notification per wait: its tag is `wait:<item id>`, a changed wait is sent again under the same tag
+    (replace it), and when the wait is answered a `close` message names the tag to close. A device that subscribes is
+    not sent what is already open, only what changes from then on. Nothing marks a notice read: a wait is open or
+    answered.
 servers:
   - url: /api/lina
 paths:
@@ -35,13 +33,19 @@ paths:
                 $ref: "#/components/schemas/PushKey"
         "304":
           description: Not changed since the given ETag.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
   /push/subscriptions:
     post:
       operationId: savePushSubscription
       summary: Add or refresh this device's subscription (idempotent by endpoint).
       description: >
         The body is the browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a known push service
-        host (Apple, Google, Mozilla, Microsoft). Writes share the client API's limit of 30 a minute per client.
+        host (Apple, Google, Mozilla, Microsoft).
       requestBody:
         required: true
         content:
@@ -56,23 +60,31 @@ paths:
               schema:
                 $ref: "#/components/schemas/SubscriptionResult"
         "400":
-          description: The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret.
+          description: >
+            The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret
+            (`invalid_subscription`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
-        "429":
-          description: Too many writes from this client.
+                $ref: "#/components/schemas/CoreError"
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/CoreError"
+        "500":
+          description: The store failed (`store_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
         "503":
-          description: Push is not set up on this core (no VAPID key).
+          description: Push is not set up on this core, which has no VAPID key (`push_off`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/CoreError"
   /push/subscriptions/remove:
     post:
       operationId: removePushSubscription
@@ -91,17 +103,23 @@ paths:
               schema:
                 $ref: "#/components/schemas/RemoveResult"
         "400":
-          description: The body is malformed.
+          description: The body is malformed (`invalid_subscription`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
-        "429":
-          description: Too many writes from this client.
+                $ref: "#/components/schemas/CoreError"
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/CoreError"
+        "500":
+          description: The store failed (`store_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
 components:
   parameters:
     IfNoneMatch:
@@ -196,25 +214,25 @@ components:
           enum: [show]
         tag:
           type: string
-          description: >
-            The item's key, used as the notification tag: `ask:<item>:<at>` (the bell notice key),
-            `reply:<item>:<comment>`, `blocked:<card>`, `question:<card>:<comment>`. An `ask` or `reply` key
-            is read-marked through `POST /api/lina/notices/read` (`keys`), which closes it on every device.
+          description: The notification tag, `wait:<item id>`.
         kind:
           type: string
           enum: [ask, reply, blocked, question]
+          description: The core sends only `ask`. The other three are the Python relay's, until it goes.
         target:
           type: string
-          description: The work record item (ask, reply) or kanban card (blocked, question) to open.
+          description: The item id of the wait, to open.
         at:
           type: integer
-          description: Seconds since the epoch the item came in; 0 when not known (a blocked card).
+          description: Seconds since the epoch of the wait's last change, the item's `since`.
         title:
           type: string
           maxLength: 300
+          description: The wait's title, as every view names the item.
         body:
           type: string
           maxLength: 300
+          description: The keeping agent's name, then ` · ` and the goal's title when the wait has a goal.
     CloseMessage:
       type: object
       additionalProperties: false
@@ -230,7 +248,21 @@ components:
           type: string
     Error:
       type: object
+      description: Served by the Python relay until it goes; the core answers CoreError. No path of this file declares it.
       required: [detail]
       properties:
         detail:
           type: string
+    CoreError:
+      type: object
+      description: Every refusal of the core, on every path of this file (build 5 contract design, open point 8).
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

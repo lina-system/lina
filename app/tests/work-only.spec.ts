@@ -39,10 +39,9 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   expect(new URL(page.url()).hash).toBe("#/");
 });
 
-test("work-only item detail keeps comments and 맡은 봇, with no talk or runs", async ({ page }) => {
-  await page.goto(`${APP}#/items/T4`);
+test("work-only item detail keeps 맡은 봇, with no talk or runs", async ({ page }) => {
+  await page.goto(`${APP}#/items/T3`);
   await expect(page.getByTestId("screen-item")).toBeVisible();
-  await expect(page.getByTestId("comments")).toBeVisible();
   await expect(page.getByTestId("talk")).toHaveCount(0);
   await expect(page.getByRole("list", { name: "실행" })).toHaveCount(0);
   await expect(page.getByTestId("assigned-bot")).toHaveText(/^맡은 봇/);

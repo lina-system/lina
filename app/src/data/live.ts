@@ -1,4 +1,4 @@
-import { SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/client";
+import { finalItems, SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/client";
 import type { ChangeSocket } from "./source";
 import type { Store, Want } from "./store";
 
@@ -31,42 +31,28 @@ export const SETTINGS_ROUTES: Want = [["settings"], ["settingsHistory", SETTINGS
 export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
 
 /**
- * The routes one change touches. work: the record's to-dos and goals (board, items, the item); worker: a worker run
- * (board, and the cards that list it); kanban: a work card or goal card (cards, goals, inbox, the card, the goal);
- * settings: a new revision of the work settings (the settings, their history and the model list); notices: the owner's
- * read marks (the board, which holds the bell's lines and counts). talk: a turn added to an agent's app conversation
- * names no snapshot route; the stream tells the store, and the agent's row and open window read it again (talkAgents).
- * reports: a report written or given a new version (lina#263): the report and each of its versions a screen read
- * (`<id>@<n>`, whose history and newest move too, lina-app#274), read again only where a screen read them, and every
- * card's report list a screen read.
+ * The routes one change touches. work: the record's rows (the open and final lists, and the item); settings: a new
+ * revision of the work settings (the settings, their history and the model list). talk: a turn added to an agent's app
+ * conversation names no snapshot route; the stream tells the store, and the agent's row and open window read it again
+ * (talkAgents). reports: a report written or given a new version (lina#263): the report and each of its versions a
+ * screen read (`<id>@<n>`, whose history and newest move too, lina-app#274), read again only where a screen read them, and
+ * every item's report list a screen read. The event carries no body: only these reads change what a screen draws.
  */
-export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "cardsWithRun" | "readIds">): Want {
+export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds">): Want {
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
   for (const event of events) {
     switch (event.source) {
       case "work":
-        routes.push(["board"], ["items"], ["item", event.id]);
-        break;
-      case "worker":
-        // A worker run's change: the board, the cards that list it and its own record (read only when a screen read it).
-        routes.push(["board"], ["record", event.id], ...store.cardsWithRun(event.id).map((id) => ["card", id] as const));
-        break;
-      case "kanban":
-        routes.push(["cards"], ["goals"], ["inbox"], ["card", event.id], ["goal", event.id]);
+        routes.push(["items"], ["items", finalItems()], ["item", event.id]);
         break;
       case "settings":
         routes.push(...SETTINGS_REVISED);
-        break;
-      case "notices":
-        routes.push(["board"]);
-        break;
-      case "talk":
         break;
       case "reports":
         routes.push(
           ["report", event.id],
           ...store.readIds("report").filter((key) => key.startsWith(`${event.id}@`)).map((key) => ["report", key] as const),
-          ...store.readIds("reports").map((card) => ["reports", card] as const),
+          ...store.readIds("reports").map((item) => ["reports", item] as const),
         );
         break;
     }
@@ -116,6 +102,8 @@ export class Live {
   /** The next read of the failed routes, and how many have run since a read answered or the page asked at once. */
   private healing: number | null = null;
   private healTries = 0;
+  /** The stream was turned away for the token: it opens again once the token is taken (a new one, or a read that answers). */
+  private turnedAway = false;
 
   constructor(
     private readonly store: Store,
@@ -138,7 +126,10 @@ export class Live {
     this.host.document.addEventListener("visibilitychange", onVisibility);
     this.host.addEventListener("online", onResume);
     this.host.addEventListener("pageshow", onResume);
-    const unsubscribe = this.store.subscribe(() => this.healLater());
+    const unsubscribe = this.store.subscribe(() => {
+      this.healLater();
+      this.reconnectIfTaken();
+    });
     if (this.store.restored !== null) {
       // The kept copy is on screen: nothing is read before the stream says what changed since its cursor.
       this.cursor = this.store.restored;
@@ -172,9 +163,17 @@ export class Live {
     this.socket = null;
   }
 
+  /** The token was turned away at the stream and has been taken since (the store is no longer denied): connect again at once. */
+  private reconnectIfTaken(): void {
+    if (!this.turnedAway || this.store.denied || this.stopped || this.socket || this.timer !== null || this.host.document.visibilityState === "hidden") return;
+    this.turnedAway = false;
+    this.attempt = 0;
+    this.connect();
+  }
+
   /**
-   * Now, not after the wait: the tab is back or the network changed. A denied page tries one more renewal. With the
-   * stream still open, the failed routes are read at once instead; a new connection reads them when it opens.
+   * Now, not after the wait: the tab is back or the network changed. A denied page asks once more. With the stream
+   * still open, the failed routes are read at once instead; a new connection reads them when it opens.
    */
   private resume(): void {
     if (this.stopped || this.host.document.visibilityState === "hidden") return;
@@ -264,15 +263,10 @@ export class Live {
           this.retry();
           return;
         }
-        // Turned away at the upgrade: read the credential again and come back at once with the same cursor (a cursor
-        // the core no longer keeps gets one resync); denied after a renewal, stop; the core unreachable, wait as usual.
-        void this.store.credentialRefused().then((again) => {
-          if (this.stopped || this.socket || this.timer !== null) return;
-          if (again) {
-            this.attempt = 0;
-            this.connect();
-          } else if (!this.store.denied) this.retry();
-        });
+        // Turned away at the upgrade (the ticket was refused): the token is missing or wrong. Nothing opens until it
+        // is changed or the person comes back (the tab shown, online again).
+        this.turnedAway = true;
+        this.store.credentialRefused();
       },
     });
     this.socket = socket;

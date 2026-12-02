@@ -45,9 +45,9 @@ export function storedMode(workOnly: boolean = WORK_ONLY): StoredMode {
   return workOnly ? "work" : "full";
 }
 
-/** One key per core: the page's origin and the core's base path. A work-only install has its own key, so switching dist does not restore the other product's lists. */
-export function storedKey(origin: string, basePath: string, workOnly: boolean = WORK_ONLY): string {
-  const key = `lina-app:stored:${origin}${basePath}`;
+/** One key per core: the page's origin, which is the core's address. A work-only install has its own key, so switching dist does not restore the other product's lists. */
+export function storedKey(origin: string, workOnly: boolean = WORK_ONLY): string {
+  const key = `lina-app:stored:${origin}`;
   return workOnly ? `${key}:work` : key;
 }
 
@@ -55,7 +55,6 @@ export interface StoredOptions {
   /** The device's web storage; reading it can throw (a private window, storage turned off). */
   readonly storage?: () => Pick<Storage, "getItem" | "setItem" | "removeItem">;
   readonly origin?: string;
-  readonly basePath?: string;
   readonly app?: string;
   /** When set, this copy is for that product; otherwise the build's `WORK_ONLY` flag. */
   readonly workOnly?: boolean;
@@ -71,7 +70,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const storage = options.storage ?? (() => window.localStorage);
   const workOnly = options.workOnly ?? WORK_ONLY;
   const mode = storedMode(workOnly);
-  const key = storedKey(options.origin ?? window.location.origin, options.basePath ?? source.basePath, workOnly);
+  const key = storedKey(options.origin ?? window.location.origin, workOnly);
   const app = options.app ?? APP_VERSION;
   const remove = () => {
     try {

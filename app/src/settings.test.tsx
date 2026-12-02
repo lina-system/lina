@@ -161,15 +161,15 @@ describe("the settings screen", () => {
     const patch = vi.spyOn(synthetic, "patchSettings");
     fireEvent.click(choices[0]);
     await waitFor(() => expect(view.getAllByRole("radio")[0].getAttribute("aria-checked")).toBe("true"));
-    expect(patch).toHaveBeenCalledExactlyOnceWith({ worker: { runners: { codex: { model: "anthropic/model-a:medium" } } } }, expect.any(String));
+    expect(patch).toHaveBeenCalledExactlyOnceWith({ worker: { runners: { codex: { model: "anthropic/model-a" } } } }, expect.any(String));
     fireEvent.click(view.getAllByRole("radio")[1]);
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(6));
     expect(patch).toHaveBeenLastCalledWith({ worker: { runners: { codex: { model: "anthropic/model-b" } } } }, expect.any(String));
   });
 
-  test("생각 깊이 offers only the model's own efforts; 접근 권한 and 대체 모델 save the same way", async () => {
+  test("생각 깊이 offers every effort the core knows; 접근 권한 and 대체 모델 save the same way", async () => {
     const { view, synthetic } = await open("#/settings/runner/omo/effort");
-    expect(view.getAllByRole("radio").map((choice) => choice.textContent)).toEqual(["낮음", "보통", "높음"]);
+    expect(view.getAllByRole("radio").map((choice) => choice.textContent)).toEqual(["없음", "최소", "낮음", "보통", "높음", "매우 높음"]);
     const patch = vi.spyOn(synthetic, "patchSettings");
     fireEvent.click(view.getByRole("radio", { name: "낮음" }));
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(5));
@@ -423,7 +423,7 @@ describe("the settings screen", () => {
     const line = `모델 상태 읽기 실패 · ${clock(at)} 기준`;
     const { view } = await open("#/settings", { source: synthetic });
     await waitFor(() => expect(view.getByTestId("models-stale").textContent).toBe(line));
-    expect(view.getByTestId("screen-settings").firstElementChild?.getAttribute("data-testid")).toBe("models-stale");
+    expect(view.getByTestId("screen-settings").children[0]?.getAttribute("data-testid")).toBe("models-stale");
     expect(view.getAllByTestId("settings-warning").map((each) => each.textContent)).toEqual([
       `실행기 2 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,
       `실행기 3 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,

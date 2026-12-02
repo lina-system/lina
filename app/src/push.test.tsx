@@ -165,29 +165,18 @@ describe("알림 받기", () => {
 });
 
 describe("notifications on this device", () => {
-  test("a notice read in the bell, and 모두 읽음, close its notification here at once", async () => {
-    const source = new SyntheticSource();
-    const device = browser();
-    const { view } = await openBell(source, device.host);
-    const key = source.scene.board.notices.find((notice) => !notice.read)!.key;
-    fireEvent.click(within(view.getByTestId("notices")).getAllByRole("link")[source.scene.board.notices.findIndex((notice) => notice.key === key)]);
-    await waitFor(() => expect(device.closed).toEqual([{ tags: [key] }]));
-    fireEvent.click(view.getByTestId("bell"));
-    fireEvent.click(view.getByTestId("read-all"));
-    await waitFor(() => expect(device.closed).toEqual([{ tags: [key] }, { prefixes: ["ask:"] }]));
-  });
 
   test("an answer closes the decision's notification here once the core took it", async () => {
     const source = new SyntheticSource();
     const closed: CloseMatch[] = [];
     const actions = new Actions(new Store(source), () => {}, globalThis, (match) => closed.push(match));
-    actions.answer("d1", { kind: "item", id: "T2" }, "네, 오늘 해요");
+    actions.answer("d1", { kind: "item", id: "T2" }, { text: "네, 오늘 해요" });
     expect(closed).toEqual([]);
     actions.endToast();
-    await waitFor(() => expect(closed).toEqual([{ prefixes: ["ask:T2:"] }]));
-    actions.answer("d2", { kind: "card", id: "k-102" }, "그렇게 해요");
+    await waitFor(() => expect(closed).toEqual([{ tags: ["blocked:T2"], prefixes: ["ask:T2:", "question:T2:"] }]));
+    actions.answer("d2", { kind: "card", id: "k-102-ask" }, { text: "그렇게 해요" });
     actions.endToast();
-    await waitFor(() => expect(closed).toEqual([{ prefixes: ["ask:T2:"] }, { tags: ["blocked:k-102"], prefixes: ["question:k-102:"] }]));
+    await waitFor(() => expect(closed).toEqual([{ tags: ["blocked:T2"], prefixes: ["ask:T2:", "question:T2:"] }, { tags: ["blocked:k-102-ask"], prefixes: ["ask:k-102-ask:", "question:k-102-ask:"] }]));
   });
 
   test("a notification chosen while the app is open takes the window to the item, as the bell does", async () => {
@@ -202,53 +191,6 @@ describe("notifications on this device", () => {
     ] as const) {
       await act(async () => device.open(request));
       expect(window.location.hash).toBe(hash);
-    }
-  });
-
-  test("a start address with open=reply:T4:n1 read-marks once and the parameter is gone; an open=ask sends nothing", async () => {
-    const readNotices = vi.spyOn(Actions.prototype, "readNotices");
-    try {
-      setWide();
-      window.history.replaceState(null, "", "/app/?source=synthetic&open=reply%3AT4%3An1#/items/T4");
-      const reply = render(<App store={new Store(new SyntheticSource())} pushHost={browser().host} />);
-      await waitFor(() => expect(readNotices).toHaveBeenCalledTimes(1));
-      expect(readNotices).toHaveBeenCalledWith(["reply:T4:n1"]);
-      const left = new URL(window.location.href);
-      expect(left.searchParams.get("open")).toBeNull();
-      expect(left.searchParams.get("source")).toBe("synthetic");
-      expect(left.hash).toBe("#/items/T4");
-      reply.unmount();
-
-      window.history.replaceState(null, "", "/app/?open=ask%3AT2%3A1#/inbox");
-      const ask = render(<App store={new Store(new SyntheticSource())} pushHost={browser().host} />);
-      await waitFor(() => expect(ask.getByTestId("freshness-line").textContent).toBe(""));
-      expect(readNotices).toHaveBeenCalledTimes(1);
-      expect(new URL(window.location.href).searchParams.get("open")).toBeNull();
-      ask.unmount();
-    } finally {
-      readNotices.mockRestore();
-    }
-  });
-
-  test("an open request for a reply calls readNotices with reply:<item>:<cid>; an ask, a stopped card or a question sends nothing", async () => {
-    const readNotices = vi.spyOn(Actions.prototype, "readNotices");
-    try {
-      const device = browser();
-      await openBell(new SyntheticSource(), device.host, "#/due");
-      await act(async () => device.open({ kind: "reply", target: "T4", hash: "#/items/T4", tag: "reply:T4:n1" }));
-      expect(window.location.hash).toBe("#/items/T4");
-      expect(readNotices).toHaveBeenCalledTimes(1);
-      expect(readNotices).toHaveBeenCalledWith(["reply:T4:n1"]);
-      for (const request of [
-        { kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" },
-        { kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" },
-        { kind: "question", target: "k-102", hash: "#/cards/k-102", tag: "question:k-102:7" },
-      ] as const) {
-        await act(async () => device.open(request));
-      }
-      expect(readNotices).toHaveBeenCalledTimes(1);
-    } finally {
-      readNotices.mockRestore();
     }
   });
 });

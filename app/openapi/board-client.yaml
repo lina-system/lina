@@ -1,15 +1,8 @@
-# Copied unchanged from lina-system/lina docs/api/board-client.yaml at dev commit 602f689aaf51e2cb21dd08104f25034eb275a07c,
-# plus the optional RunCard fields card and board (lina#630) and retry, with waitingOn on a stopped run (lina#629)
-# (lina-app#119), and DevicesView's optional power section with PowerView, PowerStation and PowerHub, copied unchanged
-# from dev commit b79aecac5c375e7b3bb23665a3a03bcb6a40efe1 (lina#483, lina-app#82), and ChangeEvent with the talk and
-# notices sources, copied unchanged from dev commit 9ea15a0e1b61e11cb3706d4b71868d99ee4f0f67 (lina#742, lina-app#205), and its
-# reports source, copied unchanged from dev commit 64c1691545c4a7092703b3a644389815aabf0d30 (lina#263, lina-app#50).
-# Board endpoints the app reads beyond docs/api/work-client.yaml (lina#112): the owner's to-dos, decisions and due
-# groups from the work record, `lina worker` runs that are not kanban work cards, devices, quota and the inbox
-# notices; each agent's goals and to-dos (lina#166); one worker run's record, round by round (lina#201); the owner's
-# writes and read marks (lina#149); the
-# change stream's messages (lina#150, a WebSocket: see ChangeMessage). Served by hermes_cli/web_routers/lina_board.py
-# behind the dashboard auth gate (session token).
+# Board endpoints the app reads beyond docs/api/work-client.yaml (lina#112): devices and quota; each agent's picture
+# (lina#738); the agents the core serves (lina#1365); the change stream's messages (lina#150, a WebSocket: see
+# ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
+# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks, /quota,
+# /usage, /models/state, the agent avatar and the device restart and sign-in behind the token check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
@@ -24,48 +17,13 @@ info:
 servers:
   - url: /api/lina
 paths:
-  /board:
-    get:
-      operationId: getBoard
-      summary: One snapshot of the to-dos, decisions, due groups, worker run cards, devices, quota and notices.
-      parameters:
-        - $ref: "#/components/parameters/IfNoneMatch"
-      responses:
-        "200":
-          description: The snapshot.
-          headers:
-            ETag:
-              $ref: "#/components/headers/ETag"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/BoardSnapshot"
-        "304":
-          description: Unchanged since the ETag sent.
-  /work/due:
-    get:
-      operationId: getWorkDue
-      summary: Open goals and to-dos with a due date, grouped.
-      parameters:
-        - $ref: "#/components/parameters/IfNoneMatch"
-      responses:
-        "200":
-          description: Due groups.
-          headers:
-            ETag:
-              $ref: "#/components/headers/ETag"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DueView"
-        "304":
-          description: Unchanged since the ETag sent.
   /devices:
     get:
       operationId: getDevices
       summary: >
-        The devices of devices.workers by role (lina#234): the nodes (work, files) with readiness, load, runners and,
-        with a metrics reader, usage; the person devices with their status and tool versions only.
+        The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether
+        it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record
+        each time, so a `work` change event of kind `machine` is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -77,15 +35,29 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DevicesView"
+                $ref: "#/components/schemas/MachinesView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /devices/{name}/restart:
     post:
       operationId: restartDeviceService
       summary: >
-        The owner restarts a node's worker or OCX through the node's service layer (lina#234). Only from the owner's
-        devices (the work settings' owner-device gate); logged to <LINA root>/board/device-actions.jsonl.
+        The owner asks a work machine of the record to restart its worker or its local magpie service (proxy)
+        (lina#1107). The core records the ask, and the machine's own runner carries it out and ends it; asking again
+        while the ask is open is the same ask. Refused while a run is active on the machine. Only from the owner's
+        devices and agent machines (the owner-device gate). The reply carries only the machine's name and one word.
       parameters:
         - name: name
           in: path
@@ -102,41 +74,59 @@ paths:
               properties:
                 service:
                   type: string
-                  enum: [worker, ocx]
+                  enum: [worker, proxy]
       responses:
         "200":
-          description: Restarted.
+          description: Asked (state started), or the same ask was open already.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
-          $ref: "#/components/responses/Refused"
+          description: "`invalid_service`: the body names no service worker or proxy."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          $ref: "#/components/responses/Refused"
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          $ref: "#/components/responses/Refused"
+          description: "`unknown_device`: no work machine of the record that is not removed has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          description: A person device, which is never a node.
+          description: "`run_active`: a run is active on the machine; nothing was asked."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
-        "429":
-          $ref: "#/components/responses/Refused"
-        "502":
-          description: The node refused; detail is its reason.
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
+                $ref: "#/components/schemas/Error"
   /devices/{name}/sign-in:
     post:
       operationId: startDeviceSignIn
       summary: >
-        The owner starts a runner's sign-in on a node (lina#230's start function, lina#234). The start runs in the
-        background: the answer is 202 at once, its end is a second line in device-actions.jsonl, and the app sees
-        it in the node's runner signIn. No sign-in address, code or token is ever in a reply or the log.
+        The owner asks a work machine of the record to sign in one of its runners (lina#1107). The core records the
+        ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in
+        runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and
+        agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's
+        output or a change event: they carry only the machine, the runner and one word.
       parameters:
         - name: name
           in: path
@@ -153,38 +143,58 @@ paths:
               properties:
                 runner:
                   type: string
-                  description: A runner of worker.runners.
+                  description: A runner the machine reports, runners[].name of GET /devices.
       responses:
         "202":
-          description: Started (state started).
+          description: Asked (state started).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
-          $ref: "#/components/responses/Refused"
+          description: >
+            `invalid_runner`: the body names no runner; `unknown_runner`: the machine reports no runner of this name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          $ref: "#/components/responses/Refused"
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          $ref: "#/components/responses/Refused"
+          description: "`unknown_device`: no work machine of the record that is not removed has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          description: A person device, or a sign-in of the same runner on the same device is already running.
+          description: "`sign_in_running`: a sign-in of this runner on this machine is open already."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
-        "429":
-          $ref: "#/components/responses/Refused"
-        "501":
-          description: This core has no sign-in start yet (lina#230).
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
+                $ref: "#/components/schemas/Error"
   /quota:
     get:
       operationId: getQuota
-      summary: Quota per service from LINA's OCX, with the burn rate of each window.
+      summary: Quota per service from this machine's magpie, read when asked.
+      description: >
+        Answers 200 when magpie cannot be read: `quota` and `missing` are null and `errors` holds `{source: magpie}`.
+        The core keeps no quota history, so no window has a burn rate (`ratePerHour` is null) and none warns.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -199,12 +209,20 @@ paths:
                 $ref: "#/components/schemas/QuotaView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /usage:
     get:
       operationId: getUsage
       summary: >
-        Tokens, estimated cost and requests of one range from OCX, by model, provider, account and machine (lina#232).
-        No split by agent: every agent sends with the same OCX key, so OCX records none.
+        Tokens, estimated cost and requests of one range from magpie, by model, provider, account and caller key (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: every number, every `tokens` field and every `by*` list is null, and
+        `errors` holds `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
         - name: range
@@ -223,291 +241,111 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UsageView"
+                $ref: "#/components/schemas/CoreUsageView"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: OCX could not be read (not running, not installed, or the external OCX's proxy is down).
+        "400":
+          description: "`invalid_range`: a `range` that is not today, 7d or 30d."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /models/state:
     get:
       operationId: getModelsState
-      summary: The models on and off, and for each machine whether its OCX link answered recently (lina#232).
+      summary: The models magpie lists (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: `enabled`, `disabled` and `enabledModels` are null, and `errors` holds
+        `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Models and links.
+          description: The models.
           headers:
             ETag:
               $ref: "#/components/headers/ETag"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ModelsState"
+                $ref: "#/components/schemas/CoreModelsState"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: OCX could not be read.
-  /work/items:
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/avatar:
     get:
-      operationId: listWorkItems
-      summary: Every open goal and to-do plus those closed in the last three days (lina#166).
+      operationId: getAgentAvatar
+      summary: >
+        One agent's picture (lina#738): its profile's stored assets/avatar.png or .jpg, a PNG or JPEG of at most
+        1 MB, served as stored (no resizing). Cached privately for an hour; the ETag, over the stored bytes, answers
+        304. Ask only for an agent whose Person has `avatar: true`.
       parameters:
         - name: agent
-          in: query
-          required: false
-          description: Only the items that answer to this agent.
-          schema:
-            type: string
-        - $ref: "#/components/parameters/IfNoneMatch"
-      responses:
-        "200":
-          description: The goals and to-dos; a record that fails to read is in errors and items is empty.
-          headers:
-            ETag:
-              $ref: "#/components/headers/ETag"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ItemList"
-        "304":
-          description: Unchanged since the ETag sent.
-  /work/items/{id}:
-    get:
-      operationId: getWorkItem
-      summary: One goal or to-do with the owner's words, children, comments, runs, links and decision (lina#166).
-      parameters:
-        - name: id
           in: path
           required: true
+          description: An id from the people list's `agents`.
           schema:
             type: string
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: The item.
+          description: The picture.
           headers:
             ETag:
               $ref: "#/components/headers/ETag"
-          content:
-            application/json:
+            Cache-Control:
               schema:
-                $ref: "#/components/schemas/ItemDetail"
+                type: string
+                enum: ["private, max-age=3600"]
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: No such goal or to-do (an unknown id, an area, a memo or a dropped item).
-        "503":
-          description: The work record failed to read.
-  /work/runs/{id}/record:
-    get:
-      operationId: getWorkRunRecord
-      summary: One lina worker run's own record, round by round, newest round first (lina#201).
-      description: >
-        The run's session record lives on the build device that ran it and the hub cannot read it, so the record is
-        made of what the hub keeps: its receipts (each round's start and own end, the owner's verdict notes and
-        cancel reasons), the last fetched final message and report (an earlier round's are replaced by the next
-        fetch), and for the round going now the runner's live view (its recent sentences and tool steps; only its
-        last line from a device that does not send them). The sentences of a round that ended before the last
-        fetch are not on the hub and are not served.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-        - $ref: "#/components/parameters/IfNoneMatch"
-      responses:
-        "200":
-          description: The run's record.
-          headers:
-            ETag:
-              $ref: "#/components/headers/ETag"
+          description: >
+            `unknown_avatar`: not one of the record's agents, or no picture: none stored, or one that is empty, over
+            1 MB, not a PNG or JPEG, or a link out of the profile's assets folder.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RunRecord"
-        "304":
-          description: Unchanged since the ETag sent.
-        "404":
-          description: No such worker run (an unknown or malformed id).
-  /work/items/{id}/done:
-    post:
-      operationId: markWorkItemDone
-      summary: The owner marks a goal or to-do done (owner-done --via app).
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                withOpen:
-                  type: boolean
-                  description: Close a goal's open to-dos with it (else 409 while any is open).
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ActionResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "404":
-          $ref: "#/components/responses/Refused"
-        "409":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-  /work/items/{id}/undo:
-    post:
-      operationId: undoWorkItemDone
-      summary: Undo the owner's done mark within ten minutes (owner-undo --via app).
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "404":
-          $ref: "#/components/responses/Refused"
-        "409":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-  /work/items/{id}/comments:
-    post:
-      operationId: commentWorkItem
-      summary: The owner comments, or answers the item's open decision (comment --via app).
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [text]
-              properties:
-                text:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-                  description: 1-2000 characters after trimming.
-                answer:
-                  type: boolean
-                  description: An answer to the open decision (else 409 when there is none).
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "404":
-          $ref: "#/components/responses/Refused"
-        "409":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-  /work/items/{id}/retry:
-    post:
-      operationId: retryWorkItem
-      summary: "A comment asking the owning agent to retry; nothing is re-run by the core."
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "404":
-          $ref: "#/components/responses/Refused"
-        "409":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-  /work/add:
-    post:
-      operationId: addWorkItem
-      summary: "Quick add: one line to a chosen agent (add 메모 --by <agent> --via app)."
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [agent, text]
-              properties:
-                agent:
-                  type: string
-                text:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-                  description: 1-2000 characters after trimming.
-                due:
-                  type: string
-                  nullable: true
-                  description: YYYY-MM-DD.
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-  /notices/read:
-    post:
-      operationId: readNotices
-      summary: Mark notices read for the owner (kept by the core, the same on every device).
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                keys:
-                  type: array
-                  minItems: 1
-                  items:
-                    type: string
-                all:
-                  type: boolean
-      responses:
-        "200":
-          description: "Done: the item's state after the write."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReadResult"
-        "400":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
-        "503":
-          $ref: "#/components/responses/Refused"
+                $ref: "#/components/schemas/Error"
   /status/checks:
     get:
       operationId: getStatusChecks
       summary: >
-        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` file, newest `at` first. A
-        missing folder is an empty list; a malformed file is one error row naming it, never a failed response.
+        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A
+        missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row
+        naming it and its reason, never a failed response.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -522,6 +360,42 @@ paths:
                 $ref: "#/components/schemas/StatusChecks"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents:
+    get:
+      operationId: listAgents
+      summary: The agents the core serves, by id.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The agents.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentList"
+        "304":
+          description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     Refused:
@@ -561,7 +435,7 @@ components:
       properties:
         source:
           type: string
-          enum: [work, worker, devices, metrics, quota]
+          enum: [work, worker, devices, metrics, quota, hermes, magpie]
         message:
           type: string
     Errors:
@@ -642,29 +516,32 @@ components:
           type: string
           nullable: true
           description: >
-            Who the run waits on: `agent:<name>` for a finished run waiting for the verdict of the agent that
+            Who acts next on the run: `agent:<name>` for a finished run waiting for the verdict of the agent that
             handed it out. Such a run is counted under that agent in `counts.agents`, never in `inbox.review`, the
-            `review` notices or `counts.inbox`; null otherwise (shown as before). On a stopped run (lina#629): who
-            has to act next, `owner`, `agent:<id>`, or null when nobody has to (for example the work was replaced
-            or its goal finished).
+            `review` notices or `counts.inbox`. On a stopped run (lina#629): `agent:<name>` of the agent that
+            handed it out when nothing replaced it (failed, unresponsive, result_missing, rejected), owner when no
+            agent handed it out; null when a later run of the same to-do replaced it or it was cancelled. Null on
+            every other run (shown as before).
         retry:
           type: string
           nullable: true
           enum: [scheduled, none, null]
           description: >
-            On a stopped run (lina#629): whether it will be tried again, `scheduled` (the core or the agent will
-            start another run), `none`, or null when unknown.
+            On a stopped run (lina#629): scheduled when a later run of the same to-do exists, none when nothing
+            replaces it (a run with no to-do included); null on every run that is not stopped.
         card:
           type: string
           nullable: true
           description: >
-            The work card that started the run (lina#630): exactly the `id` the card has in `GET /work/cards` and
-            `GET /work/cards/{id}`, source prefix included; null when no card started the run. The cards list holds
-            a window of cards and may not hold this one.
+            The card that started the run (lina#630), as exactly the id that card has in GET /work/cards and
+            GET /work/cards/{id} of work-client.yaml, source prefix included (`hermes:<id>` for a card of the
+            Hermes board, the bare id for a card of LINA's own board); null when no card started the run. The
+            list holds a window of cards, so it may not hold this one; the run still carries its id.
+          example: hermes:card-1
         board:
           type: string
           nullable: true
-          description: The board slug the run's card is on (lina#630); null when no card started the run.
+          description: The board slug of the card in `card`; null when the card is on the current board or there is none.
         kind:
           type: string
           nullable: true
@@ -690,6 +567,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         plain:
           $ref: "#/components/schemas/PlainLines"
     RunModel:
@@ -715,12 +594,18 @@ components:
           type: string
           description: >
             Where it came from: --model, runner:<runner> (the runner's model in the work settings), mode:<mode> (the
-            mode default), fallback:<off|out_of_quota|no_account> (the fallback model, because OCX said so of the
+            mode default), fallback:<off|out_of_quota|no_account> (the fallback model, because magpie said so of the
             chosen one), runner (the runner's own default).
     SettingsRevision:
       type: string
       nullable: true
       description: The work-settings revision (r<n>) the run was submitted under; null for a run from before lina#257.
+    RunSeat:
+      type: string
+      nullable: true
+      description: >
+        The runner seat the run ran on (lina#1017; Claude Code: opus or fable); null for a runner without seats or a
+        run from before.
     RecordRow:
       type: object
       additionalProperties: false
@@ -787,7 +672,7 @@ components:
     RunRecord:
       type: object
       additionalProperties: false
-      required: [id, at, cardId, model, settingsRevision, rounds, comments, errors]
+      required: [id, at, model, settingsRevision, cardId, rounds, comments, errors]
       properties:
         id:
           type: string
@@ -802,6 +687,8 @@ components:
           $ref: "#/components/schemas/RunModel"
         settingsRevision:
           $ref: "#/components/schemas/SettingsRevision"
+        seat:
+          $ref: "#/components/schemas/RunSeat"
         rounds:
           type: array
           description: Newest round first.
@@ -818,6 +705,11 @@ components:
       type: object
       required: [id, kind, title, due, agent]
       properties:
+        readOnly:
+          type: boolean
+          description: >
+            Present and true on rows of the old work record served by the read-only hermes source (lina#481); their
+            ids start with "hermes:" and the write routes refuse them with 409.
         id:
           type: string
         kind:
@@ -835,6 +727,11 @@ components:
       type: object
       required: [id, title, waiting, due, agent]
       properties:
+        readOnly:
+          type: boolean
+          description: >
+            Present and true on rows of the old work record served by the read-only hermes source (lina#481); their
+            ids start with "hermes:" and the write routes refuse them with 409.
         id:
           type: string
         title:
@@ -853,6 +750,11 @@ components:
       type: object
       required: [target, title, agent, kind, text, at, answered]
       properties:
+        readOnly:
+          type: boolean
+          description: >
+            Present and true on rows of the old work record served by the read-only hermes source (lina#481); their
+            ids start with "hermes:" and the write routes refuse them with 409.
         target:
           type: string
           description: The work record item the decision is aimed at.
@@ -932,11 +834,14 @@ components:
           description: The owner marked it read (kept by the core per owner, the same on every device).
     Machine:
       type: object
+      description: Served by the Python relay until it goes; the core serves RecordMachine.
       required: [name, role, reachable, state, why, cpu, memory, disk, temp, load, cores, running, cap, freeGb,
-                 metricsAt, runners]
+                 metricsAt, metricsWhy, runners, proxy]
       properties:
         name:
           type: string
+        proxy:
+          $ref: "#/components/schemas/NodeProxy"
         role:
           type: string
           enum: [work, files]
@@ -984,6 +889,92 @@ components:
         metricsAt:
           type: number
           nullable: true
+          description: When Beszel last read cpu, memory, disk and temp; served also when ssh does not reach the node.
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    MetricsWhy:
+      type: string
+      nullable: true
+      enum: [no_source, unknown, down, null]
+      description: >
+        Why cpu, memory, disk and temp are null (lina#662); null when Beszel's readings are served. no_source: no
+        Beszel database named (devices.metrics.beszel) or at its default path, or it could not be read (errors says
+        so); unknown: Beszel has no system for the machine; down: Beszel reports it down.
+    MonitoredMachine:
+      type: object
+      additionalProperties: false
+      required: [name, role, state, why, cpu, memory, disk, temp, metricsAt, metricsWhy]
+      description: >
+        A machine Beszel watches that no devices.workers entry goes by (lina#662): never probed, never given work;
+        its state is Beszel's alone. A system paused in Beszel is retired and not listed.
+      properties:
+        name:
+          type: string
+          description: Its Beszel system name.
+        role:
+          type: string
+          enum: [monitored]
+        state:
+          type: string
+          enum: [ok, warn, down]
+        why:
+          type: string
+          nullable: true
+          enum: [down, cpu, memory, disk, temp, pending, quiet, null]
+        cpu:
+          type: number
+          nullable: true
+        memory:
+          type: number
+          nullable: true
+        disk:
+          type: number
+          nullable: true
+        temp:
+          type: number
+          nullable: true
+        metricsAt:
+          type: number
+          nullable: true
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    NodeProxy:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [health, models, link, service, signIn]
+      description: >
+        The node's magpie from its hello (lina#589; capabilities.proxy, lina#586); null when the node reports none
+        (a file node) or was not reached.
+      properties:
+        health:
+          type: integer
+          nullable: true
+          description: HTTP status of the node's local /v1/models check; null when nothing answers.
+        models:
+          type: integer
+          nullable: true
+          description: The number of models its local /v1/models lists (it does not prove the link works).
+        link:
+          type: string
+          nullable: true
+          description: The remote_id of the node's link to the hub's magpie (model ids <link>/<provider>/<model>); local when the node's own magpie holds the models (remote_id "", model ids <provider>/<model>).
+        service:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [name, state]
+          description: The node's local magpie service (worker.proxy.service) and its state.
+          properties:
+            name:
+              type: string
+            state:
+              type: string
+              description: running, stopped, not installed or unknown.
+        signIn:
+          type: string
+          enum: [hub]
+          description: Where the accounts behind the proxy are signed in (hub = the hub's magpie, not the node).
     RunnerCell:
       type: object
       additionalProperties: false
@@ -1001,16 +992,19 @@ components:
           type: string
           nullable: true
           description: >
-            The hub's pinned version (pm/lina-deps.json; omo's own pin for omo); null for a runner LINA does not pin.
+            The hub's pinned version (pm/lina-deps.json); null for a runner LINA does not pin.
             lina#238 moves the fleet version to its own record later.
         installed:
           type: string
           nullable: true
-          description: The version the node reports installed (omo, from the node's last `lina omo status`).
+          description: The version the node reports installed (from the node's `lina runners status`).
         signIn:
           type: string
           nullable: true
-          enum: [signed_in, signed_out, api_key, ocx, unknown, null]
+          enum: [signed_in, signed_out, api_key, magpie, unknown, null]
+          description: >
+            magpie (lina#589): a runner that reaches models through the node's magpie; its account is on
+            the hub's magpie and is not signed in on the node (POST /devices/{name}/sign-in answers 409).
         signingIn:
           type: boolean
           description: >
@@ -1026,14 +1020,15 @@ components:
           enum: [update, prepare, sign_in, unreachable, unknown, null]
           description: >
             One reason when not ready. update also when the installed version is not the fleet version, whatever the
-            node says; unknown when the node gave no reason or omo's status was not read yet.
+            node says; unknown when the node gave no reason or the runner's status was not read yet.
     PersonDevice:
       type: object
       additionalProperties: false
-      required: [name, role, reachable, checkedAt, tools]
+      required: [name, role, reachable, checkedAt, tools, cpu, memory, disk, temp, metricsAt, metricsWhy]
       description: >
         An owner's own device (role person): never a node, never probed, never given work. Read only, at most every
-        15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed.
+        15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed. cpu,
+        memory, disk and temp are Beszel's when it watches the device (lina#662), matched like a node's.
       properties:
         name:
           type: string
@@ -1062,8 +1057,87 @@ components:
               installed:
                 type: string
                 nullable: true
+        cpu:
+          type: number
+          nullable: true
+        memory:
+          type: number
+          nullable: true
+        disk:
+          type: number
+          nullable: true
+        temp:
+          type: number
+          nullable: true
+        metricsAt:
+          type: number
+          nullable: true
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    RecordMachine:
+      type: object
+      additionalProperties: false
+      required: [name, keeper, joined, seenAt, cap, running, runners]
+      properties:
+        name:
+          type: string
+        keeper:
+          type: string
+          description: The id of the agent that keeps the machine.
+        joined:
+          type: boolean
+          description: True once the machine's runner joined; false while it is only invited.
+        seenAt:
+          type: integer
+          nullable: true
+          description: When the machine last reported, Unix epoch seconds; null before its first report.
+        cap:
+          type: integer
+          minimum: 0
+          description: How many runs the machine has room for.
+        running:
+          type: integer
+          minimum: 0
+          description: How many runs are running on it now.
+        runners:
+          type: array
+          description: The runners the machine's own runner reports it has, sorted by name.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, signIn, signingIn]
+            properties:
+              name:
+                type: string
+              signIn:
+                type: string
+                nullable: true
+                description: >
+                  The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or
+                  needs_person; null before one ended.
+              signingIn:
+                type: boolean
+                description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
+    DeviceAsk:
+      type: object
+      additionalProperties: false
+      required: [ok, device, action, state]
+      properties:
+        ok:
+          type: boolean
+        device:
+          type: string
+          description: The machine's name.
+        action:
+          type: string
+          enum: [restart, sign-in]
+        state:
+          type: string
+          enum: [started]
+          description: The ask is recorded; the machine's own runner carries it out and ends it.
     DeviceAction:
       type: object
+      description: Served by the Python relay until it goes; the core answers DeviceAsk. No path of this file declares it.
       additionalProperties: false
       required: [ok, device, action, state, reason]
       properties:
@@ -1086,10 +1160,10 @@ components:
       properties:
         key:
           type: string
-          description: weekly, fiveHour, monthly, or custom:<OCX label>.
+          description: weekly, monthly, or custom:<label>; never a five-hour window (lina#654).
         percent:
           type: number
-          description: The used share, as OCX reports it.
+          description: The used share, as magpie reports it.
         left:
           type: number
           description: 100 - percent, clamped to 0..100.
@@ -1099,17 +1173,17 @@ components:
         ratePerHour:
           type: number
           nullable: true
-          description: Percent per hour over the last three hours of this reset period; null under 30 minutes of records.
+          description: Always null. The core keeps no quota history to take a rate from.
         warn:
           type: boolean
-          description: At this rate the window reaches 100% before it resets.
+          description: Always false. With no rate, no window is known to reach 100% before it resets.
     QuotaAccount:
       type: object
       required: [id, number, plan, paused, active, state, unavailable, windows, mainWindow, warn]
       properties:
         id:
           type: string
-          description: A hash of the OCX account id.
+          description: A hash of the account id.
         number:
           type: integer
           description: The account's place in its service (1, 2, ...).
@@ -1117,13 +1191,14 @@ components:
           type: string
         paused:
           type: boolean
+          description: Always false from the core.
         active:
           type: boolean
-          description: OCX's active account of its provider.
+          description: Always false from the core.
         state:
           type: string
           enum: [ok, paused, reauth]
-          description: reauth when OCX needs the account signed in again, else paused when paused, else ok.
+          description: Always ok from the core. magpie's quota cards say nothing of a pause or a sign-in.
         unavailable:
           type: boolean
         windows:
@@ -1144,32 +1219,43 @@ components:
         percent:
           type: number
           nullable: true
+          description: >
+            The mean of the main window's percent over the accounts that are not paused: weekly, else monthly;
+            Antigravity by its Gemini 7-day window, Cursor by its month's Total (lina#662). Null when no account has
+            one.
         ratePerHour:
           type: number
           nullable: true
+          description: Always null from the core.
         accounts:
           type: array
           items:
             $ref: "#/components/schemas/QuotaAccount"
     UsageTokens:
       type: object
+      description: Token counts; null when magpie does not give that count (unknown, never 0).
       required: [total, input, output, cacheRead]
       properties:
         total:
           type: integer
+          nullable: true
         input:
           type: integer
+          nullable: true
         output:
           type: integer
+          nullable: true
         cacheRead:
           type: integer
+          nullable: true
     UsageRow:
       type: object
-      description: Requests, tokens and OCX's estimated cost in USD (null when OCX prices none of them).
+      description: Requests, tokens and magpie's estimated cost in USD (null when none of the calls are priced).
       required: [requests, tokens, costUsd]
       properties:
         requests:
           type: integer
+          nullable: true
         tokens:
           $ref: "#/components/schemas/UsageTokens"
         costUsd:
@@ -1184,12 +1270,13 @@ components:
         account:
           type: string
           nullable: true
-          description: OCX's accountLogLabel as given (may be a hash).
+          description: The account label from magpie (an address is hashed).
         machine:
           type: string
-          description: The name after `link:` of the machine's OCX access key.
+          description: The caller key name the machine calls magpie with (lina#588).
     UsageView:
       type: object
+      description: Served by the Python relay until it goes; the core serves CoreUsageView.
       required: [version, at, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
       properties:
         version:
@@ -1204,6 +1291,7 @@ components:
           nullable: true
         requests:
           type: integer
+          nullable: true
         tokens:
           $ref: "#/components/schemas/UsageTokens"
         costUsd:
@@ -1223,11 +1311,56 @@ components:
             $ref: "#/components/schemas/UsageRow"
         byMachine:
           type: array
-          description: >-
-            One row per OCX access key named `link:<machine>`, summed over this range's days from one 30-day
-            `usage --api-key-id` read per machine key. Those reads run in the background, started by a usage read at
-            most every 15 minutes; a read serves the last finished ones and never waits, so the list is empty until
-            the first one finishes and a day they have no record for counts 0 until the next.
+          description: One row per caller key name from magpie's usage summary.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+    CoreUsageView:
+      type: object
+      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
+        range:
+          type: string
+          enum: [today, 7d, 30d]
+        generatedAt:
+          type: number
+          nullable: true
+          description: Always null from the core. magpie's usage summary carries no time.
+        requests:
+          type: integer
+          nullable: true
+        tokens:
+          $ref: "#/components/schemas/UsageTokens"
+        costUsd:
+          type: number
+          nullable: true
+        byModel:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byProvider:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byAccount:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byMachine:
+          type: array
+          nullable: true
+          description: One row per caller key name from magpie's usage summary; null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
     LinkState:
@@ -1237,11 +1370,11 @@ components:
         machine:
           type: string
           nullable: true
-          description: The link's alias in OCX.
+          description: The link's alias.
         state:
           type: string
           nullable: true
-          description: OCX's link state (connected, failed, ...).
+          description: The link state.
         reportedAt:
           type: number
           nullable: true
@@ -1250,6 +1383,7 @@ components:
           description: Connected and reported within the last 10 minutes.
     ModelsState:
       type: object
+      description: Served by the Python relay until it goes; the core serves CoreModelsState.
       required: [version, at, enabled, disabled, enabledModels, machines]
       properties:
         version:
@@ -1262,7 +1396,7 @@ components:
           type: integer
         enabledModels:
           type: array
-          description: The models on, by provider and model name.
+          description: The models magpie lists, by provider and model name.
           items:
             type: object
             required: [provider, model]
@@ -1277,6 +1411,38 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/LinkState"
+    CoreModelsState:
+      type: object
+      required: [version, at, errors, enabled, disabled, enabledModels]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
+        enabled:
+          type: integer
+          nullable: true
+          description: How many models magpie lists; null when magpie could not be read.
+        disabled:
+          type: integer
+          nullable: true
+          description: Always 0 from the core, which has no link state to switch a model off. Null when magpie could not be read.
+        enabledModels:
+          type: array
+          nullable: true
+          description: The models magpie lists, by provider and model name; null when magpie could not be read.
+          items:
+            type: object
+            required: [provider, model]
+            properties:
+              provider:
+                type: string
+                nullable: true
+              model:
+                type: string
+                nullable: true
     BoardSnapshot:
       type: object
       required: [version, at, errors, counts, cards, inbox, due, notices, machines, quota, writer]
@@ -1287,6 +1453,12 @@ components:
           type: number
         errors:
           $ref: "#/components/schemas/Errors"
+        hermesAt:
+          type: number
+          nullable: true
+          description: >
+            Present only while the hermes source serves the old record (lina#533): when its rows were read, in epoch
+            seconds; null before the first read ended.
         counts:
           $ref: "#/components/schemas/Counts"
         cards:
@@ -1336,6 +1508,12 @@ components:
           type: number
         errors:
           $ref: "#/components/schemas/Errors"
+        hermesAt:
+          type: number
+          nullable: true
+          description: >
+            Present only while the hermes source serves the old record (lina#533): when its rows were read, in epoch
+            seconds; null before the first read ended.
         today:
           type: string
           nullable: true
@@ -1345,7 +1523,8 @@ components:
           $ref: "#/components/schemas/DueGroups"
     DevicesView:
       type: object
-      required: [version, at, errors, machines, person]
+      description: Served by the Python relay until it goes; the core serves MachinesView.
+      required: [version, at, errors, machines, person, monitored]
       properties:
         version:
           type: integer
@@ -1362,6 +1541,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PersonDevice"
+        monitored:
+          type: array
+          description: Machines only Beszel watches; down, then warn, then ok, each by name.
+          items:
+            $ref: "#/components/schemas/MonitoredMachine"
         power:
           $ref: "#/components/schemas/PowerView"
     PowerView:
@@ -1471,6 +1655,22 @@ components:
         stale:
           type: boolean
           description: The watch stopped, so this line is as old as its last record.
+    MachinesView:
+      type: object
+      additionalProperties: false
+      required: [version, at, machines]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        at:
+          type: number
+          description: When the record was read, Unix epoch seconds.
+        machines:
+          type: array
+          description: The work machines the record holds, none removed, by name.
+          items:
+            $ref: "#/components/schemas/RecordMachine"
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]
@@ -1483,12 +1683,14 @@ components:
           $ref: "#/components/schemas/Errors"
         quota:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/QuotaService"
         missing:
           type: array
           nullable: true
-          description: Services OCX holds no account for (null when OCX could not be read).
+          description: Services magpie holds no account for (null when magpie could not be read).
           items:
             type: string
     Person:
@@ -1500,6 +1702,10 @@ components:
           type: string
         name:
           type: string
+        avatar:
+          type: boolean
+          enum: [true]
+          description: Present only when the agent has a picture (GET /agents/{id}/avatar); never on the owner.
     TodoCount:
       type: object
       additionalProperties: false
@@ -1735,7 +1941,7 @@ components:
       additionalProperties: false
       required: [id, kind, parent, title, agent, addedBy, mine, state, reason, stateSince, lastActivityAt,
                  createdAt, closedAt, due, doneCondition, area, projects, todos, runCount, commentCount,
-                 why, basis, children, comments, runs, links, workCards, decision, ownerDone]
+                 why, basis, children, comments, runs, links, workCards, decision, ownerDone, artifacts]
       properties:
         id:
           type: string
@@ -1841,6 +2047,42 @@ components:
           allOf:
             - $ref: "#/components/schemas/OwnerDone"
           nullable: true
+        artifacts:
+          type: array
+          description: >
+            The result records of a to-do (its runs' files) or of a goal (every result tied to it), the
+            `Artifact` shape of work-client.yaml (lina#527).
+          items:
+            $ref: "#/components/schemas/Artifact"
+    Artifact:
+      description: The same shape as `Artifact` in work-client.yaml.
+      type: object
+      additionalProperties: false
+      required: [id, run, task, goal, repo, path, commit, kind, createdAt]
+      properties:
+        id:
+          type: integer
+        run:
+          type: string
+        task:
+          type: string
+          nullable: true
+        goal:
+          type: string
+          nullable: true
+        repo:
+          type: string
+          nullable: true
+        path:
+          type: string
+        commit:
+          type: string
+          nullable: true
+        kind:
+          type: string
+          enum: [draft, final]
+        createdAt:
+          type: integer
     ChangeEvent:
       type: object
       additionalProperties: false
@@ -1861,10 +2103,18 @@ components:
           type: string
           description: >
             The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message`
-            for talk, `read` for notices.
+            for talk, `read` for notices, `created` or `updated` for reports.
         id:
           type: string
-          description: The item, run or card the event is about; the agent for talk, the owner for notices.
+          description: >
+            The item, run or card the event is about; the agent for talk, the owner for notices, the report for
+            reports.
+        message_id:
+          type: string
+          description: >
+            talk only: the `id` of the last message of the agent's app conversation once the turn was stored
+            (`AgentTalkHistory.messages[].id`, docs/api/talk-client.yaml); absent when the history could not be read
+            back.
         at:
           type: integer
           nullable: true
@@ -1900,7 +2150,9 @@ components:
         sockets) and optional since=<cursor>. Without since the first message is a ChangeBatch with the tail cursor
         and no events; with a kept since it is the missed events; otherwise one ChangeResync. Then a ChangeBatch
         whenever something changed, at most every 300 ms, and one ChangeResync when a store that was down when the
-        cursor was taken reads again.
+        cursor was taken reads again. A stream with nothing to send sends a ChangeBatch with no events at its cursor
+        every 3 s (lina#692), so idle limits on the way do not close it; a client may treat a longer silence as a
+        dead socket.
       oneOf:
         - $ref: "#/components/schemas/ChangeBatch"
         - $ref: "#/components/schemas/ChangeResync"
@@ -1998,3 +2250,41 @@ components:
           description: Newest `at` first.
           items:
             $ref: "#/components/schemas/StatusCheck"
+    AgentList:
+      type: object
+      additionalProperties: false
+      required: [agents]
+      properties:
+        agents:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentCard"
+    AgentCard:
+      type: object
+      additionalProperties: false
+      required: [id, name, specialty, reviewer]
+      properties:
+        id:
+          type: string
+          description: The agent's id, the one its paths take.
+        name:
+          type: string
+          description: Its display name, else its id.
+        specialty:
+          type: string
+          description: What it is for, in the person's words; empty when unset.
+        reviewer:
+          type: boolean
+          description: True when it reviews other agents' runs.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

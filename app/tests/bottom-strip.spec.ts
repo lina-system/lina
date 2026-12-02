@@ -44,22 +44,19 @@ async function drawnLines(page: Page, scroller: string) {
   });
 }
 
-// lina-app#267: on the hub at 390 the strip's 연결 중 covered a going card's record lines in the sheet while it scrolled.
-// The sheet's scroll ends where the strip starts, so no line is drawn under it at any scroll, the last one included.
-test("at 390 the strip covers no line of a long card's sheet at any scroll", async ({ page }, info) => {
+// lina-app#267: on the hub at 390 the strip's 연결 중 covered the lines of a long sheet while it scrolled. The sheet's
+// scroll ends where the strip starts, so no line is drawn under it at any scroll, the last one included. The longest
+// sheet the synthetic scene has is the goal G2's: its cards, record and 대화 box.
+test("at 390 the strip covers no line of a goal's sheet at any scroll", async ({ page }, info) => {
   test.skip((page.viewportSize()?.width ?? 0) > 500, "phone layout only");
-  await page.goto("/app/?source=synthetic&hub=round24&live=down#/cards/k-101");
+  await page.goto("/app/?source=synthetic&live=down#/goals/G2");
   await expect(page.getByTestId("freshness-line")).toHaveText("연결 중");
   const body = page.locator(".detail-sheet-body");
-  await expect(body.getByTestId("timeline")).toBeVisible();
-  // k-101 has no steps (G138): its record lines are its 이전 기록 fold, opened as a reader does.
-  await body.getByTestId("earlier-records-head").click();
+  await expect(body.getByTestId("screen-goal")).toBeVisible();
   const strip = (await page.locator(".bottombar").boundingBox())!;
   expect(strip.height).toBe(44);
   const end = await body.evaluate((element) => element.scrollHeight - element.clientHeight);
-  // A card longer than the sheet: some line starts under the strip until scrolled.
-  expect(end).toBeGreaterThan(200);
-  for (const at of [0, 200, 400, end]) {
+  for (const at of [0, Math.floor(end / 2), end]) {
     await body.evaluate((element, top) => element.scrollTo({ top, behavior: "instant" }), at);
     const { lines, view } = await drawnLines(page, ".detail-sheet-body");
     const last = lines[lines.length - 1];
@@ -69,13 +66,13 @@ test("at 390 the strip covers no line of a long card's sheet at any scroll", asy
   await page.screenshot({ path: info.outputPath("sheet-strip-390.png") });
 });
 
-test("at 1280 the head's 연결 중 covers no line of a long card's detail at any scroll", async ({ page }, info) => {
+test("at 1280 the head's 연결 중 covers no line of a goal's detail at any scroll", async ({ page }, info) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 500, "wide layout only");
-  await page.goto("/app/?source=synthetic&hub=round24&live=down#/cards/k-101");
+  await page.goto("/app/?source=synthetic&live=down#/goals/G2");
   const word = page.getByTestId("freshness-line");
   await expect(word).toHaveText("연결 중");
   const pane = page.getByTestId("detail-pane");
-  await expect(pane.getByTestId("timeline")).toBeVisible();
+  await expect(pane.getByTestId("screen-goal")).toBeVisible();
   const head = (await word.boundingBox())!;
   const end = await pane.evaluate((element) => element.scrollHeight - element.clientHeight);
   for (const at of [0, end]) {

@@ -97,7 +97,7 @@ test("scrolled up to read, a new reply does not pull the owner down: 맨 아래�
   let answer: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => (answer = resolve));
   class Held extends SyntheticSource {
-    override async agentTalk(agent: string, body: { message: string }, signal?: AbortSignal) {
+    override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
       await gate;
       return super.agentTalk(agent, body, signal);
     }
@@ -137,7 +137,7 @@ test("scrolled up while a reply streams, the history read that confirms the owne
   const gate = new Promise<void>((resolve) => (answer = resolve));
   let reads = 0;
   class Held extends SyntheticSource {
-    override async agentTalk(agent: string, body: { message: string }, signal?: AbortSignal) {
+    override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
       await gate;
       return super.agentTalk(agent, body, signal);
     }
@@ -219,7 +219,7 @@ test("the agent's reply draws its markdown; the owner's message stays plain text
 function talkingAs(agents: readonly string[], gates: readonly Promise<void>[] = []) {
   let turn = 0;
   return class extends SyntheticSource {
-    override async talk(id: string, body: { message: string }) {
+    override async talk(id: string, body: { message: string; after_this: boolean; images: string[] }) {
       const result = await super.talk(id, body);
       if (!result.ok) return result;
       const index = turn++;

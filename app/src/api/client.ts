@@ -10,28 +10,20 @@ export type RunCard = Board["schemas"]["RunCard"];
 export type DecideRow = Board["schemas"]["DecideRow"];
 export type MineRow = Board["schemas"]["MineRow"];
 export type ItemRow = Board["schemas"]["ItemRow"];
+export type DueGroups = Board["schemas"]["DueGroups"];
 export type Notice = Board["schemas"]["Notice"];
 export type Machine = Board["schemas"]["Machine"];
-export type QuotaService = Board["schemas"]["QuotaService"];
-export type QuotaAccount = Board["schemas"]["QuotaAccount"];
 export type SourceError = Board["schemas"]["SourceError"];
 export type DevicesView = Board["schemas"]["DevicesView"];
+/** What the core serves for `/devices` and `/models/state` (board-client.yaml). */
+export type MachinesView = Board["schemas"]["MachinesView"];
+export type CoreModelsState = Board["schemas"]["CoreModelsState"];
 export type DeviceAction = Board["schemas"]["DeviceAction"];
 export type PersonDevice = Board["schemas"]["PersonDevice"];
 /** The hub's power equipment, read only (lina#483): present only when the core watches it. */
 export type PowerView = Board["schemas"]["PowerView"];
 export type PowerStation = Board["schemas"]["PowerStation"];
 export type RunnerCell = Board["schemas"]["RunnerCell"];
-export type QuotaView = Board["schemas"]["QuotaView"];
-/** Tokens and estimated cost per model, provider, account and machine, for one range (lina#232). */
-export type UsageView = Board["schemas"]["UsageView"];
-export type UsageRow = Board["schemas"]["UsageRow"];
-/** The models on, and whether each machine's OCX link answered recently (lina#232). */
-export type ModelsState = Board["schemas"]["ModelsState"];
-export type LinkState = Board["schemas"]["LinkState"];
-/** The ranges the usage route serves, in the order the screen offers them; the screen reads every one of them. */
-export type UsageRange = UsageView["range"];
-export const USAGE_RANGES: readonly UsageRange[] = ["today", "7d", "30d"];
 /** The hub's own health checks (lina#233). */
 export type StatusCheck = Board["schemas"]["StatusCheck"];
 export type StatusChecks = Board["schemas"]["StatusChecks"];
@@ -57,17 +49,29 @@ export type Refusal = Board["schemas"]["Refusal"];
 
 type JsonBody<T> = T extends { requestBody?: { content: { "application/json": infer Body } } } ? Body : never;
 
-/** Request bodies of the owner's writes, from the core's schema. */
-export type CommentRequest = JsonBody<BoardPaths["/work/items/{id}/comments"]["post"]>;
-export type DoneRequest = JsonBody<BoardPaths["/work/items/{id}/done"]["post"]>;
-/** work-client's AnswerRequest; `author` has a default (owner), so the app sends text only. */
-export interface AnswerRequest {
-  readonly text: string;
-}
-export type AnswerResult = Work["schemas"]["AnswerResult"];
-export type NoticesReadResult = Board["schemas"]["ReadResult"];
-/** The core takes exactly one of the two: the notices chosen (at least one), or all of them. */
-export type NoticesReadRequest = JsonBody<BoardPaths["/notices/read"]["post"]> & ({ keys: string[]; all?: never } | { all: true; keys?: never });
+/** The core's own error body (4xx, 5xx): `{error: {code, message}}`. */
+export type ApiError = Work["schemas"]["Error"];
+
+/** The work record's rows (work-client.yaml): a goal, a task or a wait on the person, told apart by `kind`. */
+export type Item = Work["schemas"]["Item"];
+export type Items = Work["schemas"]["Items"];
+export type GoalItem = Work["schemas"]["GoalItem"];
+export type TaskItem = Work["schemas"]["TaskItem"];
+export type WaitItem = Work["schemas"]["WaitItem"];
+export type Run = Work["schemas"]["Run"];
+/** POST /work/items: the agent that keeps the item, what is asked, and a due day or null. */
+export type NewItem = Work["schemas"]["NewItem"];
+/** POST /work/items/{id}/answer: exactly one of an option, the person's words, or the rest as recommended. */
+export type Answer = Work["schemas"]["Answer"];
+
+/** Reports of the core (lina#263): the card line without the body, and one report with one version's body. */
+export type CoreReportSummary = Work["schemas"]["CoreReportSummary"];
+export type CoreReport = Work["schemas"]["CoreReport"];
+export type CoreReportList = Work["schemas"]["CoreReportList"];
+
+/** The agents the core serves. */
+export type AgentCard = Board["schemas"]["AgentCard"];
+export type AgentList = Board["schemas"]["AgentList"];
 
 export type GoalList = Work["schemas"]["GoalList"];
 export type WorkGoal = Work["schemas"]["WorkGoal"];
@@ -103,56 +107,46 @@ export type SettingsPatch = { readonly [key: string]: unknown };
 type Json<T> = T extends { responses: { 200: { content: { "application/json": infer Body } } } } ? Body : never;
 
 export type Routes = {
-  board: Json<BoardPaths["/board"]["get"]>;
-  items: Json<BoardPaths["/work/items"]["get"]>;
-  item: Json<BoardPaths["/work/items/{id}"]["get"]>;
+  /**
+   * The work record's rows. The route's id selects the filter: no id is every open row, `final` (or `final:<limit>`, see
+   * finalItems) the done and dropped rows, newest first.
+   */
+  items: Json<WorkPaths["/work/items"]["get"]>;
+  item: Json<WorkPaths["/work/items/{id}"]["get"]>;
+  agents: Json<BoardPaths["/agents"]["get"]>;
   devices: Json<BoardPaths["/devices"]["get"]>;
-  quota: Json<BoardPaths["/quota"]["get"]>;
-  /** Usage for one range: the route's id is the range (see routePath). */
-  usage: Json<BoardPaths["/usage"]["get"]>;
   modelsState: Json<BoardPaths["/models/state"]["get"]>;
   checks: Json<BoardPaths["/status/checks"]["get"]>;
-  goals: Json<WorkPaths["/work/goals"]["get"]>;
-  goal: Json<WorkPaths["/work/goals/{id}"]["get"]>;
-  /**
-   * Every unfinished card and the newest finished ones asked for, the route's id being `finished_limit` (lina#729), with
-   * `finishedTotal` counting every finished card. Without an id, or from a core that predates the limit, every card and
-   * no total; the contract copy has no limit yet, so the total is here.
-   */
-  cards: Json<WorkPaths["/work/cards"]["get"]> & { readonly finishedTotal?: number };
-  card: Json<WorkPaths["/work/cards/{id}"]["get"]>;
-  inbox: Json<WorkPaths["/work/inbox"]["get"]>;
-  record: Json<BoardPaths["/work/runs/{id}/record"]["get"]>;
   settings: Json<SettingsPaths["/work/settings"]["get"]>;
   /** The audit lines, newest first: the route's id is the `limit` (see routePath). */
   settingsHistory: Json<SettingsPaths["/work/settings/history"]["get"]>;
   settingsModels: Json<SettingsPaths["/work/settings/models"]["get"]>;
+  /** The reports of one item: the route's id is the item's id. */
+  reports: Json<WorkPaths["/reports"]["get"]>;
   /** One report: the route's id is the report's id, or `<id>@<version>` for an earlier version (see reportKey). */
   report: Json<WorkPaths["/reports/{id}"]["get"]>;
-  /** The reports of one work card: the route's id is the card's id. */
-  reports: Json<WorkPaths["/reports"]["get"]>;
 };
 
 export type RouteName = keyof Routes;
 
+/** The core's address on the origin the app is served from. */
 export const BOARD_BASE = "/api/lina";
-export const WORK_BASE = "/api/plugins/kanban";
 
-/** The owner's write routes (lina#149); each answers ActionResult or 4xx {detail}. */
-export type WriteRoute = "comments" | "done" | "undo" | "retry";
+/** How many final rows the `final` route asks for when its id names no limit. */
+export const FINAL_LIMIT = 50;
 
-export function writePath(route: WriteRoute, id: string): string {
-  return `${BOARD_BASE}/work/items/${encodeURIComponent(id)}/${route}`;
+/** The `items` route id for the final rows, `limit` at most. */
+export function finalItems(limit: number = FINAL_LIMIT): string {
+  return `final:${limit}`;
 }
 
-/**
- * The owner writes a to-do for themself (lina#693): POST `{text, due}` answers the new row in the shape of the
- * `/work/items` rows, or 4xx {detail} like the other writes. The contract copy has no route yet, so the body is here.
- */
-export const ADD_ITEM_PATH = `${BOARD_BASE}/work/items`;
-export type AddItemRequest = { text: string; due: string | null };
+/** The items' own address: GET lists them, POST adds one (NewItem, answers 201 Item). */
+export const ITEMS_PATH = `${BOARD_BASE}/work/items`;
 
-export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
+/** POST one answer to a wait (Answer, answers Items). */
+export function answerPath(id: string): string {
+  return `${ITEMS_PATH}/${encodeURIComponent(id)}/answer`;
+}
 
 /** The settings' own address: GET reads them with their ETag, PATCH changes them with it as If-Match. */
 export const SETTINGS_PATH = `${BOARD_BASE}/work/settings`;
@@ -161,8 +155,16 @@ export const SETTINGS_ROLLBACK_PATH = `${BOARD_BASE}/work/settings/rollback`;
 /** The history the settings screen reads: the last few on the screen, every kept line on its own page. */
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 
-/** The change stream's WebSocket; the credential goes as `?token=`, like the dashboard's other sockets. */
+/** The change stream's WebSocket: `?ticket=<one-use ticket>&since=<cursor>`; a `?token=` is refused. */
 export const EVENTS_PATH = `${BOARD_BASE}/events`;
+
+/** POST (token in X-Hermes-Session-Token) for the stream's ticket. The contract yaml does not declare it yet. */
+export const EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
+/** The ticket's answer: it works once and for `expires_in` seconds (30). */
+export type EventsTicket = { ticket: string; expires_in: number };
+
+/** A node's service the owner restarts (board-client.yaml). */
+export type DeviceService = JsonBody<BoardPaths["/devices/{name}/restart"]["post"]>["service"];
 
 /** One turn with the agent that owns a goal or to-do (talk-client.yaml); the reply streams as server-sent events. */
 export type TalkRequest = JsonBody<TalkPaths["/work/items/{item_id}/talk"]["post"]>;
@@ -196,11 +198,6 @@ export function agentTalkPath(agent: string): string {
   return `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
 }
 
-/** A question a work card asks is answered on the work API (work-client.yaml). */
-export function cardAnswerPath(cardId: string): string {
-  return `${WORK_BASE}/work/inbox/${encodeURIComponent(cardId)}/answer`;
-}
-
 /** The report route's id for one report, or for one earlier version of it. */
 export function reportKey(id: string, version?: number): string {
   return version === undefined ? id : `${id}@${version}`;
@@ -217,46 +214,32 @@ export function reportImagePath(id: string, position: number): string {
 export function routePath(name: RouteName, id?: string): string {
   const enc = id === undefined ? "" : encodeURIComponent(id);
   switch (name) {
-    case "board":
-      return `${BOARD_BASE}/board`;
-    case "items":
-      return `${BOARD_BASE}/work/items`;
+    case "items": {
+      if (id === undefined) return ITEMS_PATH;
+      const [filter, limit] = id.split(":");
+      return filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(limit ?? String(FINAL_LIMIT))}` : ITEMS_PATH;
+    }
     case "item":
-      return `${BOARD_BASE}/work/items/${enc}`;
+      return `${ITEMS_PATH}/${enc}`;
+    case "agents":
+      return `${BOARD_BASE}/agents`;
     case "devices":
       return `${BOARD_BASE}/devices`;
-    case "quota":
-      return `${BOARD_BASE}/quota`;
-    case "usage":
-      // The route's id is the range (`today`, `7d`, `30d`), the query the core reads.
-      return `${BOARD_BASE}/usage?range=${encodeURIComponent(id ?? "today")}`;
     case "modelsState":
       return `${BOARD_BASE}/models/state`;
     case "checks":
       return `${BOARD_BASE}/status/checks`;
-    case "goals":
-      return `${WORK_BASE}/work/goals`;
-    case "goal":
-      return `${WORK_BASE}/work/goals/${enc}`;
-    case "cards":
-      return id === undefined ? `${WORK_BASE}/work/cards` : `${WORK_BASE}/work/cards?finished_limit=${enc}`;
-    case "card":
-      return `${WORK_BASE}/work/cards/${enc}`;
-    case "inbox":
-      return `${WORK_BASE}/work/inbox`;
-    case "record":
-      return `${BOARD_BASE}/work/runs/${enc}/record`;
     case "settings":
       return SETTINGS_PATH;
     case "settingsHistory":
       return `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`;
     case "settingsModels":
       return `${SETTINGS_PATH}/models`;
+    case "reports":
+      return `${BOARD_BASE}/reports?item=${enc}`;
     case "report": {
       const [report, version] = (id ?? "").split("@");
       return `${BOARD_BASE}/reports/${encodeURIComponent(report)}${version ? `?version=${encodeURIComponent(version)}` : ""}`;
     }
-    case "reports":
-      return `${BOARD_BASE}/reports?card=${enc}`;
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, EVENTS_PATH, routePath, USAGE_RANGES, type ItemSummary, type RouteName } from "../src/api/client";
+import { agentTalkPath, EVENTS_PATH, EVENTS_TICKET_PATH, finalItems, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#167: UI QA round 8. The hub's titles, done conditions and decision questions run long (a done condition up
@@ -7,12 +7,14 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 // condition made as long, in made-up words. At 1280 the 대화 goal pane is about 320 px and a list beside an open detail
 // about 380 px: nothing there is cut. At 390 the 대화 field bar is opaque and the 대화 list has the 메뉴 the other tabs have.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly RouteName[] = ["board", "items", "goals", "cards", "inbox", "devices", "quota", "modelsState", "checks", "settingsModels"];
-const DETAIL_ROUTES: readonly RouteName[] = ["item", "goal", "card"];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const DETAIL_ROUTES: readonly RouteName[] = ["item"];
+/** A card opens with its reports read (the route's `?item=`): none, so the open detail has nothing else to draw. */
+const REPORTS_PATH = routePath("reports", "").split("?")[0];
 const LONGER = " 그리고 휴대폰 폭과 넓은 창에서 같은 순서로 다시 확인하기";
 /** Where one line is the design and the rest is a tap away (talk-tab.md): an agent row's last message. */
 const ONE_LINE_BY_DESIGN = ".talk-preview";
-const LONG_KEYS = new Set(["title", "text", "doneCondition", "goalTitle"]);
+const LONG_KEYS = new Set(["title", "direction", "done_when"]);
 
 /** Every title, question and done condition in a read made as long as the hub's. */
 function lengthen(value: unknown): unknown {
@@ -30,27 +32,25 @@ async function serveCore(page: Page): Promise<void> {
   const scene = new SyntheticSource().scene;
   const checks = { ...scene.checks, checks: [{ name: "runner-sync", ok: false, line: RUNNER_SYNC, at, staleAfter: 172800, stale: false, state: "failing" as const, file: "runner-sync.json" }, ...scene.checks.checks] };
   const source = new SyntheticSource({ scene: { ...scene, checks } });
-  const items = source.scene.items.items as ItemSummary[];
-  const first = items.find((item) => item.kind === "goal" && item.agent === "ag-1")!;
-  for (let index = 0; index < 6; index += 1) items.push({ ...first, id: `GX${index + 1}`, title: `문서 사이트 첫 화면 손보기 ${index + 1}단계`, due: null });
+  const rows = source.scene.rows;
+  const first = rows.find((row) => row.kind === "goal" && row.owner === "ag-1")!;
+  for (let index = 0; index < 6; index += 1) rows.push({ ...first, id: `GX${index + 1}`, title: `문서 사이트 첫 화면 손보기 ${index + 1}단계`, due: null });
   const bodies = new Map<string, unknown>();
-  for (const name of LIST_ROUTES) {
-    const result = await source.read(name);
-    if (result.kind === "data") bodies.set(routePath(name), lengthen(result.data));
-  }
-  for (const range of USAGE_RANGES) {
-    const result = await source.read("usage", range);
-    if (result.kind === "data") bodies.set(routePath("usage", range), result.data);
+  for (const [name, id] of LIST_ROUTES) {
+    const result = await source.read(name, id);
+    if (result.kind === "data") bodies.set(routePath(name, id), lengthen(result.data));
   }
   const history = await source.agentTalkHistory("ag-1");
   if (history.kind !== "data") throw new Error("no synthetic history");
   const said = history.data.messages;
-  const turns = { ...history.data, messages: Array.from({ length: 12 }, (_, index) => ({ ...said[index % said.length] })) };
+  // One bubble is drawn per message id (lina-app#283): each of the 12 turns is its own message, in time order.
+  const turns = { ...history.data, messages: Array.from({ length: 12 }, (_, index) => ({ ...said[index % said.length], id: `turn-${index}`, timestamp: (said[0].timestamp ?? 0) + index * 60 })) };
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const path = `${url.pathname}${url.search}`;
-    if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "one-use" } });
+    if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     if (url.pathname === agentTalkPath("ag-1")) return route.fulfill({ json: turns });
+    if (url.pathname === REPORTS_PATH) return route.fulfill({ json: { reports: [] } });
     if (url.pathname.startsWith("/api/lina/agents/")) return route.fulfill({ json: { agent: "", session_id: null, messages: [] } });
     for (const name of DETAIL_ROUTES) {
       const prefix = routePath(name, "");

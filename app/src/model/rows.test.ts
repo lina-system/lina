@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
-import type { BoardSnapshot, ItemDetail, ItemList, RunCard, WorkCardList, WorkGoal } from "../api/client";
-import { generateScene, SYNTHETIC_SEED } from "../fixtures/synthetic";
-import { CRUMB, KIND_TITLE, STATE_WORD, W } from "../words";
-import { agentView, buildModel, cardCount, cardTitle, doneFor, foldTitle, goalCards, goalState, itemContext, localDay, todoState, type CardRow, type CardSummary, type Section } from "./index";
+import type { ItemDetail, ItemList, WorkGoal } from "../api/client";
+import type { RecordView } from "./items";
+import { KIND_TITLE, STATE_WORD, W } from "../words";
+import { agentView, buildModel, cardCount, cardTitle, doneFor, foldTitle, goalCards, goalState, type CardRow, type CardSummary, type Section } from "./index";
 
 /**
  * A scene in the shape of the hub's real `/work/cards` rows (lina-app#148): every row carries `goalTitle`, `ask`,
@@ -108,24 +108,11 @@ function item(id: string, kind: "goal" | "todo", title: string, parent: string |
   };
 }
 
-const decide = (target: string, title: string, at: number) => ({ target, title, agent: "ag-a", kind: "ask" as const, text: "다시 보낼까?", at, answered: false });
 
-const board = {
-  version: 1,
-  at: NOW,
-  errors: [],
-  cards: [],
-  counts: { unread: 0 },
-  due: { overdue: [], today: [], week: [], later: [] },
-  inbox: { decide: [decide("T1", "fakecorp·가상 회신 대기", NOW - 300), decide("T2", "가상 회신 #3 대기", NOW - 200), decide("T3", "가상 배경 견적 회신", NOW - 100)], mine: [] },
-  machines: [],
-  notices: [],
-  quota: [],
-  writer: { state: "ok", lastSuccessAt: NOW },
-} as unknown as BoardSnapshot;
 
-function realModel(rows: readonly RealRow[] = cards, runs: BoardSnapshot["cards"] = []) {
-  return buildModel({ board: { ...board, cards: runs }, items, cards: { cards: [...rows] } as WorkCardList, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
+function realModel(rows: readonly RealRow[] = cards) {
+  const record = { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, mine: [], dueRows: [] } as unknown as RecordView;
+  return buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 }
 
 /** Rows of one group a person cannot tell apart: the same title, second line, ask and time slot. */
@@ -185,34 +172,6 @@ test("finished cards whose visible lines are equal collapse to one line with the
     ["r3", 1],
   ]);
   expect(model.done).toHaveLength(8);
-});
-
-// lina-app#196: the hub's finished cards, more than the first page, some with no name the screen may draw (an English
-// own title and no goal) and those only past the first page, as in the hub's reply.
-test("the 완료 count is every finished card, drawn once every one is read: what has no name is one line that counts them (lina-app#196, #225, #242)", () => {
-  const named = Array.from({ length: 8 }, (_, index) => row(`n${index + 1}`, `가짜 정리 ${index + 1}단계 마치기`, "done", { endedAt: NOW - (index + 1) * 600 }));
-  const unnamed = Array.from({ length: 3 }, (_, index) => row(`u${index + 1}`, `fake cleanup pass ${index + 1}`, "done", { endedAt: NOW - 2 * DAY - index * 600 }));
-  const every = [...named, ...unnamed];
-  // The core's first page: the five newest finished cards and the total of every one it holds (lina#729).
-  const firstPage = (rows: readonly RealRow[]) => buildModel({ board, items, cards: { cards: rows.slice(0, 5), finishedTotal: rows.length } as WorkCardList, cardsAt: NOW, cardDetails: {}, failed: [], finished: { total: rows.length, all: false } }, NOW);
-  const first = firstPage(every);
-  const opened = buildModel({ board, items, cards: { cards: every, finishedTotal: every.length } as WorkCardList, cardsAt: NOW, cardDetails: {}, failed: [], finished: { total: every.length, all: true } }, NOW);
-
-  // The first page's five rows and the six cards not read yet.
-  expect(first.home.finished.rows).toHaveLength(5);
-  expect(first.finished.more).toBe(6);
-  expect(first.home.finished.count).toBe(11);
-  // The sidebar draws no number while the page holds the first page alone (lina-app#242).
-  expect(first.counts.done).toBe(0);
-  // Opened, the head, the sidebar and the cards the rows stand for are the same number: the three nothing names are one
-  // grey line ×3 (lina-app#225), never 제목 없음.
-  expect(opened.home.finished.rows).toHaveLength(9);
-  expect(opened.home.finished.rows.at(-1)).toMatchObject({ title: null, name: W.untitledCount(3), repeat: 3 });
-  expect(opened.finished.more).toBe(0);
-  expect(opened.home.finished.count).toBe(11);
-  expect(opened.counts.done).toBe(11);
-  expect(cardCount(doneFor(opened))).toBe(11);
-  expect(opened.home.finished.rows.some((each) => each.name === W.untitled)).toBe(false);
 });
 
 // lina-app#214: the hub's finished cards in no goal whose own titles the row rule refuses only for their English words
@@ -278,77 +237,10 @@ test("running, stopped and planned cards never collapse, whatever their titles (
 
 // lina-app#168 item 2: the hub's running card names its goal by `goalTitle` only; the link is its runs' to-do, a to-do
 // of the record goal, while the record still says both are planned.
-const LIVE_GOAL = "가상 앱을 쓸 수 있게";
-const liveItems: ItemList = {
-  ...items,
-  items: [{ ...item("G7", "goal", LIVE_GOAL, null), state: "planned", todos: { done: 0, total: 1 } }, { ...item("T70", "todo", "가상 세 탭 점검과 수정", "G7"), state: "planned" }],
-};
 
-function liveModel() {
-  const template = generateScene(SYNTHETIC_SEED, { now: NOW }).board.cards[0];
-  const run = (id: string, todo: string | null, state: RunCard["state"]): RunCard => ({ ...template, id, card: "k-live", todo, state, agent: "ag-a" });
-  const live = row("k-live", "가상 앱을 쓸 수 있는 수준으로: 세 탭 점검", "in_progress", { goalTitle: LIVE_GOAL, elapsedSeconds: DAY });
-  return buildModel({ board: { ...board, cards: [run("r1", "T70", "done"), run("r2", null, "done")] }, items: liveItems, cards: { cards: [live] } as WorkCardList, goals: { goals: [] }, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-}
-
-test("a goal whose to-do one running card takes on reads 진행 중 wherever it shows, the work tab's fold (lina-app#168)", () => {
-  const model = liveModel();
-  expect(model.home.active.rows.map((each) => [each.id, each.state, each.name])).toEqual([["k-live", "in_progress", LIVE_GOAL]]);
-  const detail = { id: "G7", kind: "goal", state: "planned", reason: null, stateSince: NOW - 3 * DAY, workCards: [] } as unknown as ItemDetail;
-  // The goal's page head (both tabs open it), its row in the goal lists and on the agent's card read the same.
-  expect(goalState(model, detail, { goals: [] })).toEqual({ state: "in_progress", reason: null, stateSince: NOW - DAY });
-  expect(model.goals.find((each) => each.id === "G7")).toMatchObject({ state: "in_progress", stateSince: NOW - DAY, runningCount: 1 });
-  expect(agentView(model, "ag-a")?.goals.rows.find((each) => each.id === "G7")).toMatchObject({ state: "in_progress", runningCount: 1 });
-  // A stopped card still makes it 중단됨 first; a done goal stays done.
-  expect(goalState(model, { ...detail, state: "done" }, { goals: [] }).state).toBe("done");
-});
-
-test("a to-do reads the fold of the card its runs take it on in, the same rule as its goal (lina-app#170 item 1)", () => {
-  const model = liveModel();
-  const todo = model.items.get("T70");
-  if (!todo) throw new Error("T70 missing");
-  // The record still says planned; the open card its runs belong to runs, so the goal page, the conversation goal view
-  // and the to-do's own head read 진행 중, since the card started.
-  expect(todo.state).toBe("planned");
-  expect(todoState(model, todo)).toEqual({ state: "in_progress", reason: null, stateSince: NOW - DAY });
-  // A to-do no run takes on keeps the record's state; a done one stays done.
-  expect(todoState(model, { id: "T-none", state: "planned", reason: null, stateSince: NOW - 3 * DAY })).toEqual({ state: "planned", reason: null, stateSince: NOW - 3 * DAY });
-  expect(todoState(model, { ...todo, state: "done" }).state).toBe("done");
-  // The goal's running to-dos count it too.
-  expect(model.goals.find((each) => each.id === "G7")?.runningTodos.map((each) => each.id)).toEqual(["T70"]);
-  // A to-do whose card is stopped reads the stop word.
-  const template = generateScene(SYNTHETIC_SEED, { now: NOW }).board.cards[0];
-  const stoppedCard = row("k-stop", "가상 점검 다시 하기", "stopped", { goalTitle: LIVE_GOAL, lastHeartbeatAt: NOW - 500 });
-  const run: RunCard = { ...template, id: "r9", card: "k-stop", todo: "T70", state: "done", agent: "ag-a" };
-  const stopped = buildModel({ board: { ...board, cards: [run] }, items: liveItems, cards: { cards: [stoppedCard] } as WorkCardList, goals: { goals: [] }, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-  expect(todoState(stopped, todo)).toEqual({ state: "stopped", reason: null, stateSince: NOW - 500 });
-});
 
 // lina-app#170 item 2: the hub links a waiting goal's stopped cards by nothing but their `goalTitle`, the goal's title; no
 // run takes on its to-dos and its detail links no card.
-const waitItems: ItemList = {
-  ...items,
-  items: [
-    { ...item("G8", "goal", ORDER, null), state: "waiting", stateSince: NOW - 2 * DAY },
-    { ...item("T81", "todo", "가상 묶음 주문서 추가", "G8"), state: "waiting", reason: "feedback" },
-    { ...item("T82", "todo", "가상 주문 기능 채우기", "G8"), state: "waiting", reason: "feedback" },
-  ],
-};
-
-test("a goal whose cards are all stopped reads 중단됨 and lists those cards in both tabs, the work tab's fold (lina-app#170 item 2)", () => {
-  const orderCards = cards.filter((each) => each.goalTitle === ORDER);
-  const model = buildModel({ board, items: waitItems, cards: { cards: orderCards } as WorkCardList, goals: { goals: [] }, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-  expect(model.home.stopped.rows.map((each) => each.id)).toEqual(["s1", "s2", "s3"]);
-  const detail = { id: "G8", kind: "goal", title: ORDER, state: "waiting", reason: null, stateSince: NOW - 2 * DAY, workCards: [] } as unknown as ItemDetail;
-  // Its page head (opened from 작업 or 대화) and its row in the goal lists read what the work tab shows.
-  expect(goalState(model, detail, { goals: [] })).toEqual({ state: "stopped", reason: null, stateSince: NOW - 100 });
-  expect(model.goals.find((each) => each.id === "G8")?.state).toBe("stopped");
-  // Its page lists the same cards with the same names and words as the work tab's rows.
-  const lines = (rows: readonly CardRow[]) => rows.map((each) => [each.id, each.name, each.sub, each.stop?.words]);
-  expect(lines(goalCards(model, detail, { goals: [] }).cards.rows)).toEqual(lines(model.home.stopped.rows));
-  // A goal of another title takes none of them.
-  expect(goalState(model, { ...detail, title: "가상 다른 목표" }, { goals: [] }).state).toBe("waiting");
-});
 
 test("every stopped card is a row: a reference and a hash are cut from its title, and the head counts the rows (lina-app#148)", () => {
   const model = realModel();
@@ -370,52 +262,9 @@ test("planned cards are their own 예정 group on the work tab, under 진행 중
   expect(model.home.active.rows).toHaveLength(0);
 });
 
-test("a stopped row says its ask after why it stopped, by the title rule; a decision's context shows only text the title rule lets through (lina-app#148, #156)", () => {
-  const model = realModel();
-  const words = (id: string) => model.cards.get(id)?.stop?.words ?? null;
-  expect(words("s1")).toBe("결정 대기 · 가짜 묶음 주문서 폰 시험");
-  // An ask with a Latin word in it is no reason a row says (lina-app#222); a banned word is not said at all.
-  expect(words("s6")).toBe("결정 대기");
-  expect(words("s7")).toBe("결정 대기");
-  expect(words("s8")).toBe("결정 대기");
-  // The ask is never a line of its own on a row.
-  expect([...model.cards.values()].filter((each) => each.ask)).toEqual([]);
-
-  const context = (target: string) => model.inbox.rows.find((each) => each.type === "decide" && each.key === `decide:${target}`);
-  // A reference is cut from a name, as from a row's title.
-  expect(context("T2")).toMatchObject({ context: "가상 회신 대기" });
-  expect(context("T3")).toMatchObject({ context: `가상 견적 목표${CRUMB}가상 배경 견적 회신` });
-});
-
-test("a decision row names its goal and to-do by the title rule, a name with a Latin word in it by its Hangul words (lina-app#170 item 3, #222)", () => {
-  const model = realModel();
-  const decision = model.inbox.rows.find((each) => each.type === "decide" && each.key === "decide:T1");
-  expect(decision).toMatchObject({ context: `가상 견적 목표${CRUMB}가상 회신 대기` });
-  // A name in Latin alone is an internal one and stays out; its goal still says where the decision sits.
-  expect(itemContext(model.items, { title: "fake reply wait list", parent: "G1" })).toBe("가상 견적 목표");
-});
-
-test("a to-do's detail head reads its goal and its own name whether its decision is open or answered (lina-app#170 item 4)", () => {
-  const head = (model: ReturnType<typeof buildModel>, id: string) => {
-    const todo = model.items.get(id);
-    return todo ? itemContext(model.items, todo) : null;
-  };
-  // While open, the head is the row that was pressed.
-  const open = realModel();
-  const row = open.inbox.rows.find((each) => each.type === "decide" && each.key === "decide:T3");
-  expect(head(open, "T3")).toBe(row?.type === "decide" ? row.context : "-");
-  // Answered (after the undo window): the row is gone, the head still reads the goal and the to-do.
-  const answeredBoard = { ...board, inbox: { ...board.inbox, decide: board.inbox.decide.map((each) => ({ ...each, answered: true })) } } as BoardSnapshot;
-  const answered = buildModel({ board: answeredBoard, items, cards: { cards: [...cards] } as WorkCardList, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-  expect(answered.inbox.rows.some((each) => each.type === "decide")).toBe(false);
-  expect(head(answered, "T3")).toBe(`가상 견적 목표${CRUMB}가상 배경 견적 회신`);
-  // A to-do with no goal reads its own name.
-  expect(head(answered, "T2")).toBe("가상 회신 대기");
-});
-
 test("a goal with a stopped card reads 중단됨, the same fold the work tab shows (lina-app#148)", () => {
   const model = realModel();
-  const goals: WorkGoal[] = [{ id: "kg-order", title: ORDER, agent: "ag-a", state: "in_progress", reason: null, elapsedSeconds: 60, evidence: [], workCards: cards.filter((each) => each.goalTitle === ORDER) }];
+  const goals: WorkGoal[] = [{ id: "kg-order", title: ORDER, agent: "ag-a", state: "in_progress", reason: null, elapsedSeconds: 60, evidence: [], artifacts: [], workCards: cards.filter((each) => each.goalTitle === ORDER) }];
   const detail = { id: "G9", kind: "goal", state: "waiting", reason: null, stateSince: NOW - 3 * DAY, workCards: ["kg-order"] } as unknown as ItemDetail;
   expect(goalState(model, detail, { goals })).toEqual({ state: "stopped", reason: null, stateSince: NOW - 100 });
   // A goal with no stopped card keeps its own state.
@@ -457,44 +306,6 @@ test("no row or detail title shows a card or goal id (lina-app#152, #156, #225)"
   expect(cardTitle(null, "t93 가짜 목록 정리")).toBe("가짜 목록 정리");
   expect(cardTitle(null, "CLI 배포 순서 정하기", true)).toBeNull();
   expect(cardTitle(null, "fake deploy order")).toBeNull();
-});
-
-test("a row, its detail head's row and its goal read the card's kanban status, whatever its board runs say (lina-app#152)", () => {
-  const template = generateScene(SYNTHETIC_SEED, { now: NOW }).board.cards[0];
-  const run = (id: string, card: string, state: RunCard["state"]): RunCard => ({ ...template, id, card, state, todo: null });
-  const kanban = [row("k1", "가짜 예정 카드", "planned", { goalTitle: ORDER }), row("k2", "가짜 진행 카드", "in_progress", { goalTitle: ORDER })];
-  // The hub's run of k1 carries k1's own id and already goes; k2's run stopped while its card still runs.
-  const model = realModel(kanban, [run("k1", "k1", "in_progress"), run("r-k2", "k2", "stopped")]);
-  expect(model.home.planned.rows.map((each) => each.id)).toEqual(["k1"]);
-  expect(model.home.active.rows.map((each) => each.id)).toEqual(["k2"]);
-  expect(model.home.stopped.rows).toHaveLength(0);
-  expect(model.cards.get("k1")).toMatchObject({ kind: "card", state: "planned" });
-  expect(model.cards.get("k2")).toMatchObject({ kind: "card", state: "in_progress" });
-  expect(model.unlisted.has("k1")).toBe(false);
-  expect(agentView(model, "ag-a")?.planned.rows.map((each) => each.id)).toEqual(["k1"]);
-  const goals: WorkGoal[] = [{ id: "kg-order", title: ORDER, agent: "ag-a", state: "in_progress", reason: null, elapsedSeconds: 60, evidence: [], workCards: kanban }];
-  const detail = { id: "G9", kind: "goal", state: "in_progress", reason: null, stateSince: NOW - DAY, workCards: ["k1", "k2"] } as unknown as ItemDetail;
-  expect(goalCards(model, detail, { goals }).cards.rows.map((each) => [each.id, each.state])).toEqual([
-    ["k1", "planned"],
-    ["k2", "in_progress"],
-  ]);
-  expect(goalState(model, { ...detail, workCards: ["kg-order"] }, { goals }).state).toBe("in_progress");
-});
-
-// lina-app#198: the hub lists the owner's to-dos dated first, then undated, then the waiting ones dated or not, so a
-// to-do due today that waits sat under every undated one.
-test("the owner's to-dos read overdue and today first, then later dates, then undated, ties newest first (lina-app#198)", () => {
-  const mine = (id: string, due: string | null, waiting = false) => ({ id, title: `가상 할 일 ${id}`, waiting, due, agent: "ag-a" });
-  const created = new Map([["T21", 5], ["T22", 1], ["T23", 3], ["T24", 4], ["T25", 2], ["T26", 6]]);
-  const todoItems: ItemList = { ...items, items: [...created].map(([id, daysAgo]) => ({ ...item(id, "todo", `가상 할 일 ${id}`, null), createdAt: NOW - daysAgo * DAY })) };
-  // In the hub's order: dated (later, then today), undated (older first), then the waiting ones (overdue, today).
-  const rows = [mine("T21", localDay(NOW + 3 * DAY)), mine("T22", localDay(NOW)), mine("T23", null), mine("T24", null), mine("T25", localDay(NOW - 2 * DAY), true), mine("T26", localDay(NOW), true)];
-  const mineBoard = { ...board, inbox: { decide: [], mine: rows } } as unknown as BoardSnapshot;
-  const model = buildModel({ board: mineBoard, items: todoItems, cards: { cards: [] }, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-  const order = (rows: readonly { readonly key: string }[]) => rows.map((each) => each.key.replace("mine:", ""));
-  // Overdue, then today's two newest first, then the later date, then the undated newest first.
-  expect(order(model.home.mine.rows)).toEqual(["T25", "T22", "T26", "T21", "T23", "T24"]);
-  expect(order(model.inbox.sections[2].rows)).toEqual(["T25", "T22", "T26", "T21", "T23", "T24"]);
 });
 
 // The same title in two groups of the work tab (a goal's title over a stopped or planned card and over its finished

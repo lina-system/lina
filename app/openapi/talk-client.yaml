@@ -3,7 +3,8 @@
 # (session token), the turn running on the agent's own gateway (hermes_cli/lina_talk.py). Its frames other than talk.*
 # are the gateway's own session chat stream (POST /api/sessions/{id}/chat/stream, gateway/platforms/api_server.py),
 # relayed as they are. The Rust core (`lina-core serve`, crates/lina-core) also serves `/agents/{agent}/talk`, POST
-# and GET, with the turn kept in the one store (lina#1114); `/work/items/{item_id}/talk` is served by the relay only.
+# and GET, with the turn kept in the one store (lina#1114), and it alone serves `/agents/{agent}/talk/stop`
+# (lina#1067); `/work/items/{item_id}/talk` is served by the relay only.
 # tests/hermes_cli/test_lina_talk_api.py validates every relayed frame against TalkEvent, and
 # tests/hermes_cli/test_lina_agent_talk_api.py and crates/lina-core/tests/talk.rs validate every streamed frame against
 # AgentTalkEvent, so a shape change here and in the code land together.
@@ -110,10 +111,22 @@ paths:
         "200":
           description: >
             The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no
-            `talk.carried`. `talk.started` comes first, then `run.started`. Each `message.started` opens one message
-            of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. Once the
-            turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the
-            last message, then `done`; a failed turn ends with `error` and `done`.
+            `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a
+            turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so:
+            `talk.started` comes at once, then `done` alone once the running turn took the message at its next step,
+            or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message
+            waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a
+            question to the person is open in the conversation, a message without images is the answer to that
+            question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows
+            `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can
+            carry several;
+            `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
+            then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
+            `preview`, all before the messages of the final answer. Once the turn is stored, one
+            `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
+            `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
+            (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
+            waited has no `run.started`.
           content:
             text/event-stream:
               schema:
@@ -131,15 +144,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "413":
-          description: The message is longer than 4000 characters (`message_too_long`).
+          description: >
+            The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger
+            than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context
+            window (`references_too_large`).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
-          description: >
-            From the core: a turn of this conversation is still running (`busy`, in the Error shape). From the relay:
-            the agent's gateway is busy; its own response body, as it answered.
+          description: The relay only. The agent's gateway is busy; its own response body, as it answered.
         "502":
           $ref: "#/components/responses/RefusedKey"
         "503":
@@ -151,7 +165,8 @@ paths:
         "200":
           description: >
             The owner's and the agent's messages in the order they were said; none (and no session) before the first
-            turn. The core answers the stored rows of the conversation's turns; the relay answers every page of the
+            turn. The core answers the stored rows of the conversation's turns, a stopped turn's included; the relay
+            answers every page of the
             gateway's, the turns a compaction archived included.
           content:
             application/json:
@@ -167,6 +182,37 @@ paths:
           $ref: "#/components/responses/RefusedKey"
         "503":
           description: The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+  /agents/{agent}/talk/stop:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: The agent's id.
+        schema:
+          type: string
+        example: alpha
+    post:
+      operationId: stopAgentTalk
+      summary: Stop the agent's turns in the owner's app window. The core only.
+      description: >
+        Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as
+        interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays:
+        the owner's message, and each tool call with its result. The text of a reply that was still streaming is not
+        stored. A tool that was running is ended; a call that may have had an effect is stored with an
+        `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests.
+        A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The
+        request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
+      responses:
+        "204":
+          description: >
+            The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing.
+            It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     RefusedKey:
@@ -187,7 +233,23 @@ components:
           type: string
           minLength: 1
           maxLength: 4000
-          description: The owner's words; surrounding whitespace is dropped.
+          description: >
+            The owner's words; surrounding whitespace is dropped. The core only: it expands the `@file:` and `@url:`
+            references in it before the message is stored (docs/core/talk.md, References in a message).
+        after_this:
+          type: boolean
+          default: false
+          description: >
+            The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
+        images:
+          type: array
+          items:
+            type: string
+          default: []
+          description: >
+            The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in
+            order. Together they are at most 20 MiB; more is refused with 413 `image_too_large` and nothing is
+            stored.
     Error:
       type: object
       required: [error]
@@ -245,8 +307,9 @@ components:
       description: >
         The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once it is stored (on the relay,
         the same id for a to-do's turn, which runs in the same app conversation). Sent once the turn was taken: the
-        core has stored the message by then, the relay sends it once the gateway took the turn. A turn whose message
-        never shows with this id in the history was not stored (it failed before the agent ran).
+        core has stored the message by then, the relay sends it once the gateway took the turn. A steering message
+        (`delivery` steered) is stored by the time its `done` or its `run.started` comes. A turn whose message never
+        shows with this id in the history was not stored (it failed before the agent ran).
     AgentTalkEvent:
       description: >
         One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a
@@ -260,6 +323,7 @@ components:
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
         - $ref: "#/components/schemas/ProgressEvent"
+        - $ref: "#/components/schemas/ClarifyRequestEvent"
         - $ref: "#/components/schemas/ErrorEvent"
         - $ref: "#/components/schemas/DoneEvent"
     AgentTalkStartedEvent:
@@ -271,7 +335,7 @@ components:
           enum: [talk.started]
         data:
           type: object
-          required: [agent, session_id, message_id]
+          required: [agent, session_id]
           additionalProperties: false
           properties:
             agent:
@@ -281,6 +345,15 @@ components:
               description: The agent's app conversation (the core's conversation id, the relay's gateway session).
             message_id:
               $ref: "#/components/schemas/SentMessageId"
+            delivery:
+              type: string
+              enum: [steered, queued, answered]
+              description: >
+                The core only, for a message sent while a turn of the conversation runs. `steered`: the running turn
+                takes it at its next step, or it opens the next turn when no step is left. `queued`: it was sent with
+                `after_this` and waits for the turns before it. `answered`: it is the answer to the question open in
+                the conversation, the result of the call that asked, so there is no `message_id`. Absent when the
+                message's turn starts at once, and always from the relay.
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]
@@ -435,19 +508,55 @@ components:
               properties:
                 message_id:
                   type: string
-                  description: The turn's last message.
+                  description: >
+                    The turn's last message. On `run.cancelled` from the core, the last message of the turn that
+                    is stored: its last stored assistant message with text, else the owner's message. A message
+                    the stream started after it is not in the history.
                 usage:
                   type: object
     ProgressEvent:
       type: object
       required: [event, data]
-      description: Tool and commentary progress, and approval prompts, as the gateway sends them.
+      description: >
+        Tool and commentary progress, and approval prompts, as the gateway sends them. The core sends `tool.started`
+        then `tool.completed` or `tool.failed` for each tool call it runs, with `call_id`, `tool_name` and `preview`,
+        before the messages of the final answer.
+        When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
+        the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
+        `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a
+        rejected call sends no tool frame.
       properties:
         event:
           type: string
           enum: [tool.progress, tool.started, tool.completed, tool.failed, assistant.commentary, approval.request]
         data:
           $ref: "#/components/schemas/GatewayFrame"
+    ClarifyRequestEvent:
+      type: object
+      required: [event, data]
+      description: >
+        The core only. A tool asks the owner a question; the turn waits with no time limit. The answer goes to `POST
+        /clarify/{request_id}` of `docs/api/approval-client.yaml` and becomes the tool's result. The owner may answer
+        in their own words whatever choices are offered. It comes before the `tool.started` of the call that asked.
+      properties:
+        event:
+          type: string
+          enum: [clarify.request]
+        data:
+          allOf:
+            - $ref: "#/components/schemas/GatewayFrame"
+            - type: object
+              required: [request_id, question, choices]
+              properties:
+                request_id:
+                  type: string
+                question:
+                  type: string
+                choices:
+                  type: array
+                  items:
+                    type: string
+                  description: The offered answers; empty for a free-form question.
     ErrorEvent:
       type: object
       required: [event, data]

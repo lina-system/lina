@@ -41,7 +41,7 @@ test("on a wide window each agent row keeps its counts inside the sidebar under 
   }
   // Both counts read in words, never a bare number (lina-app#207, #219).
   await expect(row.getByTestId("talk-running")).toHaveText("진행 중 1");
-  await expect(row.getByTestId("talk-stopped")).toHaveText("중단됨 1");
+  await expect(row.getByTestId("talk-stopped")).toHaveText("중단됨 2");
 });
 
 test("an agent row's counts sit on its name line and its preview has the row's whole width (lina-app#219)", async ({ page }, info) => {

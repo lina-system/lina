@@ -9,7 +9,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.goto("/app/?source=synthetic#/inbox");
     await expect(page.getByTestId("freshness-line")).toHaveText("");
     await expect(page.locator(".phone-main .large-title")).toBeVisible();
-    await page.locator("[data-testid=screen-inbox] .decision-row > a").first().click();
+    await page.locator("[data-testid=screen-inbox] [data-testid=row] > a").first().click();
     const frame = page.getByTestId("detail-frame");
     await expect(frame).toHaveAttribute("data-frame", "sheet");
     await frame.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));

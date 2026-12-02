@@ -73,6 +73,8 @@ interface Turn {
  * its 429, means the agent is busy (lina-app#158).
  */
 export function talkError(result: Extract<TalkResult, { ok: false }>): string {
+  // The core's own words for the refusal (`error.message`) are the line; the table below is for a refusal that carries none.
+  if (result.message) return result.message;
   if (result.code === "unknown_agent") return W.talkUnknownAgent;
   if (result.code === "no_owning_agent") return W.talkNoAgent;
   switch (result.status) {
@@ -363,7 +365,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     setBusy(true);
     setError(null);
     setCarried(null);
-    const result = await store.source.talk(detail.id, { message }, controller.signal);
+    const result = await store.source.talk(detail.id, { message, after_this: false, images: [] }, controller.signal);
     if (controller.signal.aborted) return;
     if (!result.ok) {
       setBusy(false);
@@ -378,6 +380,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     setTurns((all) => [...all, { key, mine: message, bubbles: [OPEN_BUBBLE], agent: detail.agent, state: "streaming", at: sentAt, replyAt: sentAt }]);
     let completed = false;
     let failed = false;
+    // The core's own words for how the turn failed: the message of its `error` frame.
+    let reason: string | null = null;
     try {
       for await (const event of result.events) {
         switch (event.event) {
@@ -399,20 +403,23 @@ export function Talk({ detail }: { detail: ItemDetail }) {
             setCarried(key);
             break;
           case "error":
+            failed = true;
+            reason = event.data.message || reason;
+            break;
           case "run.failed":
           case "run.cancelled":
             failed = true;
             break;
         }
       }
-    } catch (reason) {
+    } catch (cause) {
       if (controller.signal.aborted) return;
       failed = true;
-      console.warn("talk stream ended early", reason);
+      console.warn("talk stream ended early", cause);
     }
     if (!completed || failed) {
       update(() => ({ state: "failed" }));
-      setError(W.talkFailed);
+      setError(reason ?? W.talkFailed);
     }
     setBusy(false);
   };
@@ -622,6 +629,8 @@ function keptLines(history: AgentTalkHistory): ThreadLine[] {
 export interface Sent {
   readonly key: string;
   readonly message: string;
+  /** The core's own words for how the turn failed (its `error` frame's message); none until it fails that way. */
+  error?: string;
   /** The agent's messages, in arrival order. Empty until the send is answered; then one bubble, more when the core opens them. */
   bubbles: readonly TalkBubble[];
   /** `sending` until the core answers the send (lina-app#154): the message shows at once, the reply after. */
@@ -658,7 +667,8 @@ export interface Sent {
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
 interface TalkWindow {
   redraw(): void;
-  failed(): void;
+  /** The turn broke off: `line` is the core's own words for it, when it sent any. */
+  failed(line?: string): void;
   /** Reads the history again, from now. */
   reread(): void;
   /** The core refused the turn: its words, shown in the window, and the message back in an empty field. */
@@ -813,7 +823,7 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
 function settle(box: Outbox, turn: Sent) {
   if (box.window) {
     turn.told = true;
-    if (turn.state === "failed") box.window.failed();
+    if (turn.state === "failed") box.window.failed(turn.error);
   }
   box.window?.redraw();
 }
@@ -902,7 +912,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
     const box = outbox(store.source, agent);
     const open: TalkWindow = {
       redraw: () => redraw((count) => count + 1),
-      failed: () => setError(W.talkFailed),
+      failed: (line) => setError(line ?? W.talkFailed),
       reread: () => read(box.applied === 0),
       refused(line, message) {
         setError(line);
@@ -917,8 +927,9 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
     }
     // A reply that broke off while no window was open is told once, by the first window that opens after.
     if (box.turns.some((turn) => turn.state === "failed" && !turn.told)) {
-      for (const turn of box.turns) if (turn.state === "failed") turn.told = true;
-      open.failed();
+      const broken = box.turns.filter((turn) => turn.state === "failed");
+      for (const turn of broken) turn.told = true;
+      open.failed(broken.find((turn) => turn.error)?.error);
     }
     read(true);
     // Leaving the window does not cancel the turn the owner sent; it stays in the outbox for the next window (lina-app#127).
@@ -949,7 +960,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
     box.window?.redraw();
     const before = lastLinesOf(store.source).get(agent);
     keepLastLine(store.source, agent, firstLine(message));
-    const result = await store.source.agentTalk(agent, { message });
+    const result = await store.source.agentTalk(agent, { message, after_this: false, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
       // A refused turn is not the last message: the row goes back to what it showed before the send.
@@ -986,6 +997,9 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
             break;
           }
           case "error":
+            failed = true;
+            turn.error = event.data.message || turn.error;
+            break;
           case "run.failed":
           case "run.cancelled":
             failed = true;
@@ -1001,7 +1015,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
       settle(box, turn);
       // The row's 답하는 중 goes; the owner's message is the last one.
       keepLastLine(store.source, agent, firstLine(message));
-    } else if (failed) box.window?.failed();
+    } else if (failed) box.window?.failed(turn.error);
   };
 
   // A reply that broke off before its first word leaves no bubble.

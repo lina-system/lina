@@ -2,7 +2,7 @@
  * The work-only build (`VITE_LINA_MODE=work`): no talk, status or agent-ops in the UI or in the reads.
  * Isolated from the default-build tests by mocking `./mode`.
  */
-import { cleanup, render, waitFor } from "@testing-library/preact";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("./mode", () => ({
@@ -34,11 +34,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function asked(source: SyntheticSource): { reads: string[]; talks: string[]; retries: string[]; answers: string[] } {
+function asked(source: SyntheticSource): { reads: string[]; talks: string[] } {
   const reads: string[] = [];
   const talks: string[] = [];
-  const retries: string[] = [];
-  const answers: string[] = [];
   const read = source.read.bind(source);
   source.read = ((name: RouteName, id?: string) => {
     reads.push(id === undefined ? name : `${name}:${id}`);
@@ -59,17 +57,7 @@ function asked(source: SyntheticSource): { reads: string[]; talks: string[]; ret
     talks.push(`history:${args[0]}`);
     return history(...args);
   }) as SyntheticSource["agentTalkHistory"];
-  const retry = source.retry.bind(source);
-  source.retry = (async (...args: Parameters<SyntheticSource["retry"]>) => {
-    retries.push(args[0]);
-    return retry(...args);
-  }) as SyntheticSource["retry"];
-  const answer = source.answerCard.bind(source);
-  source.answerCard = (async (...args: Parameters<SyntheticSource["answerCard"]>) => {
-    answers.push(args[0]);
-    return answer(...args);
-  }) as SyntheticSource["answerCard"];
-  return { reads, talks, retries, answers };
+  return { reads, talks };
 }
 
 async function open(hash: string, source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
@@ -86,17 +74,16 @@ describe("work-only mode", () => {
     const { view } = await open("", source);
     expect(view.getByTestId("screen-running")).toBeTruthy();
     // Startup and the synthetic stream's first synchronization each read the same lists.
-    expect(spy.reads).toEqual(["board", "items", "board", "items"]);
+    expect(spy.reads).toEqual(["items", "items:final:50", "agents", "items", "items:final:50", "agents"]);
     expect(spy.talks).toEqual([]);
     expect(window.location.hash).toBe("");
   });
 
-  test("the mock is on, lists are the board and items, and no slow agent-ops routes", () => {
+  test("the mock is on, lists are the open and final items and the agents, and no slow agent-ops routes", () => {
     expect(WORK_ONLY).toBe(true);
-    expect(LIST_ROUTES).toEqual(["board", "items"]);
+    expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
     expect(SLOW_ROUTES).toEqual([]);
-    expect(AGENT_OPS_ROUTES.has("cards")).toBe(true);
-    expect(AGENT_OPS_ROUTES.has("inbox")).toBe(true);
+    expect(AGENT_OPS_ROUTES.has("devices")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("report")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("reports")).toBe(true);
     expect(parse("#/talk")).toEqual({ name: "home" });
@@ -106,20 +93,18 @@ describe("work-only mode", () => {
     expect(href({ name: "home" })).toBe("#/");
   });
 
-  test("the first refresh reads only the board and items, never talk or agent-ops endpoints", async () => {
+  test("the first refresh reads only the items and agents, never talk or agent-ops endpoints", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const spy = asked(source);
     const store = new Store(source, { afterPaint: async () => {} });
     await store.refresh();
-    expect(spy.reads).toEqual(["board", "items"]);
-    expect(spy.reads.some((name) => name.startsWith("cards") || name === "inbox" || name === "goals" || name === "devices")).toBe(false);
+    expect(spy.reads).toEqual(["items", "items:final:50", "agents"]);
+    expect(spy.reads.some((name) => name === "devices")).toBe(false);
     expect(spy.talks).toEqual([]);
-    expect(spy.retries).toEqual([]);
-    expect(spy.answers).toEqual([]);
-    store.want([["card", "k-101"], ["record", "r1"], ["report", "rep_1"], ["reports", "k-101"], ["item", "T4"]]);
-    await waitFor(() => expect(store.get("item", "T4")).toBeTruthy());
-    expect(spy.reads.filter((name) => name.startsWith("card") || name.startsWith("record") || name.startsWith("report"))).toEqual([]);
-    expect(spy.reads).toContain("item:T4");
+    store.want([["report", "rep_1"], ["reports", "k-101"], ["item", "T2"]]);
+    await waitFor(() => expect(store.get("item", "T2")).toBeTruthy());
+    expect(spy.reads.filter((name) => name.startsWith("report"))).toEqual([]);
+    expect(spy.reads).toContain("item:T2");
   });
 
   test("the work home has no talk or status tabs, no running or agent rows, and no talk or retry controls", async () => {
@@ -143,13 +128,11 @@ describe("work-only mode", () => {
     expect(view.queryByTestId("retry")).toBeNull();
     expect(view.queryByTestId("screen-status")).toBeNull();
     expect(spy.talks).toEqual([]);
-    expect(spy.retries).toEqual([]);
-    expect(spy.answers).toEqual([]);
-    expect(spy.reads.some((name) => name === "inbox" || name.startsWith("cards") || name === "devices")).toBe(false);
+    expect(spy.reads.some((name) => name === "devices")).toBe(false);
   });
 
-  test("deep links to talk, status, running, cards and runs open the work home", async () => {
-    for (const hash of ["#/talk", "#/talk/ag-1", "#/status", "#/settings", "#/running", "#/cards/k-101", "#/runs/r1", "#/agents/ag-1", "#/reports/rep_1"]) {
+  test("deep links to talk, status, running and cards open the work home", async () => {
+    for (const hash of ["#/talk", "#/talk/ag-1", "#/status", "#/settings", "#/running", "#/cards/k-101", "#/agents/ag-1", "#/reports/rep_1"]) {
       const { view } = await open(hash);
       expect(view.queryByTestId("tabs"), hash).toBeNull();
       expect(view.queryByTestId("screen-status"), hash).toBeNull();
@@ -161,10 +144,9 @@ describe("work-only mode", () => {
     }
   });
 
-  test("inbox, due, today, done and goals stay, with no work-card inbox links", async () => {
+  test("inbox, due, today, done and goals stay", async () => {
     const inbox = await open("#/inbox");
     expect(inbox.view.getByTestId("screen-inbox")).toBeTruthy();
-    expect(inbox.view.container.querySelector('a[href^="#/cards/"]')).toBeNull();
     inbox.view.unmount();
 
     const due = await open("#/due");
@@ -189,46 +171,40 @@ describe("work-only mode", () => {
     goals.view.unmount();
   });
 
-  test("a restored snapshot does not keep kanban cards, inbox or worker runs", () => {
+  test("a restored snapshot does not keep the agent-ops reads", () => {
     const stored = {
       load: () => ({
         cursor: "s.1",
         owner: "o",
         routes: {
-          board: { data: { inbox: { decide: [], mine: [], review: [] } } },
-          items: { data: { items: [], agents: [] } },
-          cards: { data: { cards: [{ id: "k-1" }] } },
-          inbox: { data: { questions: [] } },
-          "record:r1": { data: { id: "r1" } },
+          items: { data: { items: [] } },
+          agents: { data: { agents: [] } },
+          devices: { data: { machines: [] } },
         },
       }),
       save() {},
       clear() {},
     };
     const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored, afterPaint: async () => {} });
-    expect(store.get("board")).toBeDefined();
     expect(store.get("items")).toBeDefined();
-    expect(store.get("cards")).toBeUndefined();
-    expect(store.get("inbox")).toBeUndefined();
-    expect(store.get("record", "r1")).toBeUndefined();
+    expect(store.get("agents")).toBeDefined();
+    expect(store.get("devices")).toBeUndefined();
   });
 
-  test("an item detail keeps comments and 맡은 봇, with no talk, runs or talk SSE", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-    const spy = asked(source);
-    window.history.replaceState(null, "", "/app/#/items/T4");
-    const item = render(<App store={new Store(source)} />);
-    await waitFor(() => expect(item.container.querySelector("article.detail")).not.toBeNull());
-    await waitFor(() => expect(item.container.querySelector("[data-testid=detail-loading]")).toBeNull());
-    expect(item.getByTestId("screen-item")).toBeTruthy();
-    expect(item.getByTestId("comments")).toBeTruthy();
-    expect(item.queryByTestId("talk")).toBeNull();
-    expect(item.queryByTestId("agent-talk")).toBeNull();
-    expect(item.queryByRole("list", { name: "실행" })).toBeNull();
-    expect(item.getByTestId("assigned-bot").textContent).toMatch(/^맡은 봇/);
-    expect(spy.talks).toEqual([]);
-    expect(spy.retries).toEqual([]);
-    expect(spy.answers).toEqual([]);
-    expect(spy.reads.some((name) => name === "inbox" || name.startsWith("cards") || name.startsWith("record"))).toBe(false);
+  test("a goal's question opens as its item and is answered there, its row leaving the inbox, with no card page in the work install", async () => {
+    const { view } = await open("#/inbox");
+    const link = () => view.queryAllByRole("link").find((each) => each.getAttribute("href") === href({ name: "item", id: "k-102-ask" }));
+    expect(link()).toBeTruthy();
+    expect(view.getAllByRole("link").some((each) => each.getAttribute("href")?.startsWith("#/cards/"))).toBe(false);
+    fireEvent.click(link()!);
+    await waitFor(() => expect(window.location.hash).toBe("#/items/k-102-ask"));
+    const box = await waitFor(() => view.getByTestId("decision-answer"));
+    const choice = box.querySelector<HTMLButtonElement>("button.choice");
+    if (choice) fireEvent.click(choice);
+    else {
+      fireEvent.input(box.querySelector("textarea, input")!, { target: { value: "앞 여섯 자리까지" } });
+      fireEvent.submit(box.querySelector("form")!);
+    }
+    await waitFor(() => expect(link()).toBeUndefined());
   });
 });

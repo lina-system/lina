@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Reports, newest change first, optionally of one work card and one goal (no bodies). */
+        /** The newest version of each report, newest change first, optionally of one item (no bodies). */
         get: operations["listReports"];
         put?: never;
         post?: never;
@@ -38,15 +38,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/reports/{id}/page": {
+    "/work/items": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** The report as a plain HTML page, for a browser that opens the link a chat message carries. Its newest version; it reloads itself every 30 s. Raw HTML in the body is shown as text, only http(s), mailto and same-site addresses are kept, and the Content-Security-Policy allows no script. */
-        get: operations["getReportPage"];
+        /**
+         * The items of the work view, filtered, in the one order.
+         * @description With no filter, every item that is not done or dropped. Filters are joined with AND. The one order: the person's items first, by the agent that keeps each; then each agent's items; inside one holder the earliest `due` first and no `due` last, then the oldest item, and a goal's tasks in plan order. With `final` the order is newest change first. Grouping by date is the view's work.
+         */
+        get: operations["listItems"];
+        put?: never;
+        /**
+         * Add an item of the person's own, a wait that an agent keeps.
+         * @description Opens a wait with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store wakes every events socket with one `work` event of kind `wait`.
+         */
+        post: operations["addItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/items/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One item. */
+        get: operations["getItem"];
         put?: never;
         post?: never;
         delete?: never;
@@ -55,92 +79,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/work/cards": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Work cards, optionally for one agent or in one state. */
-        get: operations["listWorkCards"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/cards/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One card with to-dos, worker runs, gate results, comments and runs. */
-        get: operations["getWorkCard"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/goals": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Goal cards with their work cards and evidence. */
-        get: operations["listWorkGoals"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/goals/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One goal card. */
-        get: operations["getWorkGoal"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/inbox": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Blocked cards and unanswered owner questions. */
-        get: operations["getWorkInbox"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/inbox/{id}/answer": {
+    "/work/items/{id}/answer": {
         parameters: {
             query?: never;
             header?: never;
@@ -149,8 +88,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Comment on the card as the owner; unblock it when it is blocked for input. */
-        post: operations["answerWorkInboxItem"];
+        /**
+         * The person answers an open wait.
+         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the wait with that option, which the wait must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this wait and every other open wait of the same goal that has a recommendation, each with its own recommendation; a wait without one stays open. The core writes `answered_by` as `person`. It answers the items it changed, the wait in the path first, and each change is one `work` event.
+         */
+        post: operations["answerItem"];
         delete?: never;
         options?: never;
         head?: never;
@@ -161,10 +103,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        AnswerRequest: {
-            /** @default owner */
-            author: string;
+        /** @description The agent that did the card — its implementer, not its reviewer: `request_review` moves the board's assignee to the reviewer, so the implementer comes from the card's own runs and its review requests (lina#290). A reviewed card is listed under this agent, and the `agent` filter counts by it. */
+        Agent: string | null;
+        /** @description Exactly one of an option, the person's words, or the rest as recommended. */
+        Answer: {
+            option: string;
+        } | {
             text: string;
+        } | {
+            /** @enum {string} */
+            rest: "as_recommended";
         };
         AnswerResult: {
             cardId: string;
@@ -174,6 +122,32 @@ export interface components {
             state: components["schemas"]["WorkState"];
             unblocked: boolean;
         };
+        /** @description One result file of a worker run, tied to the run's to-do and goal (lina#527). `kind` starts as `draft` for every file a run leaves in `out/`; only the owner's acceptance makes it `final`. `repo` and `commit` stay null until the forge (lina#448); until then `path` is the file's Desk path, `<area folder>/<goal id>/<run id>/<file>` (a to-do with no goal: `<Inbox folder>/<to-do id>/<run id>/<file>`); a record keeps that path when its area is renamed or its goal moves. */
+        Artifact: {
+            commit: string | null;
+            createdAt: number;
+            /** @description The goal of the run or of its to-do (`G..`). */
+            goal: string | null;
+            id: number;
+            /** @enum {string} */
+            kind: "draft" | "final";
+            path: string;
+            repo: string | null;
+            /** @description The worker run (`OT-...`) that wrote the file. */
+            run: string;
+            /** @description The run's to-do in the work record (`T..`). */
+            task: string | null;
+        };
+        ArtifactLookup: {
+            artifacts: components["schemas"]["Artifact"][];
+            goals: string[];
+            /** @description The path asked for, without a `desk:` prefix or surrounding slashes. */
+            path: string;
+            runs: string[];
+            tasks: string[];
+        };
+        /** @description The owner's one line on a card stopped on them (`waitingOn: owner`, lina#690): the first sentence of the latest block event's reason (an owner-inbox line's summary), without card ids (`t_…`, `hermes:t_…`), run ids (`OT-…`) and URLs, cut to 60 characters with an ellipsis. Null on every other card, and when nothing Korean is left (an English-only reason). */
+        Ask: string | null;
         CardRun: {
             endedAt: number | null;
             id: number;
@@ -190,6 +164,50 @@ export interface components {
             body: string;
             createdAt: number;
             id: number;
+        };
+        /** @description A report: the CoreReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that version's too) and every version's number, time and line. */
+        CoreReport: {
+            agent: string;
+            body: string;
+            createdAt: number;
+            id: string;
+            item_id: string | null;
+            private: boolean;
+            shownVersion: number;
+            summary: string;
+            title: string;
+            updatedAt: number;
+            version: number;
+            versions: components["schemas"]["ReportVersion"][];
+        };
+        CoreReportList: {
+            reports: components["schemas"]["CoreReportSummary"][];
+        };
+        /** @description One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`, `updatedAt` and `version`, and opens GET /reports/{id}. */
+        CoreReportSummary: {
+            /** @description The agent that wrote it. */
+            agent: string;
+            createdAt: number;
+            /** @description rep_ and 12 hex digits. */
+            id: string;
+            /** @description The item the report belongs to, if any. */
+            item_id: string | null;
+            /** @description Written from the owner's private material; served only to the token's holder, the owner. */
+            private: boolean;
+            /** @description One line, the line the chat shows. */
+            summary: string;
+            title: string;
+            updatedAt: number;
+            /** @description The newest version's number (1 for a report never edited). */
+            version: number;
+        };
+        /** @description Present and false on a done card of the hermes source that ended outside the app's done window (lina#533): it is the board's list row alone, without comments, events or runs. */
+        Detail: boolean;
+        Error: {
+            error: {
+                code: string;
+                message: string;
+            };
         };
         Evidence: {
             cardId: string;
@@ -209,45 +227,128 @@ export interface components {
             /** @description The gate exited 75 (still waiting). */
             waiting: boolean;
         };
-        GoalList: {
-            goals: components["schemas"]["WorkGoal"][];
+        GoalItem: {
+            /**
+             * Format: uuid
+             * @description The goal's conversation; null for a wait with no goal.
+             */
+            conversation_id: string | null;
+            /** @description What it waits for, or why it stopped, in the core's plain lines. */
+            detail: string[];
+            /** @description The agent a task was handed to, or null. */
+            doer: string | null;
+            /**
+             * Format: date
+             * @description A date (YYYY-MM-DD), or null.
+             */
+            due: string | null;
+            goal: {
+                /** @description What is already decided for it. */
+                decided: string[];
+                /** @description Where the goal is headed, as the person set it. */
+                direction: string;
+            };
+            /**
+             * Format: uuid
+             * @description The goal of a task or a wait, or null.
+             */
+            goal_id: string | null;
+            /**
+             * Format: uuid
+             * @description The row's id.
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "goal";
+            /** @description The one sentence the agent wrote for this state; empty until it writes one. */
+            line: string;
+            /** @description True while the next move is the person's, which is an open wait. */
+            on_person: boolean;
+            /** @description The agent the person asked; for a wait, the agent that keeps it. */
+            owner: string;
+            /** @description The time of the last change. */
+            since: number;
+            /**
+             * @description Read from the rows at the time of the read, never stored.
+             * @enum {string}
+             */
+            state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
+            /**
+             * Format: uuid
+             * @description The task of a wait, or null.
+             */
+            task_id: string | null;
+            /** @description Its title. */
+            title: string;
         };
+        GoalList: {
+            errors?: components["schemas"]["SourceErrors"];
+            goals: components["schemas"]["WorkGoal"][];
+            hermesAt?: components["schemas"]["HermesAt"];
+        };
+        /** @description Present only while the hermes source is set (lina#533): when the served Hermes rows were read, in epoch seconds; null before the first read ended. The board is read in the background, never in the request. */
+        HermesAt: number | null;
         Inbox: {
             blocked: components["schemas"]["InboxBlocked"][];
+            errors?: components["schemas"]["SourceErrors"];
+            hermesAt?: components["schemas"]["HermesAt"];
             questions: components["schemas"]["InboxQuestion"][];
         };
         InboxBlocked: {
-            agent: string | null;
+            agent: components["schemas"]["Agent"];
             /** @enum {string|null} */
             blockKind: "dependency" | "needs_input" | "capability" | "transient" | null;
             blockReason: string | null;
             cardId: string;
+            readOnly?: components["schemas"]["ReadOnly"];
             reason: components["schemas"]["Reason"];
+            reviewer?: components["schemas"]["Reviewer"];
             state: components["schemas"]["WorkState"];
             title: string;
         };
         InboxQuestion: {
-            agent: string | null;
+            agent: components["schemas"]["Agent"];
             askedAt: number;
             body: string;
             cardId: string;
             commentId: number;
+            readOnly?: components["schemas"]["ReadOnly"];
+            reviewer?: components["schemas"]["Reviewer"];
             title: string;
         };
-        /** @description A card detail's checked lines: the list row's PlainLines plus its history (G138). The list response keeps PlainLines. */
+        /** @description One row of the work record: a goal, a task or a wait on the person. The person holds it while `on_person` is true; else its doer, and with no doer its owner. Only the part its `kind` names is present. */
+        Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["WaitItem"];
+        Items: {
+            items: components["schemas"]["Item"][];
+        };
+        NewItem: {
+            /** @description The agent that keeps the item. */
+            agent: string;
+            /**
+             * Format: date
+             * @description YYYY-MM-DD.
+             */
+            due?: string | null;
+            /** @description What is asked, one sentence; trimmed, and not empty. */
+            text: string;
+        };
+        /** @description A card detail's checked lines: the `PlainLines` of its list row and its step record. */
         PlainDetailLines: {
-            /** @description The card's steps, newest first, at most 40. Missing or empty when the core has none. */
+            /** @description The card's earlier steps, newest first; empty or absent when none was recorded. */
             history?: components["schemas"]["PlainHistoryLine"][];
             now: string | null;
             result: string | null;
             title: string | null;
         };
-        /** @description One step of a card's history (G138): a now line the card moved past, as one past-tense sentence. Checked as the now line is, plus the past-tense check: at most 40 letters, one sentence, no English word, number, path, hash, device name or worker id, and no bot's name as its subject. */
+        /** @description One earlier step of a card (G138): what its now line did, in one checked past-tense sentence of at most 40 characters, written by the model when the now line was, or backfilled once from the card's own comments. */
         PlainHistoryLine: {
-            /** @description When that now line started (when its writer stored it), epoch seconds. */
+            /** @description When the step's now line was first stored (epoch seconds); a backfilled step's source time. */
             at: number;
             text: string;
-            /** @description When it changed to another sentence, epoch seconds; null when backfilled or for the last line. */
+            /** @description When another sentence replaced it or the card ended (epoch seconds); null on a backfilled step. */
             until: number | null;
         };
         /** @description Checked model-written lines (lina#151). A field that failed its check, or was never written, is null; the raw source text is never served in its place. */
@@ -256,9 +357,11 @@ export interface components {
             result: string | null;
             title: string | null;
         };
-        /** @description One word after the state, when there is one: the column for planned; review or gate for waiting; the block kind, gate, budget or unresponsive for stopped. */
+        /** @description Present and true on items of the read-only hermes source (lina#481): a card of the Hermes Agent board, read through its CLI. Their ids start with "hermes:"; the answer route refuses them with 409. */
+        ReadOnly: boolean;
+        /** @description One word after the state, when there is one: the column for planned; review or gate for waiting; for stopped, unresponsive (running with no live run), or what the latest block event says (lina#629), in the store's reason words. By the event's kind (else the card's block kind): needs_input decision, capability feedback, transient hold, dependency blocked_by_item; a block that records a wait (wait_for) blocked_by_item when it waits on another card or its review, else hold. An untyped block by its text: gate or budget for the goal loop's stops; an owner-inbox line `<agent> · <kind> · <summary>` by its kind (갈림길 and 질문 decision, 검토 review, 돈·바깥 and 끝 조건 feedback); any other sentence decision when it ends with a question mark, else feedback (one that asks the owner nothing, lina#795: waitingOn null). Null when the card has no block event and no block kind. */
         Reason: string | null;
-        /** @description A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that version's too) and every version's number, time and line. */
+        /** @description A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that version's too) and every version's number, time and line. Served by the Python relay until it goes; the core serves CoreReport. */
         Report: {
             agent: string;
             body: string;
@@ -275,12 +378,13 @@ export interface components {
             version: number;
             versions: components["schemas"]["ReportVersion"][];
         };
+        /** @description Served by the Python relay until it goes; the core serves CoreReportList. */
         ReportList: {
             reports: components["schemas"]["ReportSummary"][];
         };
-        /** @description A chat message's reference to a report: a line of its own, `[[report:<id>|<page address>|<summary>]]`, that the `report` tool returns (gateway/report_reference.py). Fields: `id` the report's id, `page` the page address (the dashboard's public URL and /reports/{id}/page), `summary` its one line. A client with report cards shows a card for the line and reads GET /reports/{id}; a platform without cards (Telegram) sends the summary line and the page link instead. The report's body is never in the message. */
+        /** @description A chat message's reference to a report: a line of its own, `[[report:<id>|<page address>|<summary>]]`, that the `report` tool returns (gateway/report_reference.py). Fields: `id` the report's id, `page` the page address (the dashboard's public URL and /reports/{id}/page), `summary` its one line. A client with report cards shows a card for the line and reads GET /reports/{id}; a platform without cards (Telegram) sends the summary line and the page link instead. The report's body is never in the message. Served by the Python relay until it goes; the core serves no chat. */
         ReportReference: string;
-        /** @description One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`, `updatedAt` and `version`, and opens `page` or GET /reports/{id}. */
+        /** @description One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`, `updatedAt` and `version`, and opens `page` or GET /reports/{id}. Served by the Python relay until it goes; the core serves CoreReportSummary. */
         ReportSummary: {
             /** @description The agent that wrote it. */
             agent: string;
@@ -306,6 +410,107 @@ export interface components {
             title: string;
             version: number;
         };
+        /**
+         * @description Whether the core will start the card again by itself (lina#629): scheduled for a card in the scheduled column and a stopped card whose block resumes by itself (a recorded wait); none for a stopped card that waits on a person; null when unknown (a card that is not blocked, or one with no block event).
+         * @enum {string|null}
+         */
+        Retry: "scheduled" | "none" | null;
+        /** @description The agent that reviewed the card; present only when a review run exists, and never a substitute for `agent`. */
+        Reviewer: string | null;
+        /** @description One run of a task. */
+        Run: {
+            /** @description The names of its result files, in name order. */
+            artifacts: string[];
+            /** @description The time of its last state change. */
+            at: number;
+            attempt: number;
+            /** @description Why it reached that state; empty when nothing says. */
+            cause: string;
+            /** @description The name of the machine it ran on, or null. */
+            machine: string | null;
+            /** @description Its pull request, or null. */
+            pull_request: string | null;
+            /**
+             * @description The run row's state.
+             * @enum {string}
+             */
+            state: "queued" | "running" | "checking" | "reviewing" | "unjudged" | "proven" | "accepted" | "rejected" | "cancelled";
+            /** @description The tool it ran with, or null. */
+            tool: string | null;
+        };
+        RunAwaitingVerdict: {
+            id: string;
+            /** @description The run's state in the hub (running, done, review, failed, ...), or unknown. */
+            state: string;
+            /** @description `agent:<name>`: the agent whose verdict the run waits for. */
+            waitingOn: string;
+        };
+        /** @description Present while the hermes source is set (lina#481), on replies for the default board, and on a card list whose work record failed to read (`work`, lina#666): one entry per source that failed to read; the rows of the other sources are served. */
+        SourceErrors: {
+            message: string;
+            source: string;
+        }[];
+        TaskItem: {
+            /**
+             * Format: uuid
+             * @description The goal's conversation; null for a wait with no goal.
+             */
+            conversation_id: string | null;
+            /** @description What it waits for, or why it stopped, in the core's plain lines. */
+            detail: string[];
+            /** @description The agent a task was handed to, or null. */
+            doer: string | null;
+            /**
+             * Format: date
+             * @description A date (YYYY-MM-DD), or null.
+             */
+            due: string | null;
+            /**
+             * Format: uuid
+             * @description The goal of a task or a wait, or null.
+             */
+            goal_id: string | null;
+            /**
+             * Format: uuid
+             * @description The row's id.
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "task";
+            /** @description The one sentence the agent wrote for this state; empty until it writes one. */
+            line: string;
+            /** @description True while the next move is the person's, which is an open wait. */
+            on_person: boolean;
+            /** @description The agent the person asked; for a wait, the agent that keeps it. */
+            owner: string;
+            /** @description The time of the last change. */
+            since: number;
+            /**
+             * @description Read from the rows at the time of the read, never stored.
+             * @enum {string}
+             */
+            state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
+            task: {
+                /** @description The plan places of the tasks it waits for. */
+                after: number[];
+                /** @description What makes it done. */
+                done_when: string;
+                /** @description Its place in the goal's plan. */
+                n: number;
+                /** @description Every run of the task, first attempt first; the history behind the card. */
+                runs: components["schemas"]["Run"][];
+            };
+            /**
+             * Format: uuid
+             * @description The task of a wait, or null.
+             */
+            task_id: string | null;
+            /** @description Its title. */
+            title: string;
+        };
         Todo: {
             done: boolean;
             /** @description owner/repo#n for an issue; check-N for a checklist item. */
@@ -318,75 +523,169 @@ export interface components {
             done: number;
             total: number;
         };
+        /**
+         * @description Who has to act next on a stopped card (lina#629): owner when a person has to answer or act (decision, feedback, review, hold, gate, budget above); null when nobody has to (a block that waits on another card, a recorded wait the dispatcher wakes, an untyped block whose text is neither an owner-inbox line, a question nor the goal loop's gate or budget, or a card with no block event), and on every card that is not blocked. `agent:<name>` is the run shape of the same field (board-client.yaml, RunCard).
+         * @example owner
+         */
+        WaitingOn: string | null;
+        WaitItem: {
+            /**
+             * Format: uuid
+             * @description The goal's conversation; null for a wait with no goal.
+             */
+            conversation_id: string | null;
+            /** @description What it waits for, or why it stopped, in the core's plain lines. */
+            detail: string[];
+            /** @description The agent a task was handed to, or null. */
+            doer: string | null;
+            /**
+             * Format: date
+             * @description A date (YYYY-MM-DD), or null.
+             */
+            due: string | null;
+            /**
+             * Format: uuid
+             * @description The goal of a task or a wait, or null.
+             */
+            goal_id: string | null;
+            /**
+             * Format: uuid
+             * @description The row's id.
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "wait";
+            /** @description The one sentence the agent wrote for this state; empty until it writes one. */
+            line: string;
+            /** @description True while the next move is the person's, which is an open wait. */
+            on_person: boolean;
+            /** @description The agent the person asked; for a wait, the agent that keeps it. */
+            owner: string;
+            /** @description The time of the last change. */
+            since: number;
+            /**
+             * @description Read from the rows at the time of the read, never stored.
+             * @enum {string}
+             */
+            state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
+            /**
+             * Format: uuid
+             * @description The task of a wait, or null.
+             */
+            task_id: string | null;
+            /** @description What is asked or needed, one sentence. */
+            title: string;
+            wait: {
+                /** @description The chosen option or the person's words; null while open. */
+                answer: string | null;
+                /**
+                 * @description Who ended it; null while open.
+                 * @enum {string|null}
+                 */
+                answered_by: "person" | "agent" | "core" | null;
+                /** @description person, or the outside party the person tracks. */
+                awaited: string;
+                /** @description What the agent prepared for the decision. */
+                material: string;
+                /** @description The real answers the agent offers; empty for a plain to-do. */
+                options: string[];
+                /** @description Why it is asked, and the ground for the recommendation. */
+                reason: string;
+                /** @description One of the options; with no options, the recommended step in words; empty when none. */
+                recommend: string;
+            };
+        };
         WorkCardDetail: {
-            agent: string | null;
+            agent: components["schemas"]["Agent"];
+            /** @description Result records of the record's to-dos and goals that link this card (`kanban:<card>`). */
+            artifacts: components["schemas"]["Artifact"][];
+            ask?: components["schemas"]["Ask"];
             comments: components["schemas"]["Comment"][];
+            detail?: components["schemas"]["Detail"];
             elapsedSeconds: number;
-            /** @description When a done card completed (completed_at, epoch seconds); null otherwise (lina#577). */
+            /** @description When a done card was completed (epoch seconds); null for any other state. */
             endedAt?: number | null;
             /** @description The latest result per gate command. */
             gates: components["schemas"]["GateResult"][];
+            /** @description The title of the work record's goal whose goal or to-do links this card (`kanban:<card>`, lina#666); a Hermes board card (`hermes:<id>`) by its raw id, linked without a board or on the Hermes source's board (lina#690). Null when no record item links it, when the record cannot be read (then `errors` names `work` on the list), and on a LINA board goal's `workCards`, where the goal row is the goal. */
+            goalTitle: string | null;
             id: string;
-            /** @description The card's last heartbeat (epoch seconds); null when it has none (lina#577). */
+            /** @description The card's latest heartbeat (epoch seconds), from its heartbeat columns or events; null when it never beat. */
             lastHeartbeatAt?: number | null;
             now: string | null;
             plain: components["schemas"]["PlainDetailLines"];
-            /** @description The card lives on a board the core only reads (lina#481); every write to it is refused with 409. */
-            readOnly?: boolean;
+            readOnly?: components["schemas"]["ReadOnly"];
             reason: components["schemas"]["Reason"];
+            retry?: components["schemas"]["Retry"];
+            reviewer?: components["schemas"]["Reviewer"];
             runs: components["schemas"]["CardRun"][];
+            /** @description Runs this card started with no verdict yet; each waits on an agent, never on the owner. */
+            runsAwaitingVerdict: components["schemas"]["RunAwaitingVerdict"][];
             state: components["schemas"]["WorkState"];
             title: string;
             todoProgress: components["schemas"]["TodoProgress"];
             todos: components["schemas"]["Todo"][];
+            waitingOn?: components["schemas"]["WaitingOn"];
             workerRuns: components["schemas"]["WorkerRun"][];
         };
         WorkCardList: {
             cards: components["schemas"]["WorkCardSummary"][];
+            errors?: components["schemas"]["SourceErrors"];
+            /** @description Every done card the filters select, whatever the page; present only when `finished_limit` or `finished_offset` was given. */
+            finishedTotal?: number;
+            hermesAt?: components["schemas"]["HermesAt"];
         };
         WorkCardSummary: {
-            agent: string | null;
-            /** @description False on an old done card whose history the core does not keep: its detail has no runs or comments. */
-            detail?: boolean;
+            agent: components["schemas"]["Agent"];
+            ask?: components["schemas"]["Ask"];
+            detail?: components["schemas"]["Detail"];
             elapsedSeconds: number;
-            /** @description When a done card completed (completed_at, epoch seconds); null otherwise (lina#577). */
+            /** @description When a done card was completed (epoch seconds); null for any other state. */
             endedAt?: number | null;
+            /** @description The title of the work record's goal whose goal or to-do links this card (`kanban:<card>`, lina#666); a Hermes board card (`hermes:<id>`) by its raw id, linked without a board or on the Hermes source's board (lina#690). Null when no record item links it, when the record cannot be read (then `errors` names `work` on the list), and on a LINA board goal's `workCards`, where the goal row is the goal. */
+            goalTitle: string | null;
             id: string;
-            /** @description The card's last heartbeat (epoch seconds); null when it has none (lina#577). */
+            /** @description The card's latest heartbeat (epoch seconds), from its heartbeat columns or events; null when it never beat. */
             lastHeartbeatAt?: number | null;
             /** @description The latest comment or heartbeat note, plain text. */
             now: string | null;
             plain: components["schemas"]["PlainLines"];
-            /** @description The card lives on a board the core only reads (lina#481): every write to it is refused with 409. */
-            readOnly?: boolean;
+            readOnly?: components["schemas"]["ReadOnly"];
             reason: components["schemas"]["Reason"];
-            /**
-             * @description On a stopped card (lina#629): whether it will be tried again, `scheduled` (the core or the agent will start another run), `none`, or null when unknown.
-             * @enum {string|null}
-             */
-            retry?: "scheduled" | "none" | null;
+            retry?: components["schemas"]["Retry"];
+            reviewer?: components["schemas"]["Reviewer"];
             state: components["schemas"]["WorkState"];
             title: string;
             todoProgress: components["schemas"]["TodoProgress"];
-            /** @description On a stopped card (lina#629): who has to act next, `owner`, `agent:<id>`, or null when nobody has to (for example the work was replaced or its goal finished). */
-            waitingOn?: string | null;
+            waitingOn?: components["schemas"]["WaitingOn"];
         };
         WorkerRun: {
+            /** @description The run's result records. */
+            artifacts: components["schemas"]["Artifact"][];
             firstSeenAt: number;
             id: string;
-            /** @enum {string} */
-            kind: "omo" | "quick-issue" | "lina-worker";
+            /**
+             * @description Run classifier kind from kanban outcomes (e.g. lina-worker, quick-issue, or a legacy OT- task kind; see lina#1186).
+             * @example lina-worker
+             */
+            kind: string;
             lastSeenAt: number;
         };
         WorkGoal: {
-            agent: string | null;
+            agent: components["schemas"]["Agent"];
+            /** @description Result records of the goal card and of its work cards, as on a card. */
+            artifacts: components["schemas"]["Artifact"][];
+            detail?: components["schemas"]["Detail"];
             elapsedSeconds: number;
             /** @description Completion summary and metadata of the goal card and its done work cards. */
             evidence: components["schemas"]["Evidence"][];
             id: string;
-            /** @description The goal lives on a board the core only reads (lina#481); every write to it is refused with 409. */
-            readOnly?: boolean;
+            readOnly?: components["schemas"]["ReadOnly"];
             reason: components["schemas"]["Reason"];
+            reviewer?: components["schemas"]["Reviewer"];
             state: components["schemas"]["WorkState"];
             title: string;
             workCards: components["schemas"]["WorkCardSummary"][];
@@ -402,9 +701,13 @@ export interface components {
         /** @description Kanban board slug; omit for the current board. */
         Board: string;
         Id: string;
+        IfNoneMatch: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description Tag of the data; send back as If-None-Match. */
+        ETag: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -412,10 +715,8 @@ export interface operations {
     listReports: {
         parameters: {
             query?: {
-                /** @description Only reports of this work card (the id `/work/cards/{id}` takes). */
-                card?: string;
-                /** @description Only reports of this goal. */
-                goal?: string;
+                /** @description Only the reports of this item (the `id` of an item of GET /work/items). */
+                item?: string;
             };
             header?: never;
             path?: never;
@@ -429,15 +730,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReportList"];
+                    "application/json": components["schemas"]["CoreReportList"];
                 };
             };
-            /** @description The store cannot be read. */
-            503: {
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read; never an empty list. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };
@@ -461,26 +773,235 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Report"];
+                    "application/json": components["schemas"]["CoreReport"];
                 };
             };
-            /** @description No such report or version, or a private report and the request is not the owner's session. */
+            /** @description `invalid_version`: a `version` that is not a whole number from 1. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_report`: no report has this id, or it has no such version. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
-            /** @description The store cannot be read. */
-            503: {
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listItems: {
+        parameters: {
+            query?: {
+                /** @description Only the items this agent holds (its doer, else its owner); none the person holds. */
+                agent?: string;
+                /** @description Only the items of this conversation, in any state. */
+                conversation?: string;
+                /** @description `true`: only the done and dropped items, newest first, `limit` at most. */
+                final?: boolean;
+                /** @description How many items `final` returns. */
+                limit?: number;
+                /** @description `true`: only the open waits, the person's to-dos. */
+                on_person?: boolean;
+            };
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The items. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Items"];
+                };
+            };
+            /** @description Unchanged since the ETag sent. */
+            304: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            /** @description `invalid_filter`: a `conversation` that is not a uuid, or a `limit` that is not a whole number above 0. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read; never an empty list. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
-    getReportPage: {
+    addItem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewItem"];
+            };
+        };
+        responses: {
+            /** @description The new item. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description `empty_text`: the text is empty after trimming. `invalid_due`: `due` is not a date as YYYY-MM-DD. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`: the core serves no agent with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getItem: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The item. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description Unchanged since the ETag sent. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_item`: the id is not a uuid, or no item has it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    answerItem: {
         parameters: {
             query?: never;
             header?: never;
@@ -489,215 +1010,65 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
-        responses: {
-            /** @description The page. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/html": string;
-                };
-            };
-            /** @description Not signed in; to the dashboard sign-in, which returns here (the dashboard's auth gate). */
-            302: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description No such report, or a private report and the request is not the owner's session. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    listWorkCards: {
-        parameters: {
-            query?: {
-                agent?: string;
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-                state?: components["schemas"]["WorkState"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Work card summaries. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkCardList"];
-                };
-            };
-            /** @description Unknown state. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    getWorkCard: {
-        parameters: {
-            query?: {
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-            };
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Card detail. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkCardDetail"];
-                };
-            };
-            /** @description No such card. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    listWorkGoals: {
-        parameters: {
-            query?: {
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Goal list. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GoalList"];
-                };
-            };
-        };
-    };
-    getWorkGoal: {
-        parameters: {
-            query?: {
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-            };
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The goal. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkGoal"];
-                };
-            };
-            /** @description No such card, or the card is not a goal card. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    getWorkInbox: {
-        parameters: {
-            query?: {
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Inbox. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Inbox"];
-                };
-            };
-        };
-    };
-    answerWorkInboxItem: {
-        parameters: {
-            query?: {
-                /** @description Kanban board slug; omit for the current board. */
-                board?: components["parameters"]["Board"];
-            };
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AnswerRequest"];
+                "application/json": components["schemas"]["Answer"];
             };
         };
         responses: {
-            /** @description The answer was recorded. */
+            /** @description The items the answer ended. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AnswerResult"];
+                    "application/json": components["schemas"]["Items"];
                 };
             };
-            /** @description Empty text, or the author is the card's assignee. */
+            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the wait offers no such option. `no_recommendation`: `rest` on a wait with no recommendation. */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
-            /** @description No such card. */
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_item`: the id is not a uuid, or no goal, task or wait has it. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_open`: the item is a goal, a task or a wait that has ended. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };

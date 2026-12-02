@@ -7,18 +7,13 @@ export type Route =
   | { readonly name: Exclude<ListName, "done"> }
   /** 완료, optionally filtered to one agent: the filter lives in the address (`#/done?agent=<id>`), never in storage. */
   | { readonly name: "done"; readonly agent?: string }
-  | { readonly name: "agent" | "goal" | "item" | "card" | "run"; readonly id: string }
+  | { readonly name: "agent" | "goal" | "item" | "card"; readonly id: string }
   /**
    * A finished line of the cards nothing names, by its newest card, in the list it was drawn in (lina-app#244): every
    * agent's 완료 (`#/group/<card>`), one agent's (`?agent=<id>`) or a goal's work list (`?goal=<id>`). The card's own
    * address stays the card's.
    */
   | { readonly name: "group"; readonly id: string; readonly agent?: string; readonly goal?: string }
-  /**
-   * A card's worker run by its place among the card's worker runs (`#/cards/<card>/runs/<n>`, from 1): the run's own id
-   * is a task id no person reads, and an address shows on hover and in the status bar (lina-app#238).
-   */
-  | { readonly name: "round"; readonly card: string; readonly n: number }
   /**
    * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. A goal
    * chosen on the agent's card opens under 대화 too (`#/talk/<agent>?goal=<id>`, lina-app#143).
@@ -30,14 +25,14 @@ export type Route =
   | { readonly name: "report"; readonly id: string; readonly version?: number };
 
 const LISTS: readonly ListName[] = ["inbox", "running", "due", "done", "goals", "status", "settings", "today", "talks"];
-const PATHS: Record<string, Route["name"]> = { agents: "agent", goals: "goal", items: "item", cards: "card", runs: "run", talk: "talk" };
-const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: "items", card: "cards", run: "runs", talk: "talk" };
+const PATHS: Record<string, Route["name"]> = { agents: "agent", goals: "goal", items: "item", cards: "card", talk: "talk" };
+const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: "items", card: "cards", talk: "talk" };
 
 /**
  * Talk, status, agent-ops and worker-card routes: a work-only build has no screens for them, so their addresses
  * open the work home. Default builds never pass this set.
  */
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "run", "round", "group", "report"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report"]);
 
 /** Whether a route is gone from a work-only install (talk, status, running cards, worker runs). */
 export function isHiddenInWork(name: Route["name"]): boolean {
@@ -92,8 +87,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length === 2 && parts[0] === "reports") {
     const version = new URLSearchParams(query).get("v");
     route = version && /^[1-9]\d*$/.test(version) ? { name: "report", id: parts[1], version: Number(version) } : { name: "report", id: parts[1] };
-  } else if (parts.length === 4 && parts[0] === "cards" && parts[2] === "runs" && /^[1-9]\d*$/.test(parts[3])) route = { name: "round", card: parts[1], n: Number(parts[3]) };
-  else {
+  } else {
     const name = PATHS[parts[0]];
     if (parts.length === 2 && name && name !== "home") route = { name, id: parts[1] } as Route;
   }
@@ -104,7 +98,6 @@ export function href(route: Route): string {
   if (route.name === "home") return "#/";
   if (route.name === "setting") return `#/settings/${route.page.split("/").map(encodeURIComponent).join("/")}`;
   if (route.name === "talk" && route.goal) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ goal: route.goal })}`;
-  if (route.name === "round") return `#/cards/${encodeURIComponent(route.card)}/runs/${route.n}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
   if (route.name === "group") {
     const scope = String(new URLSearchParams(route.agent ? { agent: route.agent } : route.goal ? { goal: route.goal } : {}));
@@ -122,11 +115,11 @@ export function isList(route: Route): boolean {
 }
 
 /**
- * A goal, a to-do, a work card or a run: each opens in the one detail frame, never as a screen of its own (lina-app#142).
+ * A goal, a to-do or a work card: each opens in the one detail frame, never as a screen of its own (lina-app#142).
  * So does a goal chosen on an agent's card in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143).
  */
 export function isFrame(route: Route): boolean {
-  return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "run" || route.name === "round" || route.name === "report" || (route.name === "talk" && Boolean(route.goal));
+  return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "report" || (route.name === "talk" && Boolean(route.goal));
 }
 
 /**
@@ -154,8 +147,6 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
 export function defaultListFor(route: Route): Route {
   switch (route.name) {
     case "card":
-    case "run":
-    case "round":
     case "report":
       return { name: "running" };
     case "goal":

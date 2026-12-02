@@ -20,7 +20,7 @@ afterEach(() => {
 
 function copyIn(items: Map<string, string>) {
   const storage = { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key) };
-  return storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: "token-a" }), { storage: () => storage, origin: ORIGIN, app: "test-1" });
+  return storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN, app: "test-1" });
 }
 
 test("a kept copy two minutes old draws its rows at once, reads 갱신 지연 while the stream is down, and nothing once it caught up", async () => {
@@ -34,9 +34,9 @@ test("a kept copy two minutes old draws its rows at once, reads 갱신 지연 wh
     await vi.advanceTimersByTimeAsync(100);
   });
   stop();
-  const key = storedKey(ORIGIN, "");
+  const key = storedKey(ORIGIN, false);
   const kept = JSON.parse(items.get(key) ?? "null");
-  kept.routes.board.receivedAt -= 120;
+  kept.routes.items.receivedAt -= 120;
   items.set(key, JSON.stringify(kept));
 
   window.history.replaceState(null, "", "/app/#/inbox");

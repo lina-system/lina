@@ -1,7 +1,7 @@
 import { createContext, type ComponentChildren, type JSX } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { BOARD_BASE, type WorkState } from "../api/client";
-import { bootstrapOptions, type AppLabel } from "../data/http-source";
+import type { AppLabel } from "../data/http-source";
 import type { Store } from "../data/store";
 import { restatesReason, type CardRow, type ItemLine, type Model, type Section } from "../model";
 import { linkClick } from "../router";
@@ -9,7 +9,6 @@ import { ago, duration, total } from "../time";
 import { KIND_WORD, SEP, STATE_WORD, stateLabel, W } from "../words";
 import { ChevronIcon, CodeIcon, DeviceKindIcon, DocsIcon, ResearchIcon } from "./icons";
 import type { CardKind } from "../model/kind";
-import { useActions } from "./actions";
 
 const KIND_ICON: Record<CardKind, () => JSX.Element> = { code: CodeIcon, docs: DocsIcon, research: ResearchIcon, device: DeviceKindIcon };
 
@@ -69,10 +68,9 @@ export function AgentMark({ id }: { id: string | null | undefined }) {
   );
 }
 
-/** Under the core's base path like every other read (`__HERMES_BASE_PATH__`), so a prefixed deployment finds the picture. */
+/** The agent's picture, on the core's address like every other read. */
 function agentAvatarPath(id: string): string {
-  const basePath = (bootstrapOptions().basePath ?? "").replace(/\/+$/, "");
-  return `${basePath}${BOARD_BASE}/agents/${encodeURIComponent(id)}/avatar`;
+  return `${BOARD_BASE}/agents/${encodeURIComponent(id)}/avatar`;
 }
 
 /** A running card's to-dos as a thin bar and their count (▮▮▮▯▯ 3/5); the number is the text, the bar its picture. */
@@ -279,38 +277,6 @@ export function CheckBox({ done }: { done: boolean }) {
       <span class={`check${done ? " is-done" : ""}`} aria-hidden="true" data-testid="todo-mark" />
       {done ? <span class="visually-hidden">{STATE_WORD.done}</span> : null}
     </>
-  );
-}
-
-/**
- * The round check box of a goal or to-do (Things style). Unchecked: a tap marks it done at once. Checked by the
- * owner within the undo window: a tap takes it back. Otherwise it only shows the state. `onOpenTodos` runs instead
- * of marking when a goal still has open to-dos, so the page can ask first.
- */
-export function DoneCheck({ id, title, done, undoUntil, withOpen = [], openTodos = 0, onOpenTodos }: { id: string; title: string; done: boolean; undoUntil?: number | null; withOpen?: readonly string[]; openTodos?: number; onOpenTodos?: () => void }) {
-  const actions = useActions();
-  const { now } = useApp();
-  const shown = actions.isDone(id, done);
-  const until = actions.undoUntil(id, undoUntil);
-  const canUndo = shown && until !== null && now < until;
-  const inert = shown && !canUndo;
-  const click = () => {
-    if (actions.busy(`done:${id}`) || inert) return;
-    if (shown) void actions.undoDone(id, withOpen);
-    else if (openTodos > 0 && onOpenTodos) onOpenTodos();
-    else void actions.markDone(id);
-  };
-  return (
-    <button
-      type="button"
-      class={`check${shown ? " is-done" : ""}`}
-      role="checkbox"
-      aria-checked={shown}
-      aria-disabled={inert || actions.busy(`done:${id}`) ? "true" : undefined}
-      aria-label={shown ? W.isDone(title) : W.markDone(title)}
-      onClick={click}
-      data-testid="done-check"
-    />
   );
 }
 

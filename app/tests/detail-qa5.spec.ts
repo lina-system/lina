@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 // lina-app#153 in a real browser: the list beside the detail pane keeps its scroll while the pane opens and closes,
-// and a goal opened in 대화 has one talk box and a reply button that fits a phone.
+// and a question of a goal opened in 대화 (G3's open wait, G3-ask) has one talk box and a reply button that fits a phone.
 const APP = "/app/?source=synthetic";
 
 test("opening and closing the detail pane never changes the list's scroll, even when rows above wrap differently", async ({ page }, info) => {
@@ -42,8 +42,8 @@ test("opening and closing the detail pane never changes the list's scroll, even 
   expect([open, after]).toEqual([before, before]);
 });
 
-test("a goal opened in 대화 has one talk box, and the reply button beside 답 달기 fits the screen", async ({ page }, info) => {
-  await page.goto(`${APP}#/talk/ag-3?goal=G3`);
+test("a question opened in 대화 has one talk box, and the reply button beside 답 달기 fits the screen", async ({ page }, info) => {
+  await page.goto(`${APP}#/talk/ag-3?goal=G3-ask`);
   await expect(page.getByTestId("freshness-line")).toHaveText("");
   const answer = page.getByTestId("decision-answer");
   await expect(answer.getByRole("textbox", { name: "답 달기" })).toBeVisible();
