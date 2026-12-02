@@ -88,6 +88,45 @@ def test_recall_on_a_store_holding_another_provider_s_profile_answers_from_full_
         engine.shutdown()
 
 
+def _tokenized_rows(plan: dict) -> int:
+    """Rows a plan node computed a tsvector for: what it returned and what its filter dropped."""
+    text = json.dumps({k: v for k, v in plan.items() if k in ("Output", "Filter", "Recheck Cond")})
+    own = 0
+    if "to_tsvector" in text:
+        loops = plan.get("Actual Loops", 1)
+        own = loops * (plan.get("Actual Rows", 0) + plan.get("Rows Removed by Filter", 0)
+                       + plan.get("Rows Removed by Index Recheck", 0))
+    return max([own] + [_tokenized_rows(child) for child in plan.get("Plans", [])])
+
+
+def test_a_ranked_full_text_query_tokenizes_its_matches_and_a_bounded_sample(store_home):
+    rows = 1500
+    db = store_home / "lcm.db"
+    assert lcm_x_store.route(db)
+    store = _lcm("store").MessageStore(db)
+    conn = lcm_x_store.backend_for(db)()
+    try:
+        store.append_batch("s1", [{"role": "user", "content": f"filler row {n} about nothing much"} for n in range(rows)]
+                           + [{"role": "user", "content": "the cobalt incident report"}] * 3)
+        assert [r["content"] for r in store.search("cobalt", limit=5, sort="relevance", stemmed=True)] \
+            == ["the cobalt incident report"] * 3
+        template = lcm_x_store.translate(
+            "SELECT messages_fts_stem.rowid, bm25(messages_fts_stem) AS rank FROM messages_fts_stem "
+            "WHERE messages_fts_stem MATCH ? ORDER BY rank LIMIT 50", conn._catalog)
+        sql, params = lcm_x_store.render(template, ["cobalt"])
+        with conn._pg.transaction():
+            # The assertion proves the index CAN serve the query, not that the planner prefers it on 1,503 rows.
+            conn._pg.execute("SET LOCAL enable_seqscan = off")
+            [(plan,)] = conn._pg.execute("EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) " + sql, params).fetchall()
+            [(index_scans,)] = conn._pg.execute(
+                "SELECT pg_stat_get_xact_numscans('memory.messages_content_lcm_porter'::regclass)").fetchall()
+        assert _tokenized_rows(plan[0]["Plan"]) < rows
+        assert index_scans > 0
+    finally:
+        conn.close()
+        store.close()
+
+
 _LIKE_ROWS = [
     ("user", "예전에 서버를 새 Mac mini로 옮겼던 기록을 남겼다"),
     ("assistant", "서버 이전 기록은 notes 폴더에 있다. 서버, 서버"),
@@ -118,3 +157,34 @@ def test_a_korean_query_returns_the_hits_and_order_sqlite_does(store_home, tmp_p
     on_store, on_sqlite = results
     assert on_sqlite
     assert on_store == on_sqlite
+
+
+def test_a_korean_query_reads_the_trigram_index(store_home, memory_store_sql):
+    """Under row-level security Postgres uses no index for ILIKE, so the LIKE path read every message (lina#711)."""
+    rows = 1500
+    db = store_home / "lcm.db"
+    assert lcm_x_store.route(db)
+    store = _lcm("store").MessageStore(db)
+    conn = lcm_x_store.backend_for(db)()
+    try:
+        store.append_batch("s1", [{"role": "user", "content": f"filler row {n} about nothing much"} for n in range(rows)]
+                           + [{"role": "user", "content": "회의록을 정리했다"}] * 3)
+        # Statistics, as autovacuum keeps them on a real store: without them Postgres 18 guesses ~1% of the table
+        # and a sequential scan wins, which says nothing about whether the index is reachable.
+        memory_store_sql("ANALYZE memory.messages")
+        assert [r["content"] for r in store.search("회의록을", limit=5)] == ["회의록을 정리했다"] * 3
+        template = lcm_x_store.translate(
+            "SELECT store_id, content FROM messages WHERE content IS NOT NULL AND "
+            "(content LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\') ORDER BY timestamp DESC LIMIT 50", conn._catalog)
+        sql, params = lcm_x_store.render(template, ["%회의록을%", "%정리했다%"])
+        with conn._pg.transaction():
+            # The assertion proves the index CAN serve the query, not that the planner prefers it on 1,503 rows.
+            conn._pg.execute("SET LOCAL enable_seqscan = off")
+            found = conn._pg.execute(sql, params).fetchall()
+            [(index_scans,)] = conn._pg.execute(
+                "SELECT pg_stat_get_xact_numscans('memory.messages_content_trgm'::regclass)").fetchall()
+        assert len(found) == 3
+        assert index_scans > 0
+    finally:
+        conn.close()
+        store.close()
