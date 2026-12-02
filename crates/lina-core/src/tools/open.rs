@@ -18,7 +18,7 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "open",
-        entry(needs.agent.clone(), needs.services.store.clone()),
+        entry(needs.turn.agent.clone(), needs.services.store.clone()),
     );
 }
 
