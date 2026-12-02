@@ -332,6 +332,7 @@ fn rg_args(query: &Query, path: &str, excluded: &[String], multiline: bool) -> V
             .collect::<Vec<_>>()
     };
     let mut args = owned(&["--no-config"]);
+    // After the model's own glob: of the globs that match a path, rg obeys the last.
     let exclusions = excluded
         .iter()
         .flat_map(|rel| ["--glob".to_owned(), format!("!/{rel}")]);
@@ -380,10 +381,10 @@ fn rg_args(query: &Query, path: &str, excluded: &[String], multiline: bool) -> V
             if multiline {
                 args.push("--multiline".into());
             }
-            args.extend(exclusions);
             if let Some(glob) = file_glob {
                 args.extend(["--glob".into(), glob.clone()]);
             }
+            args.extend(exclusions);
             args.extend(["-e".into(), query.pattern.clone()]);
         }
     }
