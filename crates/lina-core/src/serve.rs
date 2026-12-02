@@ -180,6 +180,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(runner::judging(Arc::clone(&app)));
+    tokio::spawn(talk::goals(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

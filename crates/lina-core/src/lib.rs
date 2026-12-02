@@ -1,7 +1,9 @@
 pub mod artifacts;
 mod ask;
+mod drive;
 mod events;
 mod frames;
+mod goal;
 pub mod judge;
 pub mod mcp;
 pub mod memo;
