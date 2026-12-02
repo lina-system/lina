@@ -31,6 +31,10 @@ the order of the reply. The turn's stream carries `approval.request` or `clarify
 `GET /api/lina/approvals` lists the pending approvals in the order they were asked. A pending clarify question is
 on the talk stream only.
 
+A call of an MCP server's tool may also ask while it runs: a form the server sends becomes clarify questions
+([mcp.md](mcp.md#what-a-server-asks-during-a-call)). A stop then withdraws the question, and the call gets an
+`outcome_unknown` row, since it had started.
+
 ## A stop while the person is asked
 
 A stop on the stop path ([talk.md](talk.md#the-stop-path)) ends the turn as `interrupted` and withdraws its
