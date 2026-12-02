@@ -1,4 +1,7 @@
-import type { GoalItem } from "../api/client";
+import type { GoalItem, Item, Run } from "../api/client";
+import { imagesOnly } from "../markdown";
+import { dayLabel } from "../time";
+import { SEP, W } from "../words";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
 export type GoalCounts = { tasks_verified: number | null; tasks_planned: number | null };
@@ -7,4 +10,107 @@ export type GoalCounts = { tasks_verified: number | null; tasks_planned: number 
 export function goalCounts(goal: GoalItem): GoalCounts {
   const part = goal.goal as Partial<GoalCounts>;
   return { tasks_verified: part.tasks_verified ?? null, tasks_planned: part.tasks_planned ?? null };
+}
+
+/**
+ * An option as its tile shows it: one markdown image (`![label](address)`) is a picture with its label, any other
+ * option is its own label. The answer sent is always the option as the item holds it.
+ */
+export function optionOf(option: string): { label: string; picture: string | null } {
+  const images = imagesOnly(option);
+  return images?.length === 1 ? { label: images[0].alt, picture: images[0].src } : { label: option, picture: null };
+}
+
+/** A done card's result file: the first artifact of the newest run that has one, the task's own or its goal's tasks'. */
+export function resultFile(item: Item, rows: readonly Item[]): string | null {
+  const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
+  let newest: Run | null = null;
+  for (const task of tasks) for (const run of task.kind === "task" ? task.task.runs : []) if (run.artifacts.length && (!newest || run.at > newest.at)) newest = run;
+  return newest?.artifacts[0] ?? null;
+}
+
+/** The mark on a card's left. Only the checkbox is a control. */
+export type Mark =
+  | { readonly kind: "checkbox"; readonly ticked: boolean }
+  | { readonly kind: "question" }
+  /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
+  | { readonly kind: "ring"; readonly part: number }
+  | { readonly kind: "done" }
+  | { readonly kind: "task"; readonly step: "not_started" | "going" | "passed" };
+
+export interface CardOption {
+  /** The option as the item holds it: what a tap sends. */
+  readonly value: string;
+  readonly label: string;
+  readonly picture: string | null;
+  readonly recommended: boolean;
+}
+
+/** One item as one object (lina-app#293): its card in the chat and its row in a list draw this, the same state and words. */
+export interface Card {
+  readonly id: string;
+  readonly mark: Mark;
+  readonly title: string;
+  /** A done card, and a to-do while its tick shows. */
+  readonly struck: boolean;
+  /** The agent whose face starts the status line. */
+  readonly agent: string;
+  readonly status: string;
+  /** An answered question: one line with the green check. */
+  readonly folded: boolean;
+  /** An open question's tiles, the recommended one first. */
+  readonly options: readonly CardOption[];
+  /** Every option is a picture: two tiles in a row. */
+  readonly pictures: boolean;
+  /** "All the rest as recommended" shows under the tiles. */
+  readonly rest: boolean;
+  /** A done card's result file. */
+  readonly file: string | null;
+}
+
+export interface CardContext {
+  /** The open and the final rows: a question's goal, the questions that wait for one goal, a goal's tasks. */
+  readonly rows: readonly Item[];
+  /** Each agent's name by its id. */
+  readonly names: ReadonlyMap<string, string>;
+  /** Today on the person's calendar, YYYY-MM-DD. */
+  readonly today: string;
+  /** The person's tick on this to-do shows, before its answer is sent. */
+  readonly ticked: boolean;
+}
+
+const closed = (item: Item) => item.state === "done" || item.state === "dropped";
+
+export function cardOf(item: Item, context: CardContext): Card {
+  const name = context.names.get(item.agent) || item.agent;
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, file: null };
+  if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
+  if (item.kind === "goal") {
+    if (closed(item)) return { ...card, struck: true, file: resultFile(item, context.rows) };
+    const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
+    const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
+    const status = item.state === "stuck" ? [W.stuck, item.line || item.detail[0]].filter(Boolean).join(SEP) : item.line;
+    return { ...card, mark: { kind: "ring", part }, status };
+  }
+  if (!item.todo.options.length) {
+    const done = closed(item);
+    const due = item.due === null ? null : item.due === context.today ? W.dueToday : dayLabel(item.due);
+    return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
+  }
+  if (closed(item)) {
+    const answer = item.todo.answer === null ? "" : optionOf(item.todo.answer).label;
+    return { ...card, folded: true, title: item.line || [item.title, answer].filter(Boolean).join(SEP), status: "" };
+  }
+  const recommend = item.todo.recommend;
+  const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(value), recommended: value === recommend }));
+  const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
+  const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
+  return {
+    ...card,
+    mark: { kind: "question" },
+    status: goal?.title || name,
+    options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
+    pictures: options.every((option) => option.picture !== null),
+    rest: recommend !== "" && waiting >= 2,
+  };
 }
