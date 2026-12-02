@@ -144,7 +144,7 @@ def test_claiming_marks_the_machine_and_the_next_probe_sees_it(machine):
 
     install_state.mark_machine_used()
 
-    assert install_state.existing_install()
+    assert install_state.probe().existing
 
 
 def test_gateway_service_definitions_name_their_homes(tmp_path, monkeypatch):

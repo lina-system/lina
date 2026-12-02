@@ -19,8 +19,7 @@ from hermes_cli import auth as auth_mod
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError,
-    PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
-    resolve_nous_runtime_credentials,
+    PROVIDER_REGISTRY, _qwen_base_url, format_auth_error, resolve_provider,
     resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
 )
@@ -28,7 +27,7 @@ from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_cli.providers import is_actual_route
 from hermes_cli.removed_routes import raise_if_removed
-from utils import base_url_host_matches, base_url_hostname, env_int
+from utils import base_url_host_matches, base_url_hostname
 
 
 # A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
@@ -255,14 +254,6 @@ def _host_gated_env_key_candidates(base_url: str, *, ollama: bool) -> list:
                          _host_derived_api_key(base_url)]
 
 
-def _nous_min_key_ttl() -> int:
-    return max(60, env_int("HERMES_NOUS_MIN_KEY_TTL_SECONDS", 1800))
-
-
-def _resolve_nous_creds() -> dict[str, Any]:
-    return resolve_nous_runtime_credentials(timeout_seconds=float(get_secret_str("HERMES_NOUS_TIMEOUT_SECONDS", "15")))
-
-
 def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     """Shared tail for the api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
     for OpenAI-compatible models), then the Actual base-URL normalization."""
@@ -371,20 +362,6 @@ def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, ta
                     requested_provider=requested_provider)
 
 
-def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
-    state = auth_mod.get_provider_auth_state("nous") or {}
-    base_url = (explicit_base_url or _nous_inference_env_override()
-                or str(state.get("inference_base_url") or auth_mod.DEFAULT_NOUS_INFERENCE_URL).strip().rstrip("/"))
-    # The agent_key compatibility field is used for inference only when it holds a NAS invoke JWT;
-    # raw OAuth access_token fallback is handled by resolve_nous_runtime_credentials().
-    api_key = api_key or (str(state.get("agent_key") or "").strip() if _agent_key_is_usable(state, _nous_min_key_ttl()) else "")
-    api_key, base_url, expires_at = _creds_fallback(api_key, explicit_base_url, base_url,
-                                                    state.get("agent_key_expires_at") or state.get("expires_at"), "expires_at",
-                                                    _resolve_nous_creds)
-    return _runtime("nous", "chat_completions", base_url, api_key, source="explicit",
-                    expires_at=expires_at, requested_provider=requested_provider)
-
-
 def _actual_local_key(provider: str, api_key: str, base_url: str) -> str:
     """Actual Computer's loopback daemon speaks a no-auth local API — substitute the placeholder key."""
     return ACTUAL_LOCAL_NOAUTH_PLACEHOLDER if provider == "actual" and not api_key and is_actual_local_base_url(base_url) else api_key
@@ -420,7 +397,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
 # Providers with a dedicated explicit-credential builder; everything else goes through the
 # registry ``api_key`` path (or None when the provider takes no explicit creds).
 _EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
-    "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
+    "qwen-oauth": _explicit_qwen,
 }
 
 
@@ -457,8 +434,6 @@ class _OAuthRuntimeSpec:
 # ``resolve`` entries are late-bound lambdas so tests can monkeypatch the module-level
 # ``resolve_*_runtime_credentials`` names.
 _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
-    "nous": _OAuthRuntimeSpec(_resolve_nous_creds, "chat_completions", "portal", "expires_at",
-                              "Auto-detected Nous provider but credentials failed"),
     "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
                                     "expires_at_ms", "Qwen OAuth credentials failed"),
 }
@@ -596,7 +571,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       3. named custom provider / bare-custom direct alias
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
       5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
-      6. OAuth specs (nous/qwen; "auto" swallows AuthError, logs, and stamps it on a
+      6. OAuth specs (qwen; "auto" swallows AuthError, logs, and stamps it on a
          keyless fallback as ``auth_error``) → registry api_key providers
       7. OpenRouter / bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.

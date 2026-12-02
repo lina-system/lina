@@ -1,7 +1,7 @@
-"""The install-wide record behind the free tier's sign-in offer: first due a fixed delay after the first
-finished task, then again only after another finished task and never sooner than the back-off since
-the previous offer; each due offer is claimable exactly once, and only while the user is on the free
-tier."""
+"""The install-wide record behind the connectors guest's sign-in offer: first due a fixed delay after the
+first finished task, then again only after another finished task and never sooner than the back-off
+since the previous offer; each due offer is claimable exactly once, and only while the user is a guest
+that connected an app."""
 
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ class _Clock:
 @pytest.fixture
 def clock(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "root" / "profiles" / "setup"))
-    monkeypatch.setattr(anon_auth, "free_inference_active", lambda state=None: True)
+    monkeypatch.setattr(anon_auth, "current_nous_state", lambda: {
+        "auth_method": anon_auth.ANON_AUTH_METHOD, free_tier_offer.CONNECTED_APP_FLAG: True})
+    monkeypatch.setattr(anon_auth, "guest_allowed", lambda: True)
     fake = _Clock()
     monkeypatch.setattr(free_tier_offer, "_clock", fake)
     return fake
@@ -104,30 +106,18 @@ def test_record_is_install_wide_across_profiles(clock, tmp_path, monkeypatch):
     assert free_tier_offer.offer_due_in() == DELAY
 
 
-def test_never_offered_off_the_free_tier(clock, monkeypatch):
-    """Signed in, a connector-only guest, or off the desktop backend: the trial carries nothing here."""
-    free_tier_offer.record_task_done()
-    clock.now += DELAY
-    monkeypatch.setattr(anon_auth, "free_inference_active", lambda state=None: False)
-    assert free_tier_offer.offer_due_in() is None
-    assert free_tier_offer.claim_offer() is False
-
-
-@pytest.mark.parametrize("guest,connected,trial,allowed,offered", [
-    (True, True, False, True, True),     # a guest on its own key that connected an app
-    (True, False, False, True, False),   # a guest that connected nothing
-    (True, True, True, True, False),     # the trial makes its own offer
-    (False, True, False, True, False),   # signed in: no guest, no offer
-    (True, True, False, False, False),   # nous.guest: false, the guest left on disk
-], ids=["connector-guest", "nothing-connected", "on-trial", "signed-in", "guests-off"])
-def test_connector_offer_is_only_for_a_guest_that_connected_an_app_without_the_trial(
-        clock, monkeypatch, guest, connected, trial, allowed, offered):
+@pytest.mark.parametrize("guest,connected,allowed,offered", [
+    (True, True, True, True),     # a guest that connected an app
+    (True, False, True, False),   # a guest that connected nothing
+    (False, True, True, False),   # signed in: no guest, no offer
+    (True, True, False, False),   # nous.guest: false, the guest left on disk
+], ids=["connector-guest", "nothing-connected", "signed-in", "guests-off"])
+def test_connector_offer_is_only_for_a_guest_that_connected_an_app(
+        clock, monkeypatch, guest, connected, allowed, offered):
     state = {"auth_method": anon_auth.ANON_AUTH_METHOD if guest else "device_code"}
     if connected:
         state[free_tier_offer.CONNECTED_APP_FLAG] = True
     monkeypatch.setattr(anon_auth, "current_nous_state", lambda: state)
-    monkeypatch.setattr(anon_auth, "free_inference_active", lambda state=None: trial)
     monkeypatch.setattr(anon_auth, "guest_allowed", lambda: allowed)
     free_tier_offer.record_task_done(free_tier_offer.CONNECTOR)
     assert free_tier_offer.offer_due_in(free_tier_offer.CONNECTOR) == (DELAY if offered else None)
-    assert free_tier_offer.offer_due_in() is None  # the trial's record is its own

@@ -579,7 +579,7 @@ from hermes_cli.setup_tts import setup_tts
 from hermes_cli.setup_terminal import setup_terminal_backend
 from hermes_cli.setup_platforms import setup_gateway
 from hermes_cli.setup_summary import _print_setup_summary
-from hermes_cli.setup_quick import _run_portal_one_shot, _run_quick_setup
+from hermes_cli.setup_quick import _run_quick_setup
 
 
 # ── Main Wizard Orchestrator ──
@@ -648,7 +648,7 @@ _FIRST_TIME_MODES = (
 
 
 def _run_setup_wizard_impl(args):
-    """Run the interactive setup wizard: full/quick (auto-detected), ``--portal``, or one
+    """Run the interactive setup wizard: full/quick (auto-detected), or one
     ``hermes setup <section>`` from SETUP_SECTIONS."""
     from hermes_cli.config import is_managed, managed_error
     if is_managed():
@@ -672,9 +672,6 @@ def _run_setup_wizard_impl(args):
     # Non-interactive environments (headless SSH, Docker, CI/CD)
     if getattr(args, 'non_interactive', False) or not is_interactive_stdin():
         print_noninteractive_setup_guidance("Running in a non-interactive environment (no TTY detected).")
-        return
-    if getattr(args, "portal", False):  # one-shot Nous Portal setup; skips the rest
-        _run_portal_one_shot(config)
         return
     section = getattr(args, "section", None)
     if section:

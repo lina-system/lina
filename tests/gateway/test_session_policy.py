@@ -430,23 +430,6 @@ def test_frozen_launch_url_override_wins_over_the_named_route(tmp_path, monkeypa
     assert runtime['base_url'] == 'https://b.fixture.example/v1'
 
 
-def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):
-    """A not-yet-built session with no launch model/provider runs on ``nous/welcome`` on the free
-    tier (the agent build pins it), so ``session.info`` says so; an explicit launch model stands."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-    from gateway.session_local import _lazy_model
-    from gateway.session_policy import build_policy
-    from hermes_cli import anon_auth
-    authority = SimpleNamespace(runner=None, profile_id='fixture')
-    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
-    configured = replace(build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'cfg-model'}}), model='cfg-model')
-    assert _lazy_model(authority, configured) == anon_auth.GUEST_MODEL
-    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == 'pick'
-    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
-    assert _lazy_model(authority, configured) == 'cfg-model'
-
-
 def test_run_budget_is_a_frozen_launch_option(tmp_path):
     """`hermes chat --run-budget N` (main: AIAgent(run_budget_seconds=N)): frozen as the session's
     agent.run_budget_seconds; the profile's own value applies without the flag; junk is refused."""

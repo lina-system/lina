@@ -76,10 +76,7 @@ def holds_auth_locks() -> bool:
 
 @pytest.fixture
 def portal(monkeypatch, tmp_path):
-    fake = install_portal(monkeypatch, tmp_path, ClaimPortal())
-    # The settle reads the recommended default from the Portal; that is not under test here.
-    monkeypatch.setattr("hermes_cli.anon_auth.settle_after_upgrade", lambda _s: {"model": "", "changed": False})
-    return fake
+    return install_portal(monkeypatch, tmp_path, ClaimPortal())
 
 
 def _mint_guest() -> str:
@@ -114,19 +111,6 @@ def _persist(account):
     guest_handoff.drain()
 
 
-def _step_up(account, monkeypatch):
-    from hermes_cli import auth
-    monkeypatch.setattr(auth, "_nous_device_code_login", lambda **_kw: account)
-    auth.step_up_nous_billing_scope(open_browser=False)
-
-
-def _login_nous(account, monkeypatch):
-    from hermes_cli import auth, auth_nous
-    monkeypatch.setattr(auth, "_nous_device_code_login", lambda **_kw: account)
-    monkeypatch.setattr(auth_nous, "_pick_nous_model_after_login", lambda *_a: None)
-    auth_nous._login_nous(SimpleNamespace(), auth.PROVIDER_REGISTRY["nous"])
-
-
 def _subscription_login(account, monkeypatch):
     from hermes_cli import auth, nous_subscription
     monkeypatch.setattr(auth, "_nous_device_code_login", lambda **_kw: account)
@@ -148,8 +132,6 @@ def _sibling_adoption(account, monkeypatch, tmp_path):
 
 WRITERS = {
     "persist_nous_credentials": lambda a, mp, tp: _persist(a),
-    "step_up_nous_billing_scope": lambda a, mp, tp: _step_up(a, mp),
-    "_login_nous": lambda a, mp, tp: _login_nous(a, mp),
     "nous_subscription_login": lambda a, mp, tp: _subscription_login(a, mp),
     "shared_store_adoption": _sibling_adoption,
 }
@@ -390,14 +372,12 @@ def test_gone_on_a_first_attempt_reads_as_neutral(portal):
 
 
 def test_a_long_lived_process_with_a_guest_still_runs_the_handoff_worker(portal, monkeypatch):
-    from hermes_cli import guest_handoff, nous_auth_keepalive
-    monkeypatch.setattr(nous_auth_keepalive, "get_provider_auth_state",
-                        lambda _p: {"auth_method": "anonymous", "anon_token": "anon_x"})
+    from hermes_cli import guest_handoff
     try:
-        nous_auth_keepalive.start_nous_auth_keepalive()
+        guest_handoff.start_worker()
         assert guest_handoff._worker_thread is not None and guest_handoff._worker_thread.is_alive()
     finally:
-        nous_auth_keepalive.stop_nous_auth_keepalive()
+        guest_handoff.stop_worker()
     assert guest_handoff._worker_thread is None
 
 

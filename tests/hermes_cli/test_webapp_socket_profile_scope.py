@@ -1,22 +1,17 @@
 """The Webapp's gateway socket answers for the profile its ticket names, on a multiplexed gateway.
 
 A browser tab's ``/api/ws`` reaches the gateway through the dashboard mount (``chat_ws.gateway_ws``),
-not the native ticket path (``gateway/run_api.py``) that wraps the socket in ``owner_scope``. The
-authority answers ``-32601`` for ``billing.state``, so the frame falls back to the legacy handler,
-which reads the Nous Portal override through the socket's scope: unbound, a multiplexed gateway
-refused the read (``UnscopedSecretError`` -> "no profile secret scope on a multiplexed call") and the
-token went to the default Portal. ``dispatch_legacy`` binds a non-launch ticket's profile; a
-launch-profile socket relies on ``gateway_ws``'s own scope.
+not the native ticket path (``gateway/run_api.py``) that wraps the socket in ``owner_scope``. A profile
+ticket with no authority bound is refused rather than served as the launch profile.
 
-Real ``gateway_ws``, ``handle_ws``, session authorities, legacy fallback and billing handler; only
-the upgrade gate (which stamps the ticket's identity and home on the socket) and HTTP are substituted.
+Real ``gateway_ws``, ``handle_ws`` and session authorities; only the upgrade gate (which stamps the
+ticket's identity and home on the socket) and HTTP are substituted.
 """
 
 import asyncio
 import base64
 import io
 import json
-import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,7 +48,7 @@ def gateway(tmp_path, monkeypatch):
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_authority import SessionAuthority
-    from hermes_cli import auth, nous_account, nous_billing
+    from hermes_cli import auth, nous_account
     from hermes_state import SessionDB
     from hermes_state_runtime import begin_runtime_epoch
     from tui_gateway import launch_profile_policy, server
@@ -64,14 +59,12 @@ def gateway(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared-auth"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    for key in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL", "NOUS_INFERENCE_BASE_URL",
-                "HERMES_DEV_BILLING_FIXTURE", "HERMES_DEV_SUBSCRIPTION_FIXTURE", "HERMES_DEV_CREDITS_FIXTURE"):
+    for key in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL", "NOUS_INFERENCE_BASE_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
     monkeypatch.setattr(server, "_hermes_home", str(launch))
     monkeypatch.setattr(server, "_served_profile_homes", set())
     monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
-    monkeypatch.setattr(nous_billing, "_token_cache", {})
     nous_account.reset_nous_portal_account_info_cache()
     previous = secret_scope.is_multiplex_active()
     launch_profile_policy.activate_multi_profile_hosting()
@@ -153,29 +146,9 @@ class _Socket:
         return next(frame for frame in self.sent if frame.get("id") == req_id)
 
 
-def _billing_state_over_socket(gateway, ticket_home):
-    from hermes_cli.web_routers import chat_ws
-    ws = _Socket(gateway.authority, [{"jsonrpc": "2.0", "id": "bill", "method": "billing.state", "params": {}}],
-                 ticket_home)
-    gateway.portal_hits.clear()
-    asyncio.run(chat_ws.gateway_ws(ws))
-    assert ws.closed is None, ws.closed
-    return ws.reply("bill"), list(gateway.portal_hits)
-
-
-def test_billing_state_on_a_webapp_socket_reaches_its_tickets_profile_portal(gateway, caplog):
-    with caplog.at_level(logging.WARNING):
-        seen = [_billing_state_over_socket(gateway, home) for home in (gateway.b, gateway.launch, gateway.b)]
-
-    for (reply, hits), label in zip(seen, ("b", "launch", "b")):
-        assert reply["result"]["logged_in"] is True, reply
-        assert hits and set(hits) == {f"{label}-portal.invalid"}, (label, hits)
-    assert "no profile secret scope" not in caplog.text
-
-
 def test_a_profile_ticket_with_no_authority_bound_is_refused_not_served_as_the_launch_profile(gateway):
     from hermes_cli.web_routers import chat_ws
-    ws = _Socket(None, [{"jsonrpc": "2.0", "id": "bill", "method": "billing.state", "params": {}}], gateway.b)
+    ws = _Socket(None, [{"jsonrpc": "2.0", "id": "status", "method": "free_tier.status", "params": {}}], gateway.b)
 
     asyncio.run(chat_ws.gateway_ws(ws))
 

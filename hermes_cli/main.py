@@ -1633,16 +1633,6 @@ def cmd_gateway(args):
     gateway_command(args)
 
 
-def cmd_proxy(args):
-    """Local OpenAI-compatible proxy to OAuth providers."""
-    # aiohttp is an extras install; keep it off the common path.
-    from hermes_cli.proxy.cli import cmd_proxy as _cmd_proxy
-
-    rc = _cmd_proxy(args)
-    if isinstance(rc, int) and rc != 0:
-        raise SystemExit(rc)
-
-
 def _forward_command(name: str, module: str, attr: str, *, forward_return: bool = False, doc: str = ""):
     """A ``hermes <cmd>`` handler that hands ``args`` to ``<module>.<attr>``.
 
@@ -2588,8 +2578,8 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "dump", "egress", "eval", "fallback", "gateway", "hooks", "import", "insights",
         "kanban", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate", "moa",
         "journey", "memory-graph", "learning",
-        "model", "monitoring", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
-        "project", "proxy",
+        "model", "monitoring", "pairing", "pause", "peer", "pets", "plugins", "profile",
+        "project",
         "prompt-size",
         "resume",
         "messages", "send", "sessions", "setup",
@@ -3030,12 +3020,10 @@ def _build_cli_parser():
     build_worktree_parser(subparsers)
     build_browser_parser(subparsers)
     build_secrets_parser(subparsers)
-    # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
+    # OUTBOUND egress firewall.
     build_egress_parser(subparsers)
     build_migrate_parser(subparsers)
-    build_gateway_parser(
-        subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
-    )
+    build_gateway_parser(subparsers, cmd_gateway=cmd_gateway, cmd_gateway_enroll=cmd_gateway_enroll)
 
     # LSP is optional — a registration failure must not break the CLI.
     try:
@@ -3059,9 +3047,6 @@ def _build_cli_parser():
 
     from hermes_cli.subcommands.peer import build_peer_parser
     build_peer_parser(subparsers)
-
-    from hermes_cli.portal_cli import add_parser as _add_portal_parser
-    _add_portal_parser(subparsers)
 
     from hermes_cli.kanban import build_parser as _build_kanban_parser
     _build_kanban_parser(subparsers).set_defaults(func=cmd_kanban)

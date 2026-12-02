@@ -834,9 +834,6 @@ DEFAULT_CONFIG = {
         # and was never superseded by a successful write to the same path (catches "half the
         # parallel patches failed, model claims success").
         "file_mutation_verifier": True,
-        # Nous credits status-bar notices (usage bands, grant-spent, depleted/restored). False mutes
-        # them; balance data and /usage keep working.
-        "credits_notices": True,
         # Append a one-line explanation when a turn ends with no usable reply (empty after retries,
         # truncated stream, pending tool result, iteration/budget limit) instead of the bare
         # "(empty)" sentinel.
@@ -2517,14 +2514,9 @@ DEFAULT_CONFIG = {
     },
 
     "nous": {
-        # Upper bound (seconds) on the Nous auth keepalive tick, which derives from the
-        # server-issued credential lifetime (raising above it has no effect). 0 disables the
-        # keepalive thread.
-        "keepalive_interval_seconds": 900,
-        # Nous free tier: with no other provider configured, Hermes sets up a free Nous identity on
-        # first use (inference on nous/welcome + connectors) and offers `/login` (terminal:
-        # `hermes auth upgrade`) to sign in. false turns the free tier off entirely: nothing is set
-        # up and nothing is used.
+        # Nous connectors guest: on the first hosted connector action Hermes sets up a free Nous
+        # identity for connectors and offers `/login` (terminal: `hermes auth upgrade`) to sign in.
+        # false turns it off: nothing is set up and nothing is used.
         "guest": True,
     },
     # Embedding endpoint settings read by agent/embedding_client.py. max_request_chars: characters of text

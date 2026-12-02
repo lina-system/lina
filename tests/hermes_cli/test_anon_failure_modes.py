@@ -15,7 +15,7 @@ import pytest
 from hermes_cli import anon_auth, anon_sign_in, free_tier_bootstrap
 from hermes_cli.auth import _load_auth_store
 
-from tests.hermes_cli.anon_portal import PORTAL, WELCOME, as_local_desktop_backend, claimed_trial, install_portal
+from tests.hermes_cli.anon_portal import install_portal
 
 
 @pytest.fixture
@@ -26,15 +26,6 @@ def nas(monkeypatch, tmp_path):
 def _mint_error(nas) -> anon_auth.AuthError:
     with pytest.raises(anon_auth.AuthError) as exc:
         anon_auth.ensure_portal_identity(explicit=True)
-    return exc.value
-
-
-def _exchange_error(nas, monkeypatch) -> anon_auth.AuthError:
-    """Claim the trial (the credential is persisted before any exchange), then exchange it at first use."""
-    from hermes_cli.auth_nous import resolve_nous_runtime_credentials
-    assert anon_auth.is_guest_state(claimed_trial(monkeypatch))
-    with pytest.raises(anon_auth.AuthError) as exc:
-        resolve_nous_runtime_credentials()
     return exc.value
 
 
@@ -69,25 +60,6 @@ class TestNasRefusalCodes:
         assert err.code == anon_auth.ANON_RATE_LIMITED and err.retry_after == 42
         assert "about a minute" in str(err)
         assert anon_auth.last_mint_failure()["retry_after"] == 42
-
-    def test_proof_of_work_is_deferred_with_the_agreed_sentence(self, nas, monkeypatch):
-        nas.token_response = httpx.Response(428, json={"error": "pow_required", "pow": {"bits": 31}})
-        err = _exchange_error(nas, monkeypatch)
-        assert err.code == anon_auth.ANON_POW_REQUIRED and err.retryable is False
-        assert "proof of work" in str(err)
-        # The credential from ``create`` is kept, so a later NAS without PoW exchanges it instead
-        # of minting again.
-        assert anon_auth.is_guest_state(_load_auth_store()["providers"]["nous"])
-        assert nas.creates() == 1
-
-    def test_locked_account_is_dead_and_never_replaced(self, nas, monkeypatch):
-        nas.token_response = httpx.Response(403, json={"error": "account_locked"})
-        err = _exchange_error(nas, monkeypatch)
-        assert isinstance(err, anon_auth.AnonCredentialDead)
-        assert err.code == anon_auth.ANON_ACCOUNT_LOCKED
-        # Retired, and NOT replaced by a fresh identity: the way forward is a sign-in.
-        assert "nous" not in _load_auth_store().get("providers", {})
-        assert nas.creates() == 1
 
     def test_a_locked_account_is_never_replaced_through_connectors_either(self, nas):
         from hermes_cli.auth import _auth_store_lock, _save_auth_store
@@ -174,11 +146,9 @@ class TestMintCooldown:
 
 
 def _failed_claim(nas, monkeypatch) -> anon_auth.AuthError:
-    """The desktop's welcome-trial claim, refused by the service (boot itself never mints)."""
-    from hermes_cli import welcome_trial
-    as_local_desktop_backend(monkeypatch)
+    """A guest mint refused by the service (boot itself never mints)."""
     with pytest.raises(anon_auth.AuthError) as exc:
-        welcome_trial.claim_desktop_free_tier()
+        anon_auth.ensure_portal_identity(explicit=True)
     return exc.value
 
 
@@ -188,18 +158,13 @@ class TestBootstrapRecord:
             429, json={"error": "temporarily_unavailable"}, headers={"Retry-After": "30"})
         _failed_claim(nas, monkeypatch)
         record = free_tier_bootstrap.run_bootstrap(announce=False)
-        assert record.has_identity is False and record.free_tier_account is False
+        assert record.has_identity is False
         assert record.failure["error_code"] == anon_auth.ANON_RATE_LIMITED
         assert record.failure["retryable"] is True and 28 <= record.failure["retry_after"] <= 30
         assert record.failure_fields() == {
             "error": record.error, "error_code": anon_auth.ANON_RATE_LIMITED, "retryable": True,
             "retry_after": record.failure["retry_after"]}
         assert nas.creates() == 1, "the boot record never retries the mint"
-
-    def test_a_claimed_trial_carries_no_failure_block(self, nas, monkeypatch):
-        claimed_trial(monkeypatch)
-        record = free_tier_bootstrap.run_bootstrap(announce=False)
-        assert record.free_tier_account is True and record.failure_fields() == {}
 
     def test_a_refresh_re_inventories_so_a_provider_connected_meanwhile_keeps_inference(self, nas, monkeypatch):
         nas.raise_transport = httpx.ConnectTimeout("no route")
@@ -210,18 +175,6 @@ class TestBootstrapRecord:
         record = free_tier_bootstrap.refresh_record(announce=False)
         assert record.other_providers is True and record.provider_configured is True
         assert _load_auth_store().get("active_provider") != "nous"
-
-    def test_the_desktop_retry_refreshes_the_boot_record(self, nas, monkeypatch):
-        from hermes_cli import welcome_trial
-        nas.raise_transport = httpx.ConnectTimeout("no route")
-        _failed_claim(nas, monkeypatch)
-        free_tier_bootstrap.run_bootstrap(announce=False)
-        nas.raise_transport = None
-        assert welcome_trial.claim_desktop_free_tier(force=True) is not None   # the user's retry
-        record = free_tier_bootstrap.refresh_record(announce=False)
-        assert record.free_tier_account is True and record.failure_fields() == {}
-        assert free_tier_bootstrap.current_record() is record
-
 
 # --- Signing in while the service misbehaves ------------------------------------------------------
 
@@ -254,18 +207,6 @@ class TestSignInFailures:
 
 
 # --- The dev-only host override ------------------------------------------------------------------
-
-
-def test_extra_welcome_hosts_make_a_local_stand_in_the_welcome_host(monkeypatch):
-    """``HERMES_EXTRA_WELCOME_HOSTS`` (env-only) extends the ROUTE predicate so a rehearsal against a
-    local stand-in gets the free tier's rules — including the route-keyed dark-tier 403."""
-    monkeypatch.delenv("HERMES_EXTRA_WELCOME_HOSTS", raising=False)
-    assert anon_auth.route_is_welcome_host("http://127.0.0.1:8765/v1") is False
-    monkeypatch.setenv("HERMES_EXTRA_WELCOME_HOSTS", "127.0.0.1, localhost")
-    assert anon_auth.route_is_welcome_host("http://127.0.0.1:8765/v1") is True
-    assert anon_auth.route_is_welcome_host("http://localhost:9/v1") is True
-    assert anon_auth.welcome_route_refusal(403, "You tried to access something", "http://127.0.0.1:8765/v1") == "tier_disabled"
-    assert anon_auth.route_is_welcome_host("https://inference-api.nousresearch.com/v1") is False
 
 
 # --- The spoken wait -----------------------------------------------------------------------------

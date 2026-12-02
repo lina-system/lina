@@ -270,7 +270,7 @@ class RustHostSupervisor(HostSupervisor):
                 detail = detail.replace(agent.api_key, "[REDACTED]")
             error = _ProviderFailure(failure, detail)
         return error, classify_api_error(
-            error, provider=agent.provider, model=agent.model, base_url=self.endpoint, api_key=agent.api_key,
+            error, provider=agent.provider, model=agent.model, base_url=self.endpoint,
         )
 
     def terminal_details(self, frame: dict) -> dict:
@@ -561,7 +561,6 @@ class RustHostSupervisor(HostSupervisor):
     def _answer_model_retry(self, frame):
         from agent.error_classifier import FailoverReason
         from agent.retry_utils import is_zai_coding_overload_error, provider_error_backoff
-        from agent.turn_recovery import free_tier_cooldown_ends_turn
         from tui_gateway import server
 
         check = ModelRetry.model_validate(frame)
@@ -573,8 +572,7 @@ class RustHostSupervisor(HostSupervisor):
                 rate_limited = verdict.reason in (FailoverReason.rate_limit, FailoverReason.upstream_rate_limit)
                 if (check.failure.attempts < agent._api_max_retries and verdict.retryable
                         and verdict.reason in (FailoverReason.rate_limit, FailoverReason.upstream_rate_limit,
-                                               FailoverReason.overloaded, FailoverReason.server_error, FailoverReason.timeout)
-                        and not (rate_limited and free_tier_cooldown_ends_turn(agent, error, self.endpoint))):
+                                               FailoverReason.overloaded, FailoverReason.server_error, FailoverReason.timeout)):
                     adaptive = rate_limited or is_zai_coding_overload_error(
                         base_url=self.endpoint, model=agent.model, error=error,
                     )

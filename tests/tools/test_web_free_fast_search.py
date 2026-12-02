@@ -28,9 +28,6 @@ def _nous_state(claims: dict, auth_method: str) -> dict:
     # anon_auth persists the tier alongside the token.
     if claims.get("account_tier"):
         state["account_tier"] = claims["account_tier"]
-    if auth_method == "anonymous":
-        from hermes_cli.anon_auth import WELCOME_CLAIM_FLAG
-        state[WELCOME_CLAIM_FLAG] = True
     return state
 
 

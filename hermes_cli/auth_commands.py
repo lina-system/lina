@@ -51,11 +51,9 @@ def _nous_oauth_login(args) -> None:
     timeout = getattr(args, "timeout", None) or 15.0
 
     def _persist(creds: dict, what: str) -> None:
-        from hermes_cli.anon_auth import settle_after_upgrade
         from hermes_cli.guest_handoff import drain, result_lines
         auth_mod.persist_nous_credentials(creds)
         handoff = drain()  # a replaced free tier hands its apps over once the save lands
-        settle_after_upgrade(creds)  # a config left on the free tier's route moves to the account
         print(f'{what} nous OAuth {"device-code " if what == "Saved" else ""}credentials.')
         for line in (line for view in handoff for line in result_lines(view)):
             print(f"  {line}")
@@ -125,12 +123,6 @@ def auth_refresh_command(args) -> None:
     raise SystemExit(f"{provider} renews its sign-in on use; `hermes auth refresh` applies to plugin sign-ins.")
 
 
-def _free_tier_lines() -> tuple[str, str]:
-    """The two-line free-tier rendering shared by every auth display surface (R-USR-1)."""
-    from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
-    return f"{FREE_TIER_LABEL} · {GUEST_MODEL}", UPGRADE_HINT
-
-
 def _moved_auth_hint(action: str, provider: str) -> str:
     """``hermes auth status|logout spotify`` after Spotify left core."""
     from hermes_cli.left_core_migration import moved_command_hint
@@ -146,12 +138,6 @@ def auth_status_command(args) -> None:
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
     status = auth_mod.get_auth_status(provider)
-    if status.get("free_tier"):
-        # Free tier: not an account login, so no account fields; point at the upgrade path.
-        label, hint = _free_tier_lines()
-        print(f"{provider}: {label}")
-        print(f"  {hint}")
-        return
     if not status.get("logged_in"):
         reason = status.get("error")
         print(f"{provider}: logged out" + (f" ({reason})" if reason else ""))

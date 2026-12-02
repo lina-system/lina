@@ -5,8 +5,7 @@ from __future__ import annotations
 
 def build_egress_parser(subparsers) -> None:
     """Attach the ``egress`` subcommand to ``subparsers``."""
-    # OUTBOUND egress firewall (iron-proxy); `hermes proxy` is the separate INBOUND
-    # OAuth-aggregator reverse proxy.
+    # OUTBOUND egress firewall (iron-proxy).
     egress_parser = subparsers.add_parser(
         "egress", help="Manage the iron-proxy egress credential-injection firewall",
         description="Manage iron-proxy, the optional TLS-intercepting egress firewall "

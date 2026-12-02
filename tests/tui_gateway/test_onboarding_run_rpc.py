@@ -36,7 +36,7 @@ def _onboarding(home: Path) -> dict:
 def test_state_answers_run_and_eligible(launched_under_work, monkeypatch):
     root, _work = launched_under_work
     # The user's own "work" profile is install history, so an unset flag is not due, and on the
-    # desktop's local backend nothing carries a first chat: the trial is never claimed on a used machine.
+    # desktop's local backend nothing carries a first chat until a provider is configured.
     as_local_desktop_backend(monkeypatch)
     for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NOUS_API_KEY"):
         monkeypatch.delenv(var, raising=False)

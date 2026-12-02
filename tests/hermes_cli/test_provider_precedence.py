@@ -6,9 +6,8 @@ over a stale logged-in OAuth `active_provider` in auth.json. Before the fix,
 explicit choice — e.g. a user OAuth-logged-into Anthropic but with
 OPENAI_API_KEY exported (or model.provider set) got routed to Anthropic.
 """
-import pytest
 
-from hermes_cli.auth import resolve_provider, AuthError
+from hermes_cli.auth import resolve_provider
 
 
 def _login(monkeypatch, provider_id):
@@ -53,56 +52,3 @@ class TestProviderPrecedence:
         _login(monkeypatch, "qwen-oauth")
         _config(monkeypatch, {})  # empty model config, no provider
         assert resolve_provider("auto") == "qwen-oauth"
-
-
-@pytest.fixture
-def portal(monkeypatch, tmp_path):
-    from tests.hermes_cli.anon_portal import install_portal
-    return install_portal(monkeypatch, tmp_path)
-
-
-def _never_mint(monkeypatch):
-    """The resolver is a READ: any call into the creator from inside it is a bug."""
-    monkeypatch.setattr("hermes_cli.anon_auth.ensure_portal_identity",
-                        lambda **kw: (_ for _ in ()).throw(AssertionError("resolve_provider must not mint")))
-
-
-def _claimed_trial(monkeypatch):
-    """A claimed welcome trial on the desktop's local backend."""
-    from tests.hermes_cli.anon_portal import claimed_trial
-    _clear_provider_env(monkeypatch)
-    claimed_trial(monkeypatch)
-    _never_mint(monkeypatch)
-
-
-class TestFreeTierBeatsImplicitHostCredentials:
-    """NS-829: explicit intent beats a claimed welcome trial; the resolver never creates the
-    identity."""
-
-
-    @pytest.mark.parametrize("env_key, config_provider, expected", [
-        ("DEEPSEEK_API_KEY", None, "deepseek"),  # an exported key wins
-        (None, "zai", "zai"),                     # a config pin wins
-    ], ids=["env-key", "config-provider"])
-    def test_explicit_providers_beat_a_claimed_trial(self, portal, monkeypatch, env_key, config_provider,
-                                                     expected):
-        _claimed_trial(monkeypatch)
-        if env_key:
-            monkeypatch.setenv(env_key, "sk-test-key")
-        if config_provider:
-            _config(monkeypatch, {"provider": config_provider, "default": "some-model"})
-        assert resolve_provider("auto") == expected
-
-    def test_on_the_cli_surface_a_claimed_guest_still_beats_host_credentials(self, portal, monkeypatch):
-        from tests.hermes_cli.anon_portal import off_local_desktop
-        _claimed_trial(monkeypatch)
-        off_local_desktop(monkeypatch)
-        assert resolve_provider("auto") == "nous"
-
-    def test_skip_free_tier_answers_what_else_would_carry_inference(self, portal, monkeypatch):
-        """With the free tier hidden, a claimed trial is not an answer and the ladder falls through
-        to the next real rung."""
-        _claimed_trial(monkeypatch)
-        assert resolve_provider("auto") == "nous"
-        with pytest.raises(AuthError):
-            resolve_provider("auto", skip_free_tier=True)
