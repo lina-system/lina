@@ -72,6 +72,8 @@ const FINISHED: &str = concat!(
 
 const ITEM: &str = concat!(item_select!(), " WHERE i.item_id = $1");
 
+const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)";
+
 const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
 
 /// One item of the work view, in the contract's `Item` shape.
@@ -206,6 +208,17 @@ pub async fn items(
 pub async fn item(transaction: &Transaction<'_>, id: Uuid) -> Result<Option<Item>, StoreError> {
     let row = transaction.query_opt(ITEM, &[&id]).await?;
     Ok(row.map(|row| Item(row.get(0))))
+}
+
+/// Whether the core serves this agent.
+pub async fn agent_served(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(transaction
+        .query_one(AGENT_SERVED, &[&agent.as_str()])
+        .await?
+        .get(0))
 }
 
 /// Every agent the core serves, by id.
