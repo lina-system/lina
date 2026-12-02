@@ -2,7 +2,7 @@
 
 Issue #54259 / #54669: switching a live agent to a MoA preset (the gateway
 ``/model <preset>`` path) built the MoAClient facade but left ``agent.api_mode``
-set to whatever ``determine_api_mode`` / the resolved aggregator transport
+set to whatever the resolved aggregator transport
 produced (e.g. ``plugin_dialect``). The conversation
 loop dispatches on ``agent.api_mode``, so a non-chat_completions value made it
 call ``client.responses.create`` — which the MoAClient facade has no

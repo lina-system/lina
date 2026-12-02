@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
-    host_mandated_api_mode, is_aggregator, normalize_provider, resolve_provider_full)
+    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, get_label, is_aggregator, normalize_provider,
+    resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
@@ -1147,7 +1147,6 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
             # Different origin, or no configured root to safely associate the headers with.
             st.validation_headers, st.suppress_ollama_headers, st.api_key = {}, True, "no-key-required"
     st.api_key = st.api_key or "no-key-required"
-    st.api_mode = ""  # clear so determine_api_mode re-detects from URL
 
 
 def _moa_default_preset() -> str:
@@ -1165,7 +1164,7 @@ class _Switch:
 
     The routing steps settle ``target_provider`` / ``new_model`` / ``resolved_alias`` (and may
     promote a config-routed ``providers.<slug>`` to ``explicit_provider`` so the credential step
-    resolves its block); the credential step fills ``api_key`` / ``base_url`` / ``api_mode`` /
+    resolves its block); the credential step fills ``api_key`` / ``base_url`` /
     ``validation_headers``."""
     raw_input: str
     current_provider: str
@@ -1183,7 +1182,7 @@ class _Switch:
     provider_label: str = ""
     api_key: str = ""
     base_url: str = ""
-    api_mode: str = ""
+    api_mode: str = "chat_completions"
     validation_headers: dict = field(default_factory=dict)
     suppress_ollama_headers: bool = False
     validation: dict = field(default_factory=dict)
@@ -1200,12 +1199,11 @@ class _Switch:
         return self.target_provider != self.current_provider
 
     def resolve_runtime(self, **kwargs) -> None:
-        """Fill api_key / base_url / api_mode / validation_headers from ``resolve_runtime_provider``
+        """Fill api_key / base_url / validation_headers from ``resolve_runtime_provider``
         for ``new_model``; headers keep their current value when the resolver returns none."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(target_model=self.new_model, **kwargs)
         self.api_key, self.base_url = rt.get("api_key", ""), rt.get("base_url", "")
-        self.api_mode = rt.get("api_mode", "")
         self.validation_headers = rt.get("extra_headers") or self.validation_headers
 
 
@@ -1433,7 +1431,7 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
                 requested=st.target_provider, explicit_api_key=ukey or None, explicit_base_url=user_pdef.base_url)
             st.api_key, st.base_url = st.api_key or ukey, st.base_url or user_pdef.base_url
         except Exception:
-            st.api_key, st.base_url, st.api_mode = ukey, user_pdef.base_url, ""
+            st.api_key, st.base_url = ukey, user_pdef.base_url
     elif st.target_provider == "custom" and st.current_base_url:
         # A bare-custom session switching models stays on its endpoint (#45597). Arriving from
         # ANOTHER provider (the per-turn config sync adopting ``provider: custom``) the configured
@@ -1448,7 +1446,6 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             if st.base_url and not _fell_back_to_openrouter_default(st):
                 key, url = st.api_key, st.base_url
         st.api_key, st.base_url = key, url
-        st.api_mode = determine_api_mode(st.target_provider, st.base_url)
     else:
         # A URL-bearing LOCAL direct alias (ollama, vllm — labels that resolve to `custom`)
         # supplies its endpoint HERE as well as in _apply_direct_alias_endpoint: the resolver
@@ -1497,7 +1494,6 @@ def _creds_for_current_provider(st: _Switch) -> None:
     if keep_current_ollama_endpoint:
         st.api_key = st.current_api_key or "no-key-required"
         st.base_url = st.current_base_url
-        st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         st.validation_headers = ollama_headers
     else:
         try:
@@ -1514,7 +1510,6 @@ def _creds_for_current_provider(st: _Switch) -> None:
             and (not st.base_url or _fell_back_to_openrouter_default(st))
         ):
             st.base_url, st.api_key = st.current_base_url, st.current_api_key
-            st.api_mode = determine_api_mode(st.current_provider, st.base_url)
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:
@@ -1563,8 +1558,7 @@ def _openrouter_mirror_base_url() -> str:
 
 
 def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
-    """COMMON PATH part 1: credentials, direct-alias endpoint override, and the api_mode for the
-    final (provider, base_url) before validation."""
+    """COMMON PATH part 1: credentials and the direct-alias endpoint override, before validation."""
     st.provider_label = _switch_provider_label(st)
     st.api_key, st.base_url = st.current_api_key, st.current_base_url
     if st.provider_changed or st.explicit_provider:
@@ -1581,14 +1575,6 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
         if da is not None and da.base_url:
             _apply_direct_alias_endpoint(st, da)
             st.alias_endpoint_applied = True
-
-    # Fills an empty mode (alias cleared it) and overrides a STALE mode carried from previous
-    # session state when the host mandates one wire protocol (e.g. api.anthropic.com).
-    from hermes_cli.providers import is_actual_route
-    mandated_mode = "chat_completions" if is_actual_route(st.target_provider, st.base_url) else host_mandated_api_mode(st.base_url)
-    if mandated_mode is not None:
-        st.api_mode = mandated_mode
-    st.api_mode = st.api_mode or determine_api_mode(st.target_provider, st.base_url)
     return None
 
 
@@ -1629,8 +1615,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
             validate_as = f"custom:{validate_as}"
     try:
         validation = validate_requested_model(
-            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url,
-            api_mode=st.api_mode or None, headers=headers)
+            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url, headers=headers)
     except Exception as e:
         validation = {"accepted": False, "persist": False, "recognized": False,
                       "message": f"Could not validate `{st.new_model}`: {e}"}
@@ -1676,8 +1661,6 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
     if derived is not None:
         st.api_mode = derived
-    if not st.api_mode:
-        st.api_mode = determine_api_mode(st.target_provider, st.base_url, model=st.new_model)
 
     # OpenCode base URLs end with /v1 for OpenAI-compatible models (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family

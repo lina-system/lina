@@ -31,7 +31,7 @@ from hermes_cli.auth import (
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
-from hermes_cli.providers import determine_api_mode, is_actual_route
+from hermes_cli.providers import is_actual_route
 from utils import base_url_host_matches, base_url_hostname, env_int
 
 
@@ -104,8 +104,7 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 
 # ── api_mode detection ─────────────────────────────────────────────────────────────────────
 
-# Hosts that only speak one wire protocol. Mirrors host_mandated_api_mode in hermes_cli/providers.py
-# so the runtime resolver stays in lockstep.
+# Hosts that only speak one wire protocol.
 _HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions"}
 
 _VALID_API_MODES = {"chat_completions"}
@@ -128,15 +127,8 @@ def _parse_api_mode(raw: Any) -> Optional[str]:
 
 
 def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
-    """api_mode when no explicit/persisted mode applies: URL detection (host-mandated wire shapes)
-    first, then the transport the provider overlay declares via ``providers.determine_api_mode``,
-    then ``chat_completions``."""
-    if is_actual_route(provider, base_url):
-        return "chat_completions"
-    detected = _detect_api_mode_for_url(base_url)
-    if detected:
-        return detected
-    return determine_api_mode(provider, base_url, model)
+    """api_mode when no explicit/persisted mode applies: chat completions is the only transport."""
+    return "chat_completions"
 
 
 def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:

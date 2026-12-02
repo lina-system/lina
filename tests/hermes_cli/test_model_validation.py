@@ -547,18 +547,13 @@ class TestValidateCustomUnreachableFallback:
             return validate_requested_model(model, provider, api_key="k", base_url="http://localhost:8000/v1", **kw)
 
     @pytest.mark.parametrize("provider", ["custom", "custom:myproxy"])
-    @pytest.mark.parametrize("api_mode", ["chat_completions"])
-    def test_unreachable_catalog_persists_unverified_for_chat_modes(self, provider, api_mode):
-        result = self._validate("my-proxy-model", provider, models=None, api_mode=api_mode)
+    def test_unreachable_catalog_persists_unverified(self, provider):
+        result = self._validate("my-proxy-model", provider, models=None)
         assert (result["accepted"], result["persist"], result["recognized"]) == (True, True, False)
         assert "accepted without verification" in result["message"]
 
-    def test_unreachable_catalog_still_rejects_other_api_modes(self):
-        result = self._validate("my-proxy-model", "custom", models=None, api_mode=None)
-        assert result["accepted"] is False
-        assert "was not saved" in result["message"]
-        # A reachable catalog keeps authoritative validation regardless of mode.
-        assert self._validate("my-model", "custom", models=["my-model"], api_mode="chat_completions")["recognized"] is True
+    def test_reachable_catalog_stays_authoritative(self):
+        assert self._validate("my-model", "custom", models=["my-model"])["recognized"] is True
 
 # -- validate — profile-owned catalog is authoritative (#116667) ----------------
 

@@ -1962,11 +1962,9 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url)`` for the switch target."""
-    from hermes_cli.providers import determine_api_mode, is_actual_route
-    if not api_mode:
-        api_mode = determine_api_mode(new_provider, base_url, model=new_model)
+def _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm):
+    """Resolve ``(api_mode, base_url)`` for the switch target; chat completions is the only transport."""
+    from hermes_cli.providers import is_actual_route
     if not base_url and new_norm == "openai":
         # An omitted URL means the provider's canonical direct endpoint.
         base_url = "https://api.openai.com/v1"
@@ -1975,12 +1973,10 @@ def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mo
     effective_base_url = base_url
     if not effective_base_url and old_norm == new_norm:
         effective_base_url = getattr(agent, "base_url", "")
-    if is_actual_route(new_provider, effective_base_url):
-        api_mode = "chat_completions"
-        if effective_base_url:
-            from hermes_cli.auth import normalize_actual_base_url
-            base_url = normalize_actual_base_url(effective_base_url)
-    return api_mode, base_url
+    if is_actual_route(new_provider, effective_base_url) and effective_base_url:
+        from hermes_cli.auth import normalize_actual_base_url
+        base_url = normalize_actual_base_url(effective_base_url)
+    return "chat_completions", base_url
 
 
 def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm) -> None:
@@ -2192,9 +2188,7 @@ def switch_model(
     # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url = _resolve_switch_destination(
-        agent, new_model, new_provider, base_url, api_mode, old_norm, new_norm
-    )
+    api_mode, base_url = _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm)
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
