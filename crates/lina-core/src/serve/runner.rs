@@ -19,7 +19,7 @@ use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
 use crate::skills;
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
 use crate::{judge, subagent};
@@ -89,10 +89,7 @@ const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
     JOIN work.goals AS goals USING (goal_id)
     WHERE runs.run_id = $1";
 
-async fn agent_role(
-    transaction: &Transaction<'_>,
-    run: Uuid,
-) -> Result<(AgentId, String), StoreError> {
+async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, StoreError> {
     let agent: String = transaction.query_one(AGENT, &[&run]).await?.get(0);
     transaction
         .query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
@@ -107,7 +104,7 @@ async fn agent_role(
     transaction
         .query_one("SELECT set_config('lina.agent_id', '', true)", &[])
         .await?;
-    Ok((AgentId::new(agent), role))
+    Ok(role)
 }
 
 async fn give(
@@ -118,10 +115,9 @@ async fn give(
     let skills = if claimed.skills.is_empty() {
         None
     } else {
-        let (agent, role) = agent_role(transaction, claimed.run.0).await?;
-        let offered = skills::resolve(home, &agent, &role);
-        match run_skills::gather(&home.join("skills"), &claimed.skills, |name| {
-            offered.contains_key(name)
+        let role = agent_role(transaction, claimed.run.0).await?;
+        match run_skills::gather(&home.join("skills"), &claimed.skills, |_, text| {
+            skills::role_may_start(text, &role)
         }) {
             Ok(skills) => Some(skills),
             Err(error) => {

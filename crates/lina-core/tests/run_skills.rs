@@ -319,6 +319,19 @@ async fn a_run_is_given_only_the_skills_its_agent_s_role_may_start() {
         "plan-only/SKILL.md",
         "---\nname: plan-only\nroles: [planner]\n---\n",
     );
+    let profile = home.join("profiles/alpha/skills");
+    fs::create_dir_all(profile.join("ship")).unwrap();
+    fs::write(
+        profile.join("ship/SKILL.md"),
+        "---\nname: ship\ndisable-model-invocation: true\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(profile.join("critique-plan")).unwrap();
+    fs::write(
+        profile.join("critique-plan/SKILL.md"),
+        "---\nname: critique-plan\nroles: [builder]\n---\n",
+    )
+    .unwrap();
     let other = || TaskKind::Other { doer: None };
     let (person_task, person) = queued_task(&store, other(), &["critique-plan"]).await;
     let (called_task, called) = queued_task(&store, other(), &["assemble"]).await;
