@@ -183,44 +183,6 @@ class Package:
         return diff
 
 
-class DebPackage(Package):
-    """A .deb artifact staged by ar+tar extraction (never dpkg, never
-    executing package content on the host).
-
-    For cross-target interpreter/runtime .debs (Termux's bionic python):
-    the staged binaries cannot exec on the host that stages them, so
-    verify() is FILE EVIDENCE -- the control stanza carried inside the
-    .deb (Package + Version) must match the pin. Digest verification of
-    the downloaded bytes happens in the store, as for every package.
-
-    unpack() pulls data.tar out of the ar container and hands it to
-    pm.store.extract_tar, the one containment policy for every PM tarball
-    (symlinks allowed with in-root targets; devices/fifos refused).
-    """
-
-    # The control field this package's .deb must declare as its name
-    # (defaults to the package's own name).
-    deb_package: str = ""
-    # Where the staged tree keeps the payload: Termux .debs carry the
-    # full $PREFIX path, data/data/com.termux/files/usr. Overridable.
-    prefix_rel: str = "data/data/com.termux/files/usr"
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        unpack_deb(self.name, archive, staged)
-
-    def verify(self, entry: Path, target: str) -> str:
-        """'' when the staged tree is plausible on target: the expected
-        main binary is present. No exec (cross-target), no arch probe --
-        the digest already proved the bytes."""
-        expected = entry / self.prefix_rel / self.main_rel(target)
-        if not expected.is_file() and not expected.is_symlink():
-            return f"{expected.relative_to(entry)} missing under {native(entry)}"
-        return ""
-
-    def main_rel(self, target: str) -> str:
-        raise NotImplementedError
-
-
 def deb_data_tar(name: str, archive: Path) -> bytes:
     """A .deb's data.tar, ready for tarfile. Ubuntu compresses it with zstd
     (default since 21.10), decompressed here with the stdlib module PM's
@@ -272,9 +234,9 @@ def _untar_deb_payload(name: str, payload: bytes, staged: Path) -> None:
         member = exc.tarinfo.name if exc.tarinfo is not None else "?"
         raise InstallError(name, f"unsafe member {member!r}: {exc}") from exc
     real_staged = os.path.realpath(staged)
-    # Termux debs carry owner-only modes across the whole tree (700 on
+    # Some debs carry owner-only modes across the whole tree (700 on
     # binaries n libs, 600 on stdlib .py files) -- postinst would
-    # normalize on a real phone, but pm extracts without postinst, and
+    # normalize on a real install, but pm extracts without postinst, and
     # any uid-hostile mode breaks non-owner consumers: the dynamic
     # linker cannot read a 700 lib, the interpreter cannot read a 600
     # encoding module. Normalize EVERYTHING: a+r on all regular files,

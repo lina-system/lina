@@ -10,6 +10,7 @@ use super::{Completion, Message, Model, ModelError, Request, stream};
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The one model client: magpie's OpenAI-compatible chat completions, streamed.
 pub struct Magpie {
@@ -114,6 +115,35 @@ impl Magpie {
         } else {
             ModelError::Final { message }
         })
+    }
+}
+
+impl Magpie {
+    /// One GET below the base URL, as JSON. A read never waits on magpie longer than READ_TIMEOUT. The error says
+    /// what failed and never repeats what magpie answered: it is shown to the app.
+    pub async fn read(&self, route: &str) -> Result<Value, ModelError> {
+        let (path, query) = route
+            .split_once('?')
+            .map_or((route, None), |(path, query)| (path, Some(query)));
+        let mut url = self.endpoint.clone();
+        let base = url.path().trim_end_matches("/chat/completions").to_owned();
+        url.set_path(&format!("{base}{path}"));
+        url.set_query(query);
+        let fail = |what: &str| ModelError::Final {
+            message: format!("magpie GET {path}: {what}"),
+        };
+        let response = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, self.authorization.clone())
+            .timeout(READ_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| fail("not reachable"))?;
+        if !response.status().is_success() {
+            return Err(fail(&format!("HTTP {}", response.status().as_u16())));
+        }
+        response.json().await.map_err(|_| fail("answered no JSON"))
     }
 }
 

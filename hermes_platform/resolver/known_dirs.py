@@ -74,16 +74,6 @@ def mac_privacy_protected_dirs() -> tuple[str, ...]:
     return ("~/Documents", "~/Desktop", "~/Downloads", "~/Library/Mobile Documents")  # windows-footgun: ok — macOS only
 
 
-def windows_user_program_dirs() -> tuple[str, ...]:
-    if not _WIN:
-        return ()
-    return (
-        "%LOCALAPPDATA%/Programs",
-        "%USERPROFILE%/scoop/shims",
-        "%LOCALAPPDATA%/Microsoft/WinGet/Links",
-    )
-
-
 def visual_studio_installer_dirs() -> tuple[str, ...]:
     """Where the Visual Studio installer puts vswhere.exe; it is never on PATH."""
     return ("%ProgramFiles(x86)%/Microsoft Visual Studio/Installer",) if _WIN else ()

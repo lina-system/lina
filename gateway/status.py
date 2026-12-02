@@ -402,17 +402,11 @@ def retained_gateway_state(runtime: Any) -> str:
 def terminate_pid(
     pid: int, *, force: bool = False, expected_start_time: Optional[float] = None
 ) -> None:
-    """Terminate a PID; POSIX SIGTERM/SIGKILL, Windows taskkill /T /F for force. Identity guard:
-    Windows ``force`` REQUIRES a matching ``expected_start_time`` (taskkill on a recycled PID has
-    killed svchost.exe); POSIX optional, but a provided mismatch refuses the kill everywhere.
-
-    On POSIX an expectation is optional, but when the caller provides one and it no longer matches the live
-    process, the kill is refused on every platform — a mismatched fingerprint always means the PID was
-    recycled. See #89614.
+    """Terminate a PID: SIGTERM, or SIGKILL for ``force``. Identity guard: an expectation is
+    optional, but when the caller provides one and it no longer matches the live process, the
+    force-kill is refused — a mismatched fingerprint always means the PID was recycled. See #89614.
     """
-    if force and (_IS_WINDOWS or expected_start_time is not None):
-        if expected_start_time is None:
-            raise OSError(f"refusing to force-kill PID {pid} without a process start-time guard")
+    if force and expected_start_time is not None:
         current_start_time = _get_process_start_time(pid)
         if current_start_time is None:
             raise OSError(f"refusing to force-kill PID {pid}; process start time is unavailable")
@@ -421,24 +415,7 @@ def terminate_pid(
                 raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         except (TypeError, ValueError) as exc:
             raise OSError(f"refusing to force-kill PID {pid}; malformed start time") from exc
-    if not (force and _IS_WINDOWS):
-        os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
-        return
-    # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    try:
-        result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
-            check=False,
-        )
-    except FileNotFoundError:
-        os.kill(pid, signal.SIGTERM)
-        return
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or "").strip()
-        raise OSError(details or f"taskkill failed for PID {pid}")
+    os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
 
 
 def _start_times_agree(current: Any, *recorded: Any) -> bool:

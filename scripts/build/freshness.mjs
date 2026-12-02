@@ -187,7 +187,7 @@ function preparedPaths(inputs) {
   return Object.fromEntries(inputs.prepared.map(({ name, path }) => [name, path]))
 }
 
-// The clock the compiler BAKED, not the clock on disk now. desktop.mjs must pass
+// The clock the compiler BAKED, not the clock on disk now. The desktop compiler must pass
 // the clock it read at bundleElectronMain: re-reading the stamp here would record
 // a restamp that landed in between as the baked value, and productCurrent would
 // then certify a product whose packaged clock disagrees with electron-main.mjs.
@@ -232,7 +232,7 @@ export function productCurrent({ source, product, out, prepared }) {
       // live stamp says another, and packaging would then ship a bundle that
       // detectBundleSwap reports as replaced. A receipt with no recorded clock
       // predates this and stays comparable by hash alone. That branch is not a
-      // packaging hole: the release path (scripts/bundles/desktop.py) never consults
+      // packaging hole: a release path never consults
       // this gate, it always stamps and compiles, and the source launchers that do
       // consult it reuse the dist already on disk rather than packaging a new bundle.
       && (saved.stampClock === undefined || saved.stampClock === stampClock(paths))

@@ -171,33 +171,6 @@ def _windows_kernel32():
     return kernel32
 
 
-_LOCKFILE_FAIL_IMMEDIATELY = 0x1
-
-
-@cache
-def _windows_lockfile_api():
-    """kernel32 with LockFileEx/UnlockFileEx typed, plus the OVERLAPPED struct, built once.
-
-    Built per call, each fresh struct's ``ctypes.POINTER`` stays in ctypes' pointer-type cache
-    forever before Python 3.14, so a gateway polling the checkout lock would leak per probe.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    class _Overlapped(ctypes.Structure):
-        _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
-                    ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD), ("hEvent", wintypes.HANDLE)]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-                                    wintypes.DWORD, ctypes.POINTER(_Overlapped)]
-    kernel32.LockFileEx.restype = wintypes.BOOL
-    kernel32.UnlockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-                                      ctypes.POINTER(_Overlapped)]
-    kernel32.UnlockFileEx.restype = wintypes.BOOL
-    return kernel32, _Overlapped
-
-
 def _windows_create_filetime(pid: int) -> int | None:
     """GetProcessTimes creation FILETIME (100 ns ticks since 1601) or ``None``."""
     import ctypes
@@ -371,8 +344,8 @@ def _handoff_pid() -> int | None:
 def _windows_toolhelp_api():
     """kernel32 with the Toolhelp32 process walk typed, plus PROCESSENTRY32W, built once.
 
-    Like :func:`_windows_lockfile_api`: a struct built per call leaves its ``ctypes.POINTER`` in
-    ctypes' pointer-type cache forever before Python 3.14. A private DLL instance, so the walk's
+    Built once because a struct built per call leaves its ``ctypes.POINTER`` in ctypes'
+    pointer-type cache forever before Python 3.14. A private DLL instance, so the walk's
     prototypes always name the struct class returned with them.
     """
     import ctypes
@@ -920,7 +893,7 @@ def read_live_update(*, path: Path | None = None, install_root: Path | str | Non
     Absent, unreadable, malformed and dead-owner all mean "no live update" — unless the
     checkout kernel lock of ``install_root`` (default: this checkout) is held: then a killed
     updater's tree (its completion, build or git) still runs, the marker is kept, and the
-    answer is a ``held`` holder (R6; ``marker.sh``/``marker.ps1`` answer ``held`` too). Otherwise
+    answer is a ``held`` holder (R6). Otherwise
     a dead marker is reclaimed — judged again and removed inside the marker mutex, so a claim
     published after our first read is never the one deleted. Never raises: a marker that cannot
     be judged at all also reads as ``None``. That fails open on the MARKER only; the checkout
@@ -1051,25 +1024,7 @@ def _try_lock(fd: int) -> bool:
 def _try_shared_lock(fd: int) -> bool:
     """The held? probe (:func:`checkout_lock_held`): a shared try over the owner byte and every
     lease byte. Holders lock exclusively, so it fails only on a holder, and two Python probes never
-    read each other as one (the marker.sh / marker.ps1 probes still lock exclusively). POSIX drops
-    the shared lock when the caller closes ``fd``; Windows gives it straight back."""
-    if sys.platform == "win32":
-        # msvcrt has no shared mode: LockFileEx without LOCKFILE_EXCLUSIVE_LOCK over the owner byte
-        # and the 16 lease bytes. Any LockFileEx failure answers held, as the exclusive probe did;
-        # an OSError (get_osfhandle on a bad fd) reaches checkout_lock_held, which answers free.
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-
-        kernel32, overlapped = _windows_lockfile_api()
-        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-        span = 1 + _LEASE_SLOTS
-        if not kernel32.LockFileEx(handle, _LOCKFILE_FAIL_IMMEDIATELY, 0, span, 0,
-                                   ctypes.byref(overlapped(Offset=_WINDOWS_LOCK_OFFSET))):
-            return False
-        # The result is ignored: the caller closes fd next, which normally releases the lock too.
-        kernel32.UnlockFileEx(handle, 0, span, 0, ctypes.byref(overlapped(Offset=_WINDOWS_LOCK_OFFSET)))
-        return True
+    read each other as one. The shared lock drops when the caller closes ``fd``."""
     import fcntl
 
     try:
@@ -1230,10 +1185,9 @@ def _acquire_checkout(install_root: Path) -> UpdateHolder | None:
     return None
 
 
-# A "held?" probe (marker.sh/marker.ps1 checkout_lock_held exclusively, Python checkout_lock_held
-# shared, which still blocks an exclusive take) holds the lock for microseconds: an updater that
-# collides with one waits this long before "busy" (D17: 257 of 3283 tight-loop acquires failed
-# spuriously with no real holder).
+# A "held?" probe (checkout_lock_held takes it shared, which still blocks an exclusive take)
+# holds the lock for microseconds: an updater that collides with one waits this long before
+# "busy" (D17: 257 of 3283 tight-loop acquires failed spuriously with no real holder).
 CHECKOUT_CONTENTION_WAIT_SECONDS = 3.0
 
 
@@ -1313,9 +1267,8 @@ def bind_child_to_update_tree(proc: subprocess.Popen) -> OSError | None:
     Create ``proc`` with :data:`CREATE_SUSPENDED` and resume it after the bind
     (:func:`resume_suspended_child`): it runs no instruction before, so nothing it starts can
     escape the job. The job allows breakaway: a process the tree starts
-    with ``CREATE_BREAKAWAY_FROM_JOB`` (the gateways an update restarts or resumes,
-    ``gateway_windows._spawn_detached``) leaves it and outlives the update; every other
-    descendant stays bound. Not ``SILENT_BREAKAWAY_OK``, which would let every descendant escape.
+    with ``CREATE_BREAKAWAY_FROM_JOB`` (the gateways an update restarts or resumes) leaves it
+    and outlives the update; every other descendant stays bound. Not ``SILENT_BREAKAWAY_OK``, which would let every descendant escape.
 
     POSIX children inherit the lock fd instead (:func:`checkout_lock_fds`). Returns ``None`` when
     bound, else the refusal (logged): the caller runs post-commit work, which must not fail over
@@ -1411,18 +1364,15 @@ def checkout_lock_held(install_root: Path | str | None = None) -> bool:
 
     A probe takes a SHARED lock on the owner byte and every lease byte for the microseconds of one
     try and drops it (closing the fd). Holders lock exclusively, so the probe fails only on a real
-    holder, while two Python probes never read each other as one (``marker.sh`` / ``marker.ps1``
-    still probe exclusively): a client polling ``ensure`` and the gateway it just started both
-    probe while a killed update's dead marker is still there. An
-    updater acquiring at that instant waits :data:`CHECKOUT_CONTENTION_WAIT_SECONDS` instead of
-    failing (R6/D17).
+    holder, while two Python probes never read each other as one: a client polling ``ensure``
+    and the gateway it just started both probe while a killed update's dead marker is still
+    there. An updater acquiring at that instant waits :data:`CHECKOUT_CONTENTION_WAIT_SECONDS`
+    instead of failing (R6/D17).
 
     Only a missing lock file is free. One that exists but cannot be opened answers held, the same
-    verdict ``marker.sh`` / ``marker.ps1`` and the Desktop probes give, so no reader admits a
-    launch the others would park. A POSIX lock call that fails outright (ENOLCK on NFS without
-    lockd, EOPNOTSUPP on some SMB shares) means nothing can hold it: free, so the interrupted-pull
-    repair runs unguarded there as designed. On Windows any ``LockFileEx`` failure answers held;
-    only a descriptor with no OS handle answers free."""
+    verdict the Desktop probes give, so no reader admits a launch the others would park. A lock
+    call that fails outright (ENOLCK on NFS without lockd, EOPNOTSUPP on some SMB shares) means
+    nothing can hold it: free, so the interrupted-pull repair runs unguarded there as designed."""
     if holds_checkout_lock(install_root):
         return True
     path = checkout_lock_path(install_root)

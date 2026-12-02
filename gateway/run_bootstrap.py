@@ -743,7 +743,6 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         GatewayRunner,
         _best_effort,
         _enable_multiplex_log_routing,
-        _ensure_windows_gateway_venv_imports,
         _gateway_loop_exception_handler,
         _host_attach_or_none,
         _log_standalone_profiles_at_boot,
@@ -893,7 +892,6 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 
         _unclean_exit = _best_effort(_lifecycle_record_startup, "Lifecycle ledger startup record failed: %s")
         _best_effort(_start_keepalive, "Nous auth keepalive did not start: %s")
-        _ensure_windows_gateway_venv_imports()
 
         _early_verdict = await _start_gateway_run_runner(runner, _signal_initiated_shutdown)
         if _early_verdict is not None:

@@ -1,17 +1,11 @@
-"""Tests for hermes_bootstrap — Windows UTF-8 stdio shim.
+"""Tests for hermes_bootstrap.
 
 The bootstrap module is imported at the top of every Hermes entry point
-(hermes, hermes-agent, hermes-acp, gateway, batch_runner, cli.py).  It
-fixes Python's Windows UTF-8 defaults so print("café") doesn't crash and
-subprocess children inherit UTF-8 mode.
+(hermes, hermes-agent, hermes-acp, gateway, batch_runner, cli.py).
 
-Key invariants covered by these tests:
-
-  1. POSIX: complete no-op (we don't touch LANG/LC_* or anything else)
-  2. Idempotent: safe to call multiple times
-  3. Load order: every Hermes entry point imports hermes_bootstrap as its
-     first non-docstring import (before anything that might do file I/O
-     or print to stdout)
+Key invariant covered by these tests: every Hermes entry point imports
+hermes_bootstrap as its first non-docstring import (before anything that
+might do file I/O or print to stdout).
 """
 
 from __future__ import annotations
@@ -27,43 +21,16 @@ from pathlib import Path
 import pytest
 
 
-# Import the module under test via an import-time side-effect check path.
-# We need to be able to reset its state between tests, so we import it
-# fresh in each test that manipulates _IS_WINDOWS.
+# Import the module under test fresh so its import-time side effects run again.
 def _fresh_import():
     """Return a freshly-imported hermes_bootstrap module.
 
     Drops any cached copy from sys.modules first so module-level code
-    runs again and the platform check re-evaluates.
+    runs again.
     """
     sys.modules.pop("hermes_bootstrap", None)
     import hermes_bootstrap  # noqa: WPS433
     return hermes_bootstrap
-
-
-class TestPosixNoOp:
-    """POSIX: zero behavior change.  We don't touch LANG, LC_*, or any
-    stdio.  The goal is that Linux/macOS behave identically before and
-    after this module is imported."""
-
-    @pytest.mark.platforms("linux")
-    def test_noop_on_posix_host(self, monkeypatch):
-        """Even when imported, the bootstrap function must return False
-        and leave env untouched on a POSIX host (``_IS_WINDOWS`` is
-        genuinely False here — nothing is faked)."""
-        hb = _fresh_import()
-        # Reset the idempotence latch so the call below is not a no-op for
-        # the wrong reason.
-        hb._bootstrap_applied = False
-        monkeypatch.delenv("PYTHONUTF8", raising=False)
-        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
-
-        result = hb.apply_windows_utf8_bootstrap()
-
-        assert result is False
-        assert "PYTHONUTF8" not in os.environ
-        assert "PYTHONIOENCODING" not in os.environ
-        assert hb._bootstrap_applied is False
 
 
 @pytest.mark.parametrize("path", [
@@ -95,7 +62,6 @@ def guarded(name, globals=None, locals=None, fromlist=(), level=0):
             assert name == 'hermes_bootstrap', name
             module = real_import(name, globals, locals, fromlist, level)
             assert module._pm_repair is True
-            assert module._bootstrap_applied is (sys.platform == 'win32')
             seen.append(name)
             return module
         raise Boundary()
@@ -116,8 +82,7 @@ else:
     assert result.stdout.strip() == "bootstrap-before-app"
 
 
-# "any": the OS lanes select only platforms-marked tests, and Windows is where hermes_cli's
-# stdio repair fires on a cp1252 pipe.
+# "any": the OS lanes select only platforms-marked tests.
 @pytest.mark.platforms("any")
 def test_library_imports_of_dual_use_entry_modules_stay_side_effect_free(tmp_path):
     # The codex hermes-tools MCP server and the compute host are ``python -m`` entry points

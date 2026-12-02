@@ -30,7 +30,7 @@ def test_python_candidate_preserves_the_advertised_patch_and_build(monkeypatch, 
     assert download.path.split('/')[-2] == tag
 
 
-def test_python_candidates_reject_nonmatching_assets_and_leave_manual_targets_alone(monkeypatch):
+def test_python_candidates_reject_nonmatching_assets(monkeypatch):
     tag = '20990102'
     triple = 'x86_64-unknown-linux-gnu'
     rejected = [
@@ -41,12 +41,8 @@ def test_python_candidates_reject_nonmatching_assets_and_leave_manual_targets_al
         f'cpython-3.14.8+{tag}-{triple}-install_only.tar.gz.extra',
         f'cpython-3.14.8+{tag}-{triple}-install_only.tar.gz\n',
     ]
-    calls = []
     for name in rejected:
-        monkeypatch.setattr(update, '_get_json', lambda url, name=name: calls.append(url) or [
+        monkeypatch.setattr(update, '_get_json', lambda url, name=name: [
             {'tag_name': tag, 'assets': [{'name': name}]},
         ])
         assert packages.Python().latest_versions('linux-x64', locked='3.14.7+20981231') == []
-    calls.clear()
-    assert packages.Python().latest_versions('linux-arm64-bionic', locked='3.14.7+20981231') == []
-    assert calls == []

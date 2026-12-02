@@ -107,7 +107,7 @@ def install_before_lock() -> None:
         target = current_target()
     except RuntimeError:  # unsupported architecture: PM reports it elsewhere
         return
-    if target in MUSL_TARGETS or target.endswith("-bionic"):
+    if target in MUSL_TARGETS:
         return
     try:
         ctypes.CDLL("libatomic.so.1")

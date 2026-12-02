@@ -21,10 +21,7 @@ from pm.store import current_target
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTIVATE = REPO_ROOT / "activate"
-ACTIVATE_FISH = REPO_ROOT / "activate.fish"
-ACTIVATE_PS1 = REPO_ROOT / "activate.ps1"
 SETUP_HERMES_SH = REPO_ROOT / "setup-hermes.sh"
-SETUP_HERMES_PS1 = REPO_ROOT / "setup-hermes.ps1"
 CANARY = "HERMES_PM_ACTIVATE_CANARY"
 
 
@@ -33,42 +30,16 @@ def posix(path: Path) -> str:
 
 
 def bash() -> str:
-    """A bash CreateProcess can start. conftest blanks SystemRoot/ComSpec
-    and the hermetic runner's PATH may resolve `bash` to the MSIX payload
-    copy under ``C:\\Program Files\\WindowsApps\\...`` (WinError 5 outside
-    its package context) or miss entirely — prefer a conventional install
-    (same pattern as the bootstrap version-stamp tests' _git_exe)."""
-    found = shutil.which("bash")
-    if found and "windowsapps" not in str(found).lower():
-        return found
-    if sys.platform == "win32":
-        pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-        for rel in (("Git", "bin", "bash.exe"), ("Git", "usr", "bin", "bash.exe")):
-            cand = pf.joinpath(*rel)
-            if cand.exists():
-                return str(cand)
-    return found or "bash"
+    return shutil.which("bash") or "bash"
 
 
 def child_env() -> dict:
-    env = os.environ.copy()
-    if sys.platform == "win32":
-        env.setdefault("SystemRoot", r"C:\Windows")
-        env.setdefault("ComSpec", r"C:\Windows\system32\cmd.exe")
-        # PowerShell 5.1 silently fails to launch children through `&`
-        # without PATHEXT (empty output, exit 0) — the hermetic runner
-        # drops it, so every powershell-invoking child env needs it back.
-        env.setdefault(
-            "PATHEXT",
-            ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
-        )
-    return env
+    return os.environ.copy()
 
 
 def spawnable_python() -> Path:
-    """An interpreter this process can actually CreateProcess. The hermetic
-    runner's venv python can be an emulated x64 binary on an arm64 host
-    (WinError 5 on every spawn), or a macOS venv shim that stops working
+    """An interpreter this process can actually spawn. The hermetic
+    runner's venv python can be a macOS venv shim that stops working
     after activation sanitizes its parent environment. Prefer the venv's
     base interpreter, then whichever python can run a trivial child; last
     resort is sys.executable."""
@@ -78,13 +49,10 @@ def spawnable_python() -> Path:
         if val:
             candidates.append(Path(val))
     exe = Path(sys.executable)
-    if "windowsapps" in str(exe).lower():
-        candidates.append(exe)  # native packaged python — spawnable by path
-    else:
-        base = Path(getattr(sys, "_base_executable", "") or exe)
-        if base != exe:
-            candidates.append(base)
-        candidates.append(exe)
+    base = Path(getattr(sys, "_base_executable", "") or exe)
+    if base != exe:
+        candidates.append(base)
+    candidates.append(exe)
     for cand in candidates:
         if can_spawn(cand):
             return cand
@@ -123,13 +91,9 @@ def fake_store(tmp_path: Path) -> tuple[Path, Path]:
 
     # The store interpreter only needs to run `python -m pm.cli env` —
     # delegate to a real, spawnable interpreter via a #!/bin/sh wrapper (a
-    # copied CPython would miss its DLLs/stdlib; the wrapper is the honest
-    # minimal fake). sys.executable can be an emulated x64 python on an
-    # arm64 host that cannot CreateProcess children at all — resolve a
-    # spawnable interpreter instead (see spawnable_python). The wrapper
-    # works even named python.exe because activate execs it through
-    # bash/MSYS, which honors #!-scripts regardless of suffix.
-    interpreter = entry / ("python.exe" if sys.platform.startswith("win") else "bin/python3")
+    # copied CPython would miss its stdlib; the wrapper is the honest
+    # minimal fake). Resolve a spawnable interpreter (see spawnable_python).
+    interpreter = entry / "bin/python3"
     interpreter.parent.mkdir(parents=True, exist_ok=True)
     real = spawnable_python()
     wrapper = f"#!/bin/sh\nexec '{posix(real)}' \"$@\"\n"
@@ -162,7 +126,7 @@ def isolated_checkout(tmp_path: Path) -> Path:
     shutil.copytree(REPO_ROOT / "pm", root / "pm", ignore=shutil.ignore_patterns("__pycache__"))
     (root / "hermes_cli").mkdir()
     (root / "scripts").mkdir()
-    for relative in ("activate", "activate.fish", "activate.ps1", "scripts/_activation.sh",
+    for relative in ("activate", "scripts/_activation.sh",
                      "hermes_constants.py", "hermes_cli/__init__.py",
                      "pm/environments.py", "hermes_cli/runtime_state.py"):
         shutil.copy2(REPO_ROOT / relative, root / relative)
@@ -171,9 +135,6 @@ def isolated_checkout(tmp_path: Path) -> Path:
     (root / "setup-hermes.sh").write_text(
         'test "$#" = 2 && test "$1" = --runtime-only && case "$2" in --test-environment*) ;; *) exit 2 ;; esac\n',
         encoding="utf-8",
-    )
-    (root / "setup-hermes.ps1").write_text(
-        "param([switch]$RuntimeOnly)\nif (-not $RuntimeOnly) { exit 2 }\n", encoding="utf-8",
     )
     return root
 
@@ -190,24 +151,6 @@ def bash_env(store: Path) -> dict:
     # is the only thing activate adds beyond the ambient environment.
     env.pop(CANARY, None)
     return env
-
-
-def powershell() -> str | None:
-    for name in ("pwsh", "powershell"):
-        found = shutil.which(name)
-        if found and "windowsapps" not in str(found).lower():
-            return found
-    # Prefer the conventional System32 host over an MSIX-packaged one
-    # (same WinError-5-outside-package-context class as bash()); also the
-    # fallback when the hermetic runner's PATH misses both names.
-    if sys.platform == "win32":
-        cand = (
-            Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        )
-        if cand.exists():
-            return str(cand)
-    return None
 
 
 def sync_checkout(tmp_path: Path):
@@ -233,8 +176,7 @@ def sync_checkout(tmp_path: Path):
         bootstrap = root / ".venv"
         if not bootstrap.exists():
             shutil.copytree(root / "prepared-bootstrap", bootstrap)
-        # Windows PowerShell's Set-Content writes a BOM.
-        generation = (root / "input").read_text(encoding="utf-8-sig").strip()
+        generation = (root / "input").read_text(encoding="utf-8").strip()
         facts = runtime_facts_path(root)
         selected = facts.parent / "environments" / generation / "venv"
         if not selected.exists():
@@ -245,31 +187,15 @@ def sync_checkout(tmp_path: Path):
                 stream.write(generation + "\\n")
     '''), encoding="utf-8")
     (root / "input").write_text("first", encoding="utf-8")
-    if os.name == "nt":
-        subprocess.run(
-            [str(python), "-m", "venv", "--without-pip", str(root / "prepared-bootstrap")],
-            check=True, capture_output=True, env=env, timeout=60,
-        )
-    else:
-        binary = root / "prepared-bootstrap" / "bin" / "python"
-        binary.parent.mkdir(parents=True)
-        binary.write_text(f"#!/bin/sh\nexec {shlex.quote(str(python))} \"$@\"\n", encoding="utf-8")
-        binary.chmod(0o755)
+    binary = root / "prepared-bootstrap" / "bin" / "python"
+    binary.parent.mkdir(parents=True)
+    binary.write_text(f"#!/bin/sh\nexec {shlex.quote(str(python))} \"$@\"\n", encoding="utf-8")
+    binary.chmod(0o755)
     # Activation's contract with setup is the runtime-only switch; setup
     # itself maps that to PM's --trust-recorded install.
     (root / "setup-hermes.sh").write_text(
         'test "$#" = 2 && test "$1" = --runtime-only && test "$2" = --test-environment || exit 2\n'
         f'cd {shlex.quote(str(root))} || exit 3\n'
         f'exec {shlex.quote(str(python))} sync.py runtime-only --trust-recorded --test-environment\n', encoding="utf-8",
-    )
-    (root / "setup-hermes.ps1").write_text(
-        "param([switch]$RuntimeOnly)\n"
-        "if (-not $RuntimeOnly) { exit 2 }\n"
-        "$ErrorActionPreference = 'Stop'\n"
-        "$record = @{pid=$PID; executable=(Get-Process -Id $PID).Path; "
-        "argv=[Environment]::GetCommandLineArgs()}\n"
-        "$record | ConvertTo-Json -Compress | Add-Content -LiteralPath \"$PSScriptRoot\\ps-calls.jsonl\"\n"
-        "Set-Location -LiteralPath $PSScriptRoot\n"
-        f"& '{python}' sync.py runtime-only --trust-recorded --test-environment\nexit $LASTEXITCODE\n", encoding="utf-8",
     )
     return root, env

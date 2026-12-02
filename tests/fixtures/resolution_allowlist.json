@@ -174,22 +174,12 @@
   },
   {
     "path": "hermes_cli/gateway.py",
-    "symbol": "_windows_scheduled_task_state",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/gateway.py",
     "symbol": "get_systemd_linger_status",
     "kind": "bare_which"
   },
   {
     "path": "hermes_cli/gateway.py",
     "symbol": "supports_systemd_services",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/gateway_windows.py",
-    "symbol": "_exec_schtasks",
     "kind": "bare_which"
   },
   {
@@ -234,16 +224,6 @@
   },
   {
     "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_sandbox_fixup",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_userns_sandbox_available",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
     "symbol": "_desktop_macos_has_valid_real_signature",
     "kind": "bare_which"
   },
@@ -258,18 +238,8 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/main_desktop_tcc.py",
-    "symbol": "_desktop_macos_setup_tcc_identity",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/main_desktop.py",
     "symbol": "_install_rebuilt_macos_bundles",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "cmd_gui",
     "kind": "bare_which"
   },
   {
@@ -328,16 +298,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/stdio.py",
-    "symbol": "_default_windows_editor",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/tools_config_cua.py",
-    "symbol": "_repair_cua_driver_autostart_windows",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/tools_config_post_setup.py",
     "symbol": "_post_setup_chromium",
     "kind": "bare_which"
@@ -381,11 +341,6 @@
   {
     "path": "pm/libatomic.py",
     "symbol": "_host_install_command",
-    "kind": "bare_which"
-  },
-  {
-    "path": "pm/native_build.py",
-    "symbol": "prepare_windows_environment",
     "kind": "bare_which"
   },
   {
@@ -536,16 +491,6 @@
   {
     "path": "tools/voice_mode.py",
     "symbol": "_play_audio_file_impl",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/voice_mode.py",
-    "symbol": "_termux_api_app_installed",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/voice_mode.py",
-    "symbol": "_termux_microphone_command",
     "kind": "bare_which"
   },
   {

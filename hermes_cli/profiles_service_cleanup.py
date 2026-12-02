@@ -3,7 +3,7 @@ the user systemd / launchd arms in ``profiles._cleanup_gateway_service``.
 
 Every registration is keyed on the profile name and starts ``--profile <old>`` with
 ``HERMES_HOME`` pinned to a directory that the delete removed or the rename moved, so a
-survivor crash-loops (KeepAlive / Restart= / Task Scheduler retry) at the next boot or login.
+survivor crash-loops (KeepAlive / Restart=) at the next boot or login.
 Callers bind the profile's home (``set_hermes_home_override``) before calling so the
 name-deriving helpers resolve THAT profile, never the ambient one.
 """
@@ -54,26 +54,3 @@ def remove_system_systemd_unit(profile_dir: Path) -> bool:
     print(f"✓ System service {svc_name} removed")
     return True
 
-
-def remove_windows_task() -> bool:
-    """Delete the profile's Scheduled Task and Startup-folder login item. Direct ``schtasks
-    /Delete`` rather than ``gateway_windows.uninstall()``: that verb may open a UAC prompt,
-    which a dashboard DELETE or a scripted rename must never block on."""
-    from hermes_cli import gateway_windows as gw
-    task_name = gw.get_task_name()
-    removed = False
-    if gw.is_task_registered():
-        code, _out, err = gw._exec_schtasks(["/Delete", "/F", "/TN", task_name])
-        if code == 0:
-            removed = True
-            print(f"✓ Removed Scheduled Task {task_name!r}")
-        else:
-            print(f"⚠ Scheduled Task {task_name!r} remains (schtasks code {code}): {err.strip()}")
-    for path in (gw.get_startup_entry_path(), gw._legacy_startup_entry_path()):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
-        removed = True
-        print(f"✓ Removed Windows login item: {path}")
-    return removed

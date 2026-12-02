@@ -56,7 +56,6 @@ _POOL_RAM_FRACTION = 0.75
 
 # cuDeviceGetAttribute enum: device is integrated with host memory.
 _CU_DEVICE_ATTRIBUTE_INTEGRATED = 18
-_NVIDIA_VENDOR_ID = 0x10DE
 # Engines whose devices the ggml probe reports; the CPU, CUDA and Metal builds answer elsewhere.
 _GPU_ENGINE_BACKENDS = ("vulkan", "hip")
 
@@ -463,39 +462,6 @@ def usable_beside_prompt_cache(live: HardwareBudget, residents: int = 1) -> int:
     return min(live.usable_vram_bytes, max(0, int(share * (1 - _UMA_HEADROOM_FRACTION))))
 
 
-def _gpu_engine_runs_the_model() -> bool:
-    """Whether a Vulkan/HIP engine runs the model: the serving or installed engine, else the one
-    setup would install for ``local_runtime.backend``. False when the engine can't be resolved."""
-    with suppress(Exception):
-        engine = _configured_engine()
-        if engine is not None:
-            return engine.backend in _GPU_ENGINE_BACKENDS
-        from hermes_cli.config import load_config_readonly
-        from hermes_cli.local_runtime.binaries import resolve_backend
-
-        section = load_config_readonly().get("local_runtime") or {}
-        return resolve_backend(section.get("backend") or "auto") in _GPU_ENGINE_BACKENDS
-    return False
-
-
-def _windows_igpu_bytes(device: dict | None) -> int | None:
-    """What Windows lets the integrated GPU allocate (Task Manager's GPU memory), or None.
-
-    The adapter is the one the engine named, else the only non-NVIDIA hardware adapter when a
-    Vulkan/HIP engine will run the model; the CPU engine (chosen, or the only build for a Snapdragon)
-    keeps the model in system RAM. Not the engine's own figure: ggml-vulkan sums every memory heap
-    of an integrated GPU, host-visible ones included, so it can exceed what Windows grants.
-    """
-    from hermes_platform.host.gpu_adapters import windows_gpu_adapters
-
-    hardware = [a for a in windows_gpu_adapters() if not a.software]
-    named = [a for a in hardware if device is not None and a.description == device["description"]]
-    candidates = named or [a for a in hardware if a.vendor_id != _NVIDIA_VENDOR_ID]
-    if len(candidates) != 1 or (device is None and not _gpu_engine_runs_the_model()):
-        return None
-    return candidates[0].memory_bytes
-
-
 def probe_budget(*, planning: bool = False) -> HardwareBudget:
     """Construct the budget per the source rules above.
 
@@ -540,11 +506,10 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
             return HardwareBudget(usable_vram_bytes=max(0, total - margin), total_device_bytes=total,
                                   ram_available_bytes=ram_total if planning else ram_avail,
                                   uma=False, gpu_name=device["description"], platform=sys.platform)
-        # Integrated GPU, Metal, CPU, or no answer: budget from RAM as unified memory, capped at what
-        # Windows lets an integrated GPU allocate (18 GB of 31.5 on an Arc B390). llama.cpp loads
+        # Integrated GPU, Metal, CPU, or no answer: budget from RAM as unified memory. llama.cpp loads
         # lazy tensors up front on an AMD/Intel integrated GPU, where reading them on demand halved
         # prefill (#28160).
-        pool = min(ram_total, _windows_igpu_bytes(device) or ram_total)
+        pool = ram_total
         return _uma_budget(pool if planning else min(pool, ram_avail), pool,
                            lazy_reads=gpu_class() not in ("amd", "intel"))
 

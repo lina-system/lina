@@ -32,7 +32,6 @@ __all__ = [
     "restore_ambient_pythonpath",
     "selected_git_env",
     "split_command_line",
-    "suppress_platform_ver_console",
     "windows_detach_flags",
     "windows_detach_flags_without_breakaway",
     "windows_detach_popen_kwargs",
@@ -240,29 +239,6 @@ def no_prompt_git_kwargs() -> dict:
     # desktop backend on Windows; hide the per-spawn console (#117781).
     return {"stdin": subprocess.DEVNULL, "env": env, "creationflags": windows_hide_flags()}
 
-def suppress_platform_ver_console() -> None:
-    """Stub ``platform._syscmd_ver`` on Windows so it never flashes a console. No-op elsewhere.
-
-    ``platform.win32_ver()`` shells out ``cmd /c ver`` without CREATE_NO_WINDOW, so a windowless
-    parent (pythonw gateway, kanban workers) flashes a cmd window whenever a dependency touches
-    ``platform.uname()`` at import. With the stub, ``win32_ver()`` takes its documented fallback to
-    ``sys.getwindowsversion()`` — same data, in-process. Call before heavy imports.
-    """
-    if not IS_WINDOWS:
-        return
-    try:
-        import platform
-
-        if hasattr(platform, "_syscmd_ver"):
-            def _quiet_syscmd_ver(system="", release="", version="",
-                                  supported_platforms=("win32", "win16", "dos")):
-                return system, release, version
-
-            platform._syscmd_ver = _quiet_syscmd_ver
-    except Exception:
-        pass  # Purely cosmetic hardening — never let it break startup.
-
-
 def windows_detach_popen_kwargs() -> dict:
     """Popen kwargs detaching a child on Windows, or ``start_new_session=True`` on POSIX.
 
@@ -402,7 +378,7 @@ def selected_git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
 def expose_pm_git(project_root: Path) -> None:
     """Put PM's git on PATH, and in PM's facts, for a Windows git checkout.
 
-    install.ps1 stages the pinned Git for Windows into PM's store for its own
+    The Windows installer staged the pinned Git for Windows into PM's store for its own
     process only, and PM's facts never record it, so every later bare ``git``
     (``hermes update``, the source-completion stamp, plugin installs, doctor)
     died with ``[WinError 2]``. A git found under PM's store is that unrecorded

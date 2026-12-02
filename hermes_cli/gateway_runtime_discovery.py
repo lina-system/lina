@@ -173,10 +173,6 @@ def _socket_path(home: Path) -> Path:
 
 def query_identify(home: Path, *, timeout: float) -> dict:
     """Unlike diagnostic queries, retain timeout/access/protocol failures."""
-    if os.name == "nt":
-        from gateway.runtime_bootstrap_windows import query_runtime_control
-        return _identify_response(query_runtime_control(
-            home, b'{"protocol":1,"verb":"identify","id":1}\n', timeout))
     deadline = time.monotonic() + timeout
     request = b'{"protocol":1,"verb":"identify","id":1}\n'
     with connect_private(home, timeout) as client:

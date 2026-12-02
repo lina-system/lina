@@ -1,7 +1,9 @@
 # The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
 # defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
-# resolver. Served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard auth gate (session token);
-# writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
+# resolver. `lina-core serve` (crates/lina-core) serves GET /work/settings, GET /work/settings/history, GET
+# /work/settings/history/{rev}, GET /work/settings/models and POST /work/settings/route behind the token check of /api/lina; the writes of
+# lina#1107 are not served yet. The rest is served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard
+# auth gate (session token); writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
 # (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).
 # tests/hermes_cli/test_lina_work_settings_api.py validates served JSON against it, so a shape change here and in the
 # code land together.
@@ -12,7 +14,8 @@ info:
   description: >
     The work settings are keys of the LINA root's config.yaml (devices.workers, worker.default_runner,
     worker.runners, worker.models, worker.routing, worker.access). Every change is a new revision with one audit line; the ETag
-    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds.
+    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. The core's errors are
+    `{error: {code, message}}` (Error); the Python relay's writes answer `{detail}` (Detail).
 servers:
   - url: /api/lina
 paths:
@@ -34,6 +37,10 @@ paths:
                 $ref: "#/components/schemas/SettingsView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
     patch:
       operationId: patchWorkSettings
       summary: Change the settings with a JSON Merge Patch (RFC 7396); null removes a key.
@@ -75,6 +82,7 @@ paths:
             default: 20
             minimum: 1
             maximum: 500
+          description: "Out of range, or not a whole number: 400 `invalid_limit`."
       responses:
         "200":
           description: The history.
@@ -82,6 +90,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HistoryView"
+        "400":
+          $ref: "#/components/responses/CoreRefused"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/history/{rev}:
     get:
       operationId: getWorkSettingsRevision
@@ -93,6 +107,7 @@ paths:
           schema:
             type: string
             example: r42
+          description: "`r42` or `42`; one that names no revision is 404 `unknown_revision`."
       responses:
         "200":
           description: The revision.
@@ -100,8 +115,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RevisionView"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/CoreRefused"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/rollback:
     post:
       operationId: rollbackWorkSettings
@@ -139,6 +158,18 @@ paths:
                 $ref: "#/components/schemas/ModelsView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the settings cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/settings/route:
     post:
       operationId: routeWorkSettings
@@ -157,7 +188,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/RouteView"
         "400":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/CoreRefused"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
 components:
   parameters:
     IfNoneMatch:
@@ -189,11 +224,29 @@ components:
           schema:
             $ref: "#/components/schemas/WriteResult"
     Refused:
-      description: Refused; nothing written.
+      description: Refused; nothing written. Served by the Python relay until it goes; the core answers CoreRefused.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Detail"
+    CoreRefused:
+      description: Refused. `invalid_limit`, `unknown_revision` and `invalid_route`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: "`unauthorized`: no token, or a wrong one."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StoreError:
+      description: "`store_error`: the store cannot be read."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     Stale:
       description: The settings changed since the ETag sent; the header carries the newest ETag.
       headers:
@@ -212,10 +265,23 @@ components:
   schemas:
     Detail:
       type: object
+      description: Served by the Python relay until it goes; the core answers Error.
       required: [detail]
       properties:
         detail:
           type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
     PathError:
       type: object
       additionalProperties: false
@@ -249,6 +315,8 @@ components:
           type: string
     By:
       type: object
+      nullable: true
+      description: Null only in r0's `Revision`, which no one wrote.
       additionalProperties: false
       required: [kind, principal, device]
       properties:
@@ -286,9 +354,7 @@ components:
           type: number
           nullable: true
         by:
-          allOf:
-            - $ref: "#/components/schemas/By"
-          nullable: true
+          $ref: "#/components/schemas/By"
         base:
           type: string
           nullable: true
@@ -499,10 +565,14 @@ components:
           $ref: "#/components/schemas/Settings"
         writable:
           type: boolean
-          description: False unless this caller is the owner on one of the configured owner devices.
+          description: >
+            False: the core serves no settings write until lina#1107. (The Python route sets it true for the owner on
+            one of the configured owner devices.)
         warnings:
           type: array
-          description: What validation would refuse in the settings now (an outside edit may have left them so).
+          description: >
+            Empty: only the core's own validated writes (lina#1107) change the settings, so they are never invalid.
+            (The Python route lists what validation would refuse after an outside edit.)
           items:
             $ref: "#/components/schemas/PathError"
         errors:
@@ -584,9 +654,10 @@ components:
           nullable: true
           description: "<provider>/<id> of the model value, null when none is named."
         state:
-          allOf:
-            - $ref: "#/components/schemas/ModelState"
+          type: string
           nullable: true
+          enum: [ok, "off", out_of_quota, no_account, unknown, null]
+          description: Null when no model is named.
         usable:
           type: boolean
         fallback:
@@ -637,7 +708,9 @@ components:
             type: string
         errors:
           type: array
-          description: "{source: magpie} when magpie could not be read: the models are the last good list (up to 10 min)."
+          description: >
+            {source: magpie} when magpie could not be read. The core: `models` is empty and the state of every named
+            model is unknown. (The Python route: `models` is the last good list, up to 10 min.)
           items:
             $ref: "#/components/schemas/SourceError"
     RouteRequest:

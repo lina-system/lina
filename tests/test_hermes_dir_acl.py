@@ -181,24 +181,6 @@ def test_tree_walk_treats_a_reparse_attribute_as_a_link(tmp_path, monkeypatch):
     assert seen == [root] and skipped == [root / "junction"]
 
 
-def test_tree_grant_never_touches_a_target_outside_the_home(elevated_windows):
-    home, outside, touched = elevated_windows
-    (home / "sessions").mkdir()
-    (home / "sessions" / "s.json").write_text("{}")
-    (home / "sessions" / "jn").symlink_to(outside, target_is_directory=True)
-    (home / "hardlink.exe").hardlink_to(outside / "app.exe")
-    granted, skipped, failed = hermes_dir_acl.grant_tree_user_access(home)
-    assert _escapes(touched, outside) == [] and failed == []
-    assert sorted(p.name for p in skipped) == ["hardlink.exe", "jn"]
-    assert granted == 3  # home, sessions, s.json
-
-
-def test_tree_grant_is_a_noop_unelevated(tmp_path, monkeypatch):
-    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: pytest.fail("granted"))
-    assert hermes_dir_acl.grant_tree_user_access(tmp_path, elevated=False) == (0, [], [])
-    assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])  # the probe off an elevated Windows host
-
-
 @pytest.mark.parametrize("shape", ["symlink-only", "symlink-before-a-file", "hardlink-only", "nested-hardlink"])
 def test_icacls_fallback_refuses_any_link_in_the_subtree(tmp_path, monkeypatch, shape):
     """Review-9 (b): the prewalk checked inside the loop, so a link met after the last yield
@@ -309,37 +291,6 @@ def test_repairing_an_existing_dir_also_grants_what_is_already_inside_it(tmp_pat
     monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda p, *_a, **_k: writes.append(p) and False)
     hermes_dir_acl.make_user_dir(locks, exist_ok=True, elevated=True)
     assert writes == [locks]  # already granted: no write, so no child walk
-
-
-def test_icacls_tree_fallback_walks_the_tree_once(tmp_path, monkeypatch):
-    """Review #140490 (pastels minor 2): without pywin32 the tree repair re-walked the whole subtree
-    of every directory it granted (quadratic). One walk now decides which directories hold a link;
-    those are skipped as before, and every other entry gets its own icacls call (propagation alone
-    misses children whose DACL is protected, which is exactly what mkdir(0o700) makes on 3.13+)."""
-    home = tmp_path / "home"
-    for d in ("a/b/c", "dirty/sub"):
-        (home / d).mkdir(parents=True)
-    for f in ("a/f1", "a/b/f2", "a/b/c/f3", "dirty/f4", "dirty/sub/f5"):
-        (home / f).write_text("x")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (home / "dirty" / "jn").symlink_to(outside, target_is_directory=True)
-    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", _no_pywin32)
-    monkeypatch.setattr(hermes_dir_acl, "_whoami_sid", lambda: "S-1-5-21-1-2-3-1001")
-    calls = []
-    monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda argv, **_k: calls.append(Path(argv[1])))
-    walks = []
-    real_iter = hermes_dir_acl.iter_tree_without_reparse_points
-    monkeypatch.setattr(hermes_dir_acl, "iter_tree_without_reparse_points",
-                        lambda root, skipped: walks.append(root) or real_iter(root, skipped))
-
-    granted, skipped, failed = hermes_dir_acl.grant_tree_user_access(home, elevated=True)
-
-    assert walks == [home], "one walk, not one per directory"
-    clean = ["a", "a/b", "a/b/c", "a/b/c/f3", "a/b/f2", "a/f1", "dirty/f4", "dirty/sub", "dirty/sub/f5"]
-    assert sorted(p.relative_to(home).as_posix() for p in calls) == clean
-    assert sorted(p.relative_to(tmp_path).as_posix() for p in skipped) == ["home", "home/dirty", "home/dirty/jn"]
-    assert failed == [] and granted == len(clean)
 
 
 def _no_pywin32(*_a, **_k):

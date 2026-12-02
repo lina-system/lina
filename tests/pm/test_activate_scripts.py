@@ -1,8 +1,8 @@
-"""``activate`` / ``activate.ps1``: the scripts parse, and ``activate`` refuses without a store.
+"""``activate``: the scripts parse, and ``activate`` refuses without a store.
 
 What a process launched under ``scripts/run-in-hermes-env`` sees is covered in
 tests/scripts/test_run_in_hermes_env.py; how the environment is composed, in
-test_environment_script.py; the fish port, in test_activate_fish.py.
+test_environment_script.py.
 """
 
 from __future__ import annotations
@@ -10,11 +10,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from tests.pm.activation_support import (
-    ACTIVATE, ACTIVATE_PS1, SETUP_HERMES_PS1, SETUP_HERMES_SH, bash, bash_env,
-    child_env, isolated_checkout, posix, powershell,
+    ACTIVATE, SETUP_HERMES_SH, bash, bash_env, child_env, isolated_checkout, posix,
 )
 
 
@@ -46,28 +43,3 @@ def test_activate_fails_cleanly_without_a_store(tmp_path: Path):
     # silently no-op with a half-activated shell.
     assert "refused" in result.stdout
 
-
-def test_powershell_scripts_parse():
-    """Parse-check the PowerShell entry points; skip gracefully when no
-    PowerShell host is available."""
-    ps = powershell()
-    if ps is None:
-        pytest.skip("no PowerShell host available")
-    for script in (ACTIVATE_PS1, SETUP_HERMES_PS1):
-        result = subprocess.run(
-            [
-                ps,
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                f"$errs = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile("
-                f"'{script}', [ref]$null, [ref]$errs); "
-                f"if ($errs.Count) {{ $errs | ForEach-Object {{ $_.Message }}; exit 1 }}",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, f"{script.name}: {result.stdout}{result.stderr}"

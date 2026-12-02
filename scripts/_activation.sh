@@ -3,7 +3,7 @@
 # process, one-way) both build on it; neither owns any of it.
 #
 #   hermes_sync REPO [FLAG]         bring the install up to date (setup-hermes.sh)
-#   hermes_compose_env REPO DIALECT print the composed environment, `sh` or `fish`
+#   hermes_compose_env REPO DIALECT print the composed environment, `sh`
 #   hermes_apply_env SCRIPT         evaluate a composed `sh` script into this shell
 #   hermes_activation_current REPO  is the inherited environment still REPO's?
 #   hermes_ensure_env REPO          sync, compose and apply unless it is current
@@ -34,14 +34,12 @@ hermes_sync() {
 # any dependency is importable. It only emits the environment; it installs nothing.
 hermes_bootstrap_python() {
     local repo="$1" store candidate
-    for candidate in "$repo/.venv/bin/python" "$repo/.venv/Scripts/python.exe" \
-                     "$repo/venv/bin/python" "$repo/venv/Scripts/python.exe"; do
+    for candidate in "$repo/.venv/bin/python" "$repo/venv/bin/python"; do
         [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
     done
     for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${LINA_HOME:-$HOME/.lina}/tools"; do
         [ -n "$store" ] || continue
-        for candidate in "$store"/python-*/bin/python3 "$store"/python-*/python.exe \
-                         "$store"/python-*/bin/python "$store"/python-*/bin/python.exe; do
+        for candidate in "$store"/python-*/bin/python3 "$store"/python-*/bin/python; do
             [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
         done
     done
@@ -49,7 +47,7 @@ hermes_bootstrap_python() {
 }
 
 # hermes_compose_env REPO DIALECT: print the environment of the installed state
-# as a script for a shell of DIALECT (`sh` or `fish`).
+# as a script for a shell of DIALECT (`sh`).
 hermes_compose_env() {
     local repo="$1" dialect="$2" python script
     python="$(hermes_bootstrap_python "$repo")" || {
@@ -66,41 +64,17 @@ hermes_compose_env() {
 
 # hermes_apply_env SCRIPT: evaluate a script from `hermes_compose_env REPO sh`.
 hermes_apply_env() {
-    # Resolved before the eval replaces PATH.
-    local cygpath name
-    cygpath="$(command -v cygpath 2>/dev/null || :)"
     eval "$1"
-    # The MSYS/Cygwin runtime hands a native Windows Python these variables in
-    # Windows form (`C:\a;C:\b`) and converts them back only for its own
-    # children. Exported verbatim, bash splits PATH on ':' and finds no commands.
-    if [ -n "$cygpath" ]; then
-        PATH="$("$cygpath" -u -p "$PATH")"
-        for name in HOME TMPDIR TMP TEMP; do
-            if [ -n "${!name-}" ]; then
-                printf -v "$name" '%s' "$("$cygpath" -u "${!name}")"
-            fi
-        done
-    fi
 }
 
 # hermes_activation_current REPO: status 0 when the inherited environment
 # matches REPO's current inputs.
 hermes_activation_current() {
-    local repo="$1" sentinel stamps stamp input stamped=0
+    local repo="$1" stamps stamp input stamped=0
     [ -n "${__HERMES_ACTIVATED:-}" ] && [ -e "${__HERMES_ACTIVATED}" ] || return 1
-    # activate.ps1 records a Windows path; Git Bash accepts it with slashes.
-    sentinel="${__HERMES_ACTIVATED//\\//}"
-    stamps="${sentinel%/*}/inputs"
+    stamps="${__HERMES_ACTIVATED%/*}/inputs"
     [ -f "$stamps/.project-root" ] && [ -f "$stamps/.test-environment" ] || return 1
-    local owner="$repo" recorded
-    recorded="$(< "$stamps/.project-root")"
-    if command -v cygpath >/dev/null 2>&1; then
-        owner="$(cygpath -am "$repo")" || return 1
-        recorded="${recorded//\\//}"
-        [ "${owner,,}" = "${recorded,,}" ] || return 1
-    else
-        [ "$(cd "$owner" && pwd -P)" = "$recorded" ] || return 1
-    fi
+    [ "$(cd "$repo" && pwd -P)" = "$(< "$stamps/.project-root")" ] || return 1
     for stamp in "$stamps"/* "$stamps"/*/*; do
         [ -f "$stamp" ] || continue
         stamped=1

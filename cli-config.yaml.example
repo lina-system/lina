@@ -564,7 +564,7 @@ browser:
 
   # Local Chromium for browser_exec. Empty executable_path = pm's chromium
   # (`hermes pm install chromium`), the Docker image's build, or a system
-  # chromium where pm builds none (Termux). user_data_dir keeps one persistent
+  # chromium where pm builds none. user_data_dir keeps one persistent
   # profile for every local session (empty = a throwaway profile per session).
   # executable_path: ""
   # user_data_dir: ""
@@ -1335,8 +1335,8 @@ gateway:
   # Let platform adapters honor HTTP_PROXY / HTTPS_PROXY / NO_PROXY (and
   # SSL_CERT_FILE) from the process environment, plus macOS system-proxy
   # auto-detection. Set to false when the gateway inherits a proxy it must not
-  # use (e.g. a Windows Scheduled Task picking up a local Clash/V2Ray proxy that
-  # isn't running). Explicit per-platform vars like TELEGRAM_PROXY still apply.
+  # use (e.g. a service picking up a local Clash/V2Ray proxy that isn't
+  # running). Explicit per-platform vars like TELEGRAM_PROXY still apply.
   # trust_env: true
 
 # =============================================================================

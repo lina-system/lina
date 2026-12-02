@@ -132,8 +132,6 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
 
     calls = []
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from hermes_cli import update_windows_acl
-    monkeypatch.setattr(update_windows_acl, "repair_windows_home_acl", lambda: calls.append("repair_windows_home_acl"))
     for name in ("_verify_and_restore_state_dbs_post_update", "_print_bundled_skills_sync_report",
                  "_sync_profiles_after_update"):
         monkeypatch.setattr(maint, name, lambda name=name: calls.append(name))
@@ -158,7 +156,7 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
         assume_yes=True, gateway_mode=False, pre_update_snapshot_id=None,
         had_desktop_app_before_update=False, pre_update_version=None, followups=owed) is True
     assert [step for step, _ in owed] == ["config_migration"]
-    assert calls[0] == "repair_windows_home_acl"
+    assert calls[0] == "_verify_and_restore_state_dbs_post_update"
     assert ("commit_graph", update_cmd._m().PROJECT_ROOT) in calls
     assert calls[-2:] == ["verdict", "notices"]
     assert "⚠ Update follow-up 'config_migration'" in capsys.readouterr().out
@@ -206,27 +204,6 @@ def test_owed_restart_rearms_a_settled_obligation_and_a_later_run_keeps_owing_it
     # A later verify with nothing live to restart still owes the named gateway (and keeps it armed).
     assert fleet_verify._named_gateways_still_owed()
     assert fleet._fleet_restart_obligation_armed()
-
-
-def test_followup_line_is_the_one_both_desktop_handoffs_parse(tmp_path, monkeypatch, capsys):
-    """The hand-offs read owed follow-ups from this printed line (review regression 1): pin the
-    producer against the exact parsers in posix.sh (sed) and windows.ps1 (.NET regex)."""
-    import re
-    from pathlib import Path
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    update_receipt.record_followup("gateway_restart", "x" * 900)
-    update_receipt.record_followup("windows_resume", "Windows gateway recovery failed: 'quoted' reason")
-    out = capsys.readouterr().out
-    scripts = Path(__file__).resolve().parents[2] / "scripts/desktop-update"
-    posix = (scripts / "posix.sh").read_text(encoding="utf-8")
-    function = re.search(r"^owed_followup_steps\(\) \{.*?^\}", posix, re.DOTALL | re.MULTILINE).group(0)
-    steps = subprocess.run(["bash", "-c", f"{function}\nowed_followup_steps"], env={**os.environ, "OUT": out},
-                           capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
-    assert steps == "gateway_restart windows_resume"
-    pattern = re.search(r"\[regex\]::Matches\(\(\$res\.Output -join \"`n\"\), \"([^\"]+)\"\)",
-                        (scripts / "windows.ps1").read_text(encoding="utf-8")).group(1)
-    assert [m.group(1) for m in re.finditer(pattern, out)] == ["gateway_restart", "windows_resume"]
 
 
 def test_interrupt_after_the_run_closed_as_success_never_tells_the_gateway_1(tmp_path, monkeypatch):
