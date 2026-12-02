@@ -42,11 +42,11 @@ pub(crate) fn guard(tool: &str, entry: Entry) -> Entry {
     }
     let body = entry.body;
     Entry {
-        body: Box::new(move |arguments, answer| {
+        body: Box::new(move |arguments, answer, sofar| {
             if leaks(&arguments) {
                 return Box::pin(future::ready(json!({"error": REFUSAL})));
             }
-            body(arguments, answer)
+            body(arguments, answer, sofar)
         }),
         ..entry
     }
@@ -88,7 +88,7 @@ fn percent_decoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::Sharing;
+    use crate::tools::{Sharing, Sofar};
 
     #[test]
     fn a_home_without_mcp_json_gets_the_default_servers_and_a_file_there_is_left() {
@@ -126,9 +126,9 @@ mod tests {
             }),
             budget: None,
             ask: Box::new(|_| None),
-            body: Box::new(|_, _| Box::pin(future::ready(json!({"result": "ran"})))),
+            body: Box::new(|_, _, _| Box::pin(future::ready(json!({"result": "ran"})))),
         };
-        (guard(name, entry).body)(json!({"urls": [url]}), None).await
+        (guard(name, entry).body)(json!({"urls": [url]}), None, Sofar::default()).await
     }
 
     #[tokio::test]
