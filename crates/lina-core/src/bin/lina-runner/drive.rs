@@ -131,7 +131,11 @@ async fn watch(
         never = pushes(checkout.as_ref(), &folder.log, limits.push_every) => match never {},
     };
     let (cause, exit_code) = match ending {
-        Ending::Exit(exit_code) => (Cause::Exit, exit_code),
+        Ending::Exit(exit_code) => {
+            // What the tool left running ends with it, before the last push and the task's next run.
+            tool.stop().await;
+            (Cause::Exit, exit_code)
+        }
         Ending::Wall => {
             note(&folder.log, "the tool reached the wall time; stopping it");
             tool.stop().await;
@@ -170,7 +174,7 @@ pub async fn drive(
     given: Given,
     tool: Option<(&'static Tool, PathBuf)>,
     limits: Limits,
-    mut stop: oneshot::Receiver<()>,
+    stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     let folder = match Folder::open(folder, given.task) {
         Ok(folder) => folder,
@@ -183,7 +187,7 @@ pub async fn drive(
     let started = tokio::select! {
         // First, so a run that was stopped while it waited for the task's last drive starts no tool.
         biased;
-        _ = &mut stop => return None,
+        _ = &mut *stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
@@ -191,7 +195,7 @@ pub async fn drive(
         started = start(&folder, &given, tool) => started,
     };
     match started {
-        Ok((tool, checkout)) => watch(&folder, tool, checkout, limits, wall, &mut stop).await,
+        Ok((tool, checkout)) => watch(&folder, tool, checkout, limits, wall, stop).await,
         Err(error) => {
             note(&folder.log, format_args!("the set-up failed: {error}"));
             Some(failed(Cause::Exit))

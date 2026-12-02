@@ -10,6 +10,7 @@ mod tools;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, io};
 
@@ -53,47 +54,55 @@ struct State {
     room: u32,
 }
 
-/// A run the machine holds. Its claim goes with every poll in either state, so the lease holds until the end report
-/// is in.
-enum Holding {
-    /// The tool runs; sending stops it.
-    Running(oneshot::Sender<()>),
-    /// The end report waits to be delivered.
-    Ended(Report),
+/// A run the machine holds, from its claim until its end report is in. The run's own task drives it and then
+/// delivers the report, so the main loop only polls: a report the core is slow to take holds back no lease renewal.
+struct Holding {
+    /// Goes with every poll, so the lease holds until the end report is in.
+    claim: Uuid,
+    /// Sending ends what the run's task is doing, the drive or the delivery.
+    stop: oneshot::Sender<()>,
 }
 
 struct Runner {
     folder: PathBuf,
-    core: Core,
+    core: Arc<Core>,
     room: u32,
     limits: Limits,
     tools: Vec<(&'static Tool, PathBuf)>,
-    held: HashMap<Uuid, (Uuid, Holding)>,
+    held: HashMap<Uuid, Holding>,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
     /// never shares the folder with the tool that follows it.
     drives: HashMap<Uuid, JoinHandle<()>>,
-    ended: mpsc::UnboundedSender<(Uuid, Report)>,
+    /// Each run whose end report is in.
+    reported: mpsc::UnboundedSender<Uuid>,
+}
+
+/// Delivers one end report, trying again after PAUSE until the core took it or refused it, then says the run is
+/// over. A stop ends it with nothing said: the main loop forgot the run already.
+async fn deliver(
+    core: Arc<Core>,
+    held: Held,
+    report: Report,
+    mut stop: oneshot::Receiver<()>,
+    reported: mpsc::UnboundedSender<Uuid>,
+) {
+    loop {
+        tokio::select! {
+            _ = &mut stop => return,
+            delivered = core.end(held, &report) => match delivered {
+                Ok(()) => break,
+                Err(error) => eprintln!("lina-runner: run {}: {error}", held.run),
+            },
+        }
+        tokio::select! {
+            _ = &mut stop => return,
+            () = tokio::time::sleep(PAUSE) => {}
+        }
+    }
+    let _ = reported.send(held.run);
 }
 
 impl Runner {
-    /// Delivers each pending end report; one the core took or refused as stale is done, one that failed waits for the
-    /// next round.
-    async fn deliver(&mut self) {
-        let mut done = Vec::new();
-        for (&run, (claim, holding)) in &self.held {
-            let Holding::Ended(report) = holding else {
-                continue;
-            };
-            match self.core.end(Held { run, claim: *claim }, report).await {
-                Ok(()) => done.push(run),
-                Err(error) => eprintln!("lina-runner: run {run}: {error}"),
-            }
-        }
-        for run in done {
-            self.held.remove(&run);
-        }
-    }
-
     /// One poll: stops what the core no longer gives this machine, starts the run it gives, and returns the pause
     /// before the next.
     async fn poll(&mut self) -> Duration {
@@ -104,7 +113,10 @@ impl Runner {
         let claims: Vec<Held> = self
             .held
             .iter()
-            .map(|(&run, &(claim, _))| Held { run, claim })
+            .map(|(&run, holding)| Held {
+                run,
+                claim: holding.claim,
+            })
             .collect();
         let answer = match self.core.poll(room, &names, &claims).await {
             Ok(answer) => answer,
@@ -115,8 +127,8 @@ impl Runner {
         };
         for run in answer.stop {
             // Forgotten with no report: its claim no longer holds the run.
-            if let Some((_, Holding::Running(stop))) = self.held.remove(&run) {
-                let _ = stop.send(());
+            if let Some(holding) = self.held.remove(&run) {
+                let _ = holding.stop.send(());
             }
         }
         if let Some(given) = answer.run {
@@ -132,35 +144,44 @@ impl Runner {
             .iter()
             .find(|(tool, _)| given.tool.as_deref() == Some(tool.name))
             .cloned();
-        let (stop, stopped) = oneshot::channel();
-        self.held.insert(run, (given.claim, Holding::Running(stop)));
-        let (folder, limits, ended) = (self.folder.clone(), self.limits, self.ended.clone());
+        let held = Held {
+            run,
+            claim: given.claim,
+        };
+        let (stop, mut stopped) = oneshot::channel();
+        self.held.insert(
+            run,
+            Holding {
+                claim: given.claim,
+                stop,
+            },
+        );
+        let (folder, limits) = (self.folder.clone(), self.limits);
+        let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, drive| !drive.is_finished());
         let drive = tokio::spawn(async move {
             if let Some(before) = before {
                 let _ = before.await;
             }
-            if let Some(report) = drive::drive(&folder, given, tool, limits, stopped).await {
-                let _ = ended.send((run, report));
+            if let Some(report) = drive::drive(&folder, given, tool, limits, &mut stopped).await {
+                // A task of its own: the task's next run waits for this drive, not for the report.
+                tokio::spawn(deliver(core, held, report, stopped, reported));
             }
         });
         self.drives.insert(task, drive);
         eprintln!("lina-runner: took run {run} of task {task}");
     }
 
-    /// Delivers, polls and sleeps until the next round, or until a held run ends; a failed call is retried, never
-    /// fatal.
-    async fn serve(mut self, mut ended: mpsc::UnboundedReceiver<(Uuid, Report)>) {
+    /// Polls and sleeps until the next round, or until a run's end report is in, which frees its room at once; a
+    /// failed call is retried, never fatal.
+    async fn serve(mut self, mut reported: mpsc::UnboundedReceiver<Uuid>) {
         loop {
-            self.deliver().await;
             let pause = self.poll().await;
             tokio::select! {
                 () = tokio::time::sleep(pause) => {}
-                Some((run, report)) = ended.recv() => {
-                    if let Some((_, holding)) = self.held.get_mut(&run) {
-                        *holding = Holding::Ended(report);
-                    }
+                Some(run) = reported.recv() => {
+                    self.held.remove(&run);
                 }
             }
         }
@@ -199,20 +220,20 @@ fn parse(args: &[String]) -> Option<(PathBuf, Limits)> {
 
 async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
-    let (ended, reports) = mpsc::unbounded_channel();
+    let (reported, reports) = mpsc::unbounded_channel();
     let tools = tools::found();
     let names: Vec<&str> = tools.iter().map(|(tool, _)| tool.name).collect();
     // A runner with no tool takes no run, so it says which it found.
     eprintln!("lina-runner: tools on PATH: {}", names.join(" "));
     let runner = Runner {
         folder: folder.to_owned(),
-        core: Core::new(&state.core, state.token)?,
+        core: Arc::new(Core::new(&state.core, state.token)?),
         room: state.room,
         limits,
         tools,
         held: HashMap::new(),
         drives: HashMap::new(),
-        ended,
+        reported,
     };
     runner.serve(reports).await;
     Ok(())

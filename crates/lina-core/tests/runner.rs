@@ -632,3 +632,37 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
     let (state, _, _, _, _) = run(&store, run_id.0).await;
     assert_eq!(state, "cancelled");
 }
+
+/// Leaves a process running and exits.
+const LEFT_RUNNING: &str = "sleep 20 &
+echo $! > ../tool.pid
+";
+
+#[tokio::test]
+async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_running() {
+    let (database, store, magpie) = core_and_store("runner_slow_report").await;
+    let scratch = Scratch::new("slow");
+    let other = TaskKind::Other { doer: None };
+    let (_, task, run_id) = queued_task(&store, other, LEFT_RUNNING).await;
+    let (_, token) = machine(&store, "slow").await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let gate = lina_runner::Gate::start(&core).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner =
+        lina_runner::Runner::start_at(&scratch.0.join("machine"), &gate.base, &token, 1, &bin, &[]);
+    let left = tool_pid(&scratch.0.join(format!("machine/tasks/{}", task.0))).await;
+    gate.waiting().await;
+    let ended = Instant::now();
+    eventually(|| test_kill_process(left).is_err().then_some(())).await;
+    assert!(ended.elapsed() < Duration::from_secs(5));
+
+    // The report waits past the lease and a tick of the core. The polls go on beside it, so the run is not lost.
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    let (state, _, _, _, _) = run(&store, run_id.0).await;
+    assert_eq!(state, "running");
+    assert_eq!(second_attempt(&store, task).await, None);
+
+    gate.open();
+    let (cause, exit_code, _, _) = reaches(&store, run_id, "checking").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+}
