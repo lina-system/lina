@@ -489,6 +489,21 @@ function HistoryGroup() {
   );
 }
 
+/** One row, only while a live core is in use: drop the token this device kept. */
+function ThisDeviceGroup() {
+  const { forgetDevice } = useApp();
+  if (!forgetDevice) return null;
+  return (
+    <Group title={W.thisDevice} testid="settings-this-device">
+      <li class="row settings-row">
+        <button type="button" class="row-button settings-danger" onClick={forgetDevice} data-testid="forget-device">
+          {W.forgetDevice}
+        </button>
+      </li>
+    </Group>
+  );
+}
+
 function Pending() {
   const { store } = useApp();
   return <p class="empty">{store.status("settings") === "pending" ? W.loading : W.empty}</p>;
@@ -515,6 +530,7 @@ export function SettingsScreen() {
       <DevicesGroup />
       <ModelsGroup />
       <HistoryGroup />
+      <ThisDeviceGroup />
     </div>
   );
 }
