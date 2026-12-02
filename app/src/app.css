@@ -3411,6 +3411,95 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   padding: 16px var(--inset);
 }
 
+/* The to-dos this agent waits on, folded at the top of the chat (lina-app#296). */
+.pinned-bar {
+  margin: 0 0 8px;
+  border: var(--line) solid var(--separator);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--label);
+}
+
+.agent-talk-turns > .pinned-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.pinned-bar > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--hit, var(--row));
+  padding: 8px 12px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pinned-bar > summary::-webkit-details-marker {
+  display: none;
+}
+
+.pinned-bar > summary::before {
+  content: "\203A";
+  display: inline-block;
+  width: 12px;
+  color: var(--label-2);
+  transition: transform var(--motion);
+}
+
+.pinned-bar[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.pinned-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label-2);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-bar[open] .pinned-preview,
+.pinned-bar:not([open]) > ul {
+  display: none;
+}
+
+.pinned-bar > ul {
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+  border-top: var(--line) solid var(--separator);
+}
+
+.pinned-bar button {
+  display: block;
+  width: 100%;
+  min-height: var(--hit, var(--row));
+  padding: 8px 12px 8px 32px;
+  border: 0;
+  background: none;
+  color: var(--label);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-talk [data-item-id].is-jumped,
+.agent-talk [data-id].is-jumped {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pinned-bar > summary::before {
+    transition: none;
+  }
+}
+
 .agent-talk-form {
   margin: 0;
   padding: 10px var(--inset);
