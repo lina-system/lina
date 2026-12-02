@@ -324,7 +324,17 @@ impl Forge for Git {
                 for (path, bytes) in files {
                     let oid =
                         line(&dir, &["hash-object", "-w", "--stdin"], Some(bytes), &[]).await?;
-                    let entry = format!("100644,{oid},{path}");
+                    // A file that is executable on the branch stays executable.
+                    let listed = match &head {
+                        Some(head) => line(&dir, &["ls-tree", head, "--", path], None, &[]).await?,
+                        None => String::new(),
+                    };
+                    let mode = if listed.starts_with("100755 ") {
+                        "100755"
+                    } else {
+                        "100644"
+                    };
+                    let entry = format!("{mode},{oid},{path}");
                     let args = ["update-index", "--add", "--cacheinfo", &entry];
                     git(&dir, &args, None, &index).await?;
                 }
