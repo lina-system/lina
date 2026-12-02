@@ -16,7 +16,7 @@ use super::mcp::{core, logged};
 use super::{alpha, events, gone, pid, post, results, stored, turns};
 
 /// A fresh LINA_HOME of this test under the target's temporary directory.
-fn home(name: &str) -> PathBuf {
+pub(super) fn home(name: &str) -> PathBuf {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-home"));
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
@@ -24,7 +24,7 @@ fn home(name: &str) -> PathBuf {
 }
 
 /// An executable `#!/bin/sh` script `name` in `home` with this body; its path, which is the hook's command.
-fn script(home: &Path, name: &str, body: &str) -> String {
+pub(super) fn script(home: &Path, name: &str, body: &str) -> String {
     let path = home.join(name);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -32,7 +32,7 @@ fn script(home: &Path, name: &str, body: &str) -> String {
 }
 
 /// Writes this hooks.json, and an allowlist that approves each `(event, command)` of `allowed`.
-fn configure(home: &Path, hooks: Value, allowed: &[(&str, &str)]) {
+pub(super) fn configure(home: &Path, hooks: Value, allowed: &[(&str, &str)]) {
     fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
     let approvals: Vec<Value> = allowed
         .iter()
@@ -46,11 +46,11 @@ fn configure(home: &Path, hooks: Value, allowed: &[(&str, &str)]) {
 }
 
 /// The model's reply that calls terminal once with this command.
-fn terminal(id: &str, command: &str) -> (String, String, Value) {
+pub(super) fn terminal(id: &str, command: &str) -> (String, String, Value) {
     (id.into(), "terminal".into(), json!({"command": command}))
 }
 
-fn answers() -> Reply {
+pub(super) fn answers() -> Reply {
     Reply::Stream(vec!["Done.".into()], None)
 }
 
@@ -107,7 +107,7 @@ async fn an_allowlisted_hook_blocks_a_call_and_a_hook_not_on_the_allowlist_never
 }
 
 /// Each line of a hook's log.
-fn lines(log: &Path) -> Vec<String> {
+pub(super) fn lines(log: &Path) -> Vec<String> {
     fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
