@@ -71,7 +71,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
                 target,
             })
         }),
-        body: Box::new(move |args, _, _| {
+        body: Box::new(move |args, _, _, _| {
             let (workdir, home, checkpoint) = (workdir.clone(), home.clone(), checkpoint.clone());
             Box::pin(async move { patch(&args, workdir, home, &checkpoint).await })
         }),
