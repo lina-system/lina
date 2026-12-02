@@ -301,6 +301,12 @@ export class Store {
     this.setDenied(false);
   }
 
+  /** The person submitted a token. A refusal does not make the slow routes wait out their minute. */
+  replaceToken(): void {
+    this.slowReadAt = null;
+    this.credentialTaken();
+  }
+
   private setDenied(denied: boolean): void {
     if (this.denied === denied) return;
     if (denied) this.forget();

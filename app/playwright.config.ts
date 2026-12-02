@@ -12,6 +12,8 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     trace: "off",
     locale: "ko-KR",
+    // The captures open the mocked core as a device that already keeps a token (lina-app#298).
+    storageState: "tests/kept-token.json",
   },
   webServer: {
     command: process.env.LINA_WORK_ONLY === "1" ? `npx vite preview --outDir dist-work --host 127.0.0.1 --port ${port} --strictPort` : `npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`,

@@ -84,3 +84,15 @@ test("a slow route the open screen draws keeps its once-a-minute pace, and is re
     vi.useRealTimers();
   }
 });
+
+test("a replacement token reads the slow routes again without waiting out the minute", async () => {
+  const source = new SyntheticSource({ now: NOW });
+  const names = asked(source);
+  const store = new Store(source, { afterPaint: async () => {} });
+  await store.refresh();
+  names.length = 0;
+  store.credentialRefused();
+  store.replaceToken();
+  await store.refresh();
+  expect(slowNames.every((name) => names.includes(name))).toBe(true);
+});
