@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
-use crate::hooks::Hooks;
+use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
 use crate::point::Pointer;
@@ -525,13 +525,23 @@ async fn answer(
     })
     .await;
     let mut round = Round::new(tools);
+    let at = At {
+        agent: &turn.agent,
+        conversation: turn.conversation,
+        turn: turn.id,
+        model: &context.model,
+        workdir: context.workdir.as_deref(),
+    };
     let mut said = Vec::new();
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.
         steer::take(services, turn, &context.timezone).await?;
         let mut reply = call(services, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
-            let halt = match round.take(services, turn, &mut reply, frames, open).await? {
+            let halt = match round
+                .take(services, &at, turn, &mut reply, frames, open)
+                .await?
+            {
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
