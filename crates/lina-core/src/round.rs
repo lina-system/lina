@@ -72,6 +72,8 @@ pub enum Outcome {
     Dropped,
     /// The reply and its results are stored, and the turn ends with this reply.
     Halted(String),
+    /// The reply and its results are stored, and the turn ends with no reply: a question became the person's to-do.
+    Asked,
 }
 
 /// The rounds of one turn.
@@ -330,7 +332,7 @@ impl Round {
             .map_err(stored)?;
         open.clear();
         Ok(match (todo, halt) {
-            (Some(todo), _) => Outcome::Halted(todo.line()),
+            (Some(_), _) => Outcome::Asked,
             (None, Some(halt)) => Outcome::Halted(halt.reply()),
             (None, None) => Outcome::Stored,
         })

@@ -34,6 +34,8 @@ pub struct Key {
 pub struct Todo {
     what: String,
     options: Vec<String>,
+    /// The Clarify's `recommend`, or "" for none.
+    recommend: String,
     key: Key,
 }
 
@@ -88,33 +90,37 @@ impl Key {
 }
 
 impl Todo {
-    /// The to-do of a call's question: a Clarify's question and choices, or an approval's summary masked as its
-    /// approval.request shows it, with the options approve and reject.
+    /// The to-do of a call's question: a Clarify's question, choices and recommendation, or an approval's summary
+    /// masked as its approval.request shows it, with the options approve and reject.
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
-        let (kind, what, options) = match question {
+        let (kind, what, options, recommend) = match question {
             Question::Approval { summary, .. } => (
                 Kind::Approval,
                 redact::file_content(summary, true),
                 vec![APPROVE.to_owned(), "reject".to_owned()],
+                String::new(),
             ),
             Question::Clarify {
-                question, choices, ..
-            } => (Kind::Clarify, question.clone(), choices.clone()),
+                question,
+                choices,
+                recommend,
+            } => (
+                Kind::Clarify,
+                question.clone(),
+                choices.clone(),
+                recommend.clone().unwrap_or_default(),
+            ),
         };
         Self {
             what,
             options,
+            recommend,
             key: Key {
                 kind,
                 conversation,
                 content_version: content_version(name, arguments),
             },
         }
-    }
-
-    /// The last message of the turn that asked.
-    pub fn line(&self) -> String {
-        format!("I am waiting for your answer to: {}", self.what)
     }
 
     /// Opens the to-do on the person, kept by `keeper`; an open one with the same key stays as it is.
@@ -129,7 +135,7 @@ impl Todo {
             task: None,
             what: &self.what,
             why: "",
-            recommend: "",
+            recommend: &self.recommend,
             material: "",
             awaited: None,
             once_key: Some(&once_key),
