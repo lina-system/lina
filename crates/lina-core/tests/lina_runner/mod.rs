@@ -31,7 +31,7 @@ const GIT: [(&str, &str); 6] = [
 
 /// The stand-in coding tool, installed as `claude`: it prints its arguments, so log.txt shows them, then runs its
 /// brief, which comes on standard input, as a shell script. Every sleep a test writes in a brief is 20 seconds at most.
-const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nexec /bin/sh -e\n";
+pub const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nexec /bin/sh -e\n";
 
 /// A folder of the test's own under the target's tmp, removed when dropped.
 pub struct Scratch(pub PathBuf);
@@ -112,10 +112,15 @@ pub fn origin(scratch: &Path) -> PathBuf {
 pub fn stand_in(scratch: &Path) -> PathBuf {
     let bin = scratch.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let tool = bin.join("claude");
-    fs::write(&tool, STAND_IN).unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    install(&bin, "claude", STAND_IN);
     bin
+}
+
+/// Writes an executable script into the bin folder under a tool's name, replacing the one there.
+pub fn install(bin: &Path, name: &str, script: &str) {
+    let tool = bin.join(name);
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The address the core listens on, without a path.
@@ -206,8 +211,8 @@ impl Runner {
         Self::start_at(folder, base(core), token, room, bin, flags)
     }
 
-    /// Writes the folder's state.json and starts the runner against the core at `base`, with `bin` first on its PATH
-    /// and these flags.
+    /// Writes the folder's state.json and starts the runner against the core at `base`, with `bin` and the system's
+    /// folders as its PATH, and these flags.
     pub fn start_at(
         folder: &Path,
         base: &str,
@@ -219,12 +224,9 @@ impl Runner {
         fs::create_dir_all(folder).unwrap();
         let state = serde_json::json!({"core": base, "token": token, "room": room});
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
-        let path = env::join_paths(
-            [bin.to_owned()]
-                .into_iter()
-                .chain(env::split_paths(&env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
+        // No folder of the test machine's own: the runner proves every coding tool it finds, and must find only the
+        // stand-ins.
+        let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_lina-runner"))
             .arg("run")
             .arg(folder)

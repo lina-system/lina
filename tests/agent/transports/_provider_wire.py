@@ -151,8 +151,6 @@ def _error(agent: Any, exc: BaseException) -> dict[str, Any]:
     from agent.error_classifier import classify_api_error
 
     response = getattr(exc, "response", None)
-    # botocore's ClientError carries the response as a dict with the status in its metadata.
-    wire_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(response, dict) else None
     classified = classify_api_error(exc, provider=agent.provider, model=agent.model, base_url=agent.base_url)
     now = time.time()
     context = extract_api_error_context(exc)
@@ -162,7 +160,7 @@ def _error(agent: Any, exc: BaseException) -> dict[str, Any]:
         reset_after = None
     return {
         "type": type(exc).__name__,
-        "status": getattr(exc, "status_code", None) or getattr(response, "status_code", None) or wire_status,
+        "status": getattr(exc, "status_code", None) or getattr(response, "status_code", None),
         "reason": classified.reason.value,
         "retryable": classified.retryable,
         "provider_code": context.get("reason"),

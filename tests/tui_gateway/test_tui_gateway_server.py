@@ -10658,7 +10658,6 @@ def test_config_set_model_once_keeps_env_and_records_restore(monkeypatch):
             self.provider = kwargs["new_provider"]
             self.api_key = kwargs["api_key"]
             self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
 
     result = types.SimpleNamespace(
         success=True,
@@ -10793,7 +10792,6 @@ def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch
             self.provider = kwargs["new_provider"]
             self.api_key = kwargs["api_key"]
             self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
 
     result = types.SimpleNamespace(
         success=True,
@@ -10843,7 +10841,6 @@ def test_restore_agent_model_runtime_falls_back_to_switch_model():
             self.provider = kwargs["new_provider"]
             self.api_key = kwargs["api_key"]
             self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
 
     agent = Agent()
 

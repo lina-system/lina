@@ -53,9 +53,8 @@ def install_dialect_plugin(tmp_path, monkeypatch):
 
 def test_unregistered_profile_mode_still_degrades_to_chat_completions(install_dialect_plugin):
     """The sets stay closed: a profile naming an api_mode outside them is not admitted."""
-    from hermes_cli.runtime_provider import _parse_api_mode, resolve_runtime_provider
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
     install_dialect_plugin("example-bogus", "bogus_mode")
 
     assert resolve_runtime_provider(requested="example-bogus", target_model="example-model")["api_mode"] == "chat_completions"
-    assert _parse_api_mode("bogus_mode") is None
