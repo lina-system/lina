@@ -135,8 +135,14 @@ mod tests {
     async fn a_fetch_of_a_url_that_holds_a_key_is_refused_raw_or_percent_encoded() {
         let raw = "https://example.test/?key=sk-abcdefghijklmnop";
         let encoded = "https://example.test/?key%3Dsk%2Dabcdefghijklmnop";
+        // The word "task-" starts a match that is no key and runs on into the real one.
+        let behind_a_word = "https://example.test/task-aaaaaaaaaa.sk-proj-A1b2C3d4E5A1b2C3d4E5";
 
-        for (name, url) in [("web_fetch_exa", raw), ("web_fetch", encoded)] {
+        for (name, url) in [
+            ("web_fetch_exa", raw),
+            ("web_fetch", encoded),
+            ("web_fetch", behind_a_word),
+        ] {
             assert_eq!(call(name, url).await, json!({"error": REFUSAL}));
         }
     }
