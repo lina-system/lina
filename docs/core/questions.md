@@ -31,11 +31,16 @@ the order of the reply. The turn's stream carries `approval.request` or `clarify
 `GET /api/lina/approvals` lists the pending approvals in the order they were asked. A pending clarify question is
 on the talk stream only.
 
+A call of an MCP server's tool may also ask while it runs: a form the server sends becomes clarify questions
+([mcp.md](mcp.md#what-a-server-asks-during-a-call)). A stop then withdraws the question, and the call gets an
+`outcome_unknown` row, since it had started.
+
 ## An answer typed on the talk route
 
 While a question is open in a conversation, the core takes the next message the person posts on the talk route as
-the answer to that question, whatever the message says. The app posts the message as it posts any other, so every
-client behaves the same, and a tile still answers on the paths above. The answer to the post is `talk.started` with
+the answer to that question, whatever the message says, unless it carries images
+([talk.md](talk.md#images-with-a-message)). The app posts the message as it posts any other, so every client behaves
+the same, and a tile still answers on the paths above. The answer to the post is `talk.started` with
 `delivery` `answered` and no `message_id`, then `done`: the words become the result of the call that asked, not a
 message row, because a message never stands between a call and its result.
 
@@ -50,5 +55,7 @@ A message the person marks 'after this' is not an answer. It is queued behind th
 ## A stop while the person is asked
 
 A stop on the stop path ([talk.md](talk.md#the-stop-path)) ends the turn as `interrupted` and withdraws its
-question: the list no longer holds it and a late answer is answered 404. No call of the round has run by then, so
-none gets an `outcome_unknown` row; the owner's message and the reply that carries the calls stay.
+question: the list no longer holds it and a late answer is answered 404. For a question asked before its call runs,
+no call of the round has run by then, so none gets an `outcome_unknown` row. A form an MCP call asks while it runs is
+the exception ([How a call asks](#how-a-call-asks), last paragraph): that call has started and gets the row. The
+owner's message and the reply that carries the calls stay.

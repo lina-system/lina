@@ -53,5 +53,4 @@ def _resolve_bare_custom_runtime(
     api_key = next((str(c or "").strip() for c in candidates if rp.has_usable_secret(c)), "") or entry_key
     source = "explicit" if (explicit_api_key or explicit_base_url) else "env/config"
     # Local no-auth servers get a placeholder key — the OpenAI SDK requires a non-empty string.
-    return rp._runtime("custom", rp._resolve_plain_custom_api_mode(model_cfg, base_url), base_url,
-                       api_key or "no-key-required", source=source)
+    return rp._runtime("custom", base_url, api_key or "no-key-required", source=source)

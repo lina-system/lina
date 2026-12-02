@@ -21,7 +21,7 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
-    /// images, so a model's later requests carry each tool result's summary straight away.
+    /// images, so a model's later requests carry the summary of each message with images straight away.
     refused: Mutex<HashSet<String>>,
 }
 
@@ -59,14 +59,13 @@ impl Magpie {
         })
     }
 
-    /// Sends the request with its tool results' image parts, unless its model refused them before. A model that
-    /// refuses them gets the same request once more with their summaries, and is remembered when it takes that.
+    /// Sends the request with the image parts of its owner's messages and tool results, unless its model refused them
+    /// before. A model that refuses them gets the same request once more with their summaries, and is remembered when
+    /// it takes that.
     async fn send(&self, request: &Request<'_>) -> Result<Response, ModelError> {
-        let images = request
-            .messages
-            .iter()
-            .any(|message| matches!(message, Message::Tool { parts, .. } if !parts.is_empty()))
-            && !self.refused().contains(request.model);
+        let images = request.messages.iter().any(|message| {
+            matches!(message, Message::User { parts, .. } | Message::Tool { parts, .. } if !parts.is_empty())
+        }) && !self.refused().contains(request.model);
         match self.post(request, images).await {
             Err(ModelError::Final { .. }) if images => {
                 let response = self.post(request, false).await?;
@@ -186,10 +185,13 @@ impl Model for Magpie {
     }
 }
 
-/// A tool message's content is its parts when the request sends images, else its text.
+/// A user or tool message's content is its parts when the request sends images, else its text.
 fn message(message: &Message, images: bool) -> Value {
     match message {
-        Message::User(content) => json!({"role": "user", "content": content}),
+        Message::User { parts, .. } if images && !parts.is_empty() => {
+            json!({"role": "user", "content": parts})
+        }
+        Message::User { content, .. } => json!({"role": "user", "content": content}),
         Message::Assistant { content, calls } if calls.is_empty() => {
             json!({"role": "assistant", "content": content})
         }

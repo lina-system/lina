@@ -441,7 +441,7 @@ def test_a_moved_route_never_sends_its_frozen_key_to_the_new_endpoint(tmp_path, 
     seen, urls, servers = _loopback()
     try:
         if route == 'fallback_providers_dict':
-            cfg = {'model': {'provider': 'anthropic', 'default': 'm'},
+            cfg = {'model': {'provider': 'magpie', 'default': 'm'},
                    'fallback_providers': {'provider': 'custom', 'model': 'backup', 'base_url': urls['A'],
                                           'api_key': 'SENTINEL-FB-A'}}
             move = lambda c: c['fallback_providers'].__setitem__('base_url', urls['B'])
@@ -450,7 +450,7 @@ def test_a_moved_route_never_sends_its_frozen_key_to_the_new_endpoint(tmp_path, 
                    'providers': {'team': {'base_url': urls['A']}},
                    'auxiliary': {'compression': {'provider': 'team', 'model': 'm', 'api_key': 'SENTINEL-AUX-A'}}}
             move = lambda c: c['providers']['team'].__setitem__('base_url', urls['B'])
-        for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY'):
+        for name in ('MAGPIE_API_KEY', 'OPENAI_API_KEY'):
             monkeypatch.delenv(name, raising=False)
         owner, policy = _bind(tmp_path, monkeypatch, cfg)
 

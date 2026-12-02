@@ -13,8 +13,11 @@ mod normalize;
 mod patterns;
 mod scan;
 mod words;
+mod writes;
 
-use normalize::{lower_preserving_flags, normalize};
+use std::path::Path;
+
+use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
 use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule};
 use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
 
@@ -45,6 +48,16 @@ pub fn verdict(command: &str) -> Verdict {
         Some(why) => Verdict::Asks(why),
         None => Verdict::Runs,
     }
+}
+
+/// Whether `command` writes outside `scratch`, builds or installs, as far as its text shows. Like
+/// [`verdict`] it reads the text only and tries every variant, so a `bash -c '...'` payload counts.
+pub fn leaves_scratch(command: &str, scratch: &Path) -> bool {
+    let scratch = scratch.to_string_lossy();
+    let scratch = scratch.trim_end_matches('/');
+    variants(command)
+        .iter()
+        .any(|variant| writes::leaves(variant, scratch))
 }
 
 /// Bound all parsing work up front, failing closed: a command too big to inspect does not run.
@@ -121,6 +134,9 @@ fn variants(command: &str) -> Vec<String> {
         normalize(&mark_command_starts(&masked, " \n")),
         &mut variants,
     );
+    for k in 0..variants.len() {
+        add(drop_git_global_options(&variants[k]), &mut variants);
+    }
     variants
 }
 
@@ -131,4 +147,74 @@ fn add(variant: String, variants: &mut Vec<String>) -> bool {
         variants.push(variant);
     }
     fresh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIT_RULES: &[&str] = &[
+        "reset --hard",
+        "push --force",
+        "push -f origin main",
+        "clean -fd",
+        "branch -D topic",
+        "branch -d --force topic",
+        "branch --force -d topic",
+    ];
+
+    const GLOBAL_OPTIONS: &[&str] = &[
+        "-C /tmp/repo",
+        "-C \"my repo\"",
+        "-c core.pager=cat",
+        "--git-dir=/tmp/repo/.git",
+        "--git-dir /tmp/repo/.git",
+        "--work-tree=/tmp/repo",
+        "--work-tree /tmp/repo",
+        "--namespace=ns",
+        "--namespace ns",
+        "--config-env=core.pager=PAGER",
+        "--config-env core.pager=PAGER",
+        "--attr-source=HEAD",
+        "--exec-path",
+        "--exec-path=/usr/lib/git-core",
+        "--list-cmds=main",
+        "-p",
+        "--paginate",
+        "-P",
+        "--no-pager",
+        "--bare",
+        "--no-replace-objects",
+        "--no-lazy-fetch",
+        "--no-optional-locks",
+        "--no-advice",
+        "--literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+        "-C /tmp/repo -c a.b=c --no-pager",
+    ];
+
+    #[test]
+    fn a_git_global_option_does_not_hide_a_dangerous_subcommand() {
+        for rule in GIT_RULES {
+            let plain = verdict(&format!("git {rule}"));
+            assert!(matches!(plain, Verdict::Asks(_)), "git {rule}: {plain:?}");
+            for option in GLOBAL_OPTIONS {
+                let command = format!("git {option} {rule}");
+                assert_eq!(verdict(&command), plain, "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_safe_git_command_runs_with_or_without_global_options() {
+        for safe in ["status", "push origin main", "log -p", "branch -d topic"] {
+            assert_eq!(verdict(&format!("git {safe}")), Verdict::Runs, "git {safe}");
+            for option in GLOBAL_OPTIONS {
+                let command = format!("git {option} {safe}");
+                assert_eq!(verdict(&command), Verdict::Runs, "{command}");
+            }
+        }
+    }
 }

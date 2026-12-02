@@ -196,7 +196,13 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     assert_eq!(machine["joined"], true);
     assert_eq!(machine["cap"], 2);
     assert_eq!(machine["running"], 1);
-    assert_eq!(machine["runners"], json!(["claude", "codex"]));
+    assert_eq!(
+        machine["runners"],
+        json!([
+            {"name": "claude", "signIn": null, "signingIn": false},
+            {"name": "codex", "signIn": null, "signingIn": false},
+        ])
+    );
     assert!(machine["seenAt"].is_u64());
 
     let etag = read.headers["etag"].to_str().unwrap();

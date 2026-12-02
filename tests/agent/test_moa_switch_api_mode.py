@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import types
 
-import pytest
-
 
 def _make_fake_agent():
     """A minimal stand-in carrying only the attributes switch_model touches."""
@@ -42,11 +40,7 @@ def _make_fake_agent():
     return agent
 
 
-@pytest.mark.parametrize(
-    "incoming_api_mode",
-    ["plugin_dialect", "chat_completions", ""],
-)
-def test_switch_to_moa_pins_chat_completions(monkeypatch, incoming_api_mode):
+def test_switch_to_moa_pins_chat_completions(monkeypatch):
     """Switching to provider=moa must force api_mode=chat_completions.
 
     No matter what transport the resolver/aggregator implies for the preset,
@@ -65,7 +59,6 @@ def test_switch_to_moa_pins_chat_completions(monkeypatch, incoming_api_mode):
             new_provider="moa",
             api_key="moa-virtual-provider",
             base_url="moa://local",
-            api_mode=incoming_api_mode,
         )
     except Exception:
         # switch_model does post-swap work (compressor, pool, runtime) that may
