@@ -71,7 +71,6 @@ def _run_clarify(adapter, questions=_ONE_QUESTION, answers=(), via_tool=False):
         return _Fut(asyncio.run(coro))
 
     runner._schedule = _schedule
-    runner._close_native_stream_boundary = lambda *a, **k: None
     real_register = cm.register
     seen = {"n": 0}
 
@@ -191,7 +190,6 @@ def test_skip_hint_only_on_messaging_platforms(platform, hinted):
         def __init__(self, r): self._r = r
         def result(self, timeout=None): return self._r
     runner._schedule = lambda coro, label: _Fut(asyncio.run(coro))
-    runner._close_native_stream_boundary = lambda *a, **k: None
     real_register = cm.register
 
     def _register(**kwargs):

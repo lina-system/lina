@@ -2138,11 +2138,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             self._exit_reason = self._exit_reason or "Gateway restart requested"
         self._draining = False
         # Terminal gateway_state: "stopped", or "running" on an UNEXPECTED signal (docker restart,
-        # OOM) — container_boot.py only auto-starts gateways last seen "running".
+        # OOM), which is not an operator stop.
         if getattr(self, "_signal_initiated_shutdown", False) and not self._restart_requested:
             logger.info(
                 "Gateway stopped by an unexpected signal — persisting "
-                "gateway_state=running so container_boot auto-starts on the next boot (issue #42675)"
+                "gateway_state=running so it is not read as an operator stop (issue #42675)"
             )
             self._update_runtime_status("running", self._exit_reason)
         else:

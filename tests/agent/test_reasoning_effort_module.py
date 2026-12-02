@@ -17,8 +17,6 @@ import pytest
 
 from agent.reasoning_effort import (
     EFFORT_LADDER,
-    GLM52_EFFORTS,
-    GLM52_OVERRIDES,
     KIMI_K2_EFFORTS,
     KIMI_K3_EFFORTS,
     KIMI_K3_OVERRIDES,
@@ -123,15 +121,6 @@ class TestKimiVocabulary:
     )
     def test_k2_era_slugs(self, model):
         assert kimi_supported_efforts(model) is KIMI_K2_EFFORTS
-
-
-class TestGlm52Vocabulary:
-    def test_two_level_set(self):
-        assert clamp_effort("ultra", GLM52_EFFORTS, GLM52_OVERRIDES) == "max"
-        assert clamp_effort("xhigh", GLM52_EFFORTS, GLM52_OVERRIDES) == "max"
-        # GLM's floor is high — weaker asks land there.
-        assert clamp_effort("low", GLM52_EFFORTS, GLM52_OVERRIDES) == "high"
-        assert clamp_effort("medium", GLM52_EFFORTS, GLM52_OVERRIDES) == "high"
 
 
 class TestRequestedEffort:

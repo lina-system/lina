@@ -2,14 +2,13 @@
 
 A callable ``api_key`` mints a bearer on first use (a custom provider's ``key_cmd``). Display
 paths (``/config``, the agent's key banner) must say which kind it is, but calling it would mint a
-token just to mask it. Each builder tags the callable it returns with a source; display reads the
-tag through one source-to-label table. An untagged callable gets a neutral label, never another
-vendor's name.
+token just to mask it. A key provider declares its source in an attribute; display reads it through
+one source-to-label table. An untagged callable gets a neutral label, never another vendor's name.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Optional
 
 KEY_CMD = "key-cmd"
 
@@ -21,17 +20,6 @@ SOURCE_LABEL_KEYS = {
     KEY_CMD: "cli.config.key_cmd_token",
 }
 UNKNOWN_LABEL_KEY = "cli.config.token_provider"
-
-_F = TypeVar("_F", bound=Callable[..., Any])
-
-
-def tag_credential_source(provider: _F, source: str) -> _F:
-    """Record *source* on *provider* and return it (a no-op for objects that refuse attributes)."""
-    try:
-        setattr(provider, SOURCE_ATTR, source)
-    except (AttributeError, TypeError):
-        pass
-    return provider
 
 
 def credential_source(key: Any) -> Optional[str]:
