@@ -4,15 +4,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, KEY, TOKEN};
 use crate::support;
+use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, events, frames, gone, owner, post, read, results, send, stop, turns, workdir,
+    alpha, client, events, frames, gone, owner, post, read, results, send, states, stop, turns,
+    workdir,
 };
 
 /// A fresh, empty folder of this test under the target's temporary directory.
@@ -191,6 +194,128 @@ async fn a_stop_ends_the_command_its_group_and_a_child_that_left_it() {
     for pid in &pids {
         gone(pid).await;
     }
+}
+
+async fn recorded(database: &support::Database, call: &str) -> Option<(i32, String)> {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let row = transaction
+                .query_opt(
+                    "SELECT process_group, group_started FROM memory.tool_calls
+                     WHERE call_id = $1 AND process_group IS NOT NULL",
+                    &[&call],
+                )
+                .await?;
+            Ok(row.map(|row| (row.get(0), row.get(1))))
+        })
+        .await
+        .unwrap()
+}
+
+async fn tool_row(database: &support::Database, call: &str) -> String {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT content FROM memory.messages WHERE role = 'tool' AND tool_call_id = $1",
+                    &[&call],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await
+        .unwrap()
+}
+
+fn running(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+struct Stop(Option<Child>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_crash_ends_the_command_and_the_child_it_left_running() {
+    let name = "terminal_crash";
+    let database = support::database(name);
+    alpha(&database);
+    let spawn = scratch(name).join("child.py");
+    fs::write(
+        &spawn,
+        r#"import os, sys, time
+if os.fork() == 0:
+    with open(os.path.join(sys.argv[1], "child"), "w") as pid:
+        pid.write("%d\n" % os.getpid())
+    time.sleep(300)
+    os._exit(0)
+time.sleep(300)
+"#,
+    )
+    .unwrap();
+    let command = format!(
+        r#"echo $$ > "$TMPDIR/shell"; python3 '{}' "$TMPDIR""#,
+        spawn.display()
+    );
+    let home = home(name);
+    let magpie = Magpie::start(vec![calls("call_spawn", &command)]);
+    let core = core_at(&database, &magpie, &home);
+    let stream = send(&core, "alpha", "Start them.").await;
+    let shell = written(&home, "shell").await;
+    let child = written(&home, "child").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (group, started) = loop {
+        if let Some(recorded) = recorded(&database, "call_spawn").await {
+            break recorded;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the call row has no process group"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(group.to_string(), shell);
+    assert!(!started.is_empty());
+    let other = Stop(Some(Command::new("sleep").arg("300").spawn().unwrap()));
+    let other_pid = other.0.as_ref().unwrap().id();
+
+    // Drop kills the core with SIGKILL, which does not run its shutdown. The child is still running:
+    // on Linux only the shell is killed with the core.
+    drop(core);
+    drop(stream);
+    assert!(
+        running(child.parse().unwrap()),
+        "the child ended with the core, before recovery"
+    );
+    let _core = core_at(&database, &magpie, &home);
+
+    gone(&shell).await;
+    gone(&child).await;
+    assert!(
+        running(other_pid),
+        "recovery ended a process it did not start"
+    );
+    drop(other);
+    assert_eq!(
+        states(&database).await,
+        [("call_spawn".into(), "unknown".into())]
+    );
+    let result: Value = serde_json::from_str(&tool_row(&database, "call_spawn").await).unwrap();
+    assert_eq!(result["code"], "outcome_unknown");
 }
 
 #[tokio::test]

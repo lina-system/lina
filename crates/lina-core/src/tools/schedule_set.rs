@@ -40,7 +40,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             }),
             budget: Some(100_000),
             ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _| {
+            body: Box::new(move |args, _, _, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let Some(name) = args["name"].as_str() else {

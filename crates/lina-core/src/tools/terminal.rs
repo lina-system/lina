@@ -1,12 +1,15 @@
 //! terminal: a command run by bash on this machine, in the foreground, for short work. Each conversation keeps its
 //! shell's folder and exported variables from one command to the next. The call's end, however it comes, ends the
-//! command's whole group, and the shell writes only to its conversation's scratch folder.
+//! command's whole group, a core that starts after a crash ends a group that crash left running, and the shell
+//! writes only to its conversation's scratch folder.
 
 mod danger;
 mod env;
 mod group;
 mod output;
 mod sandbox;
+
+pub use group::end_recorded;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -30,6 +33,7 @@ use uuid::Uuid;
 use super::{Entry, Needs, Sharing, Sofar, Tools};
 use crate::ask::Question;
 use crate::redact;
+use crate::store::{AgentId, Store};
 use danger::Verdict;
 use output::Collector;
 
@@ -101,6 +105,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "terminal",
         entry(
             needs.services.shells.clone(),
+            needs.services.store.clone(),
+            needs.agent.clone(),
             needs.conversation,
             start,
             scratch,
@@ -110,7 +116,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 
 /// terminal in the table: a command may touch anything, so it never runs beside another call, and a stop after it
 /// started stores that its outcome is unknown.
-fn entry(shells: Shells, conversation: Uuid, start: PathBuf, scratch: PathBuf) -> Entry {
+fn entry(
+    shells: Shells,
+    store: Store,
+    agent: AgentId,
+    conversation: Uuid,
+    start: PathBuf,
+    scratch: PathBuf,
+) -> Entry {
     let asked = scratch.clone();
     Entry {
         description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it.".into(),
@@ -137,9 +150,28 @@ fn entry(shells: Shells, conversation: Uuid, start: PathBuf, scratch: PathBuf) -
                 Verdict::Runs | Verdict::Refused(_) => None,
             }
         }),
-        body: Box::new(move |args, _, sofar| {
-            let (shells, start, scratch) = (shells.clone(), start.clone(), scratch.clone());
-            Box::pin(async move { run(args, shells, conversation, start, scratch, sofar).await })
+        body: Box::new(move |args, _, sofar, call| {
+            let (shells, store, agent, start, scratch) = (
+                shells.clone(),
+                store.clone(),
+                agent.clone(),
+                start.clone(),
+                scratch.clone(),
+            );
+            Box::pin(async move {
+                run(
+                    args,
+                    shells,
+                    store,
+                    agent,
+                    conversation,
+                    call,
+                    start,
+                    scratch,
+                    sofar,
+                )
+                .await
+            })
         }),
     }
 }
@@ -165,10 +197,16 @@ fn preview(command: &str) -> String {
     }
 }
 
+const RECORD: &str = "UPDATE memory.tool_calls SET process_group = $3, group_started = $4
+    WHERE conversation_id = $1 AND call_id = $2 AND state = 'staged'";
+
 async fn run(
     args: Value,
     shells: Shells,
+    store: Store,
+    agent: AgentId,
     conversation: Uuid,
+    call: String,
     start: PathBuf,
     scratch: PathBuf,
     sofar: Sofar,
@@ -228,6 +266,10 @@ async fn run(
         Ok(child) => child,
         Err(error) => return json!({"error": format!("terminal could not start bash: {error}")}),
     };
+    if let Err(error) = record(&store, &agent, conversation, &call, &child).await {
+        let _ = tokio::task::spawn_blocking(move || group::end(child)).await;
+        return json!({"error": format!("terminal could not record its process group: {error}")});
+    }
     let collector = Arc::new(Mutex::new(Collector::default()));
     let kept = collector.clone();
     *lock(&sofar) = Some(Box::new(move || json!({"output": lock(&kept).text()})));
@@ -251,6 +293,36 @@ async fn run(
         result["error"] = json!(HAND_OFF);
     }
     result
+}
+
+fn running_leader(child: &Child) -> Option<(i32, String)> {
+    let group = i32::try_from(child.id()?).ok()?;
+    Some((group, group::started(group)?))
+}
+
+async fn record(
+    store: &Store,
+    agent: &AgentId,
+    conversation: Uuid,
+    call: &str,
+    child: &Child,
+) -> Result<(), String> {
+    let Some((group, started)) = running_leader(child) else {
+        return Ok(());
+    };
+    let updated = store
+        .scoped(agent, async |transaction| {
+            Ok(transaction
+                .execute(RECORD, &[&conversation, &call, &group, &started])
+                .await?)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    if updated == 1 {
+        Ok(())
+    } else {
+        Err("the call row was not staged".to_owned())
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
