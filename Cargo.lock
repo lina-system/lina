@@ -1136,9 +1136,11 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hkdf",
+ "hmac",
  "jsonschema",
  "libc",
  "lina-core",
+ "lina-mock-magpie",
  "p256",
  "regex",
  "reqwest",
@@ -1148,6 +1150,7 @@ dependencies = [
  "serde_norway",
  "sha2 0.10.9",
  "sha2 0.11.2",
+ "shlex",
  "subtle",
  "thiserror",
  "tokio",
@@ -1155,6 +1158,14 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "lina-mock-magpie"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

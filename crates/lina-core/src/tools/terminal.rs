@@ -4,8 +4,8 @@
 //! writes only to its conversation's scratch folder.
 
 mod danger;
-mod env;
-mod group;
+pub(crate) mod env;
+pub(crate) mod group;
 mod output;
 mod sandbox;
 
@@ -293,7 +293,7 @@ async fn run(
     };
     // A stop during this await drops the future before the group is recorded. The call then leaves the staged
     // state, so a later start would not end it.
-    let mut running = held(child);
+    let mut running = Running::new(child);
     if let Err(error) = record(
         &call,
         running.shell.as_ref().expect("the shell was just spawned"),
@@ -314,8 +314,24 @@ async fn run(
     let collector = Arc::new(Mutex::new(Collector::default()));
     let kept = collector.clone();
     *lock(&sofar) = Some(Box::new(move || json!({"output": lock(&kept).text()})));
-    let (status, state) = match follow(&mut running, &collector).await {
-        Ok(ended) => ended,
+    // The shell's state, while it fits STATE_CAP.
+    let mut state = Some(Vec::new());
+    let followed = follow(
+        &mut running,
+        |read| lock(&collector).push(read),
+        |read| {
+            state = state
+                .take()
+                .filter(|kept| kept.len() + read.len() <= STATE_CAP)
+                .map(|mut kept| {
+                    kept.extend_from_slice(read);
+                    kept
+                });
+        },
+    )
+    .await;
+    let status = match followed {
+        Ok(status) => status,
         Err(error) => return json!({"error": format!("terminal lost the shell: {error}")}),
     };
     if let Some(next) = state.as_deref().and_then(parsed) {
@@ -367,10 +383,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The shell while it has not exited, and its group until the call ended it. Dropped before, because the body's future
 /// was dropped by a stop or the round's limit, it ends them on a thread of its own: a drop cannot wait, and the thread
-/// needs no runtime.
-struct Running {
+/// needs no runtime. A hook (crate::hooks) is followed the same way.
+pub(crate) struct Running {
     shell: Option<Child>,
     group: Option<Pid>,
+}
+
+impl Running {
+    /// Follows `child`, the leader of its own group; from now on end_terminals ends the group too.
+    pub(crate) fn new(child: Child) -> Self {
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
+        if let Some(group) = group {
+            lock(&GROUPS).insert(group);
+        }
+        Self {
+            shell: Some(child),
+            group,
+        }
+    }
+
+    /// Waits for the leader to exit; from then on only what it left in its group is ended.
+    pub(crate) async fn exited(&mut self) -> io::Result<ExitStatus> {
+        let status = self
+            .shell
+            .as_mut()
+            .expect("waited on only while the shell runs")
+            .wait()
+            .await?;
+        self.shell = None;
+        Ok(status)
+    }
 }
 
 impl Drop for Running {
@@ -394,27 +439,15 @@ impl Drop for Running {
     }
 }
 
-fn held(child: Child) -> Running {
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
-    if let Some(group) = group {
-        lock(&GROUPS).insert(group);
-    }
-    Running {
-        shell: Some(child),
-        group,
-    }
-}
-
-/// Reads the shell's output into `collector` and its state until it exited and both pipes ended, or DRAIN after it
-/// exited: how it ended, and its state when that fit STATE_CAP. One future, with no task of its own, so dropping it
-/// leaves nothing reading.
-async fn follow(
+/// Hands what the leader writes to stdout to `on_out` and to stderr to `on_err` until it exited and both pipes ended,
+/// or DRAIN after it exited, then ends what it left in its group: how the leader ended. The leader's exit decides, so a
+/// child left in the background that holds a pipe cannot hold the call. One future, with no task of its own, so
+/// dropping it leaves nothing reading. A hook (crate::hooks) is followed the same way.
+pub(crate) async fn follow(
     running: &mut Running,
-    collector: &Mutex<Collector>,
-) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
+    mut on_out: impl FnMut(&[u8]),
+    mut on_err: impl FnMut(&[u8]),
+) -> io::Result<ExitStatus> {
     let mut stdout = running
         .shell
         .as_mut()
@@ -431,29 +464,20 @@ async fn follow(
         .expect("stderr is piped");
     let (mut out, mut err) = ([0; 8192], [0; 8192]);
     let (mut out_open, mut err_open) = (true, true);
-    let mut state = Some(Vec::new());
     let mut status = None;
     let mut deadline = None;
     while status.is_none() || out_open || err_open {
         tokio::select! {
-            exited = wait(running), if status.is_none() => {
+            exited = running.exited(), if status.is_none() => {
                 status = Some(exited?);
-                running.shell = None;
                 deadline = Some(Instant::now() + DRAIN);
             }
             read = stdout.read(&mut out), if out_open => match read {
-                Ok(read @ 1..) => lock(collector).push(&out[..read]),
+                Ok(read @ 1..) => on_out(&out[..read]),
                 _ => out_open = false,
             },
             read = stderr.read(&mut err), if err_open => match read {
-                Ok(read @ 1..) => {
-                    state = state
-                        .filter(|kept| kept.len() + read <= STATE_CAP)
-                        .map(|mut kept| {
-                            kept.extend_from_slice(&err[..read]);
-                            kept
-                        });
-                }
+                Ok(read @ 1..) => on_err(&err[..read]),
                 _ => err_open = false,
             },
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => break,
@@ -469,16 +493,7 @@ async fn follow(
         })
         .await;
     }
-    Ok((status, state))
-}
-
-async fn wait(running: &mut Running) -> io::Result<ExitStatus> {
-    running
-        .shell
-        .as_mut()
-        .expect("waited on only while the shell runs")
-        .wait()
-        .await
+    Ok(status)
 }
 
 /// The shell's state as the wrapper wrote it: its folder on the first line, then `NAME=value` entries, each ended by a
