@@ -82,7 +82,7 @@ pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
 /// The goal whose conversation this is, with what the tools need of it.
 pub struct Goal {
     pub id: GoalId,
-    pub owner: AgentId,
+    pub agent: AgentId,
     pub conversation: Uuid,
     pub title: String,
     pub state: String,
@@ -119,7 +119,7 @@ pub async fn of_conversation(
         .await?;
     Ok(row.map(|row| Goal {
         id: GoalId(row.get(0)),
-        owner: AgentId::new(row.get::<_, String>(1)),
+        agent: AgentId::new(row.get::<_, String>(1)),
         conversation,
         title: row.get(2),
         state: row.get(3),
@@ -154,7 +154,7 @@ pub async fn digest(transaction: &Transaction<'_>, goal: &Goal) -> Result<String
     let record = transaction.query_one(RECORD, &[&goal.id.0]).await?;
     let tasks = transaction.query(TASKS, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
-    let earlier = turn::entries(transaction, &goal.owner, Some(&session)).await?;
+    let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
     let said = said(transaction, goal).await?;
     let (direction, reading): (&str, &str) = (record.get(0), record.get(1));
     let mut lines = vec![
@@ -204,7 +204,7 @@ pub async fn admit_wake(
 ) -> Result<Turn, StoreError> {
     let mut turn = turn::queue_turn(
         transaction,
-        &goal.owner,
+        &goal.agent,
         row,
         goal.conversation,
         Uuid::new_v4(),
@@ -236,14 +236,14 @@ pub async fn admit_words(
     images: &[String],
     item: Option<Uuid>,
 ) -> Result<Turn, StoreError> {
-    let mut turn = turn::queue_turn(transaction, &goal.owner, row, goal.conversation, id).await?;
+    let mut turn = turn::queue_turn(transaction, &goal.agent, row, goal.conversation, id).await?;
     let digest = digest(transaction, goal).await?;
     let timezone = row.get("timezone");
     // The digest goes first, so the request reads it before the person's words.
     turn::insert_message(
         transaction,
         &turn,
-        &turn::uid(&goal.owner),
+        &turn::uid(&goal.agent),
         timezone,
         Opener::Goal,
         &format!("{digest}\n\nWhy you are woken: {WORDS}"),
@@ -384,7 +384,7 @@ async fn said(transaction: &Transaction<'_>, goal: &Goal) -> Result<Vec<String>,
         .query(
             SAID,
             &[
-                &goal.owner.as_str(),
+                &goal.agent.as_str(),
                 &goal.id.0.to_string(),
                 &goal.conversation.to_string(),
             ],
@@ -402,7 +402,7 @@ pub(crate) async fn untold(transaction: &Transaction<'_>, goal: &Goal) -> Result
         .query_one(
             UNTOLD,
             &[
-                &goal.owner.as_str(),
+                &goal.agent.as_str(),
                 &goal.id.0.to_string(),
                 &goal.conversation.to_string(),
             ],
@@ -417,7 +417,7 @@ pub(crate) fn one_line(text: &str) -> String {
 }
 
 /// The digest's task lines: each task with its state and done condition, then one line for each run. A judged run's
-/// memo is cut to one line; a live or unjudged one's is given whole, since the session may judge it now.
+/// result is cut to one line; a live or unverified one's is given whole, since the session may judge it now.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -437,7 +437,7 @@ fn plan(rows: &[Row]) -> Vec<String> {
         let Some(attempt) = row.get::<_, Option<i32>>(5) else {
             continue;
         };
-        let (state, judged_by, cause, memo): (&str, Option<&str>, &str, Option<&str>) =
+        let (state, judged_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
             (row.get(6), row.get(7), row.get(8), row.get(9));
         let mut line = format!("   run {attempt}: {state}");
         if let Some(judged_by) = judged_by {
@@ -446,27 +446,28 @@ fn plan(rows: &[Row]) -> Vec<String> {
         if !cause.is_empty() {
             line += &format!(": {cause}");
         }
-        let memo = memo.unwrap_or_default();
+        let result = result.unwrap_or_default();
         if judged_by.is_some() {
-            if let Some(gist) = gist(memo) {
+            if let Some(gist) = gist(result) {
                 line += &format!(". {gist}");
             }
             lines.push(line);
         } else {
             lines.push(line);
-            lines.extend(memo.lines().map(|text| format!("     {text}")));
+            lines.extend(result.lines().map(|text| format!("     {text}")));
         }
     }
     lines
 }
 
-/// A judged run's memo in one line: what it says stands, else its first line with text.
-fn gist(memo: &str) -> Option<String> {
-    Memo::parse(memo)
+/// A judged run's result in one line: what it says stands, else its first line with text.
+fn gist(result: &str) -> Option<String> {
+    Memo::parse(result)
         .map(|memo| memo.stands)
         .filter(|stands| !stands.is_empty())
         .or_else(|| {
-            memo.lines()
+            result
+                .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
                 .map(str::to_owned)

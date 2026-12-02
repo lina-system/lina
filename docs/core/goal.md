@@ -20,7 +20,7 @@ A request of a goal turn is the system prompt and the rows of that turn only. It
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the decided lines and each answered to-do of
 the goal; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole memo); the open to-dos with their ids; the runs and wakes used; the last
+one that waits for a verdict with its whole result); the open to-dos with their ids; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
@@ -53,16 +53,16 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
 seconds. It first judges every `checking` run ([judge.md](judge.md)). Then it reads each goal that is `open` or
-`stopped`, oldest first, and applies the rules in order in one transaction of the goal's owner. Every action is
+`stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing, and no rule calls the model. An error in one
 goal's transaction is reported and the pass goes on with the next goal.
 
 | Rule | When | Action |
 | --- | --- | --- |
-| 1. Owner | the core does not serve the goal's owner | skip the goal |
+| 1. Agent | the core does not serve the goal's agent | skip the goal |
 | 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or the goal is stopped and the person answered a to-do of it since its session's last turn | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal and open one to-do for the person (`limit:<goal>`) with its card |
-| 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost` | queue one follow-up run whose brief adds the rejection's cause and memo, within `follow_ups` and `attempts` |
+| 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
 | 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
 | 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do for the person (`stuck:<goal>`) with its card |
@@ -76,18 +76,18 @@ goal's transaction is reported and the pass goes on with the next goal.
 | `wakes` | 60 | wakes of one goal's session; resuming the goal starts a fresh count |
 
 A run's brief is the task's brief, or a retry's, then the person's answers on the task, then for a follow-up the
-rejection's cause and the run's memo. A run lost with its machine is queued again by the lease rule
+rejection's cause and the run's result. A run lost with its machine is queued again by the lease rule
 ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
 ## What reads stuck
 
-`work.goal_stand` reads `stuck` when the owner has the move and the session was woken three times with no change to
-the goal. A failed turn checks nothing and changes nothing, so it counts. The third wake reads `stuck` while its turn
-runs, and only its end shows whether it changed nothing, so rule 7 waits for that end. It then asks the person, with
-the error of the latest failed turn of the goal's conversation as the reason, or `three wakes changed nothing`. A
-to-do the core raises does not reset the count. While it is open the goal reads `waiting` on the person, or still
-`stuck` when a run waits for the session's verdict, and it is not woken. The answer changes the goal, which resets
-the count, and rule 6 wakes the session again.
+`work.goal_stand` reads `stuck` when the goal's agent has the move and the session was woken three times with no
+change to the goal. A failed turn checks nothing and changes nothing, so it counts. The third wake reads `stuck` while
+its turn runs, and only its end shows whether it changed nothing, so rule 7 waits for that end. It then asks the
+person, with the error of the latest failed turn of the goal's conversation as the reason, or `three wakes changed
+nothing`. A to-do the core raises does not reset the count. While it is open the goal reads `waiting` on the person,
+or still `stuck` when a run waits for the session's verdict, and it is not woken. The answer changes the goal, which
+resets the count, and rule 6 wakes the session again.
 
 ## A usage limit
 
@@ -101,8 +101,8 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 
 | Kind | Tools |
 | --- | --- |
-| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `wait_close` and `wait_open` |
-| `goal` | `goal_set`, `plan`, `report`, `verify`, `wait_close` and `wait_open` only: no file, terminal, MCP or schedule tool |
+| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close` and `todo_open` |
+| `goal` | `goal_set`, `plan`, `report`, `todo_close`, `todo_open` and `verify` only: no file, terminal, MCP, routine or skill tool |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -116,8 +116,8 @@ goal, never by id.
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
-| `wait_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
-| `wait_close` | `todo`, `answer` | ends an open to-do kept by this agent |
+| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent |
 
 A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused.
 

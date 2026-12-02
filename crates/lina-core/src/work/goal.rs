@@ -92,7 +92,7 @@ pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(true)
 }
 
-/// Appends the owner's decided lines to an open goal.
+/// Appends the decided lines of the goal's agent to an open goal.
 pub async fn goal_decide(
     transaction: &Transaction<'_>,
     goal: GoalId,

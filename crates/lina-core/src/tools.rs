@@ -23,10 +23,10 @@ mod search_files;
 mod skill_view;
 mod skills_list;
 mod terminal;
+mod todo_close;
+mod todo_open;
 mod v4a;
 mod verify;
-mod wait_close;
-mod wait_open;
 mod write_file;
 mod write_policy;
 
@@ -161,8 +161,8 @@ impl Tools {
                 skill_view::register(&mut tools, needs);
                 skills_list::register(&mut tools, needs);
                 terminal::register(&mut tools, needs);
-                wait_close::register(&mut tools, needs);
-                wait_open::register(&mut tools, needs);
+                todo_close::register(&mut tools, needs);
+                todo_open::register(&mut tools, needs);
                 write_file::register(&mut tools, needs, checkpoint);
                 // The servers' tools go in after the core's own.
                 needs.services.servers.register(&mut tools, needs).await;
@@ -171,9 +171,9 @@ impl Tools {
                 goal_set::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
                 report::register(&mut tools, needs);
+                todo_close::register(&mut tools, needs);
+                todo_open::register(&mut tools, needs);
                 verify::register(&mut tools, needs);
-                wait_close::register(&mut tools, needs);
-                wait_open::register(&mut tools, needs);
             }
         }
         tools

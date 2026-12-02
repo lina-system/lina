@@ -1,4 +1,4 @@
-//! wait_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
+//! todo_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
 //! goal's conversation it names the goal, and the task when one is given. Its card goes to the person's chat either
 //! way, in the same commit, and streams with the turn when the turn is in that chat.
 
@@ -53,7 +53,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
     }
     tools.register(
-        "wait_open",
+        "todo_open",
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
                 only way to ask the person something that outlives this turn. Always give the reason and your \
@@ -72,7 +72,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Box::pin(async move {
                     let arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("wait_open arguments: {error}")}),
+                        Err(error) => return json!({"error": format!("todo_open arguments: {error}")}),
                     };
                     let due = match checked(&arguments) {
                         Ok(due) => due,
@@ -152,17 +152,17 @@ async fn open(
         options: &arguments.options,
         due,
     };
-    let wait = work::todo_open(transaction, agent, new)
+    let todo = work::todo_open(transaction, agent, new)
         .await?
         .expect("a to-do with no once key always opens");
-    let card = point::card(transaction, chat, wait.0).await?;
+    let card = point::card(transaction, chat, todo.0).await?;
     // Only a card in the turn's own conversation is the turn's to stream.
     let streamed = card.filter(|_| chat == conversation).map(|card| {
         let pointer = Pointer {
             kind: PointerKind::Item,
-            id: wait.0.to_string(),
+            id: todo.0.to_string(),
         };
         (card, pointer)
     });
-    Ok((json!({"todo": wait.0}), streamed))
+    Ok((json!({"todo": todo.0}), streamed))
 }

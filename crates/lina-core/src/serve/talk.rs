@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_secs(10);
 /// The goals' rules look at the store at most this often, as the events socket sends its batches.
 const GAP: Duration = Duration::from_millis(300);
 
-/// Where talk about an item goes: the owner and conversation of its goal, else the keeper of a to-do with no goal.
+/// Where talk about an item goes: the agent and conversation of its goal, else the keeper of a to-do with no goal.
 const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
     FROM work.items i LEFT JOIN work.goals g ON g.conversation_id = i.conversation_id
     WHERE i.item_id = $1";
@@ -129,7 +129,7 @@ async fn talk(
     said(&app, AgentId::new(agent), target, body).await
 }
 
-/// A message about an item: it is said in the conversation of the item's goal, as the goal's owner, and points at the
+/// A message about an item: it is said in the conversation of the item's goal, as the goal's agent, and points at the
 /// item. An item with no goal, a to-do the person added, is talked about in its keeper's conversation.
 async fn item_talk(
     State(app): State<Arc<App>>,

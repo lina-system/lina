@@ -31,7 +31,7 @@ info:
     The Rust core serves the owner's window on one agent (`/agents/{agent}/talk`) itself. It keeps the conversation
     in the one store, and `session_id` is that conversation's id. A turn runs against magpie and can deliver several
     messages. It also serves the talk on one item (`/work/items/{item_id}/talk`): the conversation is that of the
-    item's goal, and the agent the goal's owner; an item with no goal, a to-do the person added, talks in its
+    item's goal, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its
     keeper's app conversation. The owner's message is stored pointing at the item (`ref`), and the turn runs as one
     on `/agents/{agent}/talk` does (docs/core/goal.md).
 servers:
@@ -42,7 +42,7 @@ paths:
       - name: item_id
         in: path
         required: true
-        description: The item's id; for the core, a goal's, task's or wait's uuid.
+        description: The item's id; for the core, a goal's, task's or to-do's uuid.
         schema:
           type: string
         example: T1
@@ -110,7 +110,7 @@ paths:
         "200":
           description: >
             The history of the conversation a message on this item goes to: the goal's conversation for an item of a
-            goal, else the keeper's app conversation. `agent` is the goal's owner, or the keeper. The rows are those
+            goal, else the keeper's app conversation. `agent` is the goal's agent, or the keeper. The rows are those
             `/agents/{agent}/talk` answers for its conversation: the owner's and the agent's messages and the messages
             that point, never a goal's digest or a note the core wrote for the model.
           content:
