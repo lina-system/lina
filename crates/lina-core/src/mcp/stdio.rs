@@ -1,12 +1,12 @@
 //! The stdio transport: a child process that speaks newline-delimited JSON-RPC on its stdin and stdout. One task reads
 //! its stdout and hands each response to the call that waits for it, and each request of the server to the latest call
-//! that can answer it; when the child's stdout ends, every waiting call fails and later calls fail at once. The child's
+//! that can answer it, and notes a change of its tool list; when the child's stdout ends, every waiting call fails and later calls fail at once. The child's
 //! stdin is the MCP pipe, so it reads EOF and exits when the core dies.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::process::Stdio as Pipe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, oneshot};
 
-use super::{Asked, hand, is_response, mask, outcome, unasked};
+use super::{Asked, LIST_CHANGED, hand, is_response, mask, outcome, unasked};
 
 const CLOSED: &str = "the server closed the connection";
 /// The only variables a server inherits: the core's own hold store DSNs and API keys.
@@ -62,6 +62,7 @@ impl Stdio {
         args: &[String],
         env: &BTreeMap<String, String>,
         secrets: &[String],
+        changed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let mut child = Command::new(command)
             .args(args)
@@ -85,7 +86,12 @@ impl Stdio {
         };
         let stdin = Arc::new(Mutex::new(stdin));
         let pending = Arc::new(StdMutex::new(Pending::default()));
-        tokio::spawn(read(stdout, Arc::clone(&stdin), Arc::clone(&pending)));
+        tokio::spawn(read(
+            stdout,
+            Arc::clone(&stdin),
+            Arc::clone(&pending),
+            changed,
+        ));
         tokio::spawn(forward(stderr, name.to_owned(), secrets.to_vec()));
         Ok(Self {
             stdin,
@@ -160,9 +166,14 @@ async fn next_line(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<Str
 }
 
 /// Routes each response to its call, and each request of the server to the waiting call with the greatest id that can
-/// answer it; with none, the request is answered `unasked`. Notifications are dropped. At the end of the stream every
-/// call that waits fails.
-async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<StdMutex<Pending>>) {
+/// answer it; with none, the request is answered `unasked`. A tool list change sets `changed`; other notifications are
+/// dropped. At the end of the stream every call that waits fails.
+async fn read(
+    stdout: ChildStdout,
+    stdin: Arc<Mutex<ChildStdin>>,
+    pending: Arc<StdMutex<Pending>>,
+    changed: Arc<AtomicBool>,
+) {
     let mut reader = BufReader::new(stdout);
     while let Some(line) = next_line(&mut reader).await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -179,6 +190,8 @@ async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<S
                 if let Some(request) = hand(asked.as_ref(), message) {
                     let _ = send(&stdin, &unasked(&request)).await;
                 }
+            } else if message["method"] == LIST_CHANGED {
+                changed.store(true, Ordering::Relaxed);
             }
         } else if is_response(&message) {
             let call = message["id"]

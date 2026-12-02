@@ -1,10 +1,11 @@
 //! The Streamable HTTP transport: each message is a POST, and its answer is one JSON body or an event stream that
-//! carries the response, and before it any requests of the server, which go to that POST's call. The session id the
+//! carries the response, and before it any requests of the server, which go to that POST's call, and any notice that
+//! its tool list changed. The session id the
 //! server gives at initialize, and the protocol version it settles on, go on every later request.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
@@ -12,7 +13,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 
-use super::{Asked, PROTOCOL, hand, is_response, outcome, unasked};
+use super::{Asked, LIST_CHANGED, PROTOCOL, hand, is_response, outcome, unasked};
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
@@ -24,6 +25,8 @@ pub struct Http {
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
     next: AtomicU64,
+    /// Set when the server says its tool list changed.
+    changed: Arc<AtomicBool>,
 }
 
 fn show(error: reqwest::Error) -> String {
@@ -31,7 +34,11 @@ fn show(error: reqwest::Error) -> String {
 }
 
 impl Http {
-    pub fn new(url: &str, headers: &BTreeMap<String, String>) -> Result<Self, String> {
+    pub fn new(
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        changed: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let mut map = HeaderMap::new();
         for (name, value) in headers {
             let key = HeaderName::from_bytes(name.as_bytes())
@@ -47,6 +54,7 @@ impl Http {
             session: Mutex::new(None),
             version: Mutex::new(None),
             next: AtomicU64::new(1),
+            changed,
         })
     }
 
@@ -116,7 +124,7 @@ impl Http {
     }
 
     /// The first event of the stream that is the response to request `id`. A request of the server before it goes to
-    /// `asked`, or with none is answered `unasked`; the server's notifications are skipped.
+    /// `asked`, or with none is answered `unasked`; a tool list change sets `changed`, other notifications are skipped.
     async fn first_event(
         &self,
         response: Response,
@@ -133,6 +141,8 @@ impl Http {
                 if let Some(request) = hand(asked, message) {
                     self.respond(&unasked(&request)).await?;
                 }
+            } else if message["method"] == LIST_CHANGED {
+                self.changed.store(true, Ordering::Relaxed);
             } else if let Some(message) = find(message, id) {
                 return Ok(message);
             }
