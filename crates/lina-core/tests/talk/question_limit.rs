@@ -1,6 +1,7 @@
 //! A question nobody answers within `--question-limit` (lina#1429): its turn ends with one line that says the agent
 //! waits, the question stays as the person's to-do, and the answer, on the item or typed, starts a new turn.
 
+use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::magpie::{Magpie, Reply, Request};
@@ -8,6 +9,7 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
+use super::patch::folders;
 use super::stop::runs;
 use super::{alpha, client, data, events, frames, log, post, read, results, send};
 
@@ -281,4 +283,37 @@ async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
         results(&sent[3].body).last().unwrap(),
         &("call_third".to_owned(), r#"{"ran":true}"#.to_owned())
     );
+}
+
+#[tokio::test]
+async fn an_approval_given_on_its_todo_is_for_the_summary_the_person_saw() {
+    let database = support::database("question_limit_summary");
+    alpha(&database);
+    let (workdir, home) = folders(&database, "question_limit_summary");
+    let file = workdir.join("AGENTS.md");
+    let write = |id: &str| {
+        Reply::Calls(vec![(
+            id.to_owned(),
+            "write_file".to_owned(),
+            json!({"path": "AGENTS.md", "content": "new\n"}),
+        )])
+    };
+    let magpie = Magpie::start(vec![
+        write("call_write"),
+        write("call_again"),
+        Reply::Stream(vec!["Written.".into()], None),
+    ]);
+    let vars = [("LINA_HOME", home.to_str().unwrap())];
+    let core = Core::launch(&database, &magpie, &vars, &LIMIT);
+    post(&core, "alpha", "Write the rules.").await;
+    let todo = opened(&core).await;
+    assert_eq!(todo["title"], "write_file: create AGENTS.md (4 bytes)");
+    fs::write(&file, "mine\n").unwrap();
+
+    let (status, _) = answer(&core, &todo["id"], json!({"option": "approve"})).await;
+
+    assert_eq!(status, 200);
+    let asked = opened(&core).await;
+    assert_eq!(asked["title"], "write_file: overwrite AGENTS.md (4 bytes)");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
 }
