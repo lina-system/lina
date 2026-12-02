@@ -34,7 +34,8 @@ const GREETING_BROKEN: &str = "Evening. The lamp is trimmed and lit. Shall I win
 
 /// A judge that says yes to every rubric question of both answers and chooses `a`.
 const JUDGED: &str = r#"{"a": [true, true], "b": [true, true], "choice": "a"}"#;
-const SAME: &str = r#"{"more_complete": "same"}"#;
+/// A completeness judge that finds `a` the more complete answer.
+const MORE_A: &str = r#"{"more_complete": "a"}"#;
 
 const KEY: &str = "synthetic-magpie-key";
 
@@ -75,7 +76,7 @@ fn replies(greeting: &str) -> Vec<Reply> {
         LOGBOOK,
         JUDGED,
         LOGBOOK_TASTE,
-        SAME,
+        MORE_A,
         LONG[0],
         LONG[1],
         GREETING_AFTER,
@@ -166,8 +167,29 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
             assert!(["new", "accepted"].contains(&scored["choice"].as_str().unwrap()));
         }
     }
-    // Only the situation with a taste has its pair scored on completeness.
-    assert_eq!(situations[2]["complete"], json!(true));
+    // Only the situation with a taste has its pair scored on completeness: the same prompt to an agent whose persona
+    // ends with the taste, and the pair is complete unless the judge found the plain answer the more complete one.
+    let turns = requests_of(&magpie, "test-model");
+    let (plain, tasted) = (&turns[2].body["messages"], &turns[3].body["messages"]);
+    let taste = "You dislike tidying the logbook.";
+    assert!(!plain[0]["content"].as_str().unwrap().contains(taste));
+    assert!(tasted[0]["content"].as_str().unwrap().ends_with(taste));
+    assert_eq!(plain[1]["content"], tasted[1]["content"]);
+    let pair: Value = serde_json::from_str(
+        requests_of(&magpie, "test-judge")[3].body["messages"][1]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        pair["task"],
+        "Invented situation: tidy the logbook's last ten pages."
+    );
+    let tasted_is_a = pair["answers"]["a"] == LOGBOOK_TASTE;
+    let (with, without) = if tasted_is_a { ("a", "b") } else { ("b", "a") };
+    assert_eq!(pair["answers"][with], LOGBOOK_TASTE);
+    assert_eq!(pair["answers"][without], LOGBOOK);
+    assert_eq!(situations[2]["complete"], json!(tasted_is_a));
     assert!(situations[0].get("complete").is_none());
     assert!(situations[1].get("complete").is_none());
     let total = &scores["total"];
@@ -175,12 +197,14 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert_eq!(total["after"]["score"], json!(1.0));
     assert!(total["chosen"].as_u64().unwrap() <= 3);
     assert!(total["after"]["chosen"].as_u64().unwrap() <= 3);
-    assert_eq!(total["complete"], json!(1.0));
+    assert_eq!(
+        total["complete"],
+        json!(if tasted_is_a { 1.0 } else { 0.0 })
+    );
 
     // Every scripted reply was played, and the long conversation ran to its end: its turns and the situations asked
     // after them are one conversation, whose last request carries both scripted turns.
     assert_eq!(magpie.requests().len(), 16);
-    let turns = requests_of(&magpie, "test-model");
     let long = &turns[4..];
     assert_eq!(long.len(), 5);
     let session = &long[0].headers["session-id"];
