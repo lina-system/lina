@@ -280,8 +280,9 @@ non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `li
 
 - `work.items` gives one row for each goal, task and wait: its kind, title, state, detail, `since`, line, owner,
   doer, `on_person` (an open wait), its goal, task and conversation, and `due`. A goal's state is its
-  `work.goal_stand` reading; a planned task is `waiting` while an open wait names it, `running` once it had a run
-  and `not_started` before; a wait is `waiting` or `done`. `GET /api/lina/work/items` filters and orders it.
+  `work.goal_stand` reading; a planned task is `waiting` while an open wait names it, with one `detail` line for
+  each such wait, `running` once it had a run and `not_started` before; a wait is `waiting` or `done`.
+  `GET /api/lina/work/items` filters and orders it.
 - `work.agents` gives the id, name (the display name, else the id), specialty and reviewer flag of each agent with a
   model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
   role that ran migrate, as `memory.recover_turns()` does, and shows those four facts only.
