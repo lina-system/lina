@@ -2,8 +2,8 @@
 
 `lina-core serve` reads `LINA_HOME/mcp.json` before it listens, starts every server it names at once, and offers each
 server's tools to every turn beside the core's own, through the same [tool round](tools.md#the-tool-round). A missing
-file is first written with the [default web servers](#default-web-servers); an unreadable or malformed one is logged
-and means no servers.
+file is first written with the [default web servers](#default-web-servers), which are connected on the first turn, not
+at start; an unreadable or malformed file is logged and means no servers.
 
 ```json
 {"mcpServers": {
@@ -100,7 +100,8 @@ not a letter, a digit, `_` or `-` made `_`.
 
 ## Default web servers
 
-When `mcp.json` is missing, `serve` writes one with two hosted servers. An existing file is never changed.
+When `mcp.json` is missing, `serve` writes one with two hosted servers. An existing file is never changed, and
+`lina-core serve --web-seed off` writes none; the test cores run that way, so no test reaches the internet.
 
 ```json
 {"mcpServers": {
@@ -112,6 +113,11 @@ When `mcp.json` is missing, `serve` writes one with two hosted servers. An exist
 They give web search and page extract: `mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`,
 `mcp__parallel__web_search` and `mcp__parallel__web_fetch`. To offer no web tool, remove both servers from `mcp.json`
 and keep the file.
+
+The servers are outside services, Exa (`mcp.exa.ai`) and Parallel (`search.parallel.ai`), called without a key. Each
+answers a keyless caller only within its own free limit; past it, the call fails and the model reads an error. Starting
+the core calls neither: a server written here is connected when the first turn builds its tool table, and a server
+that does not come up then is logged and offers no tool for as long as the core runs.
 
 A call to a tool that its server lists as `web_fetch_exa` or `web_fetch` is refused when any string of its arguments,
 as written or percent-decoded, holds a credential with a known prefix. Nothing is sent to the server. The model reads
