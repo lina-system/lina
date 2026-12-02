@@ -1,6 +1,8 @@
 //! The tools the core runs itself: one table from a tool's name to what the round needs of it.
 
 mod budget;
+mod checklist;
+mod clarify;
 mod file_policy;
 pub mod guard;
 #[cfg(feature = "test-tools")]
@@ -22,7 +24,7 @@ use uuid::Uuid;
 pub use terminal::Shells;
 
 use crate::ask::Question;
-use crate::turn::Services;
+use crate::turn::{Services, Turn};
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
 /// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
@@ -77,6 +79,7 @@ pub enum Progress {
 pub struct Needs<'a> {
     pub conversation: Uuid,
     pub services: &'a Services,
+    pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
 }
 
@@ -104,6 +107,8 @@ impl Tools {
     /// name order.
     pub fn offered(needs: &Needs) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
+        checklist::register(&mut tools, needs);
+        clarify::register(&mut tools);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);

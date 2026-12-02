@@ -50,6 +50,8 @@ restarts. The rows keep their parts.
 
 Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
 
+- [`checklist`](tools/checklist.md)
+- [`clarify`](tools/clarify.md)
 - [`read_file`](tools/read_file.md)
 - [`search_files`](tools/search_files.md)
 - [`terminal`](tools/terminal.md)
