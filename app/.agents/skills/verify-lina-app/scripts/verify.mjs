@@ -1439,7 +1439,7 @@ const drivers = {
       await page.getByRole("list", { name: "목표" }).getByRole("link", { name: /결제 화면 개편/ }).click();
       await page.locator(".detail-title").waitFor();
       const heads = await page.locator(".detail .box-head").allInnerTexts();
-      for (const head of ["완료 조건", "내 말", "할 일", "작업"]) check(heads.some((text) => text.includes(head)), "no " + head + " box: " + heads.join(", "));
+      for (const head of ["왜", "내 말", "할 일", "작업"]) check(heads.some((text) => text.includes(head)), "no " + head + " box: " + heads.join(", "));
       const fold = await page.locator("details.fold").evaluate((element) => element.open);
       check(fold === false, "the owner's words are not folded");
       const boxes = page.locator(".detail").getByRole("list", { name: "할 일" }).getByRole("checkbox", { name: /완료로 표시$/ });
@@ -1504,16 +1504,15 @@ const drivers = {
       check((await page.locator(".detail-head").getByTestId("goal-why").count()) === 0, "G1, whose record agrees with itself, says why");
       return heads.join(" | ");
     });
-    await step("a done goal's history (기록) reads the evidence that closed it and its close, one line each", async () => {
+    await step("a done goal's history (기록) reads 등록 first, then its lines oldest first, ending with its close", async () => {
       await openApp(page, "#/goals/G4");
-      const rows = page.getByTestId("goal-history").getByTestId("history-row");
+      const rows = page.getByTestId("item-history").getByTestId("history-row");
       await rows.first().waitFor();
       const lines = (await rows.allInnerTexts()).map((line) => line.trim());
       const event = /^(어제 |\d+월 \d+일 )?\d\d:\d\d · \S/;
-      check(lines.every((line) => event.test(line) && !line.includes("\n")), "a history row is not time · sentence: " + JSON.stringify(lines));
-      check(lines.some((line) => line.endsWith(" · 새 가이드를 문서 사이트에 올리고 첫 화면에 연결함")), "no evidence row: " + JSON.stringify(lines));
-      // Newest first, as every history (lina-app#149): the close is the top row.
-      check(lines[0].endsWith(" · 완료"), "the first row is not the close: " + lines[0]);
+      check(lines[0] === "등록", "the first row is not 등록: " + lines[0]);
+      check(lines.slice(1).every((line) => event.test(line) && !line.includes("\n")), "a history row is not time · sentence: " + JSON.stringify(lines));
+      check(lines[lines.length - 1].endsWith(" · 완료"), "the last row is not the close: " + lines[lines.length - 1]);
       return lines.join(" | ");
     });
   },
@@ -1529,7 +1528,7 @@ const drivers = {
       const box = page.locator(".detail-head").getByRole("checkbox", { name: "카드 입력 폼 다듬기 완료로 표시" });
       check((await box.getAttribute("aria-disabled")) === null, "the open to-do's check box is inert");
       const heads = await page.locator(".detail .box-head").allInnerTexts();
-      check(JSON.stringify(heads) === JSON.stringify(["완료 조건", "실행", "댓글", "대화"]), "boxes " + heads.join(", "));
+      check(JSON.stringify(heads) === JSON.stringify(["왜", "기록", "실행", "댓글", "대화"]), "boxes " + heads.join(", "));
       const resolved = page.getByTestId("resolved");
       check((await resolved.count()) === 1 && !(await resolved.evaluate((fold) => fold.open)), "the resolved thread is not folded");
       const fold = (await resolved.locator("summary").innerText()).trim();
@@ -4749,7 +4748,7 @@ const drivers = {
         await detail.waitFor({ timeout: 5_000 });
         const page_ = await detail.evaluate((element) => ({
           head: element.querySelector(".detail-head [data-testid=state]")?.closest(".sub")?.textContent ?? null,
-          condition: [...element.querySelectorAll(".box")].find((box) => box.querySelector(".box-head")?.textContent === "완료 조건")?.querySelector(".box-text")?.textContent ?? null,
+          condition: [...element.querySelectorAll(".box")].find((box) => box.querySelector(".box-head")?.textContent === "왜")?.querySelector(".box-text")?.textContent ?? null,
           refs: /#\d/.test(element.textContent ?? ""),
         }));
         seen[id] = { row, page: page_ };

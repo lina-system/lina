@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { finalItems } from "../api/client";
+import { wholeTitle } from "../model";
 import { story } from "../model/story";
 import { href, navigate } from "../router";
 import { clockAt } from "../time";
@@ -14,6 +15,7 @@ export function openDetail(id: string): void {
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   return (
     <a
+      class="story-link"
       href={href({ name: "item", id })}
       onClick={(event) => {
         // A modified click stays the browser's, as on every other link.
@@ -34,7 +36,9 @@ export function StoryBoxes({ id }: { id: string }) {
   if (!item) return null;
   const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? [])];
   // A row in both lists counts once.
-  const { why, follows, check, history } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
+  const { follows, check, history, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
+  // A why with an issue reference shows no sentence, by the rule a row's line reads (lina-app#231).
+  const why = wholeTitle(told.why);
   return (
     <>
       {why ? (
@@ -43,19 +47,19 @@ export function StoryBoxes({ id }: { id: string }) {
         </Box>
       ) : null}
       {follows ? (
-        <p class="sub wrap-line" data-testid="item-follows">
-          {W.follows}
-          {SEP}
-          <DetailLink id={follows.id}>{follows.title}</DetailLink>
-        </p>
+        <Box title={W.follows} testid="item-follows">
+          <p class="box-text">
+            <DetailLink id={follows.id}>{follows.title}</DetailLink>
+          </p>
+        </Box>
       ) : null}
       {check ? (
-        <p class="sub wrap-line" data-testid="item-check">
-          {W.todo}
-          {SEP}
-          <DetailLink id={check.id}>{check.title}</DetailLink>
-          {[agentName(model, check.agent), check.todo.material].filter(Boolean).map((part) => `${SEP}${part}`)}
-        </p>
+        <Box title={W.todo} testid="item-check">
+          <p class="box-text">
+            <DetailLink id={check.id}>{check.title}</DetailLink>
+          </p>
+          <span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span>
+        </Box>
       ) : null}
       <Box title={W.record} testid="item-history">
         <ul class="history-rows" aria-label={W.record}>

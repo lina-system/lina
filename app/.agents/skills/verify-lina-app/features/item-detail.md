@@ -16,8 +16,8 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - The head shows `state · time`. A to-do or goal with a due date shows `마감일 · <n월 n일>` under it, red once it has passed and orange on the day (lina-app#161).
 - Right under the head, in this order (lina-app#96):
   - `왜`: a goal's direction, a to-do's reason, a task's done condition. No box when it is empty.
-  - `이어서 · <title>`, a link to the earlier item: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
-  - `할 일 · <title> · <agent> · <prepared line>`, the title a link: only on a done item that raised an open to-do of the person; one line at most.
+  - `이어서` box, the earlier item's title as a link: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
+  - `할 일` box, the to-do's title as a link, then `<agent> · <prepared line>` under it: only on a done item that raised an open to-do of the person; one line at most.
   - `기록`, oldest first, one line each, `<time> · <what> · <worker> · <machine>`: `등록` first with no time (the record holds none), each run of a task (its state word, cause, result names and pull request), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). A goal's page has no lines for its tasks' runs.
 - Time, worker and machine of a run show in `기록` only. The record holds no model, and one time per run, not its start and end.
 - A closed item has no control that reopens it.
@@ -49,8 +49,8 @@ Preconditions:
 
 - **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads `등록`, then three timed runs, each ending with its worker and machine, the second with its cause, the last `진행 중`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.
-- **Closed task.** `#/items/k-105`: the line `할 일 · 복구 연습에 쓸 두 시간 확인 필요 · <agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; `기록` ends with `<time> · 완료`; no control reopens it.
-- **Follow-up.** `#/items/k-106`: `이어서 · 백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; `기록` reads `등록` alone.
+- **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; `기록` ends with `<time> · 완료`; no control reopens it.
+- **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; `기록` reads `등록` alone.
 - **Answer.** `#/items/T2`: `왜` reads `금요일 오후가 사용량이 가장 적어요.`; choose `금요일 오후`. A box `질문 · 답` holds the answer, and after the next refresh `기록` holds the question with the answer.
 
 ## Gotchas

@@ -3698,6 +3698,11 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   color: var(--accent);
 }
 
+/* lina-app#96: the earlier item and the to-do to check, links in an item's detail. */
+.story-link {
+  color: var(--accent);
+}
+
 /* Reports (lina-app#50, #83, #114): the card in the chat and in a work card, and the viewer in the inspector, the
    phone's sheet and the detail pane. The document alone: its head, then the body at a reading width. */
 
