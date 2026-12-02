@@ -422,7 +422,7 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   return { writable: variant !== "readonly", revisions, history, models, ocxReadAt };
 }
 
-/** The numbers the scene is built to show; the fixture test and verify.mjs doctor hold the screens to them. */
+/** The numbers the scene is built to show. The fixture test holds the scene to them. */
 export const SCENE_COUNTS = {
   agents: 3,
   goals: 5,

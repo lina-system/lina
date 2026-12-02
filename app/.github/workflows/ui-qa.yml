@@ -1,9 +1,9 @@
 name: UI QA
 
 # The scripted part of the browser QA run a pull request labelled ui gets. It drives
-# every feature in .agents/skills/verify-lina-app/features/ on a disposable instance of
-# the synthetic fixture, fails on a defect, writes defects and map drift to the job
-# summary, and uploads the evidence. See .agents/skills/verify-lina-app/SKILL.md.
+# every feature `drive --all` still runs, on a disposable instance of the synthetic
+# fixture, fails on a defect, writes defects and map drift to the job summary, and
+# uploads the evidence. See .agents/skills/verify-lina-app/SKILL.md.
 
 on:
   pull_request:

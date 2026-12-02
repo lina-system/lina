@@ -30,10 +30,35 @@ const statePath = path.join(runDir, "state.json");
 const evidenceRoot = path.join(runDir, "evidence");
 const viteBin = path.join(repo, "node_modules", "vite", "bin", "vite.js");
 
-// The synthetic scene (src/fixtures/synthetic.ts, SCENE_COUNTS). Doctor compares the sidebar and the bell
-// against it, so a page showing anything else is not this run's instance.
+// The synthetic scene's first screen (src/fixtures/synthetic.ts): the first agent's chat, with 할 일 6 and
+// the three agents in core order. Doctor compares that screen, so a page showing anything else is not this
+// run's instance. The board sidebar's counts are gone (lina-app#302).
 const APP_PATH = "/app/?source=synthetic";
-const FIXTURE = { inbox: "7", running: "2", stopped: "1", due: "5", done: "1", goals: "5", bell: "알림 5", devices: "기기 4 · 정상 2 · 경고 1 · 꺼짐 1" };
+const FIXTURE = { todos: "6", agents: "Pesk, Mirel, Quenna" };
+// `drive --all` skips these. `drive <id>` still runs one. The value is the reason the log prints.
+// A name that opens a screen lina-app#285 retires says so. The other reasons are what a drive of this head showed.
+const SKIPPED = {
+  running: "lina-app#285 retires the running list",
+  "work-cards": "lina-app#285 retires the work-card pages",
+  "card-detail": "lina-app#285 retires the work-card pages and the worker-round pages",
+  done: "lina-app#285 retires the groups",
+  goals: "lina-app#285 retires the groups",
+  "agent-screen": "lina-app#285 retires the running list, which this drive opens",
+  actions: "lina-app#285 retires the running list, which this drive opens",
+  phone: "lina-app#285 retires the running list, the work-card pages and the worker-round pages, which this drive measures",
+  "phone-nav": "lina-app#285 retires the running list, which this drive opens",
+  live: "lina-app#285 retires the running list, which this drive opens",
+  inbox: "lina-app#285 retires the work-card pages, and this drive opens one",
+  "notifications-push": "lina-app#285 retires the work-card pages, and this drive expects a notification to open one",
+  bell: "the bell is named 알림 and lists no notices",
+  due: "the sidebar has no 마감일 link",
+  freshness: "a failed quota source on 수신함 draws no read-failed line",
+  "item-detail": "a goal has no 할 일 list to open the to-do from",
+  settings: "the sidebar is not 상태's sidebar",
+  status: "the frame has no 상태 tab",
+  talk: "a goal has no 할 일 list to open the to-do from",
+  "talk-tab": "the frame has no tab bar",
+};
 const WIDTHS = [1280, 390];
 const H2S = [
   "Platforms",
@@ -175,27 +200,21 @@ async function checkInstance(state) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await page.goto(state.url + APP_PATH + "#/inbox");
+    // The app opens on the first agent's chat. #/inbox is the retired board.
+    await page.goto(state.url + APP_PATH);
+    await page.getByTestId("agent-talk").waitFor({ timeout: 10_000 });
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
-    const version = await page.getByTestId("sidebar").first().getAttribute("data-version", { timeout: 10_000 });
+    const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
     if (version !== packageVersion()) problems.push(`page shows version ${version}, package.json has ${packageVersion()}`);
-    const count = async (id) => (await page.getByTestId(id).getByTestId("nav-count").textContent())?.trim();
-    const counts = {
-      inbox: await count("nav-inbox"),
-      running: await count("nav-running"),
-      stopped: (await page.getByTestId("nav-running").getByTestId("nav-stopped").textContent())?.trim(),
-      due: await count("nav-due"),
-      done: await count("nav-done"),
-      goals: await count("nav-goals"),
-      bell: await page.getByTestId("bell").getAttribute("aria-label"),
-      // The machines line lives under 상태, not in 작업's sidebar.
-      devices: await (async () => {
-        await page.getByTestId("tab-status").click();
-        return (await page.getByTestId("device-line").textContent({ timeout: 10_000 }))?.trim();
-      })(),
-    };
-    if (JSON.stringify(counts) !== JSON.stringify(FIXTURE)) {
-      problems.push(`page counts ${JSON.stringify(counts)} are not the fixture's ${JSON.stringify(FIXTURE)}; this is not the disposable fixture instance`);
+    const todos = (await page.getByTestId("nav-todos").getByTestId("nav-count").textContent())?.trim();
+    const labels = [];
+    for (const index of [0, 1, 2]) {
+      const label = await page.getByTestId(`nav-talk-${index}`).locator(".nav-label").innerText();
+      labels.push(label.trim());
+    }
+    const shown = { todos, agents: labels.join(", ") };
+    if (JSON.stringify(shown) !== JSON.stringify(FIXTURE)) {
+      problems.push(`page reads ${JSON.stringify(shown)}, not the fixture's ${JSON.stringify(FIXTURE)}; this is not the disposable fixture instance`);
     }
   } finally {
     await browser.close();
@@ -4923,21 +4942,19 @@ const drivers = {
       check(record.todo.answer.startsWith("![산](") && look.text.endsWith(" · 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
-    await step("tap a goal's row away from its title: its detail opens", async () => {
-      await card("G7").scrollIntoViewIfNeeded();
-      const box = await card("G7").boundingBox();
-      await page.mouse.click(box.x + box.width - 12, box.y + 30);
-      await page.waitForFunction(() => location.hash === "#/goals/G7");
+    await step("tap a goal's title: its detail opens", async () => {
+      await card("G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+      await page.waitForFunction(() => location.hash === "#/items/G7");
       await page.goBack();
       await card("G9").waitFor();
-      return "#/goals/G7";
+      return "#/items/G7";
     });
     await step("tap the done goal's file strip: its detail opens (the file view is lina-app#40's)", async () => {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
-      await page.waitForFunction(() => location.hash === "#/goals/G9");
+      await page.waitForFunction(() => location.hash === "#/items/G9");
       await page.goBack();
       await card("G9").waitFor();
-      return "#/goals/G9";
+      return "#/items/G9";
     });
     await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");
@@ -5253,7 +5270,9 @@ function map() {
 
 async function drive(args) {
   const state = readState();
-  const ids = args.includes("--all") ? featureFiles() : args.filter((arg) => !arg.startsWith("--"));
+  const all = args.includes("--all");
+  const ids = all ? featureFiles().filter((id) => !Object.hasOwn(SKIPPED, id)) : args.filter((arg) => !arg.startsWith("--"));
+  if (all) for (const id of Object.keys(SKIPPED).sort()) log(`skip ${id}: ${SKIPPED[id]}`);
   if (!ids.length) fail("name one or more feature ids, or --all");
   for (const id of ids) if (!drivers[id]) fail(`no driver for feature "${id}"; known: ${Object.keys(drivers).join(", ")}`);
 
