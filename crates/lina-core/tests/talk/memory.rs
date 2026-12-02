@@ -185,14 +185,15 @@ async fn a_long_message_opens_in_pages_that_join_to_the_whole_text() {
     let database = support::database("talk_memory_pages");
     alpha(&database);
     // The talk route takes 4,000 characters of a person's message, so the long text is the model's own reply. Korean
-    // and ASCII mixed, so a page ends mid-text and in the middle of a line.
-    let long: String = (0..4_000)
+    // and ASCII mixed, so a page ends mid-text and in the middle of a line. More than two pages, and less than the
+    // summary refiner's chunk, so no refine call takes a reply of this script.
+    let long: String = (0..3_000)
         .map(|n| format!("{n} 오늘은 날씨가 좋아요, ok. "))
         .collect();
     let magpie = Magpie::start(vec![said(&long)]);
     let core = Core::start(&database, &magpie);
     post(&core, "alpha", "긴 글을 써 주세요.").await;
-    let stored = message(&database, "assistant", "3999 오늘은").await;
+    let stored = message(&database, "assistant", "2999 오늘은").await;
     drop(core);
     let length = stored.content.chars().count();
     assert!(length > 2 * PAGE, "{length}");
