@@ -1139,6 +1139,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "lina-core",
+ "lina-mock-magpie",
  "p256",
  "regex",
  "reqwest",
@@ -1155,6 +1156,13 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "lina-mock-magpie"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

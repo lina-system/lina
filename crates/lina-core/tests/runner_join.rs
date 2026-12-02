@@ -8,8 +8,7 @@
     reason = "this test uses the stand-in, its scratch folder and the core's address only"
 )]
 mod lina_runner;
-#[expect(dead_code, reason = "the core asks magpie nothing here")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "this test starts its core with arguments only")]
 mod server;
 mod support;

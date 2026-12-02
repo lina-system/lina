@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
-mod magpie;
+use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
