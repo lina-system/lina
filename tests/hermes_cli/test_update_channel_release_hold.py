@@ -156,7 +156,7 @@ def _assert_held_at_head(source, out, channel="stable"):
 
 @pytest.mark.parametrize("argv", [
     pytest.param(["update", "--yes"], id="cli-default-stable"),
-    # What scripts/desktop-update/posix.sh runs for the channel its source check reported.
+    # What the desktop update hand-off runs for the channel its source check reported.
     pytest.param(["update", "--yes", "--keep-stash", "--channel", "stable"], id="desktop-handoff"),
 ])
 def test_an_unconfigured_stable_install_on_a_main_commit_beside_the_release_is_held(

@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 from hermes_cli.status import show_status
-import subprocess
 
 
 def test_show_status_all_does_not_print_keenable_key_value(monkeypatch, capsys, tmp_path):
@@ -26,33 +25,6 @@ def test_show_status_all_does_not_print_tavily_key_value(monkeypatch, capsys, tm
     output = capsys.readouterr().out
     assert "Tavily" in output
     assert sentinel not in output
-
-
-def test_show_status_termux_gateway_section_skips_systemctl(monkeypatch, capsys, tmp_path):
-    from hermes_cli import status as status_mod
-    import hermes_cli.auth as auth_mod
-    import hermes_cli.gateway as gateway_mod
-
-    monkeypatch.setenv("TERMUX_VERSION", "0.118.3")
-    monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
-    monkeypatch.setattr(status_mod, "get_env_path", lambda: tmp_path / ".env", raising=False)
-    monkeypatch.setattr(status_mod, "get_hermes_home", lambda: tmp_path, raising=False)
-    monkeypatch.setattr(status_mod, "load_config", lambda: {"model": "gpt-5.4"}, raising=False)
-    monkeypatch.setattr(status_mod, "resolve_requested_provider", lambda requested=None: "nous", raising=False)
-    monkeypatch.setattr(status_mod, "resolve_provider", lambda requested=None, **kwargs: "nous", raising=False)
-    monkeypatch.setattr(status_mod, "provider_label", lambda provider: "Nous Portal", raising=False)
-    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", dict, raising=False)
-    monkeypatch.setattr(gateway_mod, "find_gateway_pids", lambda exclude_pids=None: [], raising=False)
-
-    def _unexpected_systemctl(*args, **kwargs):
-        raise AssertionError("systemctl should not be called in the Termux status view")
-
-    monkeypatch.setattr(subprocess, "run", _unexpected_systemctl)
-
-    status_mod.show_status(SimpleNamespace(full=True, deep=False))
-
-    output = capsys.readouterr().out
-    assert "systemd (user)" not in output
 
 
 def test_show_status_reports_vercel_backend_contract(monkeypatch, capsys, tmp_path):

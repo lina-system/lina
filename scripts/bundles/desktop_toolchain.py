@@ -66,7 +66,7 @@ def bootstrap_environment(source: Path, work: Path, cache: Path,
 
 
 def run_preparation(source: Path, work: Path, cache: Path, request_file: Path,
-                    *, worker: Path | None = None) -> int:
+                    *, worker: Path) -> int:
     """Bootstrap PM after process isolation, then run the preparation worker.
 
     The request contains paths/selection only; credentials stay in the inherited
@@ -87,7 +87,7 @@ def run_preparation(source: Path, work: Path, cache: Path, request_file: Path,
     return subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", launcher,
          str(source), str(cache), str(request_file.resolve()), str(Path(__file__).resolve()),
-         str(worker or source / "scripts/bundles/desktop_prepare.py")],
+         str(worker)],
         cwd=source, env=environment, stdin=subprocess.DEVNULL,
         check=False,
     ).returncode
@@ -107,10 +107,6 @@ def prepare_tools(source: Path, work: Path, cache: Path,
     if store_root() != cache / "tools":
         raise ValueError("desktop tools require the isolated preparation worker")
     prepared = dict(env)
-    if pm.current_target() == "win32-arm64":
-        from pm.native_build import prepare_windows_environment
-
-        prepared = prepare_windows_environment(source=source, state=cache / "native/prerequisites", env=prepared)
     if pm.current_target().startswith("darwin"):
         # python-build-standalone's sysconfig names its absent build-host tools.
         prepared.setdefault("AR", "/usr/bin/ar")

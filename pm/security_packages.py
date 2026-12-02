@@ -22,7 +22,6 @@ class Bws(BinaryPackage):
     name = "bws"
     optional = True
     binary_rel = {"posix": "bws", "win32": "bws.exe"}
-    gaps = {"linux-arm64-bionic": "upstream does not ship an Android binary"}
 
     def fetch_url(self, version: str, target: str) -> str:
         # The static musl build runs on glibc too. One portable Linux artifact
@@ -52,7 +51,6 @@ class _SignedBinary(BinaryPackage):
     gaps = {
         "win32-x64": "this integration requires a Linux/macOS host (or WSL)",
         "win32-arm64": "this integration requires a Linux/macOS host (or WSL)",
-        "linux-arm64-bionic": "upstream does not ship an Android binary",
     }
 
     def unpack(self, archive: Path, staged: Path, target: str) -> None:

@@ -12,7 +12,6 @@ from pathlib import Path
 from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
 from hermes_cli.vercel_auth import describe_vercel_auth
-from hermes_constants import is_termux as _is_termux
 from tools.environments.container_runtime import docker_runtime_name, docker_runtime_start_hint, find_docker
 
 
@@ -80,13 +79,6 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
         return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw).returncode == 0  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
     except subprocess.TimeoutExpired:
         return False
-
-
-_TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
-    "Termux uses the Hermes APT package: pkg install hermes-agent.",
-    "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
-    "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
-)
 
 
 def _is_kanban_worker_env_gate(item: dict) -> bool:
@@ -206,8 +198,6 @@ def _check_docker_backend(terminal_env: str, running_in_container: bool, issues:
                      f"{hint[0].upper()}{hint[1:]}, or run `hermes setup terminal` to switch backend.", issues)
     elif docker_exe:
         check_ok(docker_runtime_name(docker_exe), "(optional)")
-    elif _is_termux():
-        check_info("Docker backend is not available inside Termux (expected on Android)")
     elif not running_in_container:  # in-container case already explained by the caller
         check_warn("Docker/Podman not found", "(optional)")
 
@@ -326,12 +316,12 @@ def _chromium_not_needed_reason() -> str:
 
 def _check_chromium(should_fix: bool) -> None:
     """The Chromium browser_exec launches for a local session (``chromium_executable()``: browser.executable_path,
-    pm, the Docker image's baked build, a Termux system build). Only --fix may acquire it through PM."""
+    pm, the Docker image's baked build, a system build on musl). Only --fix may acquire it through PM."""
     import pm
     from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint
 
     found = chromium_executable()
-    if not found and should_fix and not _is_termux():
+    if not found and should_fix:
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
@@ -371,11 +361,9 @@ def _check_lightpanda() -> None:
 @doctor_check()
 def _check_node_and_browser(should_fix: bool, f: Finding) -> None:
     """Node.js, the Chromium browser_exec launches, Lightpanda engine."""
-    # Only PM's Node counts; Termux's APT distribution is the one that relies on `pkg install nodejs`.
-    if _pm_tool_path("node") or (_is_termux() and _safe_which("node")):
+    # Only PM's Node counts.
+    if _pm_tool_path("node"):
         check_ok("Node.js")
-    elif _is_termux():
-        check_info("Node.js not found (optional; install on Termux with: pkg install nodejs)")
     else:
         check_warn("Node.js not found", "(optional; run: hermes pm install node)")
     _check_chromium(should_fix)
@@ -439,7 +427,7 @@ def _check_npm_audit(should_fix: bool, f: Finding) -> None:
     """
     from hermes_cli.doctor import PROJECT_ROOT
     staged = _pm_tool_path("npm")
-    npm_bin = str(staged) if staged else (_safe_which("npm") if _is_termux() else None)
+    npm_bin = str(staged) if staged else None
     if npm_bin:
         # Each entry: (cwd, label, extra_audit_args).
         for npm_dir, label, audit_extra in (
@@ -451,10 +439,6 @@ def _check_npm_audit(should_fix: bool, f: Finding) -> None:
             # Workspace-scoped audits check the root node_modules; standalone dirs check their own.
             if ((PROJECT_ROOT if audit_extra else npm_dir) / "node_modules").exists():
                 _audit_one(npm_bin, npm_dir, label, audit_extra, f.manual_issues)
-    if _is_termux():
-        check_info("Termux compatibility fallbacks:")
-        for note in _TERMUX_INSTALL_ALL_FALLBACK_NOTES:
-            check_info(note)
 
 
 @doctor_check("Could not check tool availability", "({e})")

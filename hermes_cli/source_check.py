@@ -1,6 +1,6 @@
 """Passive source update decisions for one exact installation and profile.
 
-No fetch, lock repair, or Git writes. Desktop, CLI, and dashboard share this owner.
+No fetch, lock repair, or Git writes. CLI and dashboard share this owner.
 """
 from __future__ import annotations
 
@@ -220,8 +220,8 @@ def _unsupported_reason(stamp: dict, root: Path, *, explicit_root: bool, embedde
 
     if stamp.get("source") == "commit-build":
         return {"reason": "commit-build", "message": COMMIT_BUILD_UPDATE_MESSAGE}
-    if stamp.get("payload") in {"bundled", "light", "runtime"} or (
-            not explicit_root and detect_install_method(root) in {"docker", "apt"}):
+    if stamp.get("payload") in {"bundled", "light"} or (
+            not explicit_root and detect_install_method(root) == "docker"):
         return {"reason": "not-a-git-checkout"}
     if not embedded and not (root / ".git").exists():
         return {"reason": "not-a-git-checkout", "message": "This install has no git checkout to update."}
@@ -234,10 +234,10 @@ def _unsupported_reason(stamp: dict, root: Path, *, explicit_root: bool, embedde
 def _installed_git(git: str) -> str:
     """``git`` as given, unless it is a bare ``git`` PATH lacks: then the git ``hermes update`` runs.
 
-    A Windows source install's only git is often the copy install.ps1 staged in PM's store, which
-    is on PATH only inside ``hermes update`` (``expose_pm_git``). Desktop and the dashboard pass a
-    bare ``git`` there, it dies with WinError 2, and the check reports ``head-unavailable``, which
-    Desktop shows as "couldn't reach the update server" while ``hermes update`` works.
+    A source install's only git may be the copy staged in PM's store, which is on PATH only inside
+    ``hermes update`` (``expose_pm_git``). The dashboard passes a bare ``git`` there, it fails to
+    start, and the check reports ``head-unavailable``, shown as "couldn't reach the update server"
+    while ``hermes update`` works.
     """
     if git != "git" or shutil.which(git):
         return git
@@ -255,11 +255,6 @@ def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
     repository = OFFICIAL_REPOSITORY if embedded else (match[1] if match else None)
     dirty = False if embedded else bool(_git_stdout(["status", "--porcelain"], cwd=root, git=git))
     return _Checkout(root, git, embedded, head, current_branch, origin, repository, dirty)
-
-
-def _configured_branch(desktop_config) -> Optional[str]:
-    value = desktop_config.get("branch") if isinstance(desktop_config, dict) else None
-    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def _checked_out_branch(current_branch: Optional[str], fallback: Optional[str]) -> Optional[str]:
@@ -438,14 +433,6 @@ def _branch_remote(co: _Checkout, selected_branch: str) -> str:
             if co.embedded or (official_ssh and selected_branch != "main") else "origin")
 
 
-def _heal_deleted_branch(branch_config_path: Path, desktop_config: dict) -> None:
-    """Point the Desktop branch setting back at main after its branch was deleted upstream."""
-    # Do not overwrite a concurrent choice made while the network probe ran.
-    if _read_json(branch_config_path) == desktop_config:
-        from utils import atomic_json_write
-        atomic_json_write(branch_config_path, {**desktop_config, "branch": "main"})
-
-
 def _unhealable_reason(co: _Checkout, branch: str) -> Optional[str]:
     """Why a branch the remote does not advertise must keep its pin; None when healing loses nothing.
 
@@ -482,8 +469,7 @@ def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
     return UPDATE_AVAILABLE_NO_COUNT, []
 
 
-def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
-                  heal: Optional[tuple[Path, dict]]) -> None:
+def _check_branch(result: dict, co: _Checkout, selected_branch: str) -> None:
     """Compare the checkout with ``selected_branch``'s remote tip, falling back to main if it was deleted."""
     result["branch"] = selected_branch
     remote = _branch_remote(co, selected_branch)
@@ -497,8 +483,6 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
         return
     if missing and selected_branch != "main":
         result["branch"] = "main"
-        if heal:
-            _heal_deleted_branch(*heal)
         target, _, failure = _branch_tip(co.repository, "main", co.root, co.git, remote if co.embedded else "origin")
     if target is None:
         result.update(error="fetch-failed",
@@ -512,8 +496,7 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
 
 def check_for_updates(*, install_root: Path | None = None, home: Path | None = None,
                       branch: str | None = None, channel: str | None = None,
-                      cache_path: Path | None = None, branch_config_path: Path | None = None,
-                      force: bool = False,
+                      cache_path: Path | None = None, force: bool = False,
                       passive: bool = False, git: str = "git") -> dict:
     """Return a presentation-ready status. Omitted branch follows the current checkout.
 
@@ -539,9 +522,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     channel = resolve_update_channel(config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(config, root), channel, root)
     co = _read_checkout(root, _installed_git(git), embedded)
-    desktop_config = _read_json(branch_config_path) if branch_config_path else None
-    configured_branch = _configured_branch(desktop_config)
-    selected_branch = branch or configured_branch or _checked_out_branch(co.current_branch, "main")
+    selected_branch = branch or _checked_out_branch(co.current_branch, "main")
     result.update(supported=True, currentSha=co.head, currentBranch=co.current_branch, dirty=co.dirty)
     if channel != "main":
         result["channel"] = channel
@@ -566,50 +547,11 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         source_target = _resolve_channel(result, channel, co, forward_only=forward_only)
         if source_target is not None and not source_target.commit:
             # The record supplies a default, not permission to leave the user's branch.
-            selected_branch = configured_branch or _checked_out_branch(co.current_branch, source_target.branch)
+            selected_branch = _checked_out_branch(co.current_branch, source_target.branch)
     if "error" not in result and (source_target is None or source_target.branch is not None):
-        # Only a Desktop-configured branch the caller did not override is healed.
-        heal = branch_config_path and not branch and configured_branch == selected_branch
-        _check_branch(result, co, selected_branch,
-                      heal=(branch_config_path, desktop_config) if heal else None)
+        _check_branch(result, co, selected_branch)
     _write_cache(cache_file, identity, now, result)
     if result.get("channel"):
         _hold_refused_release(result, co, home)
     return result
 
-
-def main() -> None:
-    import argparse
-    import contextlib
-    import sys
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install-root", type=Path, required=True)
-    parser.add_argument("--home", type=Path, required=True)
-    parser.add_argument("--git", default="git")
-    parser.add_argument("--branch")
-    from hermes_cli.release_channels import validate_name
-    parser.add_argument("--channel", type=validate_name)
-    parser.add_argument("--cache-path", type=Path)
-    parser.add_argument("--branch-config-path", type=Path)
-    parser.add_argument("--force", action="store_true")
-    parser.add_argument("--set-channel", type=validate_name,
-                        help="Persist this install's channel (the Desktop selector), then report as usual.")
-    args = parser.parse_args()
-    with contextlib.redirect_stdout(sys.stderr):
-        if args.set_channel:
-            from hermes_constants import set_hermes_home_override
-            from hermes_cli.update_channel import set_install_channel
-
-            # The record belongs in the --home profile's config.yaml, as the check reads it.
-            set_hermes_home_override(args.home)
-            set_install_channel(args.set_channel, args.install_root)
-            args.force = True
-        result = check_for_updates(**{k: v for k, v in vars(args).items() if k != "set_channel"})
-    if isinstance(result, dict):
-        # Older runtimes reject --set-channel; Desktop offers its selector only on this flag.
-        result["channelSelectable"] = True
-    print(json.dumps(result))
-
-
-if __name__ == "__main__":
-    main()

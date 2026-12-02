@@ -249,7 +249,7 @@ class LogSnapshot:
 def _primary_log_path(log_name: str) -> Optional[Path]:
     """Where *log_name* would live if present. Doesn't check existence."""
     from hermes_cli.logs import log_file_path
-    return log_file_path(log_name)  # update/handoff: the ROOT home's, whatever profile is active
+    return log_file_path(log_name)  # update: the ROOT home's, whatever profile is active
 
 
 # Logs written by a client process, invisible to a remote/docker/SSH backend running `debug
@@ -361,8 +361,8 @@ def _capture_log_snapshot(
 
 # Logs the debug report tails, in output order. ``agent`` gets the full ``--lines`` budget;
 # the rest are capped at 100 lines. Every log but ``errors`` is also uploaded in full.
-_REPORT_LOGS = ("agent", "errors", "gateway", "gui", "desktop", "update", "handoff")
-_FULL_LOGS = ("agent", "gateway", "gui", "desktop", "update", "handoff")
+_REPORT_LOGS = ("agent", "errors", "gateway", "gui", "desktop", "update")
+_FULL_LOGS = ("agent", "gateway", "gui", "desktop", "update")
 
 
 def _tail_budget(name: str, log_lines: int) -> int:
@@ -490,10 +490,9 @@ def build_debug_share(
         "gateway.log",
         "gui.log",
         "desktop.log",
-        # Update-failure diagnostics: the only files holding the root cause
+        # Update-failure diagnostics: the only file holding the root cause
         # of a failed update/Desktop rebuild (#100874).
         "update.log",
-        "desktop-update-handoff.log",
     ):
         content = bundle.get(label)
         if not content:
@@ -544,7 +543,6 @@ def run_debug_share(args):
             ("FULL gui.log", "gui.log"),
             ("FULL desktop.log", "desktop.log"),
             ("FULL update.log", "update.log"),
-            ("FULL desktop-update-handoff.log", "desktop-update-handoff.log"),
         ):
             body = bundle.get(label)
             if body:
@@ -593,8 +591,8 @@ _NOUS_PRIVACY_NOTICE = """\
     configured — NOT the actual keys)
   • Full agent.log, gateway.log, and desktop.log (up to 512 KB each — likely
     contains conversation content, tool outputs, and file paths), plus
-    update.log and desktop-update-handoff.log when present (update/hand-off
-    output — the root cause of update failures)
+    update.log when present (update output — the root cause of update
+    failures)
 
   • The bundle is viewable only by Nous staff (and allowlisted Discord mods)
     via a Google-login-gated viewer.

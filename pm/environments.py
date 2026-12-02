@@ -388,8 +388,8 @@ def project_python(project_root: Path) -> Path:
 def _payload_store_python(root: Path) -> Path | None:
     """A sealed payload's own interpreter when a venv must not be entered through its own."""
     payload = payload_manifest(root)
-    if payload is None or payload[0].target.endswith("-bionic"):
-        return None  # Termux payloads launch through their venv interpreter by design.
+    if payload is None:
+        return None
     relative = payload[0].store_python
     return _payload_path(payload[1], relative, "interpreter") if relative else None
 
