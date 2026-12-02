@@ -44,7 +44,7 @@ fn entry() -> Entry {
                 recommend,
             })
         }),
-        body: Box::new(|args, answer, _| {
+        body: Box::new(|args, answer, _, _| {
             let result = match parse(&args) {
                 Ok((question, _, _)) => json!({"question": question, "answer": answer}),
                 Err(reason) => json!({"error": reason}),

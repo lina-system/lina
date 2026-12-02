@@ -729,7 +729,7 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
         }),
         budget: Some(BUDGET),
         ask: Box::new(move |arguments| gate.question(&gated, read_only, conversation, arguments)),
-        body: Box::new(move |arguments, _, _| {
+        body: Box::new(move |arguments, _, _, _| {
             let (server, name, asker) = (Arc::clone(&server), name.clone(), asker.clone());
             Box::pin(async move { server.call(&name, arguments, &asker).await })
         }),
