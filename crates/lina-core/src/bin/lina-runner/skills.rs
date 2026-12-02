@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -133,9 +134,14 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
                     .expect("a skill file is in its skill's folder"),
             )?;
             if file.path == "SKILL.md" {
-                fs::write(path, renamed(&file.content, name))?;
+                fs::write(&path, renamed(&file.content, name))?;
             } else {
-                fs::write(path, &file.content)?;
+                fs::write(&path, &file.content)?;
+            }
+            if file.executable {
+                let mut permissions = fs::metadata(&path)?.permissions();
+                permissions.set_mode(permissions.mode() | 0o111);
+                fs::set_permissions(&path, permissions)?;
             }
         }
     }
@@ -197,6 +203,7 @@ mod tests {
             name: (*name).to_owned(),
             files: vec![SkillFile {
                 path: "SKILL.md".to_owned(),
+                executable: false,
                 content: b"body\n".to_vec(),
             }],
         };
@@ -231,6 +238,7 @@ mod tests {
     fn every_tool_renders_the_same_version_and_files() {
         let file = |path: &str, content: &[u8]| SkillFile {
             path: path.to_owned(),
+            executable: false,
             content: content.to_vec(),
         };
         let skill = |name: &str| Skill {
@@ -306,6 +314,7 @@ mod tests {
             .files
             .extend(["x", "x/y"].map(|path| SkillFile {
                 path: path.to_owned(),
+                executable: false,
                 content: Vec::new(),
             }));
         assert!(render(&work, claude, &cut, true).is_err());
