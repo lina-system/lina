@@ -335,7 +335,9 @@ A message can point at one item of the work view or one report: `memory.messages
 item|report, id}`. A pointing message has no `turn_id`, so no model request includes it, and the history shows it
 after the reply last stored when it was written. A card is an assistant row with empty content and a `ref` to an
 item; the unique index `messages_one_card` (migration `0041_pointing_messages.sql`) allows one for each item in a
-conversation.
+conversation. A pointing message is written with `source = 'core'` and uid `core:<agent>:<hex>`: `lina store gc`
+collects only rows of source `agent`, and an agent rename moves only the `agent:`, `heart:` and `honcho:` uids, so
+neither touches it, and it has no state.db that would keep it.
 
 Two functions of `crates/lina-core/src/point.rs` write them. `card(conversation, item)` inserts the card once.
 `report_save`, which the `report` tool calls, writes in one transaction the `reports.report` row, its
@@ -492,7 +494,7 @@ profile, so row-level security keeps each profile to its rows. Agents find the s
 | --- | --- |
 | `message_id` | identity, the row's place in write order |
 | `uid` | `agent:<profile>:<message uid>` for agent turns; external sources use their own prefix (#18). A later text version of the same Hermes message (see below) is `<uid>#<16 hex of its digest>` |
-| `source` | `agent` for agent turns (`messages` for external messages, #18) |
+| `source` | `agent` for agent turns, `core` for the core's pointing messages (`messages` for external messages, #18) |
 | `agent_id` | the profile; row-level security applies through it |
 | `session_id`, `seq_in_session` | the Hermes session that first wrote the row and its row id there; for a row of a core turn, the conversation id and NULL |
 | `conversation_id` | the conversation: from the identity registry for agent turns (#20, [memory-layer.md](memory-layer.md)), null until `lina-memory` resolves the turn; the core's conversation id for a row of a core turn; `messages:<platform>:<room_id>` for external messages |
