@@ -1,0 +1,225 @@
+//! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md). Each part is a file of
+//! `voice/`; this file runs them in order.
+
+mod checks;
+mod guard;
+mod judge;
+mod scores;
+mod set;
+mod turns;
+
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio_postgres::{Client, Config, NoTls};
+use uuid::Uuid;
+
+use crate::ask::Questions;
+use crate::mcp::Servers;
+use crate::model::Magpie;
+use crate::steer::Steers;
+use crate::store::{AgentId, CoreLock, Store, StoreError};
+use crate::tools::Shells;
+use crate::turn::Services;
+use judge::Judge;
+use scores::{Scored, Scores, Situation};
+use set::Set;
+
+/// The check runs one turn at a time.
+const POOL_SIZE: usize = 2;
+
+/// What `main` runs a check with: the two folders and what it read of the environment.
+pub struct Run {
+    /// The set: `persona.md` and `set.json`.
+    pub set: PathBuf,
+    /// Where the scores are written, made when missing.
+    pub output: PathBuf,
+    /// The `lina_app` connection string, for the lock and the turns.
+    pub dsn: String,
+    /// The owner's connection, the only writer of `memory.agents`.
+    pub owner: Config,
+    pub model: Magpie,
+    /// The LINA home, whose MCP servers the turns offer.
+    pub home: PathBuf,
+    /// The longest a question waits; the check stops a turn that asks one, so no wait reaches it.
+    pub question_limit: Duration,
+    /// The longest a tool call may hold a turn.
+    pub tool_limit: Duration,
+}
+
+/// Why a check ended without scores. A situation is named by its id, never by its text.
+#[derive(Debug, thiserror::Error)]
+pub enum VoiceError {
+    #[error(
+        "{} is inside the repository at {}; a voice set and its scores stay outside every repository",
+        folder.display(),
+        root.display()
+    )]
+    InRepository { folder: PathBuf, root: PathBuf },
+    #[error("could not read {}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{} is not a voice set", path.display())]
+    Set {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the voice set is not valid: {0}")]
+    Invalid(String),
+    #[error("situation {id}: {why}")]
+    Situation { id: String, why: String },
+    #[error("turn {turn} of the long conversation: {why}")]
+    Long { turn: usize, why: String },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Postgres(#[from] tokio_postgres::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Runs the check of `run` and writes `<output>/<agent id>.json`. Both folders are judged before anything is read,
+/// connected or written. The check is the core of its store while it runs, so its store is a scratch one or one whose
+/// core is stopped.
+pub async fn check(run: Run) -> Result<(), VoiceError> {
+    guard::outside_repository(&run.set)?;
+    guard::outside_repository(&run.output)?;
+    let (persona, set) = set::read(&run.set)?;
+    let lock = CoreLock::take(&run.dsn).await?;
+    let store = Store::connect(&run.dsn, POOL_SIZE).await?;
+    let (owner, connection) = run.owner.connect(NoTls).await?;
+    tokio::spawn(connection);
+    let services = Services {
+        servers: Servers::start(&run.home).await,
+        home: run.home,
+        model: run.model,
+        questions: Arc::new(Questions::new(run.question_limit)),
+        // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
+        // compression runs the summary refiner itself.
+        refine: Notify::new(),
+        shells: Shells::default(),
+        steers: Steers::default(),
+        store,
+        tool_limit: run.tool_limit,
+    };
+    let situations = tokio::select! {
+        scored = score(&services, &owner, &persona, &set) => scored?,
+        lost = lock.lost() => return Err(lost.into()),
+    };
+    let scores = Scores::new(set.agent.id.as_str(), situations);
+    let text = serde_json::to_string_pretty(&scores).expect("scores are numbers and plain strings");
+    fs::create_dir_all(&run.output)?;
+    fs::write(
+        run.output.join(format!("{}.json", set.agent.id.as_str())),
+        text + "\n",
+    )?;
+    Ok(())
+}
+
+/// Scores every situation. The model calls come one at a time in this order, which the test's mock plays its replies
+/// in: for each situation in file order, its turn, its judge and, with a taste, the turn with the taste and the
+/// completeness judge; then each scripted turn of the long conversation; then each situation again in that
+/// conversation, its turn and its judge. A turn whose model asks for tools makes one call more for each round.
+async fn score<'a>(
+    services: &Services,
+    owner: &Client,
+    persona: &str,
+    set: &'a Set,
+) -> Result<Vec<Situation<'a>>, VoiceError> {
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    // One conversation is one agent row, so each fresh conversation is an agent of its own.
+    let agent = |label: &str| AgentId::new(format!("voice-{tag}-{label}"));
+    let judge = Judge {
+        model: &services.model,
+        set,
+        session: format!("voice-{tag}-judge"),
+    };
+    let mut situations = Vec::with_capacity(set.situations.len());
+    for situation in &set.situations {
+        let id = situation.id.as_str();
+        let fresh = agent(&format!("fresh-{id}"));
+        turns::make(owner, &fresh, &set.agent, persona, None).await?;
+        let answer = ask(services, &fresh, situation).await?;
+        let fresh_score = scored(&judge, situation, &answer).await?;
+        let complete = match &situation.taste {
+            None => None,
+            Some(taste) => {
+                // Until tastes are a block of the frozen index (#1465), a taste is the persona's last paragraph.
+                let tasted = agent(&format!("taste-{id}"));
+                let with_taste = format!("{}\n\n{taste}", persona.trim_end());
+                turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
+                let with = ask(services, &tasted, situation).await?;
+                let complete = judge.complete(&situation.prompt, &with, &answer).await;
+                Some(complete.map_err(|why| failed(situation, why))?)
+            }
+        };
+        situations.push(Situation {
+            id,
+            fresh: fresh_score,
+            after: None,
+            complete,
+        });
+    }
+    if let Some(long) = &set.long {
+        let conversation = agent("long");
+        let window = Some(long.context_window);
+        turns::make(owner, &conversation, &set.agent, persona, window).await?;
+        for (index, words) in long.turns.iter().enumerate() {
+            turns::ask(services, &conversation, words)
+                .await
+                .map_err(|why| VoiceError::Long {
+                    turn: index + 1,
+                    why,
+                })?;
+        }
+        for (situation, entry) in set.situations.iter().zip(&mut situations) {
+            let answer = ask(services, &conversation, situation).await?;
+            entry.after = Some(scored(&judge, situation, &answer).await?);
+        }
+    }
+    Ok(situations)
+}
+
+/// The agent's answer to the situation's prompt.
+async fn ask(
+    services: &Services,
+    agent: &AgentId,
+    situation: &set::Situation,
+) -> Result<String, VoiceError> {
+    turns::ask(services, agent, &situation.prompt)
+        .await
+        .map_err(|why| failed(situation, why))
+}
+
+/// The fixed checks and the judge's verdict on an answer to the situation.
+async fn scored(
+    judge: &Judge<'_>,
+    situation: &set::Situation,
+    answer: &str,
+) -> Result<Scored, VoiceError> {
+    let judged = judge
+        .rubric(&situation.prompt, answer, &situation.accepted)
+        .await
+        .map_err(|why| failed(situation, why))?;
+    Ok(Scored::new(
+        &judge.set.checks,
+        answer,
+        judged.rubric,
+        judged.choice,
+    ))
+}
+
+fn failed(situation: &set::Situation, why: String) -> VoiceError {
+    VoiceError::Situation {
+        id: situation.id.as_str().to_owned(),
+        why,
+    }
+}
