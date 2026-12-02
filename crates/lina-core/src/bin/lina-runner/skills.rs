@@ -13,45 +13,60 @@ use crate::tools::Tool;
 /// The start of every folder and name the runner renders.
 const PREFIX: &str = "lina-";
 
+/// Beside work/: the folders, relative to work/, that the runner rendered for the task's last run.
+const RECORD: &str = "skills.txt";
+
+fn refused(why: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
 /// Writes the skills for `tool` and returns the note the brief ends with. A checkout excludes them from git.
 pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::Result<String> {
     // A tool with no project skills folder reads them where the brief says.
     let relative = tool.skills.unwrap_or("skills");
-    let dir = work.join(relative);
+    // The checkout is the task's repository, and a link it holds must not lead the skills out of the task's folder, so
+    // no part of the way is a link before anything is made on it.
+    let mut dir = work.to_path_buf();
+    for part in Path::new(relative).components() {
+        dir.push(part);
+        if fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_symlink()) {
+            return Err(refused(format!("{relative} leads out of work/")));
+        }
+    }
     fs::create_dir_all(&dir)?;
-    // The checkout is the task's repository, and a link it holds must not lead the skills out of the task's folder.
-    if !dir.canonicalize()?.starts_with(work.canonicalize()?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{relative} leads out of work/"),
-        ));
-    }
-    // A run of the same task may continue in this folder, so a skill the task no longer names must not linger.
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(PREFIX.as_bytes())
-        {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
+    // A run of the same task may continue in this folder, so a skill the task no longer names must not linger. Only
+    // what the runner itself rendered goes: the repository may hold lina- folders of its own.
+    let record = work
+        .parent()
+        .expect("work/ is in its task's folder")
+        .join(RECORD);
+    for rendered in fs::read_to_string(&record).unwrap_or_default().lines() {
+        let path = work.join(rendered);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path)?,
+            Ok(_) => fs::remove_file(path)?,
+            Err(_) => {}
         }
     }
+    fs::remove_file(&record).or_else(|error| match error.kind() {
+        io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })?;
     let mut names = Vec::new();
     for skill in &skills.skills {
         let name = format!("{PREFIX}{}", skill.name);
         let folder = dir.join(&name);
+        if fs::symlink_metadata(&folder).is_ok() {
+            return Err(refused(format!(
+                "the checkout already holds {relative}/{name}"
+            )));
+        }
         for file in &skill.files {
             if !artifacts::valid(&file.path) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the skill file path {:?} leaves its folder", file.path),
-                ));
+                return Err(refused(format!(
+                    "the skill file path {:?} leaves its folder",
+                    file.path
+                )));
             }
             let path = folder.join(&file.path);
             fs::create_dir_all(
@@ -66,6 +81,11 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
         }
         names.push(name);
     }
+    let rendered: String = names
+        .iter()
+        .map(|name| format!("{relative}/{name}\n"))
+        .collect();
+    fs::write(&record, rendered)?;
     if checkout {
         exclude(work, &format!("/{relative}/{PREFIX}*/"))?;
     }
@@ -139,7 +159,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("lina-runner-skills-{}", std::process::id()));
         for tool in &TOOLS {
-            let work = root.join(tool.name);
+            let work = root.join(tool.name).join("work");
             let note = render(&work, tool, &skills, false).unwrap();
             assert!(note.contains("version v1,"), "{note}");
             assert!(note.contains("lina-a, lina-b."), "{note}");
@@ -151,7 +171,42 @@ mod tests {
                 }
             }
         }
-        assert!(root.join("aside/skills/lina-a/SKILL.md").is_file());
+        assert!(root.join("aside/work/skills/lina-a/SKILL.md").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_repository_s_own_skills_stay_and_a_link_out_is_refused() {
+        let skills = |name: &str| Skills {
+            version: "v1".to_owned(),
+            skills: vec![Skill {
+                name: name.to_owned(),
+                files: vec![SkillFile {
+                    path: "SKILL.md".to_owned(),
+                    content: b"body\n".to_vec(),
+                }],
+            }],
+        };
+        let root = std::env::temp_dir().join(format!("lina-runner-owned-{}", std::process::id()));
+        let work = root.join("work");
+        let owned = work.join(".claude/skills/lina-worker/SKILL.md");
+        fs::create_dir_all(owned.parent().unwrap()).unwrap();
+        fs::write(&owned, "the repository's\n").unwrap();
+        let claude = &TOOLS[0];
+        render(&work, claude, &skills("a"), false).unwrap();
+        render(&work, claude, &skills("b"), false).unwrap();
+        assert_eq!(fs::read_to_string(&owned).unwrap(), "the repository's\n");
+        assert!(!work.join(".claude/skills/lina-a").exists());
+        assert!(render(&work, claude, &skills("worker"), false).is_err());
+        assert_eq!(fs::read_to_string(&owned).unwrap(), "the repository's\n");
+
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let linked = root.join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join(".claude")).unwrap();
+        assert!(render(&linked, claude, &skills("a"), false).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 }
