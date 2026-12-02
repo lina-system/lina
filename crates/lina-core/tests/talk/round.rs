@@ -17,6 +17,8 @@ use super::{
 /// The tools every request offers, one to a line in name order, so two changes that each add one do not meet on a line.
 #[rustfmt::skip]
 const OFFERED: &[&str] = &[
+    "checklist",
+    "clarify",
     "read_file",
     "schedule_set",
     "search_files",

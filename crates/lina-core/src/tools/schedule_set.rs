@@ -11,7 +11,7 @@ use crate::work::{self, ScheduleChange};
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent, conversation) = (
         needs.services.store.clone(),
-        needs.agent.clone(),
+        needs.turn.agent.clone(),
         needs.conversation,
     );
     tools.register(
