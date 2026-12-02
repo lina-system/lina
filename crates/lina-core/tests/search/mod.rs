@@ -479,6 +479,11 @@ async fn a_search_of_home_leaves_the_macos_protected_folders_unopened() {
                 "call_documents",
                 json!({"pattern": "protected-word", "path": home.join("Documents")}),
             ),
+            // rg lets a later glob win, so a file_glob that matches everything must not bring a folder back.
+            search(
+                "call_glob",
+                json!({"pattern": "protected-word", "path": home, "file_glob": "*"}),
+            ),
         ]),
         Reply::Stream(vec!["Searched.".into()], None),
     ]);
@@ -495,7 +500,7 @@ async fn a_search_of_home_leaves_the_macos_protected_folders_unopened() {
 
     set_mode(&library, 0o755);
     let results = parsed(&magpie.requests()[1].body);
-    let [(_, broad), (_, documents)] = &results[..] else {
+    let [(_, broad), (_, documents), (_, globbed)] = &results[..] else {
         panic!("{results:?}");
     };
     let hit = |folder: &str| {
@@ -530,4 +535,5 @@ async fn a_search_of_home_leaves_the_macos_protected_folders_unopened() {
         }
     }
     assert_eq!(rows(documents), [hit("Documents")]);
+    assert_eq!(globbed, broad);
 }
