@@ -16,6 +16,8 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `GET /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk/stop` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
+- `GET /api/lina/work/items/{item_id}/talk` and `POST /api/lina/work/items/{item_id}/talk` of
+  [`docs/api/talk-client.yaml`](../api/talk-client.yaml) ([goal.md](goal.md))
 - `GET /api/lina/approvals`, `POST /api/lina/approvals/{request_id}` and `POST /api/lina/clarify/{request_id}`
   ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
@@ -49,6 +51,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
+- [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
