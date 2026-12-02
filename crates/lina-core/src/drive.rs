@@ -29,7 +29,8 @@ const LIVE: &str = "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (ta
     WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Each planned task whose last run the core rejected for another cause than a lost machine, while the core's
-/// rejections since the last run the plan or the owner started are within `$2` and the task's attempts below `$3`.
+/// rejections since the last run the plan or the goal's agent started are within `$2` and the task's attempts below
+/// `$3`. As in [`READY`], no open to-do names it: the follow-up waits for the person's answer, which its brief carries.
 const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
     FROM work.tasks t
     JOIN LATERAL (SELECT * FROM work.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
@@ -40,10 +41,11 @@ const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
              AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM work.runs o
                                WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
       AND (SELECT count(*) FROM work.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
+      AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
     ORDER BY t.n";
 
 /// The tasks ready to start, in plan order. Mirrors `ready` of the view work.goal_stand: planned, never had a run,
-/// every task in its `after` list done, and no open wait names it.
+/// every task in its `after` list done, and no open to-do names it.
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned'
       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
@@ -97,11 +99,11 @@ pub(crate) const LIMITS: Limits = Limits {
 /// The run a new run of the same task follows.
 pub(crate) struct Rejected<'a> {
     pub cause: &'a str,
-    pub memo: Option<&'a str>,
+    pub result: Option<&'a str>,
 }
 
 /// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then for a run that
-/// follows a rejected one its cause and memo.
+/// follows a rejected one its cause and result.
 pub(crate) async fn brief(
     transaction: &Transaction<'_>,
     task: TaskId,
@@ -120,8 +122,8 @@ pub(crate) async fn brief(
     }
     if let Some(rejected) = rejected {
         brief += &format!("\n\nThe last run was rejected: {}", rejected.cause);
-        if let Some(memo) = rejected.memo {
-            brief += &format!("\n\nIts memo:\n{memo}");
+        if let Some(result) = rejected.result {
+            brief += &format!("\n\nIts result:\n{result}");
         }
     }
     Ok(brief)
@@ -133,7 +135,7 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
 }
 
 /// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
-/// transaction of its owner. Returns the turns it admitted, for the caller to run in their conversations' queues. An
+/// transaction of its agent. Returns the turns it admitted, for the caller to run in their conversations' queues. An
 /// error in one goal is reported and the pass moves on.
 pub async fn pass(store: &Store) -> Vec<Turn> {
     judge::drive(store).await;
@@ -146,7 +148,7 @@ pub async fn pass(store: &Store) -> Vec<Turn> {
                 .map(|row| {
                     let goal = Goal {
                         id: GoalId(row.get(0)),
-                        owner: AgentId::new(row.get::<_, String>(1)),
+                        agent: AgentId::new(row.get::<_, String>(1)),
                         conversation: row.get(2),
                         title: row.get(3),
                         state: row.get(4),
@@ -166,7 +168,7 @@ pub async fn pass(store: &Store) -> Vec<Turn> {
     let mut turns = Vec::new();
     for (goal, wakes) in &goals {
         let driven = store
-            .scoped(&goal.owner, async |transaction| {
+            .scoped(&goal.agent, async |transaction| {
                 drive(transaction, goal, *wakes).await
             })
             .await;
@@ -178,7 +180,7 @@ pub async fn pass(store: &Store) -> Vec<Turn> {
     turns
 }
 
-/// The rules 2 to 7 of one goal, in order, in the owner's transaction; a goal whose owner the core does not serve is
+/// The rules 2 to 7 of one goal, in order, in its agent's transaction; a goal whose agent the core does not serve is
 /// left alone.
 async fn drive(
     transaction: &Transaction<'_>,
@@ -186,9 +188,9 @@ async fn drive(
     wakes: i32,
 ) -> Result<Option<Turn>, StoreError> {
     // Every work change takes this lock first, so none commits between the rules' reads: a run the core rejects after
-    // the follow-up rule read it would otherwise leave the owner the move, and wake a session for nothing.
+    // the follow-up rule read it would otherwise leave the goal's agent the move, and wake a session for nothing.
     transaction.execute(events::LOCK, &[]).await?;
-    let Some(row) = turn::agent(transaction, &goal.owner).await? else {
+    let Some(row) = turn::agent(transaction, &goal.agent).await? else {
         return Ok(None);
     };
     let pending: bool = transaction
@@ -228,7 +230,7 @@ async fn drive(
         }
         let rejected = Rejected {
             cause: follow_up.get(3),
-            memo: follow_up.get(4),
+            result: follow_up.get(4),
         };
         if queue(transaction, &follow_up, StartedBy::Rule, Some(rejected)).await? {
             live += 1;
@@ -313,7 +315,7 @@ async fn queue(
     Ok(work::run_queue(transaction, id, new).await?.is_some())
 }
 
-/// Raises one wait on the person about the goal, kept by its owner, with its card in the owner's chat; an open wait
+/// Raises one to-do on the person about the goal, kept by its agent, with its card in the agent's chat; an open to-do
 /// with the same key holds it back, so the person is asked once.
 async fn ask(
     transaction: &Transaction<'_>,
@@ -336,9 +338,9 @@ async fn ask(
         options: &[],
         due: None,
     };
-    if let Some(wait) = work::todo_open(transaction, &goal.owner, new).await? {
-        let chat = turn::app_conversation(transaction, &goal.owner, row).await?;
-        point::card(transaction, chat, wait.0).await?;
+    if let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? {
+        let chat = turn::app_conversation(transaction, &goal.agent, row).await?;
+        point::card(transaction, chat, todo.0).await?;
     }
     Ok(())
 }

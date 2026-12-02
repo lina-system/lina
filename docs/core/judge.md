@@ -28,8 +28,8 @@ The judgement's cause starts with the end's own cause (`exit`, `timeout`, `stopp
 `timeout: RESULT.md is missing or does not parse`. The core never takes `done` as success without the files.
 
 A proven run writes no message. `run_check` makes its task `done` and touches the goal in the same transaction, so the
-goal's one item counts one more task proven and its `since` moves ([goal.md](goal.md#what-the-person-sees)). The memo
-and the files stay with the run, and the task's item lists them.
+goal's one item counts one more task proven and its `since` moves ([goal.md](goal.md#what-the-person-sees)). The
+result and the files stay with the run, and the task's item lists them.
 
 ## Files
 

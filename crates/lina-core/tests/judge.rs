@@ -377,7 +377,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
         assert_eq!(fs::read(staged).unwrap(), kept);
     }
 
-    // Its memo names the file it uploaded, so the run is proven, and the task's item lists the file under that run.
+    // Its result names the file it uploaded, so the run is proven, and the task's item lists the file under that run.
     end(&store, &claimed, named).await;
     until("the run is not proven", async || {
         states(&store, run).await.0 == "proven"

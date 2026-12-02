@@ -31,7 +31,7 @@ its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of
 core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)).
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
-goal's, and the agent the goal's owner; an item with no goal, a to-do the person added, talks in its keeper's app
+goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
 conversation. The person's message is stored with `native.ref` pointing at the item, and the body, the steering and
 the frames are those of the agent's talk route. `GET` on the same path answers the history of that conversation in
 the same shape. An item that is unknown, or an id that is not a uuid, is answered `404 unknown_item`. The stop path

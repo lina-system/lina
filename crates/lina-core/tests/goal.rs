@@ -28,13 +28,13 @@ use server::{Core, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
-/// A memo that names the file its run made; the run is proven only once that file is uploaded.
+/// A result that names the file its run made; the run is proven only once that file is uploaded.
 const NOTES: &str =
     "result: done\nstands: Five vendors are listed.\nartifacts: notes.md\n\nSee the file.";
 
 const BLOCKED: &str = "result: blocked\nstands: The vendors' site was down.\n\nNothing was read.";
 
-/// The cause the core gives a run whose memo names a file it never uploaded.
+/// The cause the core gives a run whose result names a file it never uploaded.
 const NOT_UPLOADED: &str = "exit: notes.md was not uploaded";
 
 /// The goal session's requests offer `plan`; every other request is the conversation's.
@@ -134,9 +134,9 @@ fn task(title: &str, kind: TaskKind) -> NewTask {
 
 /// alpha's open goal in a conversation of kind goal, with these tasks planned, as its session would plan them.
 async fn goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, Uuid, Vec<TaskId>) {
-    let owner = AgentId::new("alpha");
+    let agent = AgentId::new("alpha");
     let conversation: Uuid = store
-        .scoped(&owner, async |transaction| {
+        .scoped(&agent, async |transaction| {
             Ok(transaction
                 .query_one(
                     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
@@ -152,7 +152,7 @@ async fn goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, Uuid,
     store
         .shared(async |transaction| {
             let goal =
-                work::goal_open(transaction, &owner, conversation, title, "do it well", None)
+                work::goal_open(transaction, &agent, conversation, title, "do it well", None)
                     .await?;
             let tasks = if tasks.is_empty() {
                 Vec::new()
@@ -443,9 +443,9 @@ impl Runner {
             .status()
     }
 
-    /// Ends the run as its tool exited with this memo.
-    async fn exit(&self, given: &Given, memo: &str) {
-        let report = json!({"cause": "exit", "exit_code": 0, "result": memo, "head": null});
+    /// Ends the run as its tool exited with this result.
+    async fn exit(&self, given: &Given, result: &str) {
+        let report = json!({"cause": "exit", "exit_code": 0, "result": result, "head": null});
         assert_eq!(self.end(given, report).await, StatusCode::NO_CONTENT);
     }
 
@@ -821,7 +821,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
             (
                 "goal",
                 call(
-                    "wait_open",
+                    "todo_open",
                     json!({"what": what, "why": "Two runs named a file they never uploaded.",
                            "recommend": "Point it at last year's list", "task": 1}),
                 ),
@@ -886,7 +886,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
         "{}",
         content(&messages(&woken[0])[0])
     );
-    let wait: Uuid = one(
+    let todo: Uuid = one(
         &store,
         "SELECT todo_id FROM work.todos WHERE goal_id = $1 AND state = 'open'",
         goal.0,
@@ -895,7 +895,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
     let app = history(&core, "/agents/alpha/talk").await;
     assert!(
         app.iter().any(
-            |message| message["ref"] == json!({"kind": "item", "id": wait.to_string()})
+            |message| message["ref"] == json!({"kind": "item", "id": todo.to_string()})
                 && message["role"] == "assistant"
         ),
         "{app:?}"
@@ -907,7 +907,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
 
     // The person answers; the session is woken again and retries the task with a brief that holds the answer.
     let answered = reqwest::Client::new()
-        .post(format!("{}/work/items/{wait}/answer", api(&core)))
+        .post(format!("{}/work/items/{todo}/answer", api(&core)))
         .header("x-hermes-session-token", TOKEN)
         .json(&json!({"text": answer}))
         .send()
@@ -992,6 +992,77 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     );
     let followed = reads(&store, goal, Reading::Waiting, &["queued: Ship it"]).await;
     assert!(followed.since > checking.since);
+    assert!(magpie.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
+    let (database, store) = store("goal_follow_up_todo").await;
+    let token = machine(&store).await;
+    let (goal, _, task) = one_task(&store).await;
+    let what = "Which vendor list should the run use?";
+    let answer = "Use last year's list in the shared folder.";
+    let magpie = Magpie::keyed(session, Vec::new());
+    let core = Core::start(&database, &magpie);
+    let runner = Runner::new(&core, &token);
+    let first = runner.take().await;
+    let todo = store
+        .shared(async |transaction| {
+            let new = NewTodo {
+                goal: Some(goal),
+                task: Some(task),
+                what,
+                why: "The run needs a list to read.",
+                recommend: "Point it at last year's list",
+                material: "",
+                awaited: None,
+                once_key: None,
+                options: &[],
+                due: None,
+            };
+            work::todo_open(transaction, &AgentId::new("alpha"), new).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The run names a file it never uploaded, so the core rejects it; its task's open to-do holds the follow-up back.
+    runner.exit(&first, NOTES).await;
+    until("the run was not rejected", async || {
+        runs(&store, task).await[0].state == "rejected"
+    })
+    .await;
+    // The rejection is a commit the driver passes on within its gap.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let rejected = runs(&store, task).await;
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].cause, NOT_UPLOADED);
+    let waiting = stand(&store, goal).await;
+    assert_eq!(
+        (waiting.reading, waiting.detail),
+        (Reading::Waiting, vec![format!("person: {what}")])
+    );
+
+    // The answer lets the next pass queue the follow-up, and its brief carries the answer.
+    let answered = reqwest::Client::new()
+        .post(format!("{}/work/items/{}/answer", api(&core), todo.0))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"text": answer}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    until("the rejected run was not followed up", async || {
+        runs(&store, task).await.len() == 2
+    })
+    .await;
+    let both = runs(&store, task).await;
+    assert_eq!(
+        (both[1].state.as_str(), both[1].started_by.as_str()),
+        ("queued", "rule")
+    );
+    assert!(both[1].brief.contains(answer), "{}", both[1].brief);
+    reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     assert!(magpie.requests().is_empty());
 }
 
@@ -1268,7 +1339,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let (database, store) = store("goal_limit_answer").await;
     let (goal, _, _) = one_task(&store).await;
     let why = "it used its 40 runs";
-    let wait = store
+    let todo = store
         .shared(async |transaction| {
             work::goal_stop(transaction, goal, why).await?;
             let new = NewTodo {
@@ -1299,7 +1370,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     reads(&store, goal, Reading::Stopped, &[why]).await;
 
     let answered = reqwest::Client::new()
-        .post(format!("{}/work/items/{}/answer", api(&core), wait.0))
+        .post(format!("{}/work/items/{}/answer", api(&core), todo.0))
         .header("x-hermes-session-token", TOKEN)
         .json(&json!({"text": "Go on."}))
         .send()

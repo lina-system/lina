@@ -1,6 +1,6 @@
 //! verify: the goal session's verdict on a run the core could not prove, or a retry of a task with a new brief. An
-//! accepted run makes its task done, and the goal's item shows it; a retry is one more attempt, started by the owner,
-//! within the task's attempts and the goal's runs on their way.
+//! accepted run makes its task done, and the goal's item shows it; a retry is one more attempt, started by the goal's
+//! agent (`StartedBy::Owner`), within the task's attempts and the goal's runs on their way.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
 /// Every result is the task's number or one short refusal.
 const BUDGET: usize = 1_000;
 
-const UNJUDGED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unverified'";
+const UNVERIFIED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unverified'";
 
 /// A lost machine's run is no attempt of the task's.
 const ATTEMPTS: &str = "SELECT count(*) FROM work.runs WHERE task_id = $1 AND cause <> 'lost'";
@@ -54,10 +54,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "verify",
         Entry {
-            description: "Verify a task's run that the core could not prove (its memo says blocked, or it left no \
+            description: "Verify a task's run that the core could not prove (its result says blocked, or it left no \
                 readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to \
                 plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. \
-                Read the run's memo in the digest before you verify."
+                Read the run's result in the digest before you verify."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -115,16 +115,18 @@ async fn verify(
     let Some(task) = goal::task(transaction, goal.id, n).await? else {
         return Ok(json!({"error": format!("the goal has no task {n}")}));
     };
-    let unjudged = transaction
-        .query_opt(UNJUDGED, &[&task.0])
+    let unverified = transaction
+        .query_opt(UNVERIFIED, &[&task.0])
         .await?
         .map(|row| RunId(row.get(0)));
     let verdict = match arguments.verdict {
         Verdict::Accept => work::Verdict::Accepted,
         Verdict::Reject => work::Verdict::Rejected,
-        Verdict::Retry => return retry(transaction, agent, &goal, task, unjudged, arguments).await,
+        Verdict::Retry => {
+            return retry(transaction, agent, &goal, task, unverified, arguments).await;
+        }
     };
-    let verified = match unjudged {
+    let verified = match unverified {
         Some(run) => work::run_verdict(transaction, run, agent, verdict, &arguments.note).await?,
         None => false,
     };
@@ -135,13 +137,13 @@ async fn verify(
     Ok(json!({"verified": n}))
 }
 
-/// Rejects the run that waits for a verdict, if any, and queues the task's next attempt, started by the owner.
+/// Rejects the run that waits for a verdict, if any, and queues the task's next attempt, started by the goal's agent.
 async fn retry(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     goal: &Goal,
     task: TaskId,
-    unjudged: Option<RunId>,
+    unverified: Option<RunId>,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
     // The driver queues under this lock too, so the count of runs on their way holds until this commits.
@@ -166,7 +168,7 @@ async fn retry(
              its run waits for your verdict, reject it now"
         )}));
     }
-    if let Some(run) = unjudged {
+    if let Some(run) = unverified {
         work::run_verdict(
             transaction,
             run,
@@ -183,7 +185,7 @@ async fn retry(
         .filter(|last| last.get::<_, &str>(0) == "rejected")
         .map(|last| Rejected {
             cause: last.get(1),
-            memo: last.get(2),
+            result: last.get(2),
         });
     let base = arguments.brief.as_deref().unwrap_or(row.get(0));
     let brief = drive::brief(transaction, task, base, rejected).await?;
