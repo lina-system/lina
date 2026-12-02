@@ -200,19 +200,23 @@ fn replace(
         return Err(json!({"error": "old_string and new_string required"}));
     };
     let target = write_policy::authorize(raw, workdir, home)?;
-    let content = read(&target)?
+    let content = read(&target, home)?
         .ok_or_else(|| json!({"error": format!("File not found: {}", target.display)}))?;
     let replace_all = args["replace_all"].as_bool().unwrap_or(false);
     let replaced = fuzzy::find_and_replace(&content, old, new, replace_all)
-        .map_err(|error| json!({"error": error}))?;
+        .map_err(|error| json!({"error": quoted(&error, &target)}))?;
     Ok(Plan {
         note: json!({"replacements": replaced.count, "strategy": replaced.strategy}),
         files: vec![(target, Some(replaced.content))],
     })
 }
 
-/// The text of the file, or None when it does not exist.
-fn read(target: &Target) -> Result<Option<String>, Value> {
+/// The text of the file, or None when it does not exist. A file read_file would refuse is refused here too: a
+/// failed match quotes its lines back to the model.
+fn read(target: &Target, home: &std::path::Path) -> Result<Option<String>, Value> {
+    if let Some(refusal) = file_policy::secret(&target.resolved, &target.display, home) {
+        return Err(refusal);
+    }
     match fs::read(&target.resolved) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
             json!({"error": format!("Cannot patch '{}': it is not UTF-8 text.", target.display)})
@@ -220,6 +224,11 @@ fn read(target: &Target) -> Result<Option<String>, Value> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(json!({"error": format!("Cannot read '{}': {error}", target.display)})),
     }
+}
+
+/// A diagnostic that quotes the file's lines, masked as read_file masks a page of it.
+fn quoted(diagnostic: &str, target: &Target) -> String {
+    redact::file_content(diagnostic, file_policy::is_secret_file(&target.resolved))
 }
 
 /// Every operation of a V4A patch, checked against the files as the earlier operations leave them, so that a
@@ -244,7 +253,7 @@ fn v4a_plan(
         if let Some(found) = index.get(&target.resolved) {
             return Ok(*found);
         }
-        let content = read(&target)?;
+        let content = read(&target, home)?;
         index.insert(target.resolved.clone(), files.len());
         files.push((target, content));
         Ok(files.len() - 1)
@@ -291,7 +300,7 @@ fn v4a_plan(
                 let updated = match v4a::apply(&content, hunks) {
                     Ok(updated) => updated,
                     Err(error) => {
-                        errors.push(format!("{path}: {error}"));
+                        errors.push(format!("{path}: {}", quoted(&error, &files[at].0)));
                         continue;
                     }
                 };
@@ -372,6 +381,59 @@ mod tests {
             fs::metadata(&kept).unwrap().permissions().mode() & 0o7777,
             0o600
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn folder() -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("lina-core-patch-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn an_environment_file_is_refused_before_its_lines_are_read() {
+        let root = folder();
+        fs::write(root.join(".env"), "API_KEY=env-secret-marker-5521\n").unwrap();
+        let args = json!({"path": ".env", "old_string": "API_KEY=other", "new_string": "x"});
+
+        let error = replace(&args, Some(&root), &root.join("home"))
+            .err()
+            .unwrap();
+
+        let error = error["error"].as_str().unwrap();
+        assert!(error.contains("secret-bearing environment file"), "{error}");
+        assert!(!error.contains("env-secret-marker-5521"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_match_quotes_the_file_with_its_secrets_masked() {
+        let root = folder();
+        // Built from parts, so no literal here has the shape a secret scanner flags.
+        let token = ["ghp", "_", "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUiOp"].concat();
+        fs::write(
+            root.join("notes.txt"),
+            format!("github {token}\nplain line\n"),
+        )
+        .unwrap();
+        let home = root.join("home");
+
+        let near =
+            json!({"path": "notes.txt", "old_string": "github ghp_other", "new_string": "x"});
+        let replaced = replace(&near, Some(&root), &home).err().unwrap();
+        let hunk =
+            "*** Begin Patch\n*** Update File: notes.txt\n@@\n-github ghp_other\n+x\n*** End Patch";
+        let patched = v4a_plan(hunk, Some(&root), &home).err().unwrap();
+
+        for error in [replaced, patched] {
+            let error = error["error"].as_str().unwrap();
+            assert!(
+                error.contains("github "),
+                "the hint quotes the near line: {error}"
+            );
+            assert!(!error.contains(&token), "{error}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -137,18 +137,8 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant
     if is_device(&resolved) {
         return refuse(device);
     }
-    if resolved
-        .file_name()
-        .is_some_and(|name| ENV_FILES.contains(&name.to_string_lossy().to_lowercase().as_str()))
-    {
-        return refuse(format!(
-            "Access denied: {display} is a secret-bearing environment file and cannot be read to prevent credential leakage. If you need to check the file structure, read .env.example instead."
-        ));
-    }
-    if is_store(&resolved, home) {
-        return refuse(format!(
-            "Access denied: {display} is a LINA credential store and cannot be read directly."
-        ));
+    if let Some(refusal) = secret(&resolved, &display, home) {
+        return Err(refusal);
     }
     let metadata = fs::symlink_metadata(&resolved).map_err(|e| missing(e, &display))?;
     let kind = metadata.file_type();
@@ -171,6 +161,24 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant
         display,
         identity: Identity::of(&metadata),
     })
+}
+
+/// The refusal of a file whose content may never reach the model: an environment file, or a credential store. `resolved`
+/// is canonical. The file tools that read a file to change it refuse it too, since their diagnostics quote its lines.
+pub fn secret(resolved: &Path, display: &str, home: &Path) -> Option<Value> {
+    let message = if resolved
+        .file_name()
+        .is_some_and(|name| ENV_FILES.contains(&name.to_string_lossy().to_lowercase().as_str()))
+    {
+        format!(
+            "Access denied: {display} is a secret-bearing environment file and cannot be read to prevent credential leakage. If you need to check the file structure, read .env.example instead."
+        )
+    } else if is_store(resolved, home) {
+        format!("Access denied: {display} is a LINA credential store and cannot be read directly.")
+    } else {
+        return None;
+    };
+    Some(json!({ "error": message }))
 }
 
 /// A file whose assignments carry secrets, so a read masks their values.
