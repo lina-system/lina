@@ -8,7 +8,7 @@ Migration `0040_core_tool_calls.sql` adds `memory.tool_calls`.
 
 ## The tool round
 
-Each request offers the core's own tools, one section each under [The tools](#the-tools). A reply that ends with tool calls is a round. A
+Each request offers the core's own tools, one file each under [The tools](#the-tools). A reply that ends with tool calls is a round. A
 reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
 again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
 an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
@@ -29,25 +29,7 @@ assistant rows with text of complete and interrupted turns, never a tool row.
 
 ## The tools
 
-### `read_file`
+Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
 
-`read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
-with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
-(and under each of its profiles), and a device file. What it does read has secrets masked before the model sees it.
-A private key block is masked on every line it touches, whichever part of it a page holds.
-
-### `search_files`
-
-`search_files` searches file contents by regex, or file names by glob, with ripgrep. The core runs the first `rg`
-on its own `PATH`, with `--no-config`, and the tool answers with an error that says so when there is none. Order by
-modification time needs ripgrep 14 or newer. The search root follows the rules of `read_file`: a relative path is
-resolved against the agent's `workdir`, and a root that `read_file` would refuse is refused. A match inside a file
-those rules block is left out, and the result says how many were. Each matching line has its secrets masked as a
-line `read_file` returns has; a private key block is not followed from line to line. `rg` runs in the search root,
-so a glob with a `/` is relative to that root. Results come in path order, or newest first for a file-name search
-with `order: "modified"`, so `offset` continues where the page before it stopped. A page holds `limit` entries (50
-unless given); a result with more says `truncated` and names the next `offset`. The core stops `rg` when it has
-read one entry past the page, after 60 seconds, and when the turn is stopped. A folder that `rg` may not read is
-skipped and named in the result's `warning`. On macOS a search rooted above the home folder leaves out Desktop,
-Documents, Downloads, Library, Movies, Music and Pictures without opening them, so no privacy prompt appears, and the
-`warning` names them; a search rooted inside one of them searches it.
+- [`read_file`](tools/read_file.md)
+- [`search_files`](tools/search_files.md)

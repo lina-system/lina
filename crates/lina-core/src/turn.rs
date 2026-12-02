@@ -19,12 +19,12 @@ use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
-use crate::model::{Call, Message, Model, ModelError, Request};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::tools::Tools;
+use crate::tools::{Needs, Tools};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
@@ -106,6 +106,19 @@ const LOST: &str = "the turn ended before its reply was stored";
 
 /// The waits before the second and the third attempt when magpie names none.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+
+/// What turns are served with. The fields are in name order: a part that serves turns adds its field here and its value
+/// where serve builds it, so run and answer take no argument for it.
+pub struct Services {
+    /// The LINA home, whose credential stores the tools never read.
+    pub home: PathBuf,
+    pub model: Magpie,
+    /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
+    pub questions: Questions,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
+    pub store: Store,
+}
 
 pub enum Admission {
     Admitted(Turn),
@@ -311,10 +324,7 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
 /// Runs an admitted turn to its end, sending its frames from `run.started` to `done`. When `stop` resolves first, the
 /// turn is dropped where it waits and ends as interrupted; one stopped before it started sends no `run.started`.
 pub async fn run(
-    store: &Store,
-    model: &impl Model,
-    questions: &Questions,
-    servers: &Servers,
+    services: &Services,
     turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
@@ -331,12 +341,12 @@ pub async fn run(
                     content: turn.content.clone(),
                 },
             );
-            answer(store, model, questions, servers, &turn, &frames, &mut open).await
+            answer(services, &turn, &frames, &mut open).await
         } => Some(ended),
     };
     let failure = match ended {
         None => {
-            let last = interrupt(store, &turn, &open).await;
+            let last = interrupt(&services.store, &turn, &open).await;
             send(&frames, Frame::RunCancelled { message_id: last });
             send(&frames, Frame::Done);
             return;
@@ -363,7 +373,7 @@ pub async fn run(
         }
         Some(Err(failure)) => failure,
     };
-    fail(store, &turn, &failure).await;
+    fail(&services.store, &turn, &failure).await;
     send(&frames, Frame::Error { message: failure });
     send(&frames, Frame::Done);
 }
@@ -371,15 +381,13 @@ pub async fn run(
 /// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
 /// round, is committed.
 async fn answer(
-    store: &Store,
-    model: &impl Model,
-    questions: &Questions,
-    servers: &Servers,
+    services: &Services,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<Call>,
 ) -> Result<Answer, String> {
-    let context = store
+    let context = services
+        .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
@@ -392,15 +400,15 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(servers.tools(context.workdir.clone()));
+    let mut round = Round::new(Tools::offered(&Needs {
+        services,
+        workdir: context.workdir.clone(),
+    }));
     let mut said = Vec::new();
     loop {
-        let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;
+        let mut reply = call(services, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
-            let halt = match round
-                .take(store, questions, turn, &mut reply, frames, open)
-                .await?
-            {
+            let halt = match round.take(services, turn, &mut reply, frames, open).await? {
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
@@ -419,7 +427,7 @@ async fn answer(
             };
         }
         let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
-        return match commit(store, turn, &reply).await {
+        return match commit(&services.store, turn, &reply).await {
             Ok(true) => {
                 said.extend(reply.messages);
                 Ok(Answer {
@@ -441,14 +449,14 @@ pub fn stored(error: StoreError) -> String {
 
 /// Calls the model with the stored conversation and streams the reply's messages as they arrive.
 async fn call(
-    store: &Store,
-    model: &impl Model,
+    services: &Services,
     context: &Context,
     tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<Reply, String> {
-    let messages = store
+    let messages = services
+        .store
         .scoped(&turn.agent, async |transaction| {
             Ok(transaction
                 .query(TRANSCRIPT, &[&turn.conversation, &Some(turn.id)])
@@ -476,7 +484,7 @@ async fn call(
     let attempts = async move {
         let mut waits = WAITS.iter();
         loop {
-            match model.complete(request, text.clone()).await {
+            match services.model.complete(request, text.clone()).await {
                 Err(ModelError::Retry { after, message }) => match waits.next() {
                     Some(wait) => tokio::time::sleep(after.unwrap_or(*wait)).await,
                     None => break Err(message),

@@ -41,7 +41,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 async fn approvals(State(app): State<Arc<App>>) -> Json<Value> {
-    Json(json!({"approvals": app.questions.approvals(), "biometric": false}))
+    Json(json!({"approvals": app.services.questions.approvals(), "biometric": false}))
 }
 
 /// Answers a pending approval when the person saw the request as it stands.
@@ -63,6 +63,7 @@ async fn decide(
     };
     let approved = matches!(decision, Choice::Approve);
     let run_id = app
+        .services
         .questions
         .decide(&request_id, &content_version, approved)
         .map_err(|undecided| match undecided {
@@ -96,7 +97,7 @@ async fn answer(
             r#"the body must be {"answer": "<text>"}"#,
         ));
     };
-    if !app.questions.answer(&request_id, answer) {
+    if !app.services.questions.answer(&request_id, answer) {
         return Err(Refusal::new(
             StatusCode::NOT_FOUND,
             "clarify_not_pending",
