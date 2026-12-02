@@ -8,6 +8,7 @@ pub mod schedule;
 pub mod serve;
 mod split;
 pub mod store;
+pub mod tick;
 mod tools;
 mod turn;
 pub mod work;
