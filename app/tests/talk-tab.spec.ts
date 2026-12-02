@@ -1,29 +1,25 @@
 import { expect, test, type Page } from "@playwright/test";
 import { stripTop } from "./strip";
 
-// lina-app#143: a goal chosen in 대화 stays in 대화, the phone's last goal row clears the field and the strip, and the
-// selected top tab shows the same way at every width in dark.
+// lina-app#143: a goal chosen in 대화 stays in 대화, and the phone's last goal row clears the field and the strip.
 const APP = "/app/?source=synthetic";
 
-async function openFirstAgent(page: Page, phone: boolean): Promise<void> {
+/** `#/talk` opens the first agent's chat (lina-app#294). */
+async function openFirstAgent(page: Page): Promise<void> {
   await page.goto(`${APP}#/talk`);
-  await page.getByTestId(phone ? "talk-agent-0" : "nav-talk-0").getByRole("link").click();
   await expect(page.getByTestId("agent-talk")).toBeVisible();
 }
 
 test("a goal chosen on the agent's card opens under 대화, and back returns to the talk", async ({ page }, info) => {
   const phone = info.project.name === "phone";
-  await openFirstAgent(page, phone);
+  await openFirstAgent(page);
   const card = page.getByTestId("agent-card");
   if (phone) await card.getByRole("button").first().click();
   await card.getByRole("link", { name: /릴리스 노트 정리/ }).click();
   await expect(page.locator("article.detail .detail-title")).toHaveText("릴리스 노트 정리");
   expect(new URL(page.url()).hash).toBe("#/talk/ag-1?goal=G1");
   if (phone) await expect(page.getByTestId("agent-talk")).toHaveCount(0);
-  else {
-    await expect(page.getByTestId("tab-talk")).toHaveAttribute("aria-current", "page");
-    await expect(page.getByTestId("agent-talk")).toBeVisible();
-  }
+  else await expect(page.getByTestId("agent-talk")).toBeVisible();
   await page.getByTestId("back").click();
   await expect(page.getByTestId("agent-talk")).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#/talk/ag-1");
@@ -46,7 +42,13 @@ test("on a wide window each agent row keeps its counts inside the sidebar under 
 
 test("an agent row's counts sit on its name line and its preview has the row's whole width (lina-app#219)", async ({ page }, info) => {
   await page.goto(`${APP}#/talk`);
-  const row = (index: number) => page.getByTestId(info.project.name === "phone" ? `talk-agent-${index}` : `nav-talk-${index}`);
+  // On a phone the rows are in the sidebar the menu opens.
+  if (info.project.name === "phone") {
+    await page.getByRole("button", { name: "메뉴" }).click();
+    // The sheet rises into place; it is measured once it stands.
+    await page.getByRole("dialog", { name: "메뉴" }).evaluate((sheet) => Promise.all(sheet.getAnimations().map((animation) => animation.finished)));
+  }
+  const row = (index: number) => page.getByTestId(`nav-talk-${index}`);
   await expect(row(1).getByTestId("talk-preview")).toHaveText("아직 나눈 대화 없음");
   const width = async (index: number) => (await row(index).getByTestId("talk-preview").boundingBox())!.width;
   // Row 1 has counts, row 2 none: the same preview width on both.
@@ -60,20 +62,11 @@ test("an agent row's counts sit on its name line and its preview has the row's w
   await expect(row(0).getByTestId("talk-preview")).toHaveCSS("text-overflow", "ellipsis");
 });
 
-test("on a wide window with no agent chosen, the middle takes the whole width: no empty right column (lina-app#150)", async ({ page }, info) => {
-  test.skip(info.project.name === "phone", "wide panes only");
-  await page.goto(`${APP}#/talk`);
-  await expect(page.getByTestId("pick-agent")).toBeVisible();
-  const panes = (await page.getByTestId("panes").boundingBox())!;
-  const middle = (await page.locator(".talk-pane").boundingBox())!;
-  expect(Math.round(middle.width)).toBe(Math.round(panes.width));
-});
-
 test("on a phone the last goal row is fully visible above the field and the strip", async ({ page }, info) => {
   test.skip(info.project.name !== "phone", "phone layout only");
   // The synthetic agent has two goals; a short window makes the open card longer than the screen, as 19 goals do.
   await page.setViewportSize({ width: 390, height: 420 });
-  await openFirstAgent(page, true);
+  await openFirstAgent(page);
   const card = page.getByTestId("agent-card");
   await card.getByRole("button").first().click();
   const last = card.locator(".goal-row").last();
@@ -91,33 +84,6 @@ test("on a phone the last goal row is fully visible above the field and the stri
   await clear();
   await page.locator(".phone-main").evaluate((main) => (main.scrollTop = main.scrollHeight));
   await clear();
-});
-
-test("the top tabs stay put between the 대화 list, an open agent and the other tabs' first screens, light and dark (lina-app#223)", async ({ page }, info) => {
-  const phone = info.project.name === "phone";
-  const place = () => page.getByTestId("tabs").boundingBox();
-  // The bar the tabs stand in: the wide toolbar, the phone's navbar over the large title.
-  const bar = () => page.locator(phone ? ".navbar" : ".toolbar").boundingBox();
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    await page.goto(`${APP}#/talk`);
-    await expect(page.getByTestId(phone ? "talk-agent-0" : "nav-talk-0")).toBeVisible();
-    const list = await place();
-    const listBar = await bar();
-    console.log(`tabs ${info.project.name} ${colorScheme} list: tabs ${JSON.stringify(list)} bar ${JSON.stringify(listBar)}`);
-    // The bar keeps its box when an agent opens. On a phone the tabs stand on each tab's first screen only; an open
-    // agent's bar has none.
-    await page.goto(`${APP}#/talk/ag-1`);
-    await expect(page.getByTestId("agent-talk")).toBeVisible();
-    await expect.poll(bar, { message: `${colorScheme} bar with an agent open` }).toEqual(listBar);
-    if (phone) await expect(page.getByTestId("tabs")).toHaveCount(0);
-    else await expect.poll(place, { message: `${colorScheme} tabs with an agent open` }).toEqual(list);
-    console.log(`tabs ${info.project.name} ${colorScheme} agent open: tabs ${JSON.stringify(phone ? null : await place())} bar ${JSON.stringify(await bar())}`);
-    for (const hash of ["#/", "#/status"]) {
-      await page.goto(`${APP}${hash}`);
-      await expect.poll(place, { message: `${colorScheme} ${hash}` }).toEqual(list);
-    }
-  }
 });
 
 // lina-app#232: in dark at 1280 the current sidebar row's white words on its fill measured 3.65:1 and an agent row's red
@@ -166,19 +132,4 @@ test("the current sidebar row's words and the agent rows' red counts reach 4.5:1
       expect(each.ratio, `${hash} ${JSON.stringify(each)}`).toBeGreaterThanOrEqual(4.5);
     }
   }
-});
-
-test("the selected top tab is drawn the same at every width and stands apart from its neighbours", async ({ page }, info) => {
-  test.skip(info.project.name !== "wide-dark", "one dark pass resizes between widths");
-  const look = async () =>
-    page.getByTestId("tabs").locator("a").evaluateAll((tabs) => tabs.map((tab) => ({ current: tab.getAttribute("aria-current") === "page", background: getComputedStyle(tab).backgroundColor })));
-  await page.goto(`${APP}#/talk`);
-  const wide = await look();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.locator("[data-layout=phone]")).toBeVisible();
-  const narrow = await look();
-  expect(narrow).toEqual(wide);
-  const selected = narrow.find((tab) => tab.current)!.background;
-  for (const tab of narrow.filter((each) => !each.current)) expect(tab.background).not.toBe(selected);
-  expect(selected).toBe("rgb(115, 115, 119)");
 });

@@ -48,7 +48,7 @@ describe("work tab first screen (lina-app#152)", () => {
   const rowsOf = (view: Awaited<ReturnType<typeof open>>, name: string) => within(view.getByRole("list", { name })).queryAllByTestId("row");
 
   test("with three to-dos or fewer and five stopped cards or fewer, every row shows and no fold is drawn", async () => {
-    const view = await open("#/", new SyntheticSource(), false);
+    const view = await open("#/running", new SyntheticSource(), false);
     expect(within(view.getByTestId("head-mine")).getByTestId("count").textContent).toBe(String(rowsOf(view, W.mine).length));
     expect(rowsOf(view, W.mine).length).toBeGreaterThan(0);
     expect(view.queryByRole("button", { name: new RegExp(W.more(1).replace("1", "\\d+")) })).toBeNull();

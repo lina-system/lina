@@ -142,7 +142,7 @@ test.each([
   ["light", light],
   ["dark", dark],
 ])("every white word on a red fill reaches 4.5:1, and the fill reads as the red (%s)", (_scheme, block) => {
-  expect(whiteOnRed.length).toBeGreaterThanOrEqual(5);
+  expect(whiteOnRed.length).toBeGreaterThanOrEqual(4);
   for (const name of whiteOnRed) {
     const fill = parse(schemeToken(block, name));
     expect(contrast(MARK_LETTER, fill), `--${name}`).toBeGreaterThanOrEqual(4.5);

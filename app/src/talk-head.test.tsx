@@ -5,7 +5,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 
 // lina-app#191: the 대화 window's head reads like a chat app's: the agent's picture (or its letter circle) and name in
-// the bar, once, a back icon with no word, and no help line under the name.
+// the bar, once, on a phone the menu's icon before them, and no help line under the name.
 
 async function open(hash: string, wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -40,18 +40,19 @@ test.each([false, true])("no help line stands under the name (wide %s)", async (
   expect(view.container.textContent).not.toContain("메신저 대화와 따로 남음");
 });
 
-test("on a phone back is an icon with no word, named for the list it returns to", async () => {
+test("on a phone the menu's icon stands where back was, with no word", async () => {
   const { view } = await open("#/talk/ag-1", false);
-  const back = await waitFor(() => view.getByTestId("back"));
-  expect(back.textContent).toBe("");
-  expect(back.getAttribute("aria-label")).toBe("대화");
-  expect(back.querySelector("svg")).not.toBeNull();
+  const menu = within(bar(view, false)).getByRole("button", { name: "메뉴" });
+  expect(menu.textContent).toBe("");
+  expect(menu.querySelector("svg")).not.toBeNull();
+  expect(view.queryByTestId("back")).toBeNull();
 });
 
 test("an agent without the picture flag gets the letter circle and no image request, on the list and in the bar", async () => {
-  const { view, agents } = await open("#/talk", false);
-  const rows = await waitFor(() => view.getAllByTestId(/^talk-agent-\d$/));
-  expect(rows).toHaveLength(agents.length);
+  const { view, agents } = await open("#/talk/ag-1", false);
+  fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+  expect(view.getAllByTestId(/^nav-talk-\d$/)).toHaveLength(agents.length);
+  const rows = agents.map((_, index) => view.getByTestId(`nav-talk-${index}`));
   const marks = rows.map((row) => row.querySelector(".mark") as HTMLElement);
   expect(marks.map((mark) => Boolean(mark.querySelector("img")))).toEqual(agents.map((agent) => "avatar" in agent && agent.avatar === true));
   expect(marks[1].textContent).toBe(Array.from(agents[1].name)[0].toUpperCase());

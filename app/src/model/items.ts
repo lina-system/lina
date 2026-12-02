@@ -1,4 +1,5 @@
 import type { AgentCard, DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Run, TaskItem, WaitItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
+import { openTodos } from "./todos";
 
 /**
  * The core's work record (`Item[]`, work-client.yaml) in the shapes the version 1 view model reads: its cards, goals,
@@ -17,6 +18,10 @@ export interface RecordView {
   readonly mine: readonly MineRow[];
   /** Every open row that has a due day, for dueGroups. */
   readonly dueRows: readonly ItemRow[];
+  /** The person's open to-dos, with a goal or without. */
+  readonly todos: readonly WaitItem[];
+  /** The agent that keeps each row, by the row's id: whose chat holds it. */
+  readonly keepers: ReadonlyMap<string, string>;
 }
 
 /** The v1 state of a row's state. A dropped row is closed without being done: it reads as stopped where it is shown at all. */
@@ -150,11 +155,14 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
   const items = [...new Map(rows.map((item) => [item.id, item])).values()].filter((item) => item.state !== "dropped");
   const goals = items.filter((item): item is GoalItem => item.kind === "goal");
   const tasks = items.filter((item): item is TaskItem => item.kind === "task");
-  const waits = items.filter((item): item is WaitItem => item.kind === "wait" && item.on_person && item.state !== "done");
+  const waits = openTodos(items);
   const titles = new Map(goals.map((goal) => [goal.id, goal.title]));
   const cardOf = (task: TaskItem) => workCard(task, task.goal_id ? (titles.get(task.goal_id) ?? null) : null, at);
   const cards = tasks.map(cardOf);
   return {
+    todos: waits,
+    // An open to-do's agent is its owner, as in the inbox below.
+    keepers: new Map([...items.map((item) => [item.id, agentOf(item)] as const), ...waits.map((wait) => [wait.id, wait.owner] as const)]),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name })),
       at,

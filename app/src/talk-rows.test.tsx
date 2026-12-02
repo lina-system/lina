@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/preact";
+import { fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { Store } from "./data/store";
@@ -10,7 +10,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 
 function open(wide: boolean, source: SyntheticSource) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
-  window.history.replaceState(null, "", "/app/#/talk");
+  window.history.replaceState(null, "", "/app/#/talk/ag-3");
   return render(<App store={new Store(source)} />);
 }
 
@@ -37,7 +37,9 @@ function bareNumbers(root: Element): string[] {
 
 test.each([true, false])("an agent row's counts read 진행 중 n and 중단됨 n on its name line, its preview on its own line (wide %s)", async (wide) => {
   const view = open(wide, hubShaped());
-  const row = (index: number) => view.getByTestId(wide ? `nav-talk-${index}` : `talk-agent-${index}`);
+  // On a phone the rows are in the sidebar the menu opens.
+  if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+  const row = (index: number) => view.getByTestId(`nav-talk-${index}`);
   await waitFor(() => expect(row(1).querySelector("[data-testid=talk-preview]")?.textContent).toBe("아직 나눈 대화 없음"));
   const line = row(1).querySelector("[data-testid=talk-name-line]");
   expect(line?.querySelector("[data-testid=talk-running]")?.textContent).toBe("진행 중 1");

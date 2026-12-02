@@ -5,18 +5,18 @@ import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { SLOW_ROUTES, useClock, useStore, type Store, type Want } from "./data/store";
-import { buildModel, type Model } from "./model";
-import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, tabRoot, TABS, useNav, type Route, type Tab } from "./router";
+import { buildModel, chatHolding, firstChat, sidebarAgents, type Model } from "./model";
+import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, RunningScreen, StatusScreen, TodayScreen } from "./screens/lists";
-import { AgentCard, AgentTalk, TalkAgents, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
+import { AgentCard, AgentTalk, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
-import { BackIcon, BellIcon, CalendarIcon, DeviceIcon, DoneIcon, GearIcon, GoalIcon, InboxIcon, MenuIcon, RunningIcon } from "./ui/icons";
-import { AgentMark, CountPair, Ctx, Disclosure, useApp, type AppContext } from "./ui/parts";
+import { BackIcon, BellIcon, CalendarIcon, DoneIcon, GearIcon, GoalIcon, InboxIcon, MenuIcon, ReportIcon } from "./ui/icons";
+import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
@@ -24,7 +24,7 @@ import { PushCtx, PushRow, usePushFor } from "./ui/push-row";
 import { WORK_ONLY } from "./mode";
 import { APP_VERSION } from "./version";
 import { TokenEntry } from "./token-entry";
-import { REPORT_WORD, SEP, STATE_WORD, W } from "./words";
+import { REPORT_WORD, SEP, W } from "./words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
 
@@ -54,6 +54,8 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "status":
     case "settings":
     case "today":
+    case "todos":
+    case "desk":
       return W[route.name];
     case "talks":
       return W.talk;
@@ -129,7 +131,14 @@ function Screen({ route }: { route: Route }) {
     case "today":
       return <TodayScreen />;
     case "talks":
-      return <TalkAgents />;
+      return <NoChat />;
+    case "todos":
+    case "desk":
+      return (
+        <p class="empty" data-testid="placeholder">
+          {W.soon}
+        </p>
+      );
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (
@@ -171,6 +180,19 @@ function Screen({ route }: { route: Route }) {
   }
 }
 
+/** Where a chat will be: until the agents are read, then App opens one; with no agent at all, the line says so. */
+function NoChat() {
+  const { model, store } = useApp();
+  const none = store.status("items") === "ok" && store.status("agents") === "ok" && !model.agents.length;
+  // A failed read is not loading (lina-app#199): the head's line names it and offers 다시 시도.
+  const failed = store.version > 0 && store.unread();
+  return (
+    <p class="empty" data-testid="no-chat">
+      {none ? W.pickAgent : failed ? "" : W.loading}
+    </p>
+  );
+}
+
 /**
  * A report in the detail pane of a wide window, or in the sheet of a phone (lina-app#50). The pane's report closes
  * like the detail it replaced; the sheet has its own close in its bar.
@@ -186,130 +208,68 @@ function PanelReport({ id, version }: { id: string; version?: number }) {
 }
 
 /**
- * One sidebar row. `stoppedMark` draws the stopped cards as their own words (`중단됨 13`) under the label, and the
- * number at the right edge counts running work only, so a lone red number never reads as running work (lina-app#156);
- * without it they are the small red number. A row whose own lines carry its counts (an agent's in 대화, TalkNameLine,
- * lina-app#219) passes none and gives its `name`.
+ * One sidebar row. A row whose own lines carry its counts (an agent's, TalkNameLine, lina-app#219) passes none and gives
+ * its `name`.
  */
-function NavRow({ to, icon, label, name, count, stopped, stoppedMark = false, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; stopped?: number; stoppedMark?: boolean; current: boolean; testid: string; children?: ComponentChildren }) {
+function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
   const { wide } = useApp();
   const target = href(to);
   return (
     <li class={`nav-row${current ? " is-current" : ""}`} data-testid={testid}>
-      <a href={target} onClick={linkClick} aria-current={current ? "page" : undefined} aria-label={name ?? [count ? `${label} ${count}` : label, stopped ? W.stoppedCount(stopped) : ""].filter(Boolean).join(SEP)}>
+      <a href={target} onClick={linkClick} aria-current={current ? "page" : undefined} aria-label={name ?? (count ? `${label} ${count}` : label)}>
         {icon ? <span class="nav-icon">{icon}</span> : null}
-        {stoppedMark && stopped ? (
-          <span class="lines nav-lines">
-            <span class="nav-label one-line">{label}</span>
-            <span class="nav-stopped-mark" data-testid="nav-stopped-mark">
-              {`${STATE_WORD.stopped} `}
-              <span data-testid="nav-stopped">{stopped}</span>
-            </span>
-          </span>
-        ) : (
-          (children ?? <span class="nav-label one-line">{label}</span>)
-        )}
-        <CountPair count={count ?? 0} stopped={stoppedMark ? 0 : stopped} countId="nav-count" stoppedId="nav-stopped" />
+        {children ?? <span class="nav-label one-line">{label}</span>}
+        <CountPair count={count ?? 0} countId="nav-count" />
         {wide ? null : <Disclosure />}
       </a>
     </li>
   );
 }
 
-const TAB_WORD: Record<Tab, string> = { talk: W.tabTalk, work: W.tabWork, status: W.tabStatus };
-
-/** The three tabs at the top. Each opens its own first screen; the tab of the screen shown is the current one. A work-only build is only 작업, so the bar is not drawn. */
-export function Tabs({ current }: { current: Tab }) {
-  if (WORK_ONLY) return null;
+/**
+ * The app's frame (lina-app#294): one to-do entry, the agents, and a footer that stays while they scroll. Only agents
+ * have faces, and an agent's row opens its chat.
+ */
+function AppSidebar({ current }: { current?: Route }) {
+  const { model } = useApp();
+  const is = (name: Route["name"]) => current?.name === name;
   return (
-    <nav class="tabs" aria-label={W.tabs} data-testid="tabs">
-      {TABS.map((tab) => (
-        <a key={tab} href={href(tabRoot(tab))} onClick={linkClick} class={`tab${tab === current ? " is-current" : ""}`} aria-current={tab === current ? "page" : undefined} data-testid={`tab-${tab}`}>
-          {TAB_WORD[tab]}
-        </a>
-      ))}
+    <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+      <div class="sidebar-scroll">
+        <ul class="nav-group">
+          <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />
+        </ul>
+        <h2 class="nav-head">{W.agents}</h2>
+        <ul class="nav-group" aria-label={W.agents}>
+          {sidebarAgents(model).map((agent) => {
+            const { running = 0, stopped = 0 } = model.counts.agents[agent.id] ?? {};
+            return (
+              <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={talkRowName(agent.name, running, stopped)} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
+                <span class="lines nav-lines">
+                  <TalkNameLine name={agent.name} nameClass="nav-label" running={running} stopped={stopped} />
+                  <TalkPreview agent={agent.id} />
+                </span>
+              </NavRow>
+            );
+          })}
+        </ul>
+      </div>
+      <footer class="sidebar-foot" data-testid="sidebar-foot">
+        <PersonFace />
+        <ul class="nav-group">
+          <NavRow to={{ name: "desk" }} icon={<ReportIcon />} label={W.desk} current={is("desk")} testid="nav-desk" />
+          <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />
+        </ul>
+      </footer>
     </nav>
   );
 }
 
-/** `기기 n · 정상 n · 경고 n · 꺼짐 n`, 경고 orange and 꺼짐 red, each only when not 0. */
-function DeviceLine({ class: className }: { class: string }) {
+/** The work-only build's sidebar: today, the work lists and the goals. */
+function WorkSidebar({ current }: { current?: Route }) {
   const { model } = useApp();
-  const { all, ok, warn, down } = model.counts.devices;
-  const devices = W.deviceLine(all, ok, warn, down);
-  return (
-    <span class={className} data-testid="device-line">
-      {devices.all}
-      {SEP}
-      {devices.ok}
-      {warn ? <span class="is-orange">{`${SEP}${devices.warn}`}</span> : null}
-      {down ? <span class="is-red">{`${SEP}${devices.down}`}</span> : null}
-    </span>
-  );
-}
-
-/** The sidebar of 상태: the machines line and 설정. The pressed tab is the screen's one name, so no head repeats it (lina-app#206). */
-function StatusRows({ current }: { current?: Route }) {
-  const { model } = useApp();
-  const is = (name: string) => Boolean(current && current.name === name);
-  const { all, ok, warn, down } = model.counts.devices;
-  const devices = W.deviceLine(all, ok, warn, down);
-  const deviceParts = [devices.all, devices.ok, warn ? devices.warn : "", down ? devices.down : ""].filter(Boolean);
-  return (
-    <ul class="nav-group" aria-label={W.status}>
-      <NavRow to={{ name: "status" }} icon={<DeviceIcon />} label={deviceParts.join(SEP)} current={is("status")} testid="nav-status">
-        <DeviceLine class="nav-label one-line" />
-      </NavRow>
-      <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />
-    </ul>
-  );
-}
-
-/** 설정 under the machines and quota on a phone, where 상태 opens straight on them. */
-function StatusMore() {
-  return (
-    <nav class="sidebar-list status-more" aria-label={W.sidebar}>
-      <ul class="nav-group">
-        <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={false} testid="nav-settings" />
-      </ul>
-    </nav>
-  );
-}
-
-/** The sidebar of 대화: one row per agent. Choosing one opens its window and its card. */
-function TalkRows({ current }: { current?: Route }) {
-  const { model } = useApp();
-  return (
-    <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <h2 class="nav-head">{W.agents}</h2>
-      <ul class="nav-group" aria-label={W.agents}>
-        {model.agents.map((agent) => {
-          const { running = 0, stopped = 0 } = model.counts.agents[agent.id] ?? {};
-          return (
-            <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={talkRowName(agent.name, running, stopped)} current={Boolean(current && current.name === "talk" && current.id === agent.id)} testid={`nav-talk-${agent.index}`}>
-              <span class="lines nav-lines">
-                <TalkNameLine name={agent.name} nameClass="nav-label" running={running} stopped={stopped} />
-                <TalkPreview agent={agent.id} />
-              </span>
-            </NavRow>
-          );
-        })}
-      </ul>
-    </nav>
-  );
-}
-
-export function Sidebar({ current, tab = "work", settings = false }: { current?: Route; tab?: Tab; settings?: boolean }) {
-  const { model } = useApp();
-  const is = (name: string, id?: string) => Boolean(current && current.name === name && (id === undefined || ("id" in current && current.id === id)));
-  if (!WORK_ONLY && tab === "talk") return <TalkRows current={current} />;
-  if (!WORK_ONLY && tab === "status")
-    return (
-      <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-        <StatusRows current={current} />
-      </nav>
-    );
-  const doneCount = WORK_ONLY ? [...model.items.values()].filter((item) => item.state === "done").length : model.counts.done;
+  const is = (name: string) => current?.name === name;
+  const doneCount = [...model.items.values()].filter((item) => item.state === "done").length;
   return (
     <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
       <ul class="nav-group">
@@ -317,30 +277,18 @@ export function Sidebar({ current, tab = "work", settings = false }: { current?:
       </ul>
       <ul class="nav-group">
         <NavRow to={{ name: "inbox" }} icon={<InboxIcon />} label={W.inbox} count={model.counts.inbox} current={is("inbox")} testid="nav-inbox" />
-        {WORK_ONLY ? null : <NavRow to={{ name: "running" }} icon={<RunningIcon />} label={W.running} count={model.counts.running} stopped={model.counts.stopped} stoppedMark current={is("running")} testid="nav-running" />}
         <NavRow to={{ name: "due" }} icon={<CalendarIcon />} label={W.due} count={model.counts.due} current={is("due")} testid="nav-due" />
         <NavRow to={{ name: "done" }} icon={<DoneIcon />} label={W.done} count={doneCount} current={is("done")} testid="nav-done" />
       </ul>
-      {!WORK_ONLY && model.agents.length ? (
-        <>
-          <h2 class="nav-head">{W.agents}</h2>
-          <ul class="nav-group" aria-label={W.agents}>
-            {model.agents.map((agent) => (
-              <NavRow key={agent.id} to={{ name: "agent", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} count={model.counts.agents[agent.id]?.running} stopped={model.counts.agents[agent.id]?.stopped} current={is("agent", agent.id)} testid={`nav-agent-${agent.index}`} />
-            ))}
-          </ul>
-        </>
-      ) : null}
       <ul class="nav-group">
         <NavRow to={{ name: "goals" }} icon={<GoalIcon />} label={W.goals} count={model.counts.goals} current={is("goals")} testid="nav-goals" />
       </ul>
-      {settings && !WORK_ONLY ? (
-        <ul class="nav-group">
-          <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings")} testid="nav-settings" />
-        </ul>
-      ) : null}
     </nav>
   );
+}
+
+export function Sidebar({ current }: { current?: Route }) {
+  return WORK_ONLY ? <WorkSidebar current={current} /> : <AppSidebar current={current} />;
 }
 
 /** How old the screens may be before the line says 갱신 지연. */
@@ -399,22 +347,39 @@ export function Freshness() {
   );
 }
 
-function noticeHref(model: Model, target: string): string {
-  if (WORK_ONLY) {
-    const item = model.items.get(target);
-    return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: target }) : href({ name: "home" });
+/**
+ * Where a chosen notification opens: the chat that holds its card, else the first chat (`#/talk`). A work-only build has
+ * no chats: a decision opens 수신함, a reply its goal or to-do, a stopped card the home.
+ */
+export function pushHref(model: Model, request: OpenRequest): string {
+  if (!WORK_ONLY) {
+    const agent = chatHolding(model, request.target);
+    return href(agent ? { name: "talk", id: agent } : { name: "talks" });
   }
-  if (model.cards.has(target)) return href({ name: "card", id: target });
-  const item = model.items.get(target);
-  return href({ name: item?.kind === "goal" ? "goal" : "item", id: target });
+  if (request.kind === "ask") return href({ name: "inbox" });
+  if (request.kind === "reply") {
+    const item = model.items.get(request.target);
+    return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "home" });
+  }
+  if (request.kind === "blocked" || request.kind === "question") return href({ name: "home" });
+  return isHiddenInWork(parse(request.hash, false).name) ? href({ name: "home" }) : request.hash;
 }
 
-/** Where a chosen notification opens: a decision in 수신함, a reply on its goal or to-do, a stopped card on its page. */
-export function pushHref(model: Model, request: OpenRequest): string {
-  if (request.kind === "ask") return href({ name: "inbox" });
-  if (request.kind === "reply") return noticeHref(model, request.target);
-  if (request.kind === "blocked" || request.kind === "question") return WORK_ONLY ? href({ name: "home" }) : href({ name: "card", id: request.target });
-  return WORK_ONLY && isHiddenInWork(parse(request.hash, false).name) ? href({ name: "home" }) : request.hash;
+/**
+ * A window opened from a notification carries the tag in `?open=`, because the worker may have restarted before this
+ * page loaded. Drop it, so a reload does not carry it again, and answer the item or card it names: the tag is
+ * `blocked:<id>` or the core's `wait:<id>`, else `<kind>:<id>:<n>` for the other kinds. The default build then starts where a chat is chosen, not on
+ * the screen the worker's address names.
+ */
+function takeOpened(): string {
+  const url = new URL(window.location.href);
+  const tag = url.searchParams.get("open");
+  if (tag === null) return "";
+  url.searchParams.delete("open");
+  if (!WORK_ONLY) url.hash = href({ name: "talks" });
+  window.history.replaceState(WORK_ONLY ? window.history.state : null, "", `${url.pathname}${url.search}${url.hash}`);
+  const [kind, ...rest] = tag.split(":");
+  return (kind === "blocked" || kind === "wait" ? rest : rest.slice(0, -1)).join(":");
 }
 
 /** Which install the app is open on, in the operator's words; `test` has its own tint. No label, no element. */
@@ -488,11 +453,10 @@ export function Toast() {
 }
 
 /**
- * 작업's menu on a phone (오늘, the lists, the agents, 목표): the first screen is the lines, and the menu opens from the
- * header as a sheet; choosing a row goes there and closes it (lina-app#124). The 대화 list has the same entry (lina-app#167),
- * and so has 상태, whose sheet ends with 설정 (lina-app#172). It is an icon, as in a chat app's list head (lina-app#193).
+ * The sidebar on a phone: it opens from the header of a chat (or of a work-only build's home) as a sheet; choosing a row
+ * goes there and closes it (lina-app#124). It is an icon, as in a chat app's list head (lina-app#193).
  */
-function MenuButton({ tab }: { tab: Tab }) {
+function MenuButton({ current }: { current?: Route }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -523,7 +487,7 @@ function MenuButton({ tab }: { tab: Tab }) {
             if ((event.target as Element).closest("a")) setOpen(false);
           }}
         >
-          <Sidebar settings={tab === "status"} />
+          <Sidebar current={current} />
         </div>
       ) : null}
     </div>
@@ -531,12 +495,12 @@ function MenuButton({ tab }: { tab: Tab }) {
 }
 
 /**
- * The wide toolbar's title. A screen named like the pressed tab beside it (대화, 작업, 상태) is named by that tab: its
- * heading is for a screen reader only, so the toolbar never reads the tab's name twice (lina-app#193).
+ * The wide toolbar's title. A work-only build's home and the moment before a chat opens have none to show: the heading
+ * is for a screen reader only (lina-app#193).
  */
-function ToolbarName({ title, tab }: { title: string; tab: Tab }) {
+function ToolbarName({ title }: { title: string }) {
   return (
-    <h1 class={title === TAB_WORD[tab] ? "visually-hidden" : "toolbar-name"} data-testid="screen-title">
+    <h1 class={title === (WORK_ONLY ? W.tabWork : W.talk) ? "visually-hidden" : "toolbar-name"} data-testid="screen-title">
       {title}
     </h1>
   );
@@ -551,16 +515,11 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
   return null;
 }
 
-/** The first screen of each tab: on a phone it shows the tabs and no back control. */
-function isTabRoot(route: Route): boolean {
-  return route.name === "home" || route.name === "talks" || route.name === "status";
-}
-
-function parentOf(route: Route, stack: readonly string[]): Route {
+/** One step back from a screen; a list opened with nothing under it goes back to `root`, the app's first screen. */
+function parentOf(route: Route, stack: readonly string[], root: Route): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
-  if (isTabRoot(route)) return route;
   if (route.name === "talk" && route.goal) return { name: "talk", id: route.id };
-  if (isList(route)) return tabRoot(tabOf(route));
+  if (isList(route)) return root;
   if (route.name === "setting") return settingParent(route.page);
   return defaultListFor(route);
 }
@@ -615,7 +574,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
   const panes = useRef<HTMLDivElement>(null);
   const inspector = useInspectorWidth(panes);
   const report = frame?.name === "report" ? frame : null;
-  // Back from the frame stands on the agent's card, or on the bare 대화 list when no agent is chosen.
+  // Back from the frame stands on the agent's card, or where a chat is chosen when there is none.
   const toCard = () => {
     const card = href(agent ? { name: "talk", id: agent } : { name: "talks" });
     if (stack.length > 1 && stack[stack.length - 2] === card) back();
@@ -629,7 +588,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
   return (
     <div class="split is-talk" data-layout="wide" data-tab="talk" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar">
-        <Sidebar tab="talk" current={route} />
+        <Sidebar current={route} />
       </aside>
       <div class="content">
         <header class="toolbar">
@@ -637,11 +596,10 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
             {agent ? (
               <TalkHead agent={agent} />
             ) : (
-              <ToolbarName title={titleOf(windowRoute, model, store)} tab="talk" />
+              <ToolbarName title={titleOf(windowRoute, model, store)} />
             )}
             <Freshness />
           </div>
-          <Tabs current="talk" />
           <div class="toolbar-tools">
             <InstallLabel />
             <Bell />
@@ -649,7 +607,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
         </header>
         <div class="talk-panes" data-testid="panes" ref={panes} style={inspected ? { "--inspector": `${inspector.width}px` } : undefined}>
           <section class="pane talk-pane" aria-label={titleOf(windowRoute, model, store)}>
-            {agent ? <AgentTalk key={agent} agent={agent} /> : <p class="empty" data-testid="pick-agent">{W.pickAgent}</p>}
+            {agent ? <AgentTalk key={agent} agent={agent} /> : <NoChat />}
           </section>
           {inspected ? (
             // The inspector (lina-app#50): the report beside the conversation, resizable and closeable; a second report
@@ -684,7 +642,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
 
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store } = useApp();
-  // A detail opened from a list, the home or another tab's screen stands beside that screen and keeps its tab.
+  // A detail opened from a list or another screen stands beside that screen and keeps its area.
   const frame = isFrame(route) ? route : null;
   const base = baseOf(route, stack);
   const tab = tabOf(base);
@@ -696,15 +654,14 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   return (
     <div class="split" data-layout="wide" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar">
-        <Sidebar tab={tab} current={listRoute} />
+        <Sidebar current={listRoute} />
       </aside>
       <div class="content">
         <header class="toolbar">
           <div class="toolbar-title">
-            <ToolbarName title={titleOf(listRoute, model, store)} tab={tab} />
+            <ToolbarName title={titleOf(listRoute, model, store)} />
             <Freshness />
           </div>
-          <Tabs current={tab} />
           <div class="toolbar-tools">
             <InstallLabel />
             <Bell />
@@ -739,10 +696,12 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   // The scroll comes from the history entry the router read for this screen, not from whatever entry is current
   // when the swap finally renders.
   useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: href(screen) }, scroll);
-  const parent = parentOf(screen, screenStack);
-  const isRoot = isTabRoot(screen);
+  const first = firstChat(model);
+  const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "home" } : first ? { name: "talk", id: first } : { name: "talks" });
+  // The work-only home, and before a chat opens: no back control.
+  const isRoot = screen.name === (WORK_ONLY ? "home" : "talks");
   const large = isRoot || isList(screen);
-  // An agent's 대화 window has a chat app's bar: a back icon, the agent's mark and name, the chip and the bell (lina-app#191).
+  // An agent's 대화 window has a chat app's bar: the menu, the agent's mark and name, the chip and the bell (lina-app#191).
   const talkAgent = !sheet && screen.name === "talk" && !screen.goal ? screen.id : null;
   const goBack = () => {
     if (stack.length > 1) back();
@@ -750,8 +709,10 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   };
   const reportSheet = sheet?.name === "report";
   const drag = useSheetDrag(goBack, sheet?.name === "report" ? sheet.id : "");
-  const current = useRef({ isRoot, goBack, sheet: Boolean(sheet) });
-  current.current = { isRoot: isRoot && !sheet, goBack, sheet: Boolean(sheet) };
+  // A chat is a first screen too: its bar holds the menu, so there is no swipe back from it.
+  const atRoot = (isRoot || Boolean(talkAgent)) && !sheet;
+  const current = useRef({ isRoot: atRoot, goBack, sheet: Boolean(sheet) });
+  current.current = { isRoot: atRoot, goBack, sheet: Boolean(sheet) };
   useLayoutEffect(() => {
     const slide = slideMotion();
     // The sheet rises and falls by itself: the screen under it never slides.
@@ -767,19 +728,17 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
       <header class={talkAgent ? "navbar is-talk" : "navbar"}>
         {talkAgent ? (
           <>
-            <button type="button" class="back is-icon" onClick={goBack} aria-label={titleOf(parent, model, store)} data-testid="back">
-              <BackIcon />
-            </button>
+            <MenuButton current={screen} />
             <TalkHead agent={talkAgent} />
           </>
         ) : sheet ? (
           // Back closes the sheet: it reads the screen under it, the one it returns to (the agent from a goal in 대화).
           <button type="button" class="back" onClick={goBack} data-testid="back">
             <BackIcon />
-            <span class="one-line">{isRoot ? TAB_WORD[tabOf(screen)] : titleOf(screen, model, store)}</span>
+            <span class="one-line">{titleOf(screen, model, store)}</span>
           </button>
         ) : isRoot ? (
-          <MenuButton tab={tabOf(screen)} />
+          <MenuButton current={WORK_ONLY ? undefined : screen} />
         ) : (
           <button type="button" class="back" onClick={goBack} data-testid="back">
             <BackIcon />
@@ -792,16 +751,14 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
         </div>
       </header>
       <main class="phone-main" ref={mainRef}>
-        {/* A tab's first screen is named by its pressed tab; its heading is for a screen reader only (lina-app#193). */}
+        {/* A first screen's heading is for a screen reader only (lina-app#193). */}
         {large ? (
           <h1 class={isRoot ? "visually-hidden" : "large-title"} data-testid="screen-title">
-            {isRoot ? TAB_WORD[tabOf(screen)] : titleOf(screen, model, store)}
+            {titleOf(screen, model, store)}
           </h1>
         ) : null}
-        {isRoot ? <Tabs current={tabOf(screen)} /> : null}
         {/* Under a goal chosen in 대화 stands the card it was chosen on, not the window and its field (lina-app#143). */}
         {sheet?.name === "talk" && screen.name === "talk" ? <AgentCard agent={screen.id} /> : <Screen route={screen} />}
-        {screen.name === "status" ? <StatusMore /> : null}
       </main>
       <footer class="bottombar">
         <span />
@@ -855,6 +812,9 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const tick = useClock();
   const now = Math.max(tick, nowSeconds());
   const wide = useWide();
+  // Before useNav, which reads the address this may rewrite.
+  const opened = useRef<string | null>(null);
+  opened.current ??= takeOpened();
   const nav = useNav();
   const minute = Math.floor(now / 60);
   const actions = useActionsFor(store, (match) => host.close(match));
@@ -867,15 +827,6 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   });
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null));
   const entry = store.source instanceof HttpSource && (kept === null || store.denied);
-
-  useEffect(() => {
-    // A new window opened from a notification carries the tag in `?open=`, because the worker may have restarted
-    // before this page loaded. Drop it, so a reload does not carry it again.
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("open") === null) return;
-    url.searchParams.delete("open");
-    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  }, []);
 
   // Before the first paint, not after it (lina-app#186): the reads leave while the browser draws the empty screen.
   // Stopping startLive when entry becomes true is this effect's cleanup (lina-app#298).
@@ -896,12 +847,23 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     void push.start();
   }, [entry, push]);
 
+  // The default build has no home: it opens a chat, the one that holds a chosen notification's card, else the first.
+  const first = firstChat(model);
+  useEffect(() => {
+    if (WORK_ONLY || nav.route.name !== "talks" || !first) return;
+    const holding = chatHolding(model, opened.current ?? "");
+    // A kept copy can predate the notified card: wait until the stream has caught up before falling back to the first chat.
+    if (opened.current && !holding && store.catchingUp) return;
+    opened.current = "";
+    navigate({ name: "talk", id: holding ?? first }, { replace: true });
+  }, [nav.hash, first, version]);
+
   // The row a closed detail was opened from stays highlighted while its screen is the one shown (lina-app#142).
   const base = baseOf(nav.route, nav.state.stack);
-  const opened = useRef<{ base: string; hash: string } | null>(null);
-  if (isFrame(nav.route)) opened.current = { base: href(base), hash: nav.hash };
-  else if (opened.current && opened.current.base !== nav.hash) opened.current = null;
-  const selected = isFrame(nav.route) ? nav.hash : (opened.current?.hash ?? (isList(nav.route) ? null : nav.hash));
+  const stood = useRef<{ base: string; hash: string } | null>(null);
+  if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
+  else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
+  const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
   const forgetDevice = store.source instanceof HttpSource ? () => {
     forgetToken();
     setKept(null);

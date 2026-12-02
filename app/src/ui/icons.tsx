@@ -15,13 +15,6 @@ export const InboxIcon = () => (
   </Icon>
 );
 
-export const RunningIcon = () => (
-  <Icon>
-    <circle cx="12" cy="12" r="8.5" />
-    <path d="M12 7.5V12l3 2" />
-  </Icon>
-);
-
 export const CalendarIcon = () => (
   <Icon>
     <rect x="4" y="5.5" width="16" height="14" rx="2.5" />
@@ -41,13 +34,6 @@ export const GoalIcon = () => (
     <circle cx="12" cy="12" r="8.5" />
     <circle cx="12" cy="12" r="4.5" />
     <circle cx="12" cy="12" r="0.8" />
-  </Icon>
-);
-
-export const DeviceIcon = () => (
-  <Icon>
-    <rect x="3.5" y="5" width="17" height="11" rx="2" />
-    <path d="M9 19.5h6M12 16v3.5" />
   </Icon>
 );
 

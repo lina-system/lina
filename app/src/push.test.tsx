@@ -179,15 +179,21 @@ describe("notifications on this device", () => {
     await waitFor(() => expect(closed).toEqual([{ tags: ["blocked:T2"], prefixes: ["ask:T2:", "question:T2:"] }, { tags: ["blocked:k-102-ask"], prefixes: ["ask:k-102-ask:", "question:k-102-ask:"] }]));
   });
 
-  test("a notification chosen while the app is open takes the window to the item, as the bell does", async () => {
+  test("a notification chosen while the app is open takes the window to the chat that holds the card", async () => {
     const device = browser();
-    await openBell(new SyntheticSource(), device.host, "#/due");
+    const source = new SyntheticSource();
+    await openBell(source, device.host, "#/due");
+    const chatOf = (id: string) => {
+      const row = source.scene.rows.find((each) => each.id === id)!;
+      return `#/talk/${row.kind === "wait" ? row.owner : (row.doer ?? row.owner)}`;
+    };
     for (const [request, hash] of [
-      [{ kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" }, "#/inbox"],
-      [{ kind: "reply", target: "T4", hash: "#/items/T4", tag: "reply:T4:n1" }, "#/items/T4"],
-      [{ kind: "reply", target: "G2", hash: "#/items/G2", tag: "reply:G2:n1" }, "#/goals/G2"],
-      [{ kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }, "#/cards/k-101"],
-      [{ kind: "question", target: "k-102", hash: "#/cards/k-102", tag: "question:k-102:7" }, "#/cards/k-102"],
+      [{ kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" }, chatOf("T2")],
+      [{ kind: "reply", target: "T11", hash: "#/items/T11", tag: "reply:T11:n1" }, chatOf("T11")],
+      [{ kind: "reply", target: "G2", hash: "#/items/G2", tag: "reply:G2:n1" }, chatOf("G2")],
+      [{ kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }, chatOf("k-101")],
+      [{ kind: "question", target: "k-102-ask", hash: "#/cards/k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
+      [{ kind: "ask", target: "gone", hash: "#/inbox", tag: "ask:gone:1" }, `#/talk/${source.scene.agents.agents[0].id}`],
     ] as const) {
       await act(async () => device.open(request));
       expect(window.location.hash).toBe(hash);

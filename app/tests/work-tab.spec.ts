@@ -2,7 +2,7 @@ import { expect, test, type Locator } from "@playwright/test";
 
 // lina-app#141, #152: on a phone the work tab reads in one look. With the owner's 52 to-dos the running cards and the
 // owner's first to-dos are on the first screen, and a title or a row's second line takes a second line before it is cut.
-const APP = "/app/?source=synthetic&todos=many#/";
+const APP = "/app/?source=synthetic&todos=many#/running";
 
 test.use({ viewport: { width: 390, height: 844 } });
 
