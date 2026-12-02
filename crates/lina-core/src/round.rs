@@ -95,6 +95,11 @@ impl Round {
         }
     }
 
+    /// The files the turn's patch and write_file calls edited, sorted.
+    pub fn edited(&self) -> &BTreeSet<PathBuf> {
+        &self.edited
+    }
+
     /// Takes a reply that ends with calls. The calls of a reply that is stored are the ones that were kept, with the
     /// arguments the model reads from then on. `open` holds, for a stop that drops the round there, each call that has
     /// no result stored yet with the result the stop stores: the call whose question waits, then the running calls
