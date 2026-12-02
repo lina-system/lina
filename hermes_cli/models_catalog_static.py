@@ -311,7 +311,7 @@ CANONICAL_PROVIDERS: list[ProviderEntry] = [ProviderEntry(*row) for row in (
 # Admission is by slug only: every in-tree non-api-key profile (OAuth, cloud SDK) already owns a hand-written row above, so the old auth_type skip set never excluded an
 # in-tree provider — it only hid out-of-tree plugins. Visibility is gated downstream by
 # credentials, not here: ``models._provider_has_credentials`` / ``_lap_canonical_rows`` route
-# through ``auth.get_auth_status`` (OAuth → auth.json / credential-pool entry), so an admitted row reads authenticated=False until the user signs in.
+# through ``auth.get_auth_status`` (OAuth → auth.json), so an admitted row reads authenticated=False until the user signs in.
 _canonical_slugs = {p.slug for p in CANONICAL_PROVIDERS}
 _BUILTIN_SLUGS = frozenset(_canonical_slugs)
 

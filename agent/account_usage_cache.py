@@ -5,12 +5,8 @@ picker reads this cache and asks for a background refresh instead of fetching in
 lands here, including the one ``session.usage`` runs after each turn, so a picker is at most one
 turn or one refresh interval behind.
 
-Slots are keyed per profile home AND per account: one process may serve many profiles, and a
-provider may have a pool of credentials whose usage must not contaminate each other. A fetcher
-that can identify its account (``AccountUsageSnapshot.identity``) dedupes several credentials of
-one account onto a single slot; fetchers that cannot get one slot per credential, never a
-provider-wide singleton. The legacy provider slot (``identity_id=None``) remains the single-account
-gauge: a per-turn or ``/usage`` fetch still lands there, so non-pooled chips are unchanged.
+Slots are keyed per profile home: one process may serve many profiles, and one profile's usage
+must never show in another's picker.
 """
 
 from __future__ import annotations
@@ -25,28 +21,26 @@ if TYPE_CHECKING:
 
 # A picker opened again within this long reuses what it has; usage windows move in minutes, not seconds.
 REFRESH_AFTER_S = 120.0
-# A snapshot older than this renders as state ``unknown`` instead of a confident gauge: a benched
-# credential's windows stop updating, and reporting stale numbers as live would mislabel an
-# account that may have recovered (or worsened) in the meantime.
+# A snapshot older than this renders as state ``unknown`` instead of a confident gauge: reporting
+# stale numbers as live would mislabel an account that may have recovered (or worsened) since.
 SNAPSHOT_STALE_AFTER_S = 15 * 60.0
 
 _lock = threading.Lock()
-# slot key (home, provider, identity_id, base_url) → snapshot
-_snapshots: dict[tuple[str, str, str, str], AccountUsageSnapshot] = {}
+# slot key (home, provider, base_url) → snapshot
+_snapshots: dict[tuple[str, str, str], AccountUsageSnapshot] = {}
 # slot key → monotonic time the stored snapshot's fetch STARTED (late-fetch guard)
-_started: dict[tuple[str, str, str, str], float] = {}
+_started: dict[tuple[str, str, str], float] = {}
 # slot key → monotonic time of the last refresh try (success or failure)
-_last_try: dict[tuple[str, str, str, str], float] = {}
-_inflight: set[tuple[str, str, str, str]] = set()
+_last_try: dict[tuple[str, str, str], float] = {}
+_inflight: set[tuple[str, str, str]] = set()
 
 
-def _key(provider: str, identity_id: Optional[str] = None, base_url: Optional[str] = None) -> tuple[str, str, str, str]:
+def _key(provider: str, base_url: Optional[str] = None) -> tuple[str, str, str]:
     from hermes_constants import hermes_home_key
 
     return (
         hermes_home_key(),
         str(provider or "").strip().lower(),
-        str(identity_id or "").strip(),
         str(base_url or "").strip().rstrip("/"),
     )
 
@@ -66,19 +60,9 @@ def has_account_usage(provider: str) -> bool:
 
 def remember_account_usage(
     provider: Optional[str], snapshot: Optional[AccountUsageSnapshot],
-    *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
-    started_monotonic: Optional[float] = None,
+    *, base_url: Optional[str] = None, started_monotonic: Optional[float] = None,
 ) -> None:
-    """Land one fetch result.
-
-    ``identity_id`` given (per-credential fetch): the snapshot is stored under that account's
-    slot only — one pool entry's usage must never pose as the provider-wide gauge. The snapshot's
-    own trusted ``identity`` (decoded from the very token it was fetched with) wins over the
-    caller's id, so a replaced credential cannot repopulate its old account's slot.
-
-    ``identity_id`` absent (per-turn / ``/usage`` fetch): stored in the provider's legacy slot —
-    the single-account gauge — and additionally in the account's identity slot when the fetcher
-    identified it, so a pooled picker sees per-turn data without waiting on its own refresh.
+    """Land one fetch result in the provider's slot.
 
     A snapshot without windows is never stored: a failed or empty fetch must not erase a fresher
     snapshot. A fetch that STARTED before the freshest stored one cannot replace it either
@@ -87,27 +71,17 @@ def remember_account_usage(
     if not provider or snapshot is None or not snapshot.windows:
         return
     started = time.monotonic() if started_monotonic is None else started_monotonic
+    key = _key(provider, base_url)
     with _lock:
-        targets = []
-        snapshot_identity = getattr(snapshot, "identity", None)
-        if identity_id is None:
-            targets.append(_key(provider, None, base_url))
-            if snapshot_identity:
-                targets.append(_key(provider, snapshot_identity, None))
-        else:
-            targets.append(_key(provider, snapshot_identity or identity_id, None))
-        for key in targets:
-            if key in _started and _started[key] > started:
-                continue  # a fresher fetch already landed; this late result must not replace it
-            _snapshots[key] = snapshot
-            _started[key] = started
+        if key in _started and _started[key] > started:
+            return  # a fresher fetch already landed; this late result must not replace it
+        _snapshots[key] = snapshot
+        _started[key] = started
 
 
-def cached_account_usage(
-    provider: str, *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
-) -> Optional[AccountUsageSnapshot]:
+def cached_account_usage(provider: str, *, base_url: Optional[str] = None) -> Optional[AccountUsageSnapshot]:
     with _lock:
-        return _snapshots.get(_key(provider, identity_id, base_url))
+        return _snapshots.get(_key(provider, base_url))
 
 
 def snapshot_is_stale(snapshot: Optional[AccountUsageSnapshot]) -> bool:
@@ -124,7 +98,7 @@ def snapshot_is_stale(snapshot: Optional[AccountUsageSnapshot]) -> bool:
     return age < 0 or age > SNAPSHOT_STALE_AFTER_S
 
 
-def _claim_refresh(key: tuple[str, str, str, str], now: float) -> bool:
+def _claim_refresh(key: tuple[str, str, str], now: float) -> bool:
     """Take the refresh right for *key* unless one is inflight or tried too recently.
 
     A failed or empty fetch still counts as a try, so a dead credential (or a provider with no
@@ -137,13 +111,13 @@ def _claim_refresh(key: tuple[str, str, str, str], now: float) -> bool:
         return True
 
 
-def _release_refresh(key: tuple[str, str, str, str]) -> None:
+def _release_refresh(key: tuple[str, str, str]) -> None:
     with _lock:
         _inflight.discard(key)
 
 
 def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thread]:
-    """Background-refresh the provider-wide (legacy) slot for each provider not tried within
+    """Background-refresh the slot of each provider not tried within
     ``REFRESH_AFTER_S``. Returns the started threads (daemon; callers never join them)."""
     started: list[threading.Thread] = []
     now = time.monotonic()
@@ -152,14 +126,14 @@ def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thre
         if not _claim_refresh(key, now):
             continue
         thread = threading.Thread(
-            target=copy_context().run, args=(_refresh_legacy, provider, key),
+            target=copy_context().run, args=(_refresh, provider, key),
             name="hermes-account-usage-refresh", daemon=True)
         thread.start()
         started.append(thread)
     return started
 
 
-def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
+def _refresh(provider: str, key: tuple[str, str, str]) -> None:
     from agent.account_usage import fetch_account_usage
 
     try:

@@ -285,8 +285,8 @@ def settle_unrecovered_error(
             compression_attempts=compression_attempts, result=result,
         )
 
-    # ``FailoverReason.billing`` (402) is deliberately NOT excluded: pool rotation and
-    # eager fallback already gave up, so retrying only burns paid requests on a depleted
+    # ``FailoverReason.billing`` (402) is deliberately NOT excluded: eager fallback
+    # already gave up, so retrying only burns paid requests on a depleted
     # balance. Mirrors 401/403.
     is_local_validation_error = _is_local_validation_error(api_error)
     # ``recover_after_classification`` sets ``image_shrink_retry_attempted`` BEFORE it runs the shrink,

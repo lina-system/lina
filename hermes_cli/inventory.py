@@ -235,11 +235,8 @@ def build_model_options_payload(
     only and stale/missing ones warm in the background, so a degraded provider (hanging endpoint,
     failed auth probe) delays neither the other providers' rows nor the response (#114215).
 
-    ``for_picker=True`` keeps providers whose credential pool is entirely rate-limited visible:
-    these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
-    mid-session even though another model under the same provider may still work (same contract
-    as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
+    ``fast_custom_probe=False`` keeps the live probe of the current custom endpoint on its full 5s
+    discovery budget."""
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -292,15 +289,13 @@ def build_aux_picker_rows(
     max_models: int | None = None,
 ) -> list[dict]:
     """Provider rows for any auxiliary-task picker (vision, compression, …). Honours
-    ``excluded_providers``; exhausted-pool providers stay visible (``for_picker``); only the active
-    custom endpoint is probed. ``moa`` is excluded: auxiliary_client unwraps it to its aggregator
+    ``excluded_providers``; only the active custom endpoint is probed. ``moa`` is excluded: auxiliary_client unwraps it to its aggregator
     anyway, so offering it would be a choice silently rewritten.
 
     Aux pickers kept re-deriving their own kwargs and each one silently dropped a different slice of the
-    user's configuration. Two independent contributor PRs landed against the same two call sites for exactly
-    this: 52642 (user ``providers:`` / ``custom_providers:`` entries never appeared) and #66624 (providers
-    with an exhausted credential pool were hidden). Both were per-site kwarg patches, so the next aux picker
-    would have reintroduced the same gap. Routing through one function makes the correct behaviour the
+    user's configuration. Contributor PRs landed against the same call sites for exactly this, e.g. 52642
+    (user ``providers:`` / ``custom_providers:`` entries never appeared), each a per-site kwarg patch, so the
+    next aux picker would have reintroduced the same gap. Routing through one function makes the correct behaviour the
     default that a new caller cannot forget:
     """
     ctx = load_picker_context().with_overrides(

@@ -970,7 +970,7 @@ def build_cache_parity_fork(
     teardown."""
     from run_agent import AIAgent  # local: avoids a circular import at load
     # Inherit the parent's live runtime: AIAgent.__init__'s env auto-resolution fails for
-    # OAuth-only providers, session-scoped creds and credential pools.
+    # OAuth-only providers and session-scoped creds.
     _rt = _resolve_review_runtime(agent, task_cfg)
     _routed = bool(_rt.get("routed"))
     # A configured effort is dropped on the same-model path (cache parity) — say so once, visible,

@@ -26,7 +26,7 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlparse
 
 _SECTION = "plugin_oauth"
-_EXPIRY_MARGIN_MS = 120_000  # refresh this long before expiry, as the credential pool does
+_EXPIRY_MARGIN_MS = 120_000  # refresh this long before expiry
 _TOKEN_TIMEOUT = 10.0  # below AUTH_LOCK_TIMEOUT_SECONDS: a peer waiting for the refresh lock outlives the POST
 _CLIENT_ERROR_CODES = frozenset({"invalid_client", "unauthorized_client", "invalid_scope"})
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")

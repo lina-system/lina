@@ -174,13 +174,12 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         if runtime is not None:
             return runtime, None
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
-        # resolver already reads from the frozen scope, so a URL-matched credential pool still
-        # serves (and rotates on) the frozen endpoint.
+        # resolver already reads from the frozen scope, so it still serves the frozen endpoint.
         # Same resolution-time walker the in-process one-shot used (#81209): an AuthError
-        # from the frozen primary (expired token, Portal down, exhausted pool) tries the
+        # from the frozen primary (expired token, Portal down) tries the
         # route's own ``fallback_providers`` before the turn is refused. Only a launch URL is
         # explicit (classic one-shot parity): the frozen ``model.base_url`` is resolved by
-        # the provider chain, which keeps the credential pool an explicit URL would drop.
+        # the provider chain, which keeps the credential an explicit URL would drop.
         if not fallback:
             # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
             return resolve_runtime_provider(requested=provider, target_model=model,
