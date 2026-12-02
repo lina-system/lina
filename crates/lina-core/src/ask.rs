@@ -28,13 +28,6 @@ pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
     Approval { target: String, summary: String },
     /// A question in words with the choices offered; no choices for a free-form answer.
-    #[cfg_attr(
-        not(feature = "test-tools"),
-        expect(
-            dead_code,
-            reason = "no tool of the table asks a Clarify question yet; the probe of the tests does"
-        )
-    )]
     Clarify {
         question: String,
         choices: Vec<String>,

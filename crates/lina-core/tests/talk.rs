@@ -16,6 +16,14 @@ mod clarify;
 mod images;
 #[path = "talk/mcp.rs"]
 mod mcp;
+#[path = "talk/mcp_elicit.rs"]
+mod mcp_elicit;
+#[path = "talk/mcp_gate.rs"]
+mod mcp_gate;
+#[path = "talk/mcp_oauth.rs"]
+mod mcp_oauth;
+#[path = "talk/mcp_refresh.rs"]
+mod mcp_refresh;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/queue.rs"]
