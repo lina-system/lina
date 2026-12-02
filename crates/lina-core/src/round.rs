@@ -16,12 +16,9 @@ use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
 use crate::turn::{Reply, Services, Turn, insert_reply, send, stored, uid};
 
-/// A staged call says whether it may have an effect once it runs, so the recovery of a core that died while it ran
-/// writes the outcome_unknown row the stop writes (memory.recover_turns, migration 0064). A call that asks first gets
-/// `writes` only once the person let it run (WRITES): a call whose question still waits never ran.
 const STAGE: &str =
-    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes)
-    VALUES ($1, $2, $3, $4, 'staged', $5, $6) ON CONFLICT DO NOTHING";
+    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+    VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
 
 /// A call staged before: its state, and the result of its first tool row.
 const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
@@ -33,6 +30,8 @@ const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
             $6, $7, $8)";
 
+/// A staged call says whether it may have an effect once it is let run, after any question, so the recovery of a core
+/// that died while it ran writes the outcome_unknown row the stop writes (memory.recover_turns, migration 0064).
 const WRITES: &str =
     "UPDATE memory.tool_calls SET writes = true WHERE conversation_id = $1 AND call_id = ANY($2)";
 
@@ -134,17 +133,6 @@ impl Round {
         calls.retain(|(call, arguments, _)| seen.insert((call.name.clone(), canonical(arguments))));
         reply.calls = calls.iter().map(|(call, ..)| call.clone()).collect();
 
-        let asks: Vec<bool> = calls
-            .iter()
-            .map(|(call, arguments, _)| self.tools.question(&call.name, arguments).is_some())
-            .collect();
-        let writes: Vec<bool> = calls
-            .iter()
-            .zip(&asks)
-            .map(|((call, arguments, answer), asks)| {
-                answer.is_none() && !asks && self.tools.writes(&call.name, arguments)
-            })
-            .collect();
         let reply = &*reply;
         let conversation = turn.conversation.to_string();
         let earlier = services
@@ -152,7 +140,7 @@ impl Round {
             .scoped(&turn.agent, async |transaction| {
                 insert_reply(transaction, turn, reply).await?;
                 let mut earlier = Vec::with_capacity(reply.calls.len());
-                for (call, writes) in reply.calls.iter().zip(&writes) {
+                for call in &reply.calls {
                     let staged = transaction
                         .execute(
                             STAGE,
@@ -162,7 +150,6 @@ impl Round {
                                 &turn.agent.as_str(),
                                 &turn.id,
                                 &call.name,
-                                writes,
                             ],
                         )
                         .await?;
@@ -215,19 +202,13 @@ impl Round {
             .filter(|(call, arguments, _)| self.tools.writes(&call.name, arguments))
             .map(|(call, ..)| (call.clone(), OUTCOME_UNKNOWN))
             .collect();
-        let let_run: Vec<String> = runs
-            .iter()
-            .filter(|index| asks[**index])
-            .map(|index| &calls[*index].0)
-            .filter(|call| open.iter().any(|(open, _)| open.id == call.id))
-            .map(|call| call.id.clone())
-            .collect();
-        if !let_run.is_empty() {
+        let writing: Vec<&str> = open.iter().map(|(call, _)| call.id.as_str()).collect();
+        if !writing.is_empty() {
             services
                 .store
                 .scoped(&turn.agent, async |transaction| {
                     transaction
-                        .execute(WRITES, &[&turn.conversation, &let_run])
+                        .execute(WRITES, &[&turn.conversation, &writing])
                         .await?;
                     Ok(())
                 })
