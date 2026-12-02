@@ -63,8 +63,8 @@ export const W = {
   appTokenAsk: "코어의 앱 토큰",
   appTokenUnkept: "이 브라우저에는 보관할 수 없습니다",
   /** The glasses' lens while the phone keeps no app token, or the core refused the one it keeps. */
-  lensNoToken: "앱 토큰 없음 · 휴대폰에서 입력",
-  lensTokenRefused: "앱 토큰 거절됨 · 휴대폰에서 다시 입력",
+  lensNoToken: "앱 토큰 없음",
+  lensTokenRefused: "앱 토큰 거절됨",
   lensNoAgent: "에이전트 없음",
   enter: "들어가기",
   thisDevice: "이 기기",

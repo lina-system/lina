@@ -145,9 +145,10 @@ export class Lens {
       return;
     }
     const [items, history] = await Promise.all([this.read(this.source.read("items"), this.items), this.read(this.source.agentTalkHistory(front.id), this.history, W.historyFailed)]);
+    // Each answer is kept on its own: its ETag is kept already, so the next read of it may be a 304.
+    if (items) this.items = items;
+    if (history) this.history = history;
     if (!items || !history) return;
-    this.items = items;
-    this.history = history;
     const conversation = conversationOf(history, items.items);
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     this.set({ conversation, status: null, ...(asked ? { options: true } : {}) });
@@ -163,10 +164,13 @@ export class Lens {
   }
 
   private connect(): void {
+    let first = true;
     this.source.changes(this.cursor, {
       message: (message) => {
         this.attempt = 0;
-        const fresh = this.cursor === null || "resync" in message;
+        // A connection that opens says the core answers again: what it missed, or a read that failed meanwhile, is read now.
+        const fresh = first || "resync" in message;
+        first = false;
         this.cursor = message.cursor;
         if (fresh || ("events" in message && message.events.some((event) => event.source === "talk" || event.source === "work"))) void this.load();
       },
