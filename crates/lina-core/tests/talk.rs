@@ -30,6 +30,8 @@ mod search_files;
 mod stop;
 #[path = "talk/telegram.rs"]
 mod telegram;
+#[path = "talk/terminal.rs"]
+mod terminal;
 #[path = "talk/turn.rs"]
 mod turn;
 
