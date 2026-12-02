@@ -99,11 +99,20 @@ async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
     frames(&whole(send(core, agent, message).await).await)
 }
 
-/// The whole body of a streamed response.
+/// The whole body of a streamed response within [`WAIT`], decoded at its end so a character split across chunks
+/// stays whole.
 async fn whole(mut response: reqwest::Response) -> String {
-    let mut body = String::new();
-    read(&mut response, &mut body, None).await;
-    body
+    let deadline = Instant::now() + WAIT;
+    let mut bytes = Vec::new();
+    loop {
+        let Ok(chunk) = tokio::time::timeout_at(deadline.into(), response.chunk()).await else {
+            stalled(&String::from_utf8_lossy(&bytes), "the end of the stream");
+        };
+        let Some(chunk) = chunk.unwrap() else {
+            return String::from_utf8_lossy(&bytes).into_owned();
+        };
+        bytes.extend_from_slice(&chunk);
+    }
 }
 
 /// Posts a message and returns its accepted stream, unread.
@@ -149,8 +158,7 @@ async fn read_within(
     }
 }
 
-/// Reads the next chunk of a streamed response into `body`, false at its end. Past `deadline` it fails the test with
-/// what it waited for and the last frame the stream sent, which is the approval or question a stalled turn waits on.
+/// Reads the next chunk of a streamed response into `body`, false at its end; past `deadline` the test fails.
 async fn more(
     response: &mut reqwest::Response,
     body: &mut String,
@@ -158,17 +166,23 @@ async fn more(
     awaited: &str,
 ) -> bool {
     let Ok(chunk) = tokio::time::timeout_at(deadline.into(), response.chunk()).await else {
-        let last = body
-            .rsplit("\n\n")
-            .find(|block| !block.trim().is_empty() && !block.starts_with(':'))
-            .unwrap_or("none");
-        panic!("waited in vain for {awaited}; the stream's last frame: {last}");
+        stalled(body, awaited);
     };
     let Some(chunk) = chunk.unwrap() else {
         return false;
     };
     body.push_str(&String::from_utf8_lossy(&chunk));
     true
+}
+
+/// Fails the test with what it waited for and the last frame the stream sent, which is the approval or question a
+/// stalled turn waits on.
+fn stalled(body: &str, awaited: &str) -> ! {
+    let last = body
+        .rsplit("\n\n")
+        .find(|block| !block.trim().is_empty() && !block.starts_with(':'))
+        .unwrap_or("none");
+    panic!("waited in vain for {awaited}; the stream's last frame: {last}");
 }
 
 /// The frames of a whole response body, each valid against the contract and numbered in turn.
