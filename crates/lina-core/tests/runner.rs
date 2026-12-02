@@ -1,20 +1,29 @@
 //! The runner protocol (lina#1152, check W3 of the build 3 design on lina#1306) through the real `lina-core serve`
 //! with scripted clients: of two machines racing for one run one wins, a poll renews the holder's lease, a lapsed lease
 //! loses the run and queues its task's next attempt for the other machine, and an end report under a claim that does
-//! not hold the run changes no row and no event.
+//! not hold the run changes no row and no event. Then the real `lina-runner` against it: a lost machine's next attempt
+//! starts from the branch it pushed, a code task starts from its base and its next run continues in its folder, a run
+//! past its wall time times out, and a stopped run ends its tool.
 
+mod lina_runner;
 #[expect(dead_code, reason = "the core asks magpie nothing here")]
 mod magpie;
 #[expect(dead_code, reason = "this test starts its core with arguments only")]
 mod server;
 mod support;
 
+use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::work::{self, GoalId, MachineId, NewRun, NewTask, StartedBy, TaskId, TaskKind};
+use lina_core::work::{
+    self, Check, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind,
+};
+use lina_runner::{Scratch, git};
 use magpie::Magpie;
 use reqwest::StatusCode;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use server::Core;
 use uuid::Uuid;
@@ -91,8 +100,8 @@ async fn shared<R>(
     store.shared(work).await.unwrap()
 }
 
-/// An open goal of alpha in a new conversation of kind goal, with one task of kind other and its queued run.
-async fn queued_task(store: &Store) -> TaskId {
+/// An open goal of alpha in a new conversation of kind goal, with one task of this kind and its queued run of the brief.
+async fn queued_task(store: &Store, kind: TaskKind, brief: &str) -> (GoalId, TaskId, RunId) {
     let owner = AgentId::new("alpha");
     let conversation: Uuid = store
         .scoped(&owner, async |transaction| {
@@ -114,8 +123,8 @@ async fn queued_task(store: &Store) -> TaskId {
         let task = NewTask {
             title: "ship".to_owned(),
             done_when: "it is shipped".to_owned(),
-            kind: TaskKind::Other { doer: None },
-            brief: "ship it".to_owned(),
+            kind,
+            brief: brief.to_owned(),
             skills: Vec::new(),
             tool: None,
             reviewer: None,
@@ -123,12 +132,12 @@ async fn queued_task(store: &Store) -> TaskId {
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
         let new = NewRun {
-            brief: "ship it",
+            brief,
             started_by: StartedBy::Plan,
             tool: None,
         };
-        work::run_queue(transaction, task, new).await?;
-        Ok(task)
+        let run = work::run_queue(transaction, task, new).await?.unwrap();
+        Ok((goal, task, run))
     })
     .await
 }
@@ -207,7 +216,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let database = support::database("runner_claim");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
-    let task = queued_task(&store).await;
+    let (_, task, _) = queued_task(&store, TaskKind::Other { doer: None }, "ship it").await;
     let (first_machine, first_token) = machine(&store, "first").await;
     let (second_machine, second_token) = machine(&store, "second").await;
     let magpie = Magpie::start(Vec::new());
@@ -317,4 +326,261 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         (state.as_str(), cause.as_str(), memo.as_deref()),
         ("checking", "exit", Some("shipped"))
     );
+}
+
+/// The run's end as (cause, exit_code, memo, head), once it is in `state`.
+async fn reaches(
+    store: &Store,
+    run: RunId,
+    state: &str,
+) -> (String, Option<i32>, Option<String>, Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let row = shared(store, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT state, cause, exit_code, memo, head FROM work.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?)
+        })
+        .await;
+        let now: String = row.get(0);
+        if now == state {
+            return (row.get(1), row.get(2), row.get(3), row.get(4));
+        }
+        assert!(Instant::now() < deadline, "the run is still {now}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// What `probe` finds, once it finds something.
+async fn eventually<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "not found in time");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The process the tool's brief wrote to tool.pid in its task folder.
+async fn tool_pid(task_folder: &Path) -> Pid {
+    let pid = eventually(|| {
+        fs::read_to_string(task_folder.join("tool.pid"))
+            .ok()
+            .filter(|pid| pid.ends_with('\n'))
+    })
+    .await;
+    Pid::from_raw(pid.trim().parse().unwrap()).unwrap()
+}
+
+/// A store with alpha, and a core with the short lease.
+async fn core_and_store(name: &str) -> (support::Database, Store, Magpie) {
+    let database = support::database(name);
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    (database, store, Magpie::start(Vec::new()))
+}
+
+/// The first attempt commits first.txt and hangs; an attempt that finds first.txt commits second.txt and exits.
+const RESUMED: &str = "if [ -f first.txt ]; then
+  echo second > second.txt; git add second.txt; git commit -qm second
+else
+  echo $$ > ../tool.pid; echo first > first.txt; git add first.txt; git commit -qm first; sleep 20
+fi
+";
+
+#[tokio::test]
+async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
+    let (database, store, magpie) = core_and_store("runner_lost").await;
+    let scratch = Scratch::new("lost");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (_, task, first) = queued_task(&store, code, RESUMED).await;
+    let (_, first_token) = machine(&store, "first").await;
+    let (_, second_token) = machine(&store, "second").await;
+    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let start = |folder: &str, token: &str| {
+        lina_runner::Runner::start(
+            &scratch.0.join(folder),
+            &core,
+            token,
+            1,
+            &bin,
+            &["--push-every", "1"],
+        )
+    };
+
+    let holder = start("first", &first_token);
+    let branch = format!("lina/{}", task.0);
+    let pushed = eventually(|| lina_runner::tip(&origin, &branch)).await;
+    // The machine is lost: its runner stops polling, and its tool is gone with it.
+    let tool = tool_pid(&scratch.0.join(format!("first/tasks/{}", task.0))).await;
+    drop(holder);
+    kill_process_group(tool, Signal::KILL).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let next = loop {
+        let (state, cause, _, _, _) = run(&store, first.0).await;
+        if let ("rejected", "lost", Some(next)) = (
+            state.as_str(),
+            cause.as_str(),
+            second_attempt(&store, task).await,
+        ) {
+            break RunId(next);
+        }
+        assert!(Instant::now() < deadline, "the run is still {state}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+
+    let _taker = start("second", &second_token);
+    let (cause, exit_code, _, head) = reaches(&store, next, "checking").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let head = head.unwrap();
+    assert_eq!(lina_runner::tip(&origin, &branch).as_ref(), Some(&head));
+    assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), pushed);
+}
+
+#[tokio::test]
+async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_folder() {
+    let (database, store, magpie) = core_and_store("runner_code").await;
+    let scratch = Scratch::new("code");
+    let origin = lina_runner::origin(&scratch.0);
+    let repo = origin.to_str().unwrap().to_owned();
+    let based = "printf 'the memo' > RESULT.md; echo two > two.txt; git add -A; git commit -qm two";
+    let on_feature = TaskKind::Code {
+        repo: repo.clone(),
+        base: Some("feature".to_owned()),
+    };
+    let (_, based_task, based_run) = queued_task(&store, on_feature, based).await;
+    let failing = "echo left > left.txt; printf failed > RESULT.md; exit 3";
+    let on_main = TaskKind::Code { repo, base: None };
+    let (_, failing_task, failing_run) = queued_task(&store, on_main, failing).await;
+    let (_, token) = machine(&store, "only").await;
+    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start(&folder, &core, &token, 2, &bin, &[]);
+
+    let (cause, exit_code, memo, head) = reaches(&store, based_run, "checking").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, memo.as_deref()),
+        ("exit", Some(0), Some("the memo"))
+    );
+    let head = head.unwrap();
+    let branch = format!("lina/{}", based_task.0);
+    assert_eq!(lina_runner::tip(&origin, &branch).as_ref(), Some(&head));
+    assert_eq!(
+        Some(git(&origin, &["rev-parse", &format!("{head}^")])),
+        lina_runner::tip(&origin, "feature")
+    );
+    let files = git(&origin, &["ls-tree", "-r", "--name-only", &head]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["README.md", "feature.txt", "two.txt"]
+    );
+    let task_folder = folder.join("tasks").join(based_task.0.to_string());
+    let mut entries: Vec<String> = fs::read_dir(&task_folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, ["brief.md", "log.txt", "work"]);
+    assert_eq!(
+        fs::read_to_string(task_folder.join("brief.md")).unwrap(),
+        based
+    );
+
+    let (cause, exit_code, memo, head) = reaches(&store, failing_run, "checking").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, memo.as_deref(), head),
+        ("exit", Some(3), Some("failed"), None)
+    );
+
+    // The task's next run on this machine finds what the last one left in work/, but not its memo.
+    let continued = "test -f left.txt; test ! -f RESULT.md; printf continued > RESULT.md";
+    let next = shared(&store, async |transaction| {
+        let rejected = Check::Rejected("it exited with 3");
+        assert!(work::run_check(transaction, failing_run, rejected).await?);
+        let new = NewRun {
+            brief: continued,
+            started_by: StartedBy::Owner,
+            tool: None,
+        };
+        Ok(work::run_queue(transaction, failing_task, new)
+            .await?
+            .unwrap())
+    })
+    .await;
+    let (cause, exit_code, memo, _) = reaches(&store, next, "checking").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, memo.as_deref()),
+        ("exit", Some(0), Some("continued"))
+    );
+    let log = fs::read_to_string(folder.join(format!("tasks/{}/log.txt", failing_task.0))).unwrap();
+    let starts: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("args: "))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "args: -p --permission-mode acceptEdits",
+            "args: -p --permission-mode acceptEdits --continue"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
+    let (database, store, magpie) = core_and_store("runner_stop").await;
+    let scratch = Scratch::new("stop");
+    let (_, timed_token) = machine(&store, "timed").await;
+    let (_, stopped_token) = machine(&store, "stopped").await;
+    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let other = || TaskKind::Other { doer: None };
+
+    let (_, timed_task, timed) = queued_task(&store, other(), "sleep 20").await;
+    let timed_runner = lina_runner::Runner::start(
+        &scratch.0.join("timed"),
+        &core,
+        &timed_token,
+        1,
+        &bin,
+        &["--wall", "1"],
+    );
+    let ending = reaches(&store, timed, "checking").await;
+    assert_eq!(ending, ("timeout".to_owned(), None, None, None));
+    let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
+    assert!(work.is_dir() && !work.join(".git").exists());
+    drop(timed_runner);
+
+    let (goal, stopped_task, stopped) =
+        queued_task(&store, other(), "echo $$ > ../tool.pid; sleep 20").await;
+    let _runner = lina_runner::Runner::start(
+        &scratch.0.join("stopped"),
+        &core,
+        &stopped_token,
+        1,
+        &bin,
+        &[],
+    );
+    let tool = tool_pid(&scratch.0.join(format!("stopped/tasks/{}", stopped_task.0))).await;
+    let stop = async |transaction: &Transaction<'_>| work::goal_stop(transaction, goal, "no").await;
+    assert!(shared(&store, stop).await);
+    let stopping = Instant::now();
+    eventually(|| test_kill_process(tool).is_err().then_some(())).await;
+    assert!(stopping.elapsed() < Duration::from_secs(10));
+    // Polls go on, and the run stays cancelled: a stopped run is not reported.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (state, _, _, _, _) = run(&store, stopped.0).await;
+    assert_eq!(state, "cancelled");
 }
