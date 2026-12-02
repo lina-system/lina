@@ -45,6 +45,8 @@ const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had
 
 const REJECTED: &str = r#"{"error":"The person rejected this call in the app, so it did not run. Do not retry it, and do not reach the same outcome another way."}"#;
 
+const WITHDRAWN: &str = r#"{"error":"The person stopped the turn while this question was open, so it is withdrawn and the call did not run. Do not ask it again unless the person brings it up."}"#;
+
 const SAID: &str = "The person answered the approval request in words instead of approving or rejecting it, so the \
                     call did not run. Act on what they said.";
 
@@ -80,15 +82,16 @@ impl Round {
     }
 
     /// Takes a reply that ends with calls. The calls of a reply that is stored are the ones that were kept, with the
-    /// arguments the model reads from then on. While its calls run and until their results are stored, `open` holds
-    /// those that may have had an effect, for a stop that drops the round there.
+    /// arguments the model reads from then on. `open` holds, for a stop that drops the round there, each call that has
+    /// no result stored yet with the result the stop stores: the call whose question waits, then the running calls
+    /// that may have had an effect.
     pub async fn take(
         &mut self,
         services: &Services,
         turn: &Turn,
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
-        open: &mut Vec<Call>,
+        open: &mut Vec<(Call, &'static str)>,
     ) -> Result<Outcome, String> {
         let parsed: Vec<Result<Value, serde_json::Error>> = reply
             .calls
@@ -166,12 +169,11 @@ impl Round {
         }
 
         let steered = || services.steers.waits(turn.conversation);
-        // Asked while `open` is empty: nothing runs while a question waits, so a stop there stores no outcome_unknown row.
         // No call runs once the person steered, so none asks.
         let mut replies = if steered() {
             vec![None; calls.len()]
         } else {
-            self.ask(&services.questions, turn, frames, &mut calls)
+            self.ask(&services.questions, turn, frames, &mut calls, open)
                 .await
         };
         let runs: Vec<usize> = (0..calls.len())
@@ -188,7 +190,7 @@ impl Round {
             .iter()
             .map(|index| &calls[*index])
             .filter(|(call, arguments, _)| self.tools.writes(&call.name, arguments))
-            .map(|(call, ..)| call.clone())
+            .map(|(call, ..)| (call.clone(), OUTCOME_UNKNOWN))
             .collect();
         let results = self
             .tools
@@ -283,13 +285,15 @@ impl Round {
 
     /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
     /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
-    /// words; the answer to a Clarify question comes back at its call's index, for the call's body.
+    /// words; the answer to a Clarify question comes back at its call's index, for the call's body. While a question
+    /// waits, its call is `open` with the withdrawn result.
     async fn ask(
         &self,
         questions: &Questions,
         turn: &Turn,
         frames: &UnboundedSender<Frame>,
         calls: &mut [(Call, Value, Option<String>)],
+        open: &mut Vec<(Call, &'static str)>,
     ) -> Vec<Option<String>> {
         let mut replies = Vec::with_capacity(calls.len());
         for (call, arguments, answer) in calls {
@@ -297,6 +301,9 @@ impl Round {
                 .is_none()
                 .then(|| self.tools.question(&call.name, arguments))
                 .flatten();
+            if question.is_some() {
+                *open = vec![(call.clone(), WITHDRAWN)];
+            }
             replies.push(match question {
                 None => None,
                 Some(Question::Approval { target, summary }) => {
@@ -318,17 +325,19 @@ impl Round {
                         .await,
                 ),
             });
+            open.clear();
         }
         replies
     }
 }
 
-/// The staged calls of a stopped turn become unknown, and each of `open` among them gets the outcome_unknown row, so
-/// every later request tells the model it may have run. A staged call that only reads gets no row.
+/// The staged calls of a stopped turn become unknown, and each of `open` among them gets its row: the outcome_unknown
+/// row tells every later request that the call may have run, and the withdrawn row that its question is withdrawn. A
+/// staged call that only reads gets no row.
 pub async fn interrupted(
     transaction: &Transaction<'_>,
     turn: &Turn,
-    open: &[Call],
+    open: &[(Call, &'static str)],
 ) -> Result<(), StoreError> {
     let unknown: Vec<String> = transaction
         .query(UNKNOWN, &[&turn.id])
@@ -337,7 +346,7 @@ pub async fn interrupted(
         .map(|row| row.get(0))
         .collect();
     let conversation = turn.conversation.to_string();
-    for call in open.iter().filter(|call| unknown.contains(&call.id)) {
+    for (call, result) in open.iter().filter(|(call, _)| unknown.contains(&call.id)) {
         transaction
             .execute(
                 TOOL_MESSAGE,
@@ -346,7 +355,7 @@ pub async fn interrupted(
                     &turn.agent.as_str(),
                     &conversation,
                     &turn.id,
-                    &OUTCOME_UNKNOWN,
+                    result,
                     &call.id,
                     &call.name,
                     &None::<Value>,
