@@ -2,25 +2,35 @@
 -- lower case. memory.grams gives every one- and two-character window of the folded text, and a GIN index on it
 -- answers a term of any length, a two-character Korean term inside a compound word too: a row is a candidate when its
 -- grams hold every gram of the term, and strpos then confirms it. The index covers what was said, so tool rows,
--- which only echo a tool's output, are neither indexed nor searched.
+-- which only echo a tool's output, are neither indexed nor searched. A message is inserted in every turn, so the
+-- index holds rows of up to 20,000 characters only, which costs an insert a few milliseconds at most; the rare longer
+-- row is listed by its own small index and checked by strpos alone.
 -- Rollback: DROP FUNCTION memory.search(text[], integer), memory.excerpt(text, text[]), memory.term(text);
--- DROP INDEX memory.messages_grams; DROP FUNCTION memory.grams(text), memory.fold(text);
+-- DROP INDEX memory.messages_grams, memory.messages_long; DROP FUNCTION memory.grams(text), memory.fold(text);
 
 CREATE FUNCTION memory.fold(body text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     RETURN pg_catalog.lower(normalize(body, NFC));
 
+-- The pairs from even and from odd positions are each cut by regexp_replace and string_to_array, so no row is built
+-- for each gram: a message is inserted in every turn. U+FFFF, a noncharacter, marks the cuts, so only a gram that holds
+-- it is not indexed. GIN drops repeated keys itself.
 CREATE FUNCTION memory.grams(body text) RETURNS text[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 BEGIN ATOMIC
-    SELECT coalesce(array_agg(DISTINCT pg_catalog.substr(folded.text, start, width)), '{}')
-    FROM (SELECT memory.fold(body) AS text) AS folded,
-        generate_series(1, 2) AS width,
-        generate_series(1, pg_catalog.length(folded.text) - width + 1) AS start;
+    SELECT pg_catalog.array_remove(
+        pg_catalog.string_to_array(f.text, NULL)
+        || pg_catalog.string_to_array(pg_catalog.regexp_replace(f.text, '(..)', E'\\1\uFFFF', 'g'), E'\uFFFF')
+        || pg_catalog.string_to_array(
+               pg_catalog.regexp_replace(pg_catalog.substr(f.text, 2), '(..)', E'\\1\uFFFF', 'g'), E'\uFFFF'),
+        '')
+    FROM (SELECT memory.fold(body) AS text) AS f;
 END;
 
 CREATE INDEX messages_grams ON memory.messages USING gin (memory.grams(content))
-    WHERE role IS DISTINCT FROM 'tool';
+    WHERE role IS DISTINCT FROM 'tool' AND length(content) <= 20000;
+CREATE INDEX messages_long ON memory.messages (message_id)
+    WHERE role IS DISTINCT FROM 'tool' AND length(content) > 20000;
 
 -- A query word as it is matched: folded, then without one trailing Korean particle when two characters or more
 -- remain, the longest particle first (the list of hermes_cli/brain/links.py). The shorter term is a substring of the
@@ -72,7 +82,13 @@ BEGIN ATOMIC
         FROM wanted, unnest(wanted.terms) AS term,
             LATERAL (SELECT m.message_id FROM memory.messages AS m
                      WHERE memory.grams(m.content) @> memory.grams(term)
-                         AND m.role IS DISTINCT FROM 'tool'
+                         AND m.role IS DISTINCT FROM 'tool' AND length(m.content) <= 20000
+                         AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
+                         AND m.forgotten_at IS NULL
+                         AND strpos(memory.fold(m.content), term) > 0
+                     UNION ALL
+                     SELECT m.message_id FROM memory.messages AS m
+                     WHERE m.role IS DISTINCT FROM 'tool' AND length(m.content) > 20000
                          AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
                          AND m.forgotten_at IS NULL
                          AND strpos(memory.fold(m.content), term) > 0) AS found

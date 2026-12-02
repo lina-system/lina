@@ -82,6 +82,9 @@ async fn corpus(owner: &Client) {
     owner
         .batch_execute(
             "UPDATE memory.messages SET forgotten_at = now() WHERE uid = 'a:forgotten';
+            -- Longer than the gram index holds, with the terms past its 20,000th character.
+            INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+                VALUES ('a:long', 'agent', 'a', 'assistant', 'agent', repeat('x ', 15000) || '복숭아통조림 귤', 'x', now());
             INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
                 SELECT 'bulk:' || who || ':' || i, 'agent', who, 'user', 'agent',
                        i || '번째 귤 복숭아통조림 ' || who, 'x', now()
@@ -158,7 +161,7 @@ async fn a_search_finds_the_rows_a_plain_scan_finds_for_short_terms_compound_wor
             "{term} should match a few dozen rows"
         );
         // The scan is not vacuous: it holds a shared row and an own row, and none it must hide.
-        for visible in ["*:fruit", own] {
+        for visible in ["*:fruit", "a:long", own] {
             assert!(
                 expected.contains(&visible.to_owned()),
                 "{visible} not in the scan of {term}"
