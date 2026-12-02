@@ -3,11 +3,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer } from "../api/client";
 import type { ItemDetail, WorkState } from "../api/client";
 import { KoreanInput } from "../korean-input";
-import { cardNow, doneFor, foldTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, wholeTitle, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
+import { cardNow, doneFor, foldTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
 import { foldReason, wholeText } from "../model/fold";
 import { plainText } from "../model/plain";
 import { stopReason } from "../model/stop-reason";
-import { answerOf, decisionHistory, goalHistory, historyLines, ownerWrote } from "../model/timeline";
+import { answerOf } from "../model/timeline";
 import type { CardKind } from "../model/kind";
 import type { Store } from "../data/store";
 import { WORK_ONLY } from "../mode";
@@ -15,10 +15,11 @@ import { back, baseOf, href, isFrame, navigate, parse, tabOf, type Route } from 
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, cardTook, stateWords, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, SEP, STATE_WORD, W, waitWord } from "../words";
+import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, waitWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
 import { Talk } from "./talk";
+import { StoryBoxes } from "./item-detail";
 import { CardReports } from "../report/viewer";
 
 function Missing() {
@@ -130,15 +131,6 @@ function useDecisionRow(id: string): { text: string } | null {
 }
 
 /**
- * The item with its comments' markdown markers out (plainText), the owner's left as saved (lina-app#226): a comment that
- * was only markers and spaces, with no reply, is no comment at all, never an empty or folded row (lina-app#166).
- */
-function plainItem(detail: ItemDetail, owner: string | null | undefined): ItemDetail {
-  const plain = <T extends { readonly text: string; readonly by: string }>(entries: readonly T[]) => entries.map((entry) => ({ ...entry, text: ownerWrote(entry.by, owner) ? (entry.text.trim() ? entry.text : "") : plainText(entry.text) }));
-  return { ...detail, comments: plain(detail.comments).map((comment) => ({ ...comment, replies: plain(comment.replies).filter((reply) => reply.text) })).filter((comment) => comment.text || comment.replies.length) };
-}
-
-/**
  * A pending decision or a card's question, drawn the same way on a goal, a to-do or a work card. A goal's or a to-do's
  * head already says 결정 필요 and when it was asked, and its question when it reads the decision row's two lines: that
  * box has no head, no age, no state word and no sentence the head shows (lina-app#161, #179: the head's state line is the
@@ -210,36 +202,34 @@ function useAnswering(): (key: string) => boolean {
 }
 
 /**
- * An answered decision where its box stood (lina-app#153): its question and the owner's answer together. `sent` is an
- * answer still waiting for its toast (lina-app#166): it shows at once, with no age yet, and its question is not said
- * again when the head's second line (`headLine`) still reads it.
+ * An answered decision where its box stood (lina-app#153): the owner's answer; its question is the why above. `sent` is
+ * an answer still waiting for its toast (lina-app#166): it shows at once, with no age yet.
  */
-function AnsweredDecision({ detail, headLine = null, sent = null }: { detail: ItemDetail; headLine?: string | null; sent?: string | null }) {
+function AnsweredDecision({ detail, sent = null }: { detail: ItemDetail; sent?: string | null }) {
   const { model, now } = useApp();
   const answer = sent === null ? answerOf(detail) : { text: sent, at: null };
   if (!detail.decision) return null;
   return (
     <Box title={[detail.decision.kind === "ask" ? W.ask : W.act, W.answer].join(SEP)} testid="decision-answered">
-      {headLine || !detail.decision.text ? null : <p class="box-text">{plainText(detail.decision.text)}</p>}
       {answer ? <p class="box-text">{plainText(answer.text)}</p> : null}
       <span class="sub">{[agentName(model, detail.agent), W.answered, answer?.at ? ago(now - answer.at) : null].filter(Boolean).join(SEP)}</span>
     </Box>
   );
 }
 
-function ItemDecision({ detail, headLine }: { detail: ItemDetail; headLine?: string | null }) {
+function ItemDecision({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
   const key = `decide:${detail.id}`;
   const [sent, setSent] = useState<string | null>(null);
   if (detail.decision?.answered) return <AnsweredDecision detail={detail} />;
   if (!detail.decision) return null;
-  // While the answer waits for its toast, the question and the answer just sent stand where the box stood; 되돌리기
+  // While the answer waits for its toast, the answer just sent stands where the box stood; 되돌리기
   // brings the box back with the answer in its field (lina-app#166).
-  if (answering(key)) return <AnsweredDecision detail={detail} headLine={headLine} sent={sent} />;
+  if (answering(key)) return <AnsweredDecision detail={detail} sent={sent} />;
   const waiting = detail.children.filter((child) => child.reason === "blocked_by_item").map((child) => child.title);
   return (
     <>
-      <DecisionBox text={headLine ? null : plainText(detail.decision.text)} agent={detail.agent} at={null} word={null} title={null} />
+      <DecisionBox text={null} agent={detail.agent} at={null} word={null} title={null} />
       {waiting.length ? (
         <p class="sub waiting-on" data-testid="waiting-on">
           {W.waitingOn(waiting.join(", "))}
@@ -333,27 +323,16 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
 
 function GoalBody({ detail }: { detail: ItemDetail }) {
   const { model, wide } = useApp();
-  const { cards, evidence } = goalCards(model, detail, undefined);
+  const { cards } = goalCards(model, detail, undefined);
   const words = [detail.why, ...detail.basis.map((basis) => basis.text)].filter((text, index, all): text is string => Boolean(text) && all.indexOf(text) === index);
-  // Its merges (the finished cards' evidence), question, runs, comments and close, one line each. An open
-  // question is the box and the head above, so it is no history line until it is answered (lina-app#161).
-  const open = detail.decision && !detail.decision.answered;
-  const plain = plainItem(detail, undefined);
-  const history = goalHistory(open ? { ...plain, decision: null } : plain, evidence, undefined);
   const decisionRow = useDecisionRow(detail.id);
-  // The sentence its row draws under its name, by the one rule (wholeTitle, lina-app#231): no issue reference shows.
-  const condition = wholeTitle(detail.doneCondition);
   return (
     <article class="detail" data-testid="screen-goal">
       <Header title={itemHead(model, detail)} line={decisionRow?.text}>
         <DoneHead detail={detail} />
       </Header>
-      <ItemDecision key={detail.id} detail={detail} headLine={decisionRow?.text} />
-      {condition ? (
-        <Box title={W.doneCondition}>
-          <p class="box-text">{condition}</p>
-        </Box>
-      ) : null}
+      <StoryBoxes id={detail.id} />
+      <ItemDecision key={detail.id} detail={detail} />
       {words.length ? (
         <details class="box fold">
           <summary class="box-head">{W.ownerWords}</summary>
@@ -370,21 +349,6 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
           <ul class="rows" aria-label={W.cards}>
             {/* The finished cards nothing names are one line, drawn as 완료 draws it (lina-app#242). */}
             {cards.rows.map((card) => (card.repeat ? <FinishedLine key={card.key} line={card} /> : <CardRowView key={card.key} card={card} />))}
-          </ul>
-        </Box>
-      ) : null}
-      {history.length ? (
-        <Box title={W.record} testid="goal-history">
-          <ul class="history-rows" aria-label={W.record}>
-            {history.map((row, index) =>
-              row.held.length ? (
-                <li key={`${row.at}:${index}`} class="history-row" data-testid="history-row" data-kind={row.kind}>
-                  <FoldLine label={row.text} held={row.held} at={row.at} />
-                </li>
-              ) : (
-                <HistoryLine key={`${row.at}:${index}`} at={row.at} text={row.text} kind={row.kind} />
-              ),
-            )}
           </ul>
         </Box>
       ) : null}
@@ -413,9 +377,6 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
     <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</>
   ) : itemHead(model, detail);
   const cards = detail.workCards.flatMap((id) => model.cards.get(id) ?? []);
-  // An answered decision's question and answer are history (lina-app#153); an open one is its box above.
-  const plain = plainItem(detail, undefined);
-  const history = detail.decision?.answered ? historyLines(decisionHistory(plain)) : [];
   const decisionRow = useDecisionRow(detail.id);
   return (
     <article class="detail" data-testid="screen-item">
@@ -423,25 +384,12 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
         <DoneHead detail={detail} />
         {parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}
       </Header>
-      <ItemDecision key={detail.id} detail={detail} headLine={decisionRow?.text} />
-      {detail.doneCondition ? (
-        <Box title={W.doneCondition}>
-          <p class="box-text">{detail.doneCondition}</p>
-        </Box>
-      ) : null}
+      <StoryBoxes id={detail.id} />
+      <ItemDecision key={detail.id} detail={detail} />
       {!WORK_ONLY && cards.length ? (
         <Box title={W.runs}>
           <ul class="rows" aria-label={W.cards}>
             {cards.map((card) => <CardRowView key={card.id} card={card} />)}
-          </ul>
-        </Box>
-      ) : null}
-      {history.length ? (
-        <Box title={W.record} testid="item-history">
-          <ul class="history-rows" aria-label={W.record}>
-            {history.map((row, index) => (
-              <HistoryLine key={`${row.at}:${index}`} at={row.at} text={row.text ?? DETAIL_WORD.earlierRecords(row.folded)} kind={row.kind} />
-            ))}
           </ul>
         </Box>
       ) : null}
@@ -664,18 +612,6 @@ function WholeReason({ text }: { text: string }) {
   );
 }
 
-/** The words of a run's state (work-client.yaml Run.state). */
-const RUN_WORD: Readonly<Record<string, string>> = {
-  queued: STATE_WORD.planned,
-  running: STATE_WORD.in_progress,
-  checking: STATE_WORD.in_progress,
-  unverified: W.outcome.ended,
-  proven: W.outcome.ended,
-  accepted: W.outcome.accepted,
-  rejected: W.outcome.rejected,
-  cancelled: W.outcome.stopped,
-};
-
 export function CardScreen({ id }: { id: string }) {
   const { model, store, now } = useApp();
   const answering = useAnswering();
@@ -787,7 +723,7 @@ export function CardScreen({ id }: { id: string }) {
         <Box title={W.record} testid="card-runs">
           <ul class="history-rows" aria-label={W.record}>
             {runs.map((run) => (
-              <HistoryLine key={run.id} at={run.startedAt} text={[run.profile, RUN_WORD[run.status] ?? run.status, run.summary].filter(Boolean).join(SEP)} kind="run" />
+              <HistoryLine key={run.id} at={run.startedAt} text={[run.profile, RUN_STATE_WORD[run.status] ?? run.status, run.summary].filter(Boolean).join(SEP)} kind="run" />
             ))}
           </ul>
         </Box>

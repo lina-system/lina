@@ -1,5 +1,5 @@
 import type { ItemDetail, PlainHistoryLine, RecordRound, RecordRow, RunRecord } from "../api/client";
-import { STATE_WORD, stateLabel, W } from "../words";
+import { W } from "../words";
 import { historySentences, nowMayShow, STATE_ONLY, wholeText } from "./fold";
 import { holds } from "./rounds";
 
@@ -87,64 +87,11 @@ export function answerOf(detail: Pick<ItemDetail, "decision" | "comments">): { r
   return answer ? { at: answer.at, text: answer.text } : null;
 }
 
-/**
- * An item's decision as history, from its typed fields: when it was asked (its kind word, and its text when it stands
- * whole: wholeText, lina-app#236) and when the owner answered it.
- */
-export function decisionHistory(detail: Pick<ItemDetail, "decision" | "comments">): { at: number; kind: "question"; text: string }[] {
-  const decision = detail.decision;
-  if (!decision) return [];
-  const word = decision.kind === "ask" ? W.ask : W.act;
-  const rows: { at: number; kind: "question"; text: string }[] = [];
-  const whole = wholeText(decision.text);
-  if (decision.at) rows.push({ at: decision.at, kind: "question", text: whole ? `${word}: ${whole}` : word });
-  const answer = answerOf(detail);
-  if (answer) rows.push({ at: answer.at, kind: "question", text: W.answeredWhat(word) });
-  return rows;
-}
-
 /** A text a folded line holds, to open as written (lina-app#241): when (if known), who wrote it (none for a record row) and all of it. */
 export interface HeldText {
   readonly at: number | null;
   readonly by: string | null;
   readonly text: string;
-}
-
-/** One event of a goal's history (기록): when, what kind, the one sentence its row shows, and what a folded row holds. */
-export interface HistoryRow {
-  readonly at: number;
-  readonly kind: "comment" | "question" | "run" | "merge" | "close";
-  readonly text: string;
-  readonly held: readonly HeldText[];
-}
-
-/**
- * A goal's history, newest first: each comment and reply (the owner's as saved, a bot's whole or folded: commentLine),
- * its question, how each of its runs ended, each finished work card's merge line (its evidence, whole or none) and its
- * close. One row per event, `time · one line` (lina-app#123, #226, #236); state words that follow each other are one row with `×n`.
- */
-export function goalHistory(detail: ItemDetail, evidence: readonly { readonly at: number | null; readonly text: string }[], owner?: string | null): HistoryRow[] {
-  const rows: { at: number; kind: HistoryRow["kind"]; text: string | null; by?: string | null; source?: string }[] = [];
-  for (const comment of detail.comments) {
-    if (!isMachineNotice(comment.text, comment.by, owner)) rows.push({ at: comment.at, kind: "comment", text: commentLine(comment.text, comment.by, owner), by: comment.by, source: comment.text });
-    for (const reply of comment.replies) if (!isMachineNotice(reply.text, reply.by, owner)) rows.push({ at: reply.at, kind: "comment", text: commentLine(reply.text, reply.by, owner), by: reply.by, source: reply.text });
-  }
-  rows.push(...decisionHistory(detail));
-  for (const run of detail.runs) {
-    const at = run.endedAt ?? run.startedAt;
-    if (at !== null && run.state !== "in_progress" && run.state !== "planned") rows.push({ at, kind: "run", text: stateLabel(run.state, run.reason) });
-  }
-  for (const entry of evidence) {
-    const whole = wholeText(entry.text);
-    if (entry.at !== null && whole) rows.push({ at: entry.at, kind: "merge", text: whole });
-  }
-  if (detail.state === "done" && detail.stateSince !== null) rows.push({ at: detail.stateSince, kind: "close", text: detail.ownerDone ? W.markedDone : STATE_WORD.done });
-  return historyLines(rows).map(({ at, kind, text, folded, count, held }) => ({
-    at,
-    kind,
-    text: text === null ? W.foldedRun(folded) : count > 1 ? `${text} ${W.repeated(count)}` : text,
-    held: held.map((row) => ({ at: row.at, by: row.by ?? null, text: row.source ?? "" })),
-  }));
 }
 
 /**
