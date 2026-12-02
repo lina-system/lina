@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::{GoalId, TaskId, WaitId};
@@ -13,6 +14,89 @@ const PERSON_WAITS: &str =
     "SELECT wait_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
         created_at
     FROM work.person_waits";
+
+/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model.
+macro_rules! item_select {
+    () => {
+        "SELECT json_build_object(
+            'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
+            'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'owner', i.owner,
+            'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
+            'conversation_id', i.conversation_id, 'due', i.due,
+            i.kind, CASE i.kind
+                WHEN 'goal' THEN (SELECT json_build_object('direction', g.direction, 'decided', g.decided)
+                                  FROM work.goals g WHERE g.goal_id = i.item_id)
+                WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
+                    'runs', coalesce((SELECT json_agg(json_build_object(
+                                'attempt', r.attempt, 'state', r.state, 'cause', r.cause, 'machine', m.name,
+                                'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
+                                'pull_request', r.pull_request,
+                                'artifacts', ARRAY(SELECT a.name FROM work.artifacts a
+                                                   WHERE a.run_id = r.run_id ORDER BY a.name))
+                            ORDER BY r.attempt)
+                        FROM work.runs r LEFT JOIN work.machines m USING (machine_id)
+                        WHERE r.task_id = t.task_id), '[]'))
+                    FROM work.tasks t WHERE t.task_id = i.item_id)
+                ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
+                          'material', w.material, 'awaited', w.awaited, 'answer', w.answer,
+                          'answered_by', w.ended_by)
+                      FROM work.waits w WHERE w.wait_id = i.item_id)
+            END)
+        FROM work.items i"
+    };
+}
+
+/// The filters every list shares: $1 on the person, $2 the agent that holds it, $3 the conversation.
+macro_rules! item_filter {
+    () => {
+        " WHERE ($1::boolean = false OR i.on_person)
+            AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.owner) = $2::text))
+            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
+    };
+}
+
+/// The person's items first by keeper, then each agent's; earliest due, oldest, and a goal's tasks in plan order.
+/// `item_id` only makes the order total. A conversation shows every state, else only what is still open.
+const ITEMS: &str = concat!(
+    item_select!(),
+    item_filter!(),
+    " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
+    ORDER BY NOT i.on_person, coalesce(i.doer, i.owner), i.due NULLS LAST, i.born, i.n, i.item_id"
+);
+
+const FINISHED: &str = concat!(
+    item_select!(),
+    item_filter!(),
+    " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
+);
+
+const ITEM: &str = concat!(item_select!(), " WHERE i.item_id = $1");
+
+const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
+
+/// One item of the work view, in the contract's `Item` shape.
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct Item(serde_json::Value);
+
+/// What a list of items holds; the filters are joined with AND.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filter<'a> {
+    pub on_person: bool,
+    pub agent: Option<&'a AgentId>,
+    pub conversation: Option<Uuid>,
+    /// Only the done and dropped items, newest first, this many at most.
+    pub finished: Option<i64>,
+}
+
+/// One agent the core serves.
+#[derive(Debug, Serialize)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub specialty: String,
+    pub reviewer: bool,
+}
 
 /// Where a goal stands, read from its rows (W6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +174,50 @@ pub async fn person_waits(transaction: &Transaction<'_>) -> Result<Vec<PersonWai
             goal: row.get::<_, Option<Uuid>>(7).map(GoalId),
             task: row.get::<_, Option<Uuid>>(8).map(TaskId),
             created_at: row.get(9),
+        })
+        .collect())
+}
+
+/// The items the filter holds, in the one order of the list, or newest first for the finished ones.
+pub async fn items(
+    transaction: &Transaction<'_>,
+    filter: &Filter<'_>,
+) -> Result<Vec<Item>, StoreError> {
+    let agent = filter.agent.map(AgentId::as_str);
+    let rows = match filter.finished {
+        Some(limit) => {
+            transaction
+                .query(
+                    FINISHED,
+                    &[&filter.on_person, &agent, &filter.conversation, &limit],
+                )
+                .await?
+        }
+        None => {
+            transaction
+                .query(ITEMS, &[&filter.on_person, &agent, &filter.conversation])
+                .await?
+        }
+    };
+    Ok(rows.iter().map(|row| Item(row.get(0))).collect())
+}
+
+/// The item, or None when no goal, task or wait has that id.
+pub async fn item(transaction: &Transaction<'_>, id: Uuid) -> Result<Option<Item>, StoreError> {
+    let row = transaction.query_opt(ITEM, &[&id]).await?;
+    Ok(row.map(|row| Item(row.get(0))))
+}
+
+/// Every agent the core serves, by id.
+pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
+    let rows = transaction.query(AGENTS, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| Agent {
+            id: row.get(0),
+            name: row.get(1),
+            specialty: row.get(2),
+            reviewer: row.get(3),
         })
         .collect())
 }
