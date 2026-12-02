@@ -685,7 +685,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
               {frame ? <PanelFrame route={frame} /> : <Screen route={detailRoute} />}
             </section>
           ) : panel ? (
-            <aside class="pane detail-pane todo-panel" aria-label={titleOf(panel.kind === "chat" ? { name: "talk", id: panel.agent } : { name: "goal", id: panel.id }, model, store)} data-testid="todo-panel">
+            <aside class="pane card-pane detail-pane todo-panel" aria-label={titleOf(panel.kind === "chat" ? { name: "talk", id: panel.agent } : { name: "goal", id: panel.id }, model, store)} data-testid="todo-panel">
               <TodoPanelHead panel={panel} />
               <section class="todo-panel-body" ref={detailRef}>
                 <TodoPanelBody panel={panel} />

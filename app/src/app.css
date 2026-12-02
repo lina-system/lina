@@ -4620,7 +4620,8 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   font: inherit;
 }
 
-/* The panel beside the list on a wide window: its head stays, its chat or detail scrolls under it. */
+/* The panel beside the list on a wide window, as wide as a detail beside a list: its head stays, its chat or detail
+   scrolls under it. */
 .todo-panel {
   display: flex;
   flex-direction: column;
