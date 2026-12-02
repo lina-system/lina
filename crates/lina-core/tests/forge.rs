@@ -1,0 +1,374 @@
+//! The core commits a proven run's files to the forge (lina#1472): under the goal's folder of the area's repository,
+//! or of the inbox's for a goal with no area, in one commit that each artifact row names; a failed commit leaves the
+//! staged copy and the rows for the next pass, a second pass makes no second commit, and the read path returns the same
+//! bytes from the forge once the staged copy is gone.
+
+#[expect(dead_code, reason = "the core asks magpie nothing here")]
+mod magpie;
+#[expect(
+    dead_code,
+    reason = "these tests start their core with variables and arguments"
+)]
+mod server;
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use lina_core::artifacts;
+use lina_core::forge::{self, Git};
+use lina_core::judge;
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
+use lina_core::work::{self, End, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use magpie::Magpie;
+use server::{Core, TOKEN};
+use support::Database;
+use uuid::Uuid;
+
+const FILES: [(&str, &[u8]); 2] = [("notes.md", b"the notes"), ("out/data.csv", b"a,b\n1,2\n")];
+
+const MEMO: &str =
+    "result: done\nstands: It is written.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
+
+/// A folder of this test, made empty.
+fn folder(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("forge-{name}"));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    output.stdout
+}
+
+fn lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A forge of throwaway bare repositories under `forge`, one for each name.
+fn repositories(forge: &Path, names: &[&str]) -> Git {
+    for name in names {
+        git(
+            forge,
+            &["init", "--quiet", "--bare", &format!("{name}.git")],
+        );
+    }
+    Git {
+        url: format!("file://{}/{{repo}}.git", forge.display()),
+        scratch: forge.join("scratch"),
+    }
+}
+
+/// The commits on the default branch of a repository of the forge, newest first; none while the branch is unborn.
+fn commits(forge: &Path, repo: &str) -> Vec<String> {
+    let output = Command::new("git")
+        .current_dir(forge.join(format!("{repo}.git")))
+        .args(["log", "--format=%H"])
+        .output()
+        .unwrap();
+    lines(&output.stdout)
+}
+
+/// The paths the commit changed, in order.
+fn changed(forge: &Path, repo: &str, commit: &str) -> Vec<String> {
+    lines(&git(
+        &forge.join(format!("{repo}.git")),
+        &["show", "--format=", "--name-only", commit],
+    ))
+}
+
+async fn shared<R>(
+    store: &Store,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+) -> R {
+    store.shared(work).await.unwrap()
+}
+
+/// A store with alpha served, and alpha's goal of this area with a proven run of a task of another kind than code that
+/// uploaded [`FILES`], staged in `home`.
+async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store, GoalId, RunId) {
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let owner = AgentId::new("alpha");
+    let conversation: Uuid = store
+        .scoped(&owner, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.')
+                     RETURNING conversation_id",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    let (goal, run, machine) = shared(&store, async |transaction| {
+        let goal =
+            work::goal_open(transaction, &owner, conversation, "write", "do it", area).await?;
+        let new = NewTask {
+            title: "Write it".to_owned(),
+            done_when: "it is written".to_owned(),
+            kind: TaskKind::Other { doer: None },
+            brief: "write".to_owned(),
+            skills: Vec::new(),
+            tool: None,
+            after: Vec::new(),
+        };
+        let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
+        let new = NewRun {
+            brief: "write",
+            started_by: StartedBy::Plan,
+            tool: None,
+        };
+        let run = work::run_queue(transaction, task, new).await?.unwrap();
+        work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
+        let machine = work::machine_join(transaction, "box", "synthetic-token-box", 1)
+            .await?
+            .unwrap();
+        Ok((goal, run, machine))
+    })
+    .await;
+    let claimed = shared(&store, async |transaction| {
+        work::run_claim(
+            transaction,
+            machine,
+            &["claude".to_owned()],
+            Duration::from_secs(600),
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(claimed.run, run);
+    for (name, bytes) in FILES {
+        let kept = artifacts::keep(&store, home, run, claimed.claim, name, bytes.to_vec());
+        assert!(kept.await.unwrap());
+    }
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        memo: Some(MEMO),
+        head: None,
+    };
+    let ended = shared(&store, async |transaction| {
+        work::run_end(transaction, run, claimed.claim, end).await
+    });
+    assert!(ended.await);
+    judge::judge(&store, run).await.unwrap();
+    let state: String = shared(&store, async |transaction| {
+        Ok(transaction
+            .query_one("SELECT state FROM work.runs WHERE run_id = $1", &[&run.0])
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(state, "proven");
+    (store, goal, run)
+}
+
+/// Each artifact row of the run: its name, its hex sha256 and its commit.
+async fn rows(store: &Store, run: RunId) -> Vec<(String, String, Option<String>)> {
+    shared(store, async |transaction| {
+        Ok(transaction
+            .query(
+                "SELECT name, encode(sha256, 'hex'), commit FROM work.artifacts WHERE run_id = $1 ORDER BY name",
+                &[&run.0],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect())
+    })
+    .await
+}
+
+fn hex(bytes: &[u8]) -> String {
+    artifacts::sha256(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// After the pass, the repository holds the run's files under the goal's folder, added by one commit that each row
+/// names with the file's hash, and the staged copy is gone.
+async fn committed_to(
+    forge: &Path,
+    repo: &str,
+    store: &Store,
+    home: &Path,
+    goal: GoalId,
+    run: RunId,
+) {
+    let commits = commits(forge, repo);
+    assert_eq!(commits.len(), 1, "one commit in {repo}");
+    let paths: Vec<String> = FILES
+        .iter()
+        .map(|(name, _)| format!("{}/{name}", goal.0))
+        .collect();
+    assert_eq!(changed(forge, repo, &commits[0]), paths);
+    for ((name, bytes), path) in FILES.iter().zip(&paths) {
+        let shown = git(
+            &forge.join(format!("{repo}.git")),
+            &["show", &format!("HEAD:{path}")],
+        );
+        assert_eq!(&shown, bytes, "{name}");
+    }
+    let expected: Vec<_> = FILES
+        .iter()
+        .map(|(name, bytes)| ((*name).to_owned(), hex(bytes), Some(commits[0].clone())))
+        .collect();
+    assert_eq!(rows(store, run).await, expected);
+    assert!(!home.join("artifacts").join(run.0.to_string()).exists());
+}
+
+#[tokio::test]
+async fn a_proven_runs_files_are_committed_once_under_the_goals_folder_of_its_areas_repository() {
+    let database = support::database("forge_area");
+    let root = folder("area");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["album", "inbox"]);
+    let (store, goal, run) = proven(&database, &home, Some("album")).await;
+
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+    assert!(commits(&forge_folder, "inbox").is_empty());
+
+    // A second pass, and a pass that finds the rows uncommitted though the forge holds the files, make no new commit.
+    forge::drive(&store, &home, &forge).await;
+    for (_, bytes) in FILES {
+        let path = artifacts::blob(&home, run, &artifacts::sha256(bytes));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    shared(&store, async |transaction| {
+        transaction
+            .execute(
+                "UPDATE work.artifacts SET commit = NULL WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+        Ok(())
+    })
+    .await;
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_goal_with_no_area_commits_its_files_to_the_inbox_repository() {
+    let database = support::database("forge_inbox");
+    let root = folder("inbox");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "inbox", &store, &home, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass() {
+    let database = support::database("forge_failed");
+    let root = folder("failed");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    // The area's repository is missing: the forge cannot be reached.
+    let forge = repositories(&forge_folder, &[]);
+    let (store, goal, run) = proven(&database, &home, Some("album")).await;
+    forge::drive(&store, &home, &forge).await;
+    let uncommitted: Vec<_> = FILES
+        .iter()
+        .map(|(name, bytes)| ((*name).to_owned(), hex(bytes), None))
+        .collect();
+    assert_eq!(rows(&store, run).await, uncommitted);
+    for (_, bytes) in FILES {
+        assert!(artifacts::blob(&home, run, &artifacts::sha256(bytes)).exists());
+    }
+
+    // The repository refuses the push, as it does a token without write access.
+    git(&forge_folder, &["init", "--quiet", "--bare", "album.git"]);
+    let refuse = forge_folder.join("album.git/hooks/pre-receive");
+    fs::write(
+        &refuse,
+        "#!/bin/sh\necho 'write access denied' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&refuse, fs::Permissions::from_mode(0o755)).unwrap();
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(rows(&store, run).await, uncommitted);
+    assert!(commits(&forge_folder, "album").is_empty());
+
+    // Once the forge takes the write, the next pass commits.
+    fs::remove_file(&refuse).unwrap();
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+}
+
+#[tokio::test]
+async fn the_read_path_returns_the_same_bytes_from_the_forge_once_the_staged_copy_is_gone() {
+    let database = support::database("forge_read");
+    let root = folder("read");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox"]);
+    let (store, _, run) = proven(&database, &home, None).await;
+    let read = async |core: &Core| {
+        let base = core.agents.strip_suffix("/agents").unwrap();
+        let mut read = Vec::new();
+        for (name, _) in FILES {
+            let response = reqwest::Client::new()
+                .get(format!("{base}/runs/{}/artifacts/{name}", run.0))
+                .header("x-hermes-session-token", TOKEN)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{name}");
+            read.push(response.bytes().await.unwrap().to_vec());
+        }
+        read
+    };
+    let expected: Vec<Vec<u8>> = FILES.iter().map(|(_, bytes)| bytes.to_vec()).collect();
+    let magpie = Magpie::start(Vec::new());
+    let vars = [("LINA_HOME", home.to_str().unwrap())];
+
+    let mut staged = Core::launch(&database, &magpie, &vars, &[]);
+    assert_eq!(read(&staged).await, expected);
+    staged.terminate();
+
+    let core = Core::launch(&database, &magpie, &vars, &["--forge", &forge.url]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rows(&store, run)
+        .await
+        .iter()
+        .any(|(_, _, commit)| commit.is_none())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the core did not commit the files"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!home.join("artifacts").join(run.0.to_string()).exists());
+    assert_eq!(read(&core).await, expected);
+}
