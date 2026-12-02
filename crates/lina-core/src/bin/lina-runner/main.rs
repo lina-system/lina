@@ -9,7 +9,7 @@ mod tools;
 
 use std::collections::HashMap;
 use std::env;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -271,40 +271,43 @@ fn parse(args: &[String]) -> Option<Command> {
     }
 }
 
-/// Writes state.json so that only its owner reads it: it holds the machine token.
-fn save(folder: &Path, state: &State) -> Result<(), Error> {
-    let bytes = serde_json::to_vec(state)?;
-    let write = || {
+/// Opens state.json so that only its owner reads it, since it will hold the machine token. Opened before the join uses
+/// up the code, so a folder that cannot take the file fails the command while the code still works. Not truncated
+/// yet: a join the core refuses leaves the state that was there.
+fn state_file(folder: &Path) -> Result<File, Error> {
+    let open = || {
         fs::create_dir_all(folder)?;
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .write(true)
-            .truncate(true)
+            .truncate(false)
             .mode(0o600)
             .open(folder.join("state.json"))?;
-        // The mode above counts only for a new file; a state.json that was there gets it before the token goes in.
+        // The mode above counts only for a new file.
         file.set_permissions(Permissions::from_mode(0o600))?;
-        file.write_all(&bytes)
+        Ok(file)
     };
-    write().map_err(Error::Write)
+    open().map_err(Error::Write)
 }
 
 /// Joins the core with the code, keeps what it gave in the folder, and runs there in the foreground.
 async fn join(core: String, code: &str, room: u32, folder: Option<PathBuf>) -> Result<(), Error> {
-    // Found before the call, which uses up the code.
     let folder = match folder {
         Some(folder) => folder,
         None => env::home_dir().ok_or(Error::NoHome)?.join(".lina-runner"),
     };
+    let mut file = state_file(&folder)?;
     let joined = protocol::join(&core, code, room).await?;
-    save(
-        &folder,
-        &State {
-            core,
-            token: joined.token,
-            room,
-        },
-    )?;
+    let state = State {
+        core,
+        token: joined.token,
+        room,
+    };
+    let bytes = serde_json::to_vec(&state)?;
+    file.set_len(0)
+        .and_then(|()| file.write_all(&bytes))
+        .map_err(Error::Write)?;
+    drop(file);
     eprintln!(
         "lina-runner: joined as machine {}; its folder is {}",
         joined.machine,
