@@ -5,11 +5,12 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,6 +20,38 @@ use crate::work::{self, SettingsRevision};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/work/settings", get(current))
+        .route("/work/settings/history", get(history))
+        .route("/work/settings/history/{rev}", get(one))
+        .route("/work/settings/route", post(route))
+}
+
+fn invalid_limit() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_limit",
+        "limit must be a whole number from 1 to 500",
+    )
+}
+
+fn unknown_revision() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_revision",
+        "no settings revision has this number",
+    )
+}
+
+fn invalid_route() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_route",
+        r#"the body is {"labels": [text], "size": "S"|"M"|"L"|null}"#,
+    )
+}
 
 /// A revision in the contract's `Revision` shape.
 fn revision(revision: &SettingsRevision) -> Value {
@@ -45,10 +78,7 @@ async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
         .ok_or_else(|| unreachable!("the newest revision always exists: no row is r0"))
 }
 
-pub(super) async fn current(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+async fn current(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
     let newest = newest(&app).await?;
     let etag = etag(&newest);
     if holds(&headers, &etag) {
@@ -64,12 +94,12 @@ pub(super) async fn current(
     Ok(([(header::ETAG, etag)], Json(view)).into_response())
 }
 
-pub(super) async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
+async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
     let limit = match query(&uri, "limit") {
         None => HISTORY,
         Some(text) => match text.parse::<i64>() {
             Ok(limit) if (1..=MOST_HISTORY).contains(&limit) => limit,
-            _ => return Err(Refusal::InvalidLimit),
+            _ => return Err(invalid_limit()),
         },
     };
     let revisions = app
@@ -89,17 +119,14 @@ fn revision_number(text: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
-pub(super) async fn one(
-    State(app): State<Arc<App>>,
-    Path(rev): Path<String>,
-) -> Result<Json<Value>, Refusal> {
-    let number = revision_number(&rev).ok_or(Refusal::UnknownRevision)?;
+async fn one(State(app): State<Arc<App>>, Path(rev): Path<String>) -> Result<Json<Value>, Refusal> {
+    let number = revision_number(&rev).ok_or_else(unknown_revision)?;
     let found = app
         .store
         .shared(async |transaction| work::settings_revision(transaction, Some(number)).await)
         .await
         .map_err(Refusal::store)?
-        .ok_or(Refusal::UnknownRevision)?;
+        .ok_or_else(unknown_revision)?;
     Ok(Json(stamped(
         json!({"revision": revision(&found), "settings": found.settings}),
     )))
@@ -132,16 +159,12 @@ impl Size {
     }
 }
 
-pub(super) async fn route(
-    State(app): State<Arc<App>>,
-    body: Bytes,
-) -> Result<Json<Value>, Refusal> {
+async fn route(State(app): State<Arc<App>>, body: Bytes) -> Result<Json<Value>, Refusal> {
     // serde reads a struct from a JSON array too, and the contract's body is an object.
     if body.trim_ascii_start().first() != Some(&b'{') {
-        return Err(Refusal::InvalidRoute);
+        return Err(invalid_route());
     }
-    let Json(request) =
-        Json::<RouteRequest>::from_bytes(&body).map_err(|_| Refusal::InvalidRoute)?;
+    let Json(request) = Json::<RouteRequest>::from_bytes(&body).map_err(|_| invalid_route())?;
     let (labels, size) = (
         request.labels.unwrap_or_default(),
         request.size.map(Size::as_str),
