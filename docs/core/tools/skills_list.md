@@ -13,7 +13,8 @@ call.
 A skill's frontmatter may list `roles`, the roles that may start it. The list holds only the skills the agent's role may
 start: those with no `roles`, and those whose `roles` names the role. The role is the agent row's `role`
 ([agents.md](../agents.md)), read when the turn starts; arguments to the call do not change it. `roles: []` marks a
-skill user-only: no role starts it, so no agent is offered it. A skill the role may not start still hides a lower tier's
+skill user-only: no role starts it, so no agent is offered it.
+`disable-model-invocation: true`, the mark the work-instruction skill set uses, reads as `roles: []`. A skill the role may not start still hides a lower tier's
 skill of its name.
 
 The system prompt does not list skills, so it stays as the conversation was created. When a turn starts, the core stores
