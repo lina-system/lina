@@ -82,7 +82,9 @@ impl Tools {
     }
 
     pub fn register(&mut self, name: impl Into<String>, entry: Entry) {
-        self.entries.insert(name.into(), entry);
+        let name = name.into();
+        let entry = crate::web::guard(&name, entry);
+        self.entries.insert(name, entry);
     }
 
     /// The function definitions offered on every request, `{name, description, parameters}` in name order.

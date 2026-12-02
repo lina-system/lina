@@ -238,6 +238,11 @@ pub fn file_content(text: &str, secret_file: bool) -> String {
     text
 }
 
+/// Whether `text` holds a credential that one of the known prefixes marks.
+pub fn holds_secret(text: &str) -> bool {
+    prefixed(text) != text
+}
+
 fn prefixed(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
