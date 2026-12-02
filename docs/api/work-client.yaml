@@ -1,8 +1,10 @@
 # The work view the app reads (lina#1365, design on lina#1099): one list of items, where a goal, a task and a wait on
-# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items and GET /work/items/{id},
-# and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
-# of the Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
-# tests/hermes_cli/test_lina_reports_api.py validate served JSON against them.
+# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items, GET /work/items/{id},
+# GET /reports and GET /reports/{id}, and crates/lina-core/tests/contract.rs validates what it serves against this
+# file. The other paths and the schemas of the Python work API below stay until their tests go:
+# tests/hermes_cli/test_kanban_work_api.py and tests/hermes_cli/test_lina_reports_api.py validate served JSON against
+# them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
+# its name.
 openapi: 3.0.3
 info:
   title: LINA work API
@@ -150,29 +152,21 @@ paths:
           description: Empty text, or the author is the card's assignee.
         "404":
           description: No such card.
-  # Reports (lina#263): served by hermes_cli/web_routers/lina_reports.py under /api/lina, behind the same dashboard
-  # auth gate. That relay still answers `card`, `goal` and `page` beside the fields below, and
-  # tests/hermes_cli/test_lina_reports_api.py validates the rest of its JSON against these schemas. The Rust core
-  # (`lina-core serve`) serves GET /reports/{id} with the newest body (lina#1364), validated by
-  # crates/lina-core/tests/talk.rs and contract.rs. An update is announced on GET /api/lina/events as source `reports`
-  # (docs/api/board-client.yaml ChangeEvent).
+  # Reports (lina#263): `lina-core serve` serves them under /api/lina behind the token check of the whole prefix. An
+  # update is announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent). Neither
+  # read declares an ETag. The core has one token, the owner's, so a private report is served to the token holder and
+  # a request with another token is refused 401 before it reaches either read.
   /reports:
     servers:
       - url: /api/lina
     get:
       operationId: listReports
-      summary: Reports, newest change first, optionally of one work card and one goal (no bodies).
+      summary: The newest version of each report, newest change first, optionally of one item (no bodies).
       parameters:
-        - name: card
+        - name: item
           in: query
           required: false
-          description: Only reports of this work card (the id `/work/cards/{id}` takes).
-          schema:
-            type: string
-        - name: goal
-          in: query
-          required: false
-          description: Only reports of this goal.
+          description: Only the reports of this item (the `id` of an item of GET /work/items).
           schema:
             type: string
       responses:
@@ -181,9 +175,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ReportList"
-        "503":
-          description: The store cannot be read.
+                $ref: "#/components/schemas/CoreReportList"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /reports/{id}:
     servers:
       - url: /api/lina
@@ -205,16 +209,31 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Report"
+                $ref: "#/components/schemas/CoreReport"
+        "400":
+          description: "`invalid_version`: a `version` that is not a whole number from 1."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: >
-            No such report or version, or a private report and the request is not the owner's session. The core
-            answers `unknown_report` as `{error: {code, message}}`.
+          description: "`unknown_report`: no report has this id, or it has no such version."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
-          description: >
-            The core only. The store cannot be read (`store_error`), as `{error: {code, message}}`.
-        "503":
-          description: The relay only. The store cannot be read.
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   parameters:
     Id:
@@ -889,13 +908,12 @@ components:
         author:
           type: string
           default: owner
-    ReportSummary:
+    CoreReportSummary:
       type: object
       additionalProperties: false
       description: >
-        One report without its body. A chat message points at it by its `ref` (`docs/api/talk-client.yaml`
-        MessageRef). The app's report card (lina-app#50) shows `title`, `summary`, `agent`, `updatedAt` and
-        `version`, and opens GET /reports/{id}.
+        One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`,
+        `updatedAt` and `version`, and opens GET /reports/{id}.
       required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt]
       properties:
         id:
@@ -912,10 +930,10 @@ components:
         item_id:
           type: string
           nullable: true
-          description: The item of the work view the report belongs to, or null.
+          description: The item the report belongs to, if any.
         private:
           type: boolean
-          description: Written from the owner's private material; served only to the owner's session.
+          description: Written from the owner's private material; served only to the token's holder, the owner.
         version:
           type: integer
           description: The newest version's number (1 for a report never edited).
@@ -923,7 +941,7 @@ components:
           type: integer
         updatedAt:
           type: integer
-    ReportList:
+    CoreReportList:
       type: object
       additionalProperties: false
       required: [reports]
@@ -931,7 +949,7 @@ components:
         reports:
           type: array
           items:
-            $ref: "#/components/schemas/ReportSummary"
+            $ref: "#/components/schemas/CoreReportSummary"
     ReportVersion:
       type: object
       additionalProperties: false
@@ -945,11 +963,11 @@ components:
           type: string
         summary:
           type: string
-    Report:
+    CoreReport:
       type: object
       additionalProperties: false
       description: >
-        A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that
+        A report: the CoreReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that
         version's too) and every version's number, time and line.
       required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt, body, shownVersion,
                  versions]
@@ -981,6 +999,107 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReportVersion"
+    ReportSummary:
+      type: object
+      additionalProperties: false
+      description: >
+        One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`,
+        `updatedAt` and `version`, and opens `page` or GET /reports/{id}. Served by the Python relay until it goes;
+        the core serves CoreReportSummary.
+      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page]
+      properties:
+        id:
+          type: string
+          description: rep_ and 12 hex digits.
+        title:
+          type: string
+        summary:
+          type: string
+          description: One line, the line the chat shows.
+        agent:
+          type: string
+          description: The agent that wrote it.
+        card:
+          type: string
+          nullable: true
+        goal:
+          type: string
+          nullable: true
+        private:
+          type: boolean
+          description: Written from the owner's private material; served only to the owner's session.
+        version:
+          type: integer
+          description: The newest version's number (1 for a report never edited).
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+        page:
+          type: string
+          description: The page's path on this server (GET /reports/{id}/page).
+    ReportList:
+      type: object
+      description: Served by the Python relay until it goes; the core serves CoreReportList.
+      additionalProperties: false
+      required: [reports]
+      properties:
+        reports:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportSummary"
+    Report:
+      type: object
+      additionalProperties: false
+      description: >
+        A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that
+        version's too) and every version's number, time and line. Served by the Python relay until it goes; the
+        core serves CoreReport.
+      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page, body,
+                 shownVersion, versions]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+        agent:
+          type: string
+        card:
+          type: string
+          nullable: true
+        goal:
+          type: string
+          nullable: true
+        private:
+          type: boolean
+        version:
+          type: integer
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+        page:
+          type: string
+        body:
+          type: string
+        shownVersion:
+          type: integer
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportVersion"
+    ReportReference:
+      type: string
+      pattern: "^\\[\\[report:rep_[0-9a-f]{12}\\|[^|\\s]+\\|.+\\]\\]$"
+      description: >
+        A chat message's reference to a report: a line of its own, `[[report:<id>|<page address>|<summary>]]`,
+        that the `report` tool returns (gateway/report_reference.py). Fields: `id` the report's id, `page` the page
+        address (the dashboard's public URL and /reports/{id}/page), `summary` its one line. A client with
+        report cards shows a card for the line and reads GET /reports/{id}; a platform without cards (Telegram)
+        sends the summary line and the page link instead. The report's body is never in the message. Served by the
+        Python relay until it goes; the core serves no chat.
     AnswerResult:
       type: object
       additionalProperties: false

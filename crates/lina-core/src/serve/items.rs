@@ -5,9 +5,11 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -18,10 +20,30 @@ use crate::work::{self, Filter};
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
 
-pub(super) async fn agents(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/agents", get(agents))
+        .route("/work/items", get(list))
+        .route("/work/items/{id}", get(one))
+}
+
+fn invalid_filter() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_filter",
+        "conversation must be a uuid and limit a whole number above 0",
+    )
+}
+
+fn unknown_item() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_item",
+        "no goal, task or wait has this id",
+    )
+}
+
+async fn agents(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
     let agents = app
         .store
         .shared(async |transaction| work::agents(transaction).await)
@@ -30,7 +52,7 @@ pub(super) async fn agents(
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
-pub(super) async fn list(
+async fn list(
     State(app): State<Arc<App>>,
     uri: Uri,
     headers: HeaderMap,
@@ -39,12 +61,12 @@ pub(super) async fn list(
     let conversation = query(&uri, "conversation")
         .map(|value| value.parse::<Uuid>())
         .transpose()
-        .map_err(|_| Refusal::InvalidFilter)?;
+        .map_err(|_| invalid_filter())?;
     // A limit below 1 is refused here, not by the store as an error.
     let limit = query(&uri, "limit")
         .map(|value| value.parse::<NonZeroU32>())
         .transpose()
-        .map_err(|_| Refusal::InvalidFilter)?
+        .map_err(|_| invalid_filter())?
         .map_or(FINISHED, |limit| i64::from(limit.get()));
     let filter = Filter {
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
@@ -60,18 +82,18 @@ pub(super) async fn list(
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
-pub(super) async fn one(
+async fn one(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
-    let id = Uuid::parse_str(&id).map_err(|_| Refusal::UnknownItem)?;
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let item = app
         .store
         .shared(async |transaction| work::item(transaction, id).await)
         .await
         .map_err(Refusal::store)?
-        .ok_or(Refusal::UnknownItem)?;
+        .ok_or_else(unknown_item)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
