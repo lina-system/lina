@@ -224,21 +224,7 @@ pub async fn note(
         return Ok(());
     }
     let content = format!("{NOTE}{}", fresh.join("\n"));
-    transaction
-        .execute(
-            turn::USER_MESSAGE,
-            &[
-                &turn::uid(&turn.agent),
-                &turn.agent.as_str(),
-                &conversation,
-                &turn.id,
-                &"gateway",
-                &content,
-                &json!({"skills": true}),
-            ],
-        )
-        .await?;
-    Ok(())
+    turn::insert_note(transaction, turn, &content, json!({"skills": true})).await
 }
 
 /// `- name: description`, the description on one line and cut to NOTE_DESCRIPTION characters.
