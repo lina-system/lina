@@ -117,7 +117,7 @@ async fn enqueue(
     // First, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
     let mut waiting = app.waiting.lock().await;
-    let turn = match turn::admit(&app.store, &agent, words)
+    let turn = match turn::admit(&app.services.store, &agent, words)
         .await
         .map_err(Refusal::store)?
     {
@@ -154,7 +154,7 @@ pub(super) async fn schedules(app: Arc<App>) {
     loop {
         interval.tick().await;
         let mut waiting = app.waiting.lock().await;
-        for turn in tick::tick(&app.store, SystemTime::now().into()).await {
+        for turn in tick::tick(&app.services.store, SystemTime::now().into()).await {
             // A fire has no client to read its frames.
             let (frames, _) = mpsc::unbounded_channel();
             push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
@@ -174,16 +174,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         };
         drop(waiting);
         let stop = stopped(stops, turn.agent.clone());
-        turn::run(
-            &app.store,
-            &app.model,
-            &app.home,
-            &app.questions,
-            turn,
-            frames,
-            stop,
-        )
-        .await;
+        turn::run(&app.services, turn, frames, stop).await;
     }
 }
 
@@ -198,7 +189,7 @@ async fn history(
     Path(agent): Path<String>,
 ) -> Result<Json<History>, Refusal> {
     let agent = AgentId::new(agent);
-    match turn::history(&app.store, &agent)
+    match turn::history(&app.services.store, &agent)
         .await
         .map_err(Refusal::store)?
     {

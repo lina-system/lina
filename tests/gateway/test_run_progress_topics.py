@@ -2004,7 +2004,7 @@ async def test_per_platform_streaming_does_not_override_global_disabled(monkeypa
     re-enable gateway streaming when streaming.enabled=False (global master switch).
 
     Covers both gate sites: TurnRunner.want_stream_deltas (normal agent path) and
-    GatewayTurnMixin._proxy_stream_consumer (proxy / native-streaming path)."""
+    GatewayTurnMixin._proxy_stream_consumer (proxy path)."""
     config_data = {
         "display": {
             "platforms": {

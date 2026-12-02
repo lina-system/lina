@@ -41,6 +41,7 @@ fn invalid_range() -> Refusal {
 /// What `route` answers, an object, or the sentence saying why it cannot be read.
 async fn fetch(app: &App, route: &str) -> Result<Value, String> {
     let data = app
+        .services
         .model
         .read(route)
         .await

@@ -370,7 +370,6 @@ from hermes_cli.subcommands.memory import build_memory_parser
 from hermes_cli.subcommands.tools import build_tools_parser
 from hermes_cli.subcommands.insights import build_insights_parser
 from hermes_cli.subcommands.usage import build_usage_parser
-from hermes_cli.subcommands.monitoring import build_monitoring_parser
 from hermes_cli.subcommands.skills import build_skills_parser
 from hermes_cli.subcommands.pairing import build_pairing_parser
 from hermes_cli.subcommands.plugins import build_plugins_parser
@@ -555,8 +554,8 @@ def _s6_supervised_gateway_run(argv: list) -> bool:
 
     ``_maybe_redirect_run_to_s6_supervision`` turns it into a start of the supervised slot for the
     current profile, and it is the image's own CMD. Following the sticky ``active_profile`` there
-    started that profile's named slot on every container boot: the one the boot reconciler just
-    registered down, because a started named slot is a second gateway beside the multiplexer.
+    started that profile's named slot on every container boot, and a started named slot is a second
+    gateway beside the multiplexer.
     ``--no-supervise`` keeps the foreground run, which follows ``active_profile`` as before (#22502).
     """
     words = [a for a in argv if not a.startswith("-")]
@@ -756,7 +755,6 @@ logger = logging.getLogger(__name__)
 from hermes_cli.main_agent_cmds import (
     cmd_insights,
     cmd_memory,
-    cmd_monitoring,
     cmd_skills,
     cmd_tools,
 )
@@ -2588,7 +2586,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "dump", "egress", "eval", "fallback", "gateway", "hooks", "import", "insights",
         "kanban", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate", "moa",
         "journey", "memory-graph", "learning",
-        "model", "monitoring", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
+        "model", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
         "project", "proxy",
         "prompt-size",
         "resume",
@@ -3100,7 +3098,6 @@ def _build_cli_parser():
     build_sessions_parser(subparsers, cmd_sessions=cmd_sessions_lazy)
     build_insights_parser(subparsers, cmd_insights=cmd_insights)
     build_usage_parser(subparsers)
-    build_monitoring_parser(subparsers, cmd_monitoring=cmd_monitoring)
     build_vault_parser(subparsers)
     build_update_parser(subparsers, cmd_update=cmd_update)
     build_install_parser(subparsers)

@@ -14,12 +14,23 @@ use super::checkpoint::Checkpoint;
 use super::file_policy::Identity;
 use super::v4a::{self, Operation};
 use super::write_policy::{self, Target};
-use super::{Entry, Sharing, file_policy, fuzzy};
+use super::{Entry, Needs, Sharing, Tools, file_policy, fuzzy};
 use crate::ask::Question;
 use crate::redact;
 
 /// patch in the table. One fixed schema carries both modes, so the offered tools never vary by model.
-pub fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -> Entry {
+pub fn register(tools: &mut Tools, needs: &Needs, checkpoint: &Arc<Checkpoint>) {
+    tools.register(
+        "patch",
+        entry(
+            needs.workdir.clone(),
+            needs.services.home.clone(),
+            checkpoint.clone(),
+        ),
+    );
+}
+
+fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -> Entry {
     let (scope, asked_in) = (workdir.clone(), workdir.clone());
     Entry {
         description: "Targeted edits in files. Use this instead of sed/awk in terminal. Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. Editing an instruction file such as AGENTS.md asks the person first.\n\nREPLACE MODE (mode='replace', default): find a unique string and replace it. REQUIRED PARAMETERS: path, old_string, new_string.\nPATCH MODE (mode='patch'): apply a V4A multi-file patch for bulk changes. REQUIRED PARAMETERS: mode, patch.".into(),
@@ -60,7 +71,7 @@ pub fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint
                 target,
             })
         }),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let (workdir, home, checkpoint) = (workdir.clone(), home.clone(), checkpoint.clone());
             Box::pin(async move { patch(&args, workdir, home, &checkpoint).await })
         }),
@@ -214,8 +225,8 @@ fn replace(
 /// The text of the file, or None when it does not exist. A file read_file would refuse is refused here too: a
 /// failed match quotes its lines back to the model.
 fn read(target: &Target, home: &std::path::Path) -> Result<Option<String>, Value> {
-    if let Some(refusal) = file_policy::secret(&target.resolved, &target.display, home) {
-        return Err(refusal);
+    if let Some(block) = file_policy::blocked(&target.resolved, home) {
+        return Err(block.refusal(&target.display));
     }
     match fs::read(&target.resolved) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {

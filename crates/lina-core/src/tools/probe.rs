@@ -11,7 +11,7 @@ use std::process::{Child, Command};
 
 use serde_json::{Value, json};
 
-use super::{Entry, Sharing};
+use super::{Entry, Sharing, Tools};
 use crate::ask::Question;
 
 /// The process a held run started; it ends when the run's future is dropped.
@@ -24,7 +24,14 @@ impl Drop for Held {
     }
 }
 
-pub fn entry() -> Entry {
+/// The probe is in the table only when the test run asks for it.
+pub fn register(tools: &mut Tools) {
+    if std::env::var_os("LINA_CORE_PROBE").is_some() {
+        tools.register("probe", entry());
+    }
+}
+
+fn entry() -> Entry {
     Entry {
         description: "Test only: appends a line to a log; with hold it runs until it is stopped."
             .into(),
@@ -36,7 +43,7 @@ pub fn entry() -> Entry {
         }),
         budget: None,
         ask: Box::new(ask),
-        body: Box::new(|args, answer| Box::pin(run(args, answer))),
+        body: Box::new(|args, answer, _| Box::pin(run(args, answer))),
     }
 }
 

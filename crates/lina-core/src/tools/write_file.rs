@@ -8,12 +8,23 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::checkpoint::Checkpoint;
-use super::{Entry, Sharing, file_policy, write_policy};
+use super::{Entry, Needs, Sharing, Tools, file_policy, write_policy};
 use crate::ask::Question;
 use crate::redact;
 
 /// write_file in the table. It writes, so it runs alone against any call that touches its path.
-pub fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -> Entry {
+pub fn register(tools: &mut Tools, needs: &Needs, checkpoint: Arc<Checkpoint>) {
+    tools.register(
+        "write_file",
+        entry(
+            needs.workdir.clone(),
+            needs.services.home.clone(),
+            checkpoint,
+        ),
+    );
+}
+
+fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -> Entry {
     let (scope, asked_in) = (workdir.clone(), workdir.clone());
     Entry {
         description: "Write content to a file, completely replacing existing content. Use this instead of echo/cat heredoc in terminal. Creates parent directories automatically. OVERWRITES the entire file — use 'patch' for targeted edits. Writing an instruction file such as AGENTS.md asks the person first. The result's bytes_written is the size of the new file; do NOT re-read the file to check the write landed.".into(),
@@ -57,7 +68,7 @@ pub fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint
                 target,
             })
         }),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let (workdir, home, checkpoint) = (workdir.clone(), home.clone(), checkpoint.clone());
             Box::pin(async move { write(&args, workdir, home, &checkpoint).await })
         }),

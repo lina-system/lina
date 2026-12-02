@@ -21,15 +21,15 @@ use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use line::line_set;
-pub use machine::{machine_invite, machine_join, machine_remove};
+pub use machine::{machine_by_token, machine_invite, machine_join, machine_remove};
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use read::{
     Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agent_served, agents, item, items,
     machines, person_waits, stand,
 };
 pub use run::{
-    Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
-    run_queue, run_verdict,
+    Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_check, run_claim, run_end,
+    run_lost, run_queue, run_renew, run_verdict, runs_lapsed,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
 pub use settings::{SettingsRevision, settings_history, settings_revision};
