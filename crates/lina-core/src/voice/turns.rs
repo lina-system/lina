@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::set::Agent;
 use crate::frames::Frame;
+use crate::point::{Pointer, PointerKind};
 use crate::store::AgentId;
 use crate::turn::{self, Admission, Services, Target};
 
@@ -16,6 +17,8 @@ const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effor
 const WINDOW: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_id = $1";
 
 const ASKED: &str = "the agent asked the person a question, which nobody answers in a voice check, so the turn was stopped";
+
+const OPENED: &str = "the agent opened a to-do or a goal, which a voice check must not make, so the turn was stopped; the row stays";
 
 /// Writes the row of `id` with the set's agent settings, this persona and, when given, this context window. Through the
 /// owner's connection: `lina_app` cannot write `memory.agents`.
@@ -46,7 +49,8 @@ pub async fn make(
 }
 
 /// The answer of one turn of `agent` to `words`: the text of every message it said, joined by a blank line. Err says
-/// why there is none. A question to the person would wait its limit and become a to-do nobody answers, so it stops the turn.
+/// why there is none. A question to the person would wait its limit and become a to-do nobody answers, so it stops the
+/// turn; so does a to-do or a goal the turn opens, which is committed before its card streams and so stays.
 pub async fn ask(services: &Services, agent: &AgentId, words: &str) -> Result<String, String> {
     // The agent's app conversation, as the talk route's own turn.
     let target = Target {
@@ -73,6 +77,18 @@ pub async fn ask(services: &Services, agent: &AgentId, words: &str) -> Result<St
                     Frame::Error { message } => ended = Err(message),
                     Frame::ApprovalRequest(_) | Frame::ClarifyRequest { .. } => {
                         ended = Err(ASKED.to_owned());
+                        asked.notify_one();
+                    }
+                    // Only goal_open and todo_open stream a card that points at an item.
+                    Frame::MessageStarted {
+                        pointer:
+                            Some(Pointer {
+                                kind: PointerKind::Item,
+                                ..
+                            }),
+                        ..
+                    } => {
+                        ended = Err(OPENED.to_owned());
                         asked.notify_one();
                     }
                     _ => {}

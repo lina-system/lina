@@ -2,7 +2,10 @@
 //! the agent's model and the judge. The set and output folders of a run are under the system's temporary folder, since
 //! the check refuses every folder inside a repository, and the target folder is inside this one.
 
-#[expect(dead_code, reason = "the agent and the judge only stream text")]
+#[expect(
+    dead_code,
+    reason = "the agent and the judge stream text, and the agent calls a tool"
+)]
 mod magpie;
 #[expect(dead_code, reason = "the check makes its own agent rows")]
 mod support;
@@ -102,12 +105,11 @@ fn voice_check(set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
         .unwrap()
 }
 
-/// Runs the check of `set` into `output` against this database and mock; it must succeed. Returns the scores of
-/// `agent`.
-fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str) -> Value {
+/// Runs the check of `set` into `output` against this database and mock.
+fn run(db: &Database, magpie: &Magpie, set: &Path, output: &Path) -> Output {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voice-home-{}", process::id()));
     fs::create_dir_all(&home).unwrap();
-    let ran = voice_check(
+    voice_check(
         set,
         output,
         &[
@@ -117,7 +119,13 @@ fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str)
             ("MAGPIE_BASE_URL", &magpie.base_url()),
             ("LINA_HOME", home.to_str().unwrap()),
         ],
-    );
+    )
+}
+
+/// Runs the check of `set` into `output` against this database and mock; it must succeed. Returns the scores of
+/// `agent`.
+fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str) -> Value {
+    let ran = run(db, magpie, set, output);
     assert!(
         ran.status.success(),
         "{}",
@@ -247,6 +255,43 @@ fn an_answer_that_breaks_a_fixed_check_of_the_set_scores_lower() {
     assert_eq!(broken["broken"], json!(["address"]));
     assert_eq!(broken["fixed"], json!(0.75));
     assert!(broken["score"].as_f64().unwrap() < kept["score"].as_f64().unwrap());
+}
+
+#[test]
+fn a_turn_that_opens_a_to_do_or_a_goal_is_stopped_and_the_check_fails() {
+    let db = support::database("voice_opened");
+    for (tool, arguments) in [
+        (
+            "todo_open",
+            json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"}),
+        ),
+        (
+            "goal_open",
+            json!({"title": "Restock the lighthouse", "direction": "Oil and wicks for the winter"}),
+        ),
+    ] {
+        // Without the stop, the greeting's turn would go on to its scripted answer and the whole check would pass.
+        let mut script = replies(GREETING);
+        script.insert(
+            0,
+            Reply::Calls(vec![("call-1".to_owned(), tool.to_owned(), arguments)]),
+        );
+        let magpie = Magpie::start(script);
+        let folder = scratch(&format!("opened-{tool}"));
+        copy_fixture(&folder.join("set"));
+        let output = folder.join("scores");
+
+        let ran = run(&db, &magpie, &folder.join("set"), &output);
+        assert!(!ran.status.success(), "{tool}");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(
+            stderr.contains("situation greeting: the agent opened a to-do or a goal"),
+            "{tool}: {stderr}"
+        );
+        assert!(!output.join("pell.json").exists(), "{tool}");
+        assert!(requests_of(&magpie, "test-judge").is_empty(), "{tool}");
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
 
 #[test]

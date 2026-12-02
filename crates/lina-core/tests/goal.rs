@@ -1386,9 +1386,88 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let first = content(&digest[0]);
     assert!(first.contains("-> Go on. (answered by person)"), "{first}");
     assert!(
-        first.contains("Why you are woken: the person answered a to-do of this goal"),
+        first.contains("Why you are woken: a to-do of this goal, which is stopped, was answered"),
         "{first}"
     );
+}
+
+#[tokio::test]
+async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
+    let (database, store) = store("goal_chat_answer").await;
+    let (goal, conversation, _) = one_task(&store).await;
+    let why = "it used its 40 runs";
+    let (a, b) = store
+        .shared(async |transaction| {
+            work::goal_stop(transaction, goal, why).await?;
+            let mut opened = Vec::new();
+            for (what, key) in [("Pick a budget", "budget"), ("Pick a city", "city")] {
+                let new = NewTodo {
+                    goal: Some(goal),
+                    task: None,
+                    what,
+                    why,
+                    recommend: "Say which",
+                    material: "",
+                    awaited: None,
+                    once_key: Some(key),
+                    options: &[],
+                    due: None,
+                };
+                opened.push(work::todo_open(transaction, &AgentId::new("alpha"), new).await?);
+            }
+            Ok((opened[0].unwrap(), opened[1].unwrap()))
+        })
+        .await
+        .unwrap();
+    let close = |todo: Uuid, answer: &str| {
+        call(
+            "todo_close",
+            json!({"todo": todo.to_string(), "answer": answer}),
+        )
+    };
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("app", close(a.0, "500 euros")),
+            ("app", text("I noted the budget.")),
+            ("goal", close(b.0, "Berlin")),
+            ("goal", text("The city is set; the goal stays stopped.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    reads(&store, goal, Reading::Stopped, &[why]).await;
+    talk(&core, "The budget is 500 euros.").await;
+
+    // The conversation session ended A as the agent's, and that answer wakes the stopped goal's session.
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 2
+    })
+    .await;
+    let digest = messages(&asked(&magpie, "goal")[0]);
+    let first = content(&digest[0]);
+    assert!(
+        first.contains("- Pick a budget -> 500 euros (answered by agent)"),
+        "{first}"
+    );
+    assert!(
+        first.contains("Why you are woken: a to-do of this goal, which is stopped, was answered"),
+        "{first}"
+    );
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    // The session closed B inside its own turn, which wakes nothing more.
+    let ended_by: String = one(
+        &store,
+        "SELECT ended_by FROM work.todos WHERE todo_id = $1",
+        b.0,
+    )
+    .await;
+    assert_eq!(ended_by, "agent");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&magpie, "goal").len(), 2);
+    assert_eq!(goal_state(&store, goal).await, "stopped");
 }
 
 #[tokio::test]
