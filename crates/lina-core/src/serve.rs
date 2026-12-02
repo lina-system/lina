@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod artifacts;
+mod desk;
 mod devices;
 mod events;
 mod gate;
@@ -165,6 +166,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .merge(artifacts::routes())
+        .merge(desk::routes())
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())

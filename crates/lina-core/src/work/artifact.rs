@@ -18,6 +18,8 @@ const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, g.area
     JOIN work.goals g USING (goal_id)
     WHERE a.run_id = $1 AND a.name = $2";
 
+const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
+
 /// One file of a run, and where its bytes are.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Artifact {
@@ -48,6 +50,16 @@ pub async fn artifact_add(
         )
         .await?;
     Ok(added > 0)
+}
+
+/// The areas some goal names, in name order: with the inbox, the Desk's repositories (crate::forge).
+pub async fn areas(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(transaction
+        .query(AREAS, &[])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 /// The file of this name, or None when the run uploaded none.
