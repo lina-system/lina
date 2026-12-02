@@ -10,6 +10,8 @@ mod support;
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
 #[path = "talk/mcp.rs"]
 mod mcp;
+#[path = "talk/parts.rs"]
+mod parts;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]

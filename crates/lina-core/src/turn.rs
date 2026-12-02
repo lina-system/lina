@@ -19,7 +19,7 @@ use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Request};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
@@ -69,7 +69,8 @@ const REQUEST: &str =
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
 /// stops at its own turn: the message of a later turn that waits behind it is not in it.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
-        extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id
+        extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
+        messages.native->'parts' AS parts
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
@@ -518,6 +519,9 @@ fn message(row: &Row) -> Message {
         "tool" => Message::Tool {
             call: row.get("tool_call_id"),
             content,
+            parts: row
+                .get::<_, Option<Json<Vec<Part>>>>("parts")
+                .map_or_else(Vec::new, |Json(parts)| parts),
         },
         _ => Message::Assistant {
             content,
