@@ -24,7 +24,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
-       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>] [--tool-limit <seconds>]";
+       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>] [--tool-limit <seconds>]
+                         [--web-seed on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -81,6 +82,8 @@ struct ServeFlags<'a> {
     listen: &'a str,
     ticket_life: Duration,
     tool_limit: Duration,
+    /// Whether a home without an mcp.json is given the default web servers.
+    web_seed: bool,
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
@@ -88,6 +91,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut listen = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
+    let mut web_seed = true;
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
             return Err(Error::Usage);
@@ -110,6 +114,13 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 tool_limit = Duration::from_secs(seconds);
             }
+            "--web-seed" => {
+                web_seed = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(Error::Usage),
+                };
+            }
             _ => return Err(Error::Usage),
         }
     }
@@ -118,6 +129,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         listen: listen.ok_or(Error::Usage)?,
         ticket_life,
         tool_limit,
+        web_seed,
     })
 }
 
@@ -135,7 +147,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
-    lina_core::web::seed(&home)?;
+    if flags.web_seed {
+        lina_core::web::seed(&home)?;
+    }
     let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);

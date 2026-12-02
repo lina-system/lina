@@ -45,7 +45,7 @@ pub struct Core {
     /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
-    /// The MCP servers started before the core listened; every turn offers their tools.
+    /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.

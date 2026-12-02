@@ -105,7 +105,7 @@ impl Tools {
 
     /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
     /// name order.
-    pub fn offered(needs: &Needs) -> Self {
+    pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         checklist::register(&mut tools, needs);
         clarify::register(&mut tools);
@@ -115,7 +115,7 @@ impl Tools {
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
-        needs.services.servers.register(&mut tools);
+        needs.services.servers.register(&mut tools).await;
         tools
     }
 

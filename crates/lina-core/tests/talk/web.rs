@@ -1,8 +1,10 @@
 //! Web search and page extract (lina#1218): a local stub of Exa's MCP endpoint as the server `exa` of
 //! `<LINA_HOME>/mcp.json`, its tools called through the talk route.
 
-use std::io::BufReader;
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::magpie::{Magpie, Reply};
+use crate::server::Core;
 use crate::support;
 
 use super::mcp::{call, content, core, home, offered, parsed, post_raw, read_request, respond};
@@ -232,4 +235,57 @@ async fn without_a_web_server_no_web_tool_is_offered() {
     let tools = offered(&sent[0].body);
     assert!(tools.iter().all(|name| !name.contains("web")), "{tools:?}");
     assert_eq!(turns(&database).await, ["complete"]);
+}
+
+/// An HTTPS proxy on a local port that answers nothing: the first line of every connection to it, the target of a
+/// `CONNECT`, so a test sees where the core would go without anything leaving the machine.
+fn proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let targets = Arc::<Mutex<Vec<String>>>::default();
+    let seen = Arc::clone(&targets);
+    thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(socket).read_line(&mut line);
+            seen.lock().unwrap().push(line.trim().to_owned());
+        }
+    });
+    (address, targets)
+}
+
+#[tokio::test]
+async fn the_seeded_web_servers_are_connected_on_the_first_turn_not_at_start() {
+    let database = support::database("web_seeded");
+    alpha(&database);
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web_seeded");
+    let _ = fs::remove_dir_all(&home);
+    let (proxy, targets) = proxy();
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+    let proxy = format!("http://{proxy}");
+    let core = Core::launch(
+        &database,
+        &magpie,
+        &[
+            ("LINA_HOME", home.to_str().unwrap()),
+            ("HTTPS_PROXY", &proxy),
+            ("https_proxy", &proxy),
+        ],
+        &["--web-seed", "on"],
+    );
+
+    assert!(home.join("mcp.json").exists());
+    assert_eq!(*targets.lock().unwrap(), Vec::<String>::new());
+
+    answered(&frames(&post_raw(&core, "alpha", "Hello.").await));
+
+    let mut targets = targets.lock().unwrap().clone();
+    targets.sort();
+    assert_eq!(
+        targets,
+        [
+            "CONNECT mcp.exa.ai:443 HTTP/1.1",
+            "CONNECT search.parallel.ai:443 HTTP/1.1",
+        ]
+    );
 }
