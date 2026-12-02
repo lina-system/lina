@@ -329,23 +329,14 @@ class GatewayTurnProgressMixin:
         return f"{emoji} {verb}" if verb_drops_preview(tool_name) else f"{emoji} {verb}{tool_verb_connector(tool_name)}{preview}"
 
     def _progress_emit(self, msg: str) -> None:
-        """Dedup consecutive identical lines (execute_code boilerplate), then route to the native
-        stream bubble when the consumer accepts tool progress, else the progress queue."""
+        """Dedup consecutive identical lines (execute_code boilerplate), then queue."""
         ctx = self._ctx
-        sc = self._stream_consumer()
-        native = sc is not None and getattr(sc, "accepts_tool_progress", False)
         if msg == ctx.last_progress_msg[0]:
             ctx.repeat_count[0] += 1
-            if native:
-                sc.on_tool_progress(_append_progress_repeat_count(msg, ctx.repeat_count[0] + 1))
-            else:
-                ctx.progress_queue.put(("__dedup__", msg, ctx.repeat_count[0]))
+            ctx.progress_queue.put(("__dedup__", msg, ctx.repeat_count[0]))
             return
         ctx.last_progress_msg[0], ctx.repeat_count[0] = msg, 0
-        if native:
-            sc.on_tool_progress(msg)
-        else:
-            ctx.progress_queue.put(msg)
+        ctx.progress_queue.put(msg)
 
     # ── Slack-native task cards (progress-queue drain) ──────────────────────────────────────
 

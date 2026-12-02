@@ -137,7 +137,6 @@ plans/
 
 # Repo-level dotfiles that are git-only or dev-tooling config
 .gitattributes
-.hadolint.yaml
 
 # Debug/export artifacts — must never reach image layers (COPY . .)
 /log.txt

@@ -35,10 +35,6 @@ class RateLimitCreditsMixin:
         """Return the last captured RateLimitState, or None."""
         return self._rate_limit_state
 
-    def _capture_anthropic_response_headers(self, http_response: Any) -> None:
-        """Capture rate-limit state from Anthropic Messages response headers (the SDK's
-        aggregated ``Message`` drops them). Fail-open."""
-        self._capture_rate_limits(http_response)
 
     def _check_openrouter_cache_status(self, http_response: Any) -> None:
         """Log X-OpenRouter-Cache-Status; HITs count in ``_or_cache_hits``. Never raises."""
