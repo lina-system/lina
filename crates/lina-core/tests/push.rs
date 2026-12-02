@@ -3,8 +3,7 @@
 //! every message as the device's browser would (RFC 8291) and checks it against `PushMessage` of
 //! docs/api/push-client.yaml.
 
-#[expect(dead_code, reason = "these tests call no model")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "every core here starts with the push key")]
 mod server;
 mod support;

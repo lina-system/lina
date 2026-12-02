@@ -1,8 +1,7 @@
 //! The Desk's paths over the forge (lina#1422): the real `lina-core serve` with `--forge` over throwaway bare
 //! repositories, asserted by what the app and the forge observe.
 
-#[expect(dead_code, reason = "the core asks magpie nothing here")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(
     dead_code,
     reason = "these tests start their core with arguments and the gate"

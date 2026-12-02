@@ -3,8 +3,7 @@
 //! staged copy and the rows for the next pass, a second pass makes no second commit, and the read path returns the same
 //! bytes from the forge once the staged copy is gone.
 
-#[expect(dead_code, reason = "the core asks magpie nothing here")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(
     dead_code,
     reason = "these tests start their core with variables and arguments"
