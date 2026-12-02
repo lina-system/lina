@@ -2,6 +2,7 @@
 //! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
 //! this file only composes them.
 
+mod artifacts;
 mod devices;
 mod events;
 mod gate;
@@ -153,6 +154,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
+        .merge(artifacts::routes())
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())
@@ -177,6 +179,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
+    tokio::spawn(runner::judging(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

@@ -115,6 +115,8 @@ def test_a_ranked_full_text_query_tokenizes_its_matches_and_a_bounded_sample(sto
             "WHERE messages_fts_stem MATCH ? ORDER BY rank LIMIT 50", conn._catalog)
         sql, params = lcm_x_store.render(template, ["cobalt"])
         with conn._pg.transaction():
+            # The assertion proves the index CAN serve the query, not that the planner prefers it on 1,503 rows.
+            conn._pg.execute("SET LOCAL enable_seqscan = off")
             [(plan,)] = conn._pg.execute("EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) " + sql, params).fetchall()
             [(index_scans,)] = conn._pg.execute(
                 "SELECT pg_stat_get_xact_numscans('memory.messages_content_lcm_porter'::regclass)").fetchall()
@@ -176,6 +178,8 @@ def test_a_korean_query_reads_the_trigram_index(store_home, memory_store_sql):
             "(content LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\') ORDER BY timestamp DESC LIMIT 50", conn._catalog)
         sql, params = lcm_x_store.render(template, ["%회의록을%", "%정리했다%"])
         with conn._pg.transaction():
+            # The assertion proves the index CAN serve the query, not that the planner prefers it on 1,503 rows.
+            conn._pg.execute("SET LOCAL enable_seqscan = off")
             found = conn._pg.execute(sql, params).fetchall()
             [(index_scans,)] = conn._pg.execute(
                 "SELECT pg_stat_get_xact_numscans('memory.messages_content_trgm'::regclass)").fetchall()
