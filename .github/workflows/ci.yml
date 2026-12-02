@@ -107,6 +107,11 @@ jobs:
         run: cargo +1.100.0 fmt --all -- --check
       - name: Run Clippy
         run: cargo +1.100.0 clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Put the pinned ripgrep on PATH
+        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: ripgrep
       - name: Run Rust tests
         run: cargo +1.100.0 test --locked --workspace
 
@@ -313,7 +318,8 @@ jobs:
         run: cargo +1.100.0 test --locked --package lina-cli
 
       - name: Run the core's Rust tests
-        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212).
+        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
+        # the protected folders search_files leaves out (#1088); its rg is the one setup-pm put on PATH above.
         run: cargo +1.100.0 test --locked --package lina-core
 
       - name: Run macOS tests
