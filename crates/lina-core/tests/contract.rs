@@ -557,6 +557,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         b"\x89PNG\r\n\x1a\n a picture",
     )
     .unwrap();
+    fs::create_dir_all(home.join("person")).unwrap();
+    fs::write(
+        home.join("person/avatar.png"),
+        b"\x89PNG\r\n\x1a\n a picture",
+    )
+    .unwrap();
     // A run of that task holds one uploaded file.
     let run = store
         .shared(async |transaction| {
@@ -675,6 +681,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /agents/{agent}/avatar",
             succeeds: Call::to("/agents/alpha/avatar"),
             fails: Some(Call::to("/agents/nobody/avatar")),
+        },
+        Row {
+            file: "board",
+            operation: "GET /person/avatar",
+            succeeds: Call::to("/person/avatar"),
+            fails: None,
         },
         Row {
             file: "push",

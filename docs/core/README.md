@@ -26,6 +26,7 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `POST /api/lina/push/subscriptions/remove` of [`docs/api/push-client.yaml`](../api/push-client.yaml) ([push.md](push.md))
 - `PATCH /api/lina/work/settings` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/work/settings/rollback` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
+- `GET /api/lina/person/avatar` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
   `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
   token ([runner.md](runner.md), [judge.md](judge.md))
