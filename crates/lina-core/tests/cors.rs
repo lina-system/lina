@@ -20,6 +20,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 const WAIT: Duration = Duration::from_secs(10);
 const GLASSES: &str = "http://glasses.invalid";
 const OTHER: &str = "http://other.invalid";
+/// `bücher.invalid` as the browser sends it.
+const PUNY: &str = "http://xn--bcher-kva.invalid";
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
@@ -127,6 +129,27 @@ async fn a_matching_origin_is_answered_on_talk_and_the_socket() {
             .unwrap(),
         GLASSES
     );
+}
+
+#[tokio::test]
+async fn a_punycode_origin_is_the_one_the_browser_sends() {
+    let database = support::database("cors_puny");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = started(&database, &magpie, Some(PUNY));
+
+    let options = client()
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/alpha/talk", core.agents),
+        )
+        .header("origin", PUNY)
+        .header("access-control-request-method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(options.status(), 204);
+    assert_eq!(header(&options, "access-control-allow-origin"), PUNY);
 }
 
 #[tokio::test]
