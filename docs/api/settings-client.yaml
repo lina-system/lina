@@ -289,6 +289,25 @@ components:
               type: string
             message:
               type: string
+    Detail:
+      type: object
+      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
+      required: [detail]
+      properties:
+        detail:
+          type: string
+    ValidationError:
+      type: object
+      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
+      additionalProperties: false
+      required: [detail, errors]
+      properties:
+        detail:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/PathError"
     PathError:
       type: object
       additionalProperties: false
@@ -747,7 +766,8 @@ components:
           enum: [settings]
         kind:
           type: string
-          enum: [revised, rolled_back]
+          enum: [revised, rolled_back, outside]
+          description: The core sends `revised` and `rolled_back`. `outside` is the Python relay's, until it goes.
         id:
           type: string
           description: The revision, e.g. r42.
