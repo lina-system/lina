@@ -365,7 +365,7 @@ components:
         item. The core writes it, never an agent, at most once for each item in a conversation, and the app draws
         the card from the item it reads, so a change of the item writes no message. A report in the chat is an
         assistant message with a `ref` to a report: the app shows the report's `summary` and `title`
-        (GET /reports/{id}, `docs/api/work-client.yaml` Report), and `content` holds only the agent's line on what
+        (GET /reports/{id}, `docs/api/work-client.yaml` CoreReport), and `content` holds only the agent's line on what
         the person must do. A message the core writes with a `ref` belongs to no turn, and no model request
         includes it.
       properties:

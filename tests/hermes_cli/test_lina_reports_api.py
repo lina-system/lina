@@ -1,8 +1,7 @@
 """The client API's reports (lina#263, ``hermes_cli/web_routers/lina_reports.py``): ``GET /api/lina/reports/{id}``,
 ``GET /api/lina/reports?card=&goal=`` and the report page for a plain browser, behind the dashboard's sign-in. A
 private report is served only to the owner's session. Served JSON is validated against
-``docs/api/work-client.yaml`` without the ``card``, ``goal`` and ``page`` only the relay still answers; the store is
-the real Postgres of tests/_fixtures/memory_store.py.
+``docs/api/work-client.yaml``; the store is the real Postgres of tests/_fixtures/memory_store.py.
 """
 
 from __future__ import annotations
@@ -36,16 +35,8 @@ _COMPONENTS = _jsonschema(
     hermes_yaml.safe_load((REPO / "docs/api/work-client.yaml").read_text(encoding="utf-8"))["components"])
 
 
-_RELAY_ONLY = ("card", "goal", "page")
-
-
-def _contract(report: dict) -> dict:
-    return {k: v for k, v in report.items() if k not in _RELAY_ONLY}
-
-
 def _valid(name: str, data):
-    served = {"reports": [_contract(r) for r in data["reports"]]} if name == "ReportList" else _contract(data)
-    jsonschema.Draft7Validator({"$ref": f"#/components/schemas/{name}", "components": _COMPONENTS}).validate(served)
+    jsonschema.Draft7Validator({"$ref": f"#/components/schemas/{name}", "components": _COMPONENTS}).validate(data)
     return data
 
 
@@ -71,7 +62,6 @@ def test_a_report_is_served_with_its_newest_body_and_an_earlier_version_on_reque
     assert (current["body"], current["summary"], current["version"], current["shownVersion"]) == (
         "Second body.", "Costs fell 14% this week.", 2, 2)
     assert (current["agent"], current["card"], current["goal"]) == ("alpha", "t_one", "g_one")
-    assert current["item_id"] == current["goal"]
     assert current["page"] == f"/reports/{first.report_id}/page"
     assert [v["version"] for v in current["versions"]] == [1, 2]
     old = _valid("Report", client.get(f"/api/lina/reports/{first.report_id}?version=1").json())

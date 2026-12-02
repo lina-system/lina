@@ -21,7 +21,6 @@ from pm.store import current_target
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTIVATE = REPO_ROOT / "activate"
-ACTIVATE_FISH = REPO_ROOT / "activate.fish"
 SETUP_HERMES_SH = REPO_ROOT / "setup-hermes.sh"
 CANARY = "HERMES_PM_ACTIVATE_CANARY"
 
@@ -127,7 +126,7 @@ def isolated_checkout(tmp_path: Path) -> Path:
     shutil.copytree(REPO_ROOT / "pm", root / "pm", ignore=shutil.ignore_patterns("__pycache__"))
     (root / "hermes_cli").mkdir()
     (root / "scripts").mkdir()
-    for relative in ("activate", "activate.fish", "scripts/_activation.sh",
+    for relative in ("activate", "scripts/_activation.sh",
                      "hermes_constants.py", "hermes_cli/__init__.py",
                      "pm/environments.py", "hermes_cli/runtime_state.py"):
         shutil.copy2(REPO_ROOT / relative, root / relative)

@@ -3,7 +3,7 @@
 # process, one-way) both build on it; neither owns any of it.
 #
 #   hermes_sync REPO [FLAG]         bring the install up to date (setup-hermes.sh)
-#   hermes_compose_env REPO DIALECT print the composed environment, `sh` or `fish`
+#   hermes_compose_env REPO DIALECT print the composed environment, `sh`
 #   hermes_apply_env SCRIPT         evaluate a composed `sh` script into this shell
 #   hermes_activation_current REPO  is the inherited environment still REPO's?
 #   hermes_ensure_env REPO          sync, compose and apply unless it is current
@@ -47,7 +47,7 @@ hermes_bootstrap_python() {
 }
 
 # hermes_compose_env REPO DIALECT: print the environment of the installed state
-# as a script for a shell of DIALECT (`sh` or `fish`).
+# as a script for a shell of DIALECT (`sh`).
 hermes_compose_env() {
     local repo="$1" dialect="$2" python script
     python="$(hermes_bootstrap_python "$repo")" || {
