@@ -1,6 +1,8 @@
 //! The tools the core runs itself: one table from a tool's name to what the round needs of it.
 
 mod budget;
+mod checklist;
+mod clarify;
 mod file_policy;
 pub mod guard;
 #[cfg(feature = "test-tools")]
@@ -16,7 +18,7 @@ use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
 use crate::ask::Question;
-use crate::turn::Services;
+use crate::turn::{Services, Turn};
 
 /// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
 /// the result object. It never fails: a refusal is an object with an "error" string.
@@ -59,6 +61,7 @@ pub enum Progress {
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
     pub services: &'a Services,
+    pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
 }
 
@@ -83,6 +86,8 @@ impl Tools {
     /// name order.
     pub fn offered(needs: &Needs) -> Self {
         let mut tools = Self::new(needs.services.home.clone());
+        checklist::register(&mut tools, needs);
+        clarify::register(&mut tools);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);

@@ -27,7 +27,7 @@ const WITHDRAWN: &str =
     not(feature = "test-tools"),
     expect(
         dead_code,
-        reason = "no tool of the table asks yet; the probe of the tests does"
+        reason = "no tool of the table asks for approval yet; the probe of the tests does"
     )
 )]
 pub enum Question {
