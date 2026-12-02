@@ -1,6 +1,6 @@
 //! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits, machines, and schedules with
 //! their fires. These functions are its only writer. Each takes the caller's transaction, so a caller composes several
-//! changes and a message in one commit, then calls [`Store::appended`](crate::store::Store::appended). Each change
+//! changes and a message in one commit, and the store wakes the events sockets after it. Each change
 //! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
