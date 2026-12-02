@@ -32,10 +32,11 @@ pub struct ReadState {
 type Seen = HashMap<(PathBuf, u64, u64), (Identity, u64)>;
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    tools.register(
-        "read_file",
-        entry(needs.workdir.clone(), needs.services.home.clone()),
-    );
+    let mut entry = entry(needs.workdir.clone(), needs.services.home.clone());
+    entry
+        .description
+        .push_str(&super::desk_inbox(needs.services));
+    tools.register("read_file", entry);
 }
 
 /// read_file in the table: it reads beside other calls, and pages itself, so it has no result budget.

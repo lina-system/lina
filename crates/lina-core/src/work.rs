@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
-pub use artifact::{Artifact, artifact, artifact_add};
+pub use artifact::{Artifact, Touch, areas, artifact, artifact_add, artifact_lookup};
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use line::line_set;
 pub use machine::{

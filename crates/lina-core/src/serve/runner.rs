@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
+use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
@@ -83,7 +84,29 @@ struct Given {
     skills: Option<Skills>,
 }
 
-/// The claimed run with its skills. A run whose skills cannot be read is not given: it ends unverified.
+const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
+    JOIN work.tasks USING (task_id)
+    JOIN work.goals AS goals USING (goal_id)
+    WHERE runs.run_id = $1";
+
+async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, StoreError> {
+    let agent: String = transaction.query_one(AGENT, &[&run]).await?.get(0);
+    transaction
+        .query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+        .await?;
+    let role: String = transaction
+        .query_one(
+            "SELECT role FROM memory.agents WHERE agent_id = $1",
+            &[&agent],
+        )
+        .await?
+        .get(0);
+    transaction
+        .query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+        .await?;
+    Ok(role)
+}
+
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
@@ -92,7 +115,10 @@ async fn give(
     let skills = if claimed.skills.is_empty() {
         None
     } else {
-        match run_skills::gather(&home.join("skills"), &claimed.skills) {
+        let role = agent_role(transaction, claimed.run.0).await?;
+        match run_skills::gather(&home.join("skills"), &claimed.skills, |_, text| {
+            skills::role_may_start(text, &role)
+        }) {
             Ok(skills) => Some(skills),
             Err(error) => {
                 let cause = format!("skills: {error}");
