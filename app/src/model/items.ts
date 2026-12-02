@@ -45,12 +45,6 @@ const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
 const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
 
-/** A task's first run time, the start of the work a finished row took. */
-function startedAt(item: Item): number | null {
-  const runs = item.kind === "task" ? item.task.runs : [];
-  return runs.length ? Math.min(...runs.map((run) => run.at)) : null;
-}
-
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
   const state = workState(item.state);
@@ -59,8 +53,9 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
   return {
     agent: agentOf(item),
     ...(state === "stopped" || state === "waiting" ? { ask } : {}),
-    // A finished row counts its work from its first run to its end; any other counts from its last change.
-    elapsedSeconds: Math.max(0, ended ? item.since - (startedAt(item) ?? item.since) : at - item.since),
+    // An open row counts from its last change. The contract gives no task's start (a run's `at` is its last change), so
+    // how long a finished row took is not known: it counts nothing (lina-app#295).
+    elapsedSeconds: ended ? 0 : Math.max(0, at - item.since),
     ...(ended ? { endedAt: item.since } : {}),
     goalTitle,
     id: item.id,

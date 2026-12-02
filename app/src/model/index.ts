@@ -94,9 +94,8 @@ export interface CardRow {
   readonly startedAt: number | null;
   /** Waiting or stopped: when it entered that state or last beat. */
   readonly stateAt: number | null;
-  /** Done: when it ended and how long it took. */
+  /** Done: when it ended. How long it took is not known: the contract gives no task's start (lina-app#295). */
   readonly endedAt: number | null;
-  readonly totalSeconds: number | null;
   readonly now: string | null;
   /** The checked result line of a finished card. */
   readonly result: string | null;
@@ -568,7 +567,6 @@ function workCardRow(card: WorkCardSummary, detail: WorkCardDetail | undefined, 
     stateAt: card.state === "stopped" ? (lastBeat ?? base) : card.state === "done" ? null : base,
     // With neither the row's end nor a read detail, a finished card's end is unknown, not "just now" (lina-app#100).
     endedAt: card.state === "done" ? (ended ?? (detail ? receivedAt : null)) : null,
-    totalSeconds: card.state === "done" ? card.elapsedSeconds : null,
     now: card.plain.now,
     result: card.plain.result,
     progress: card.todoProgress.total > 0 ? { done: card.todoProgress.done, total: card.todoProgress.total } : null,

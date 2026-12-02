@@ -327,7 +327,6 @@ export const W = {
   latest: (time: string) => `최근 활동 ${time}`,
   allAgents: "전체",
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,
-  took: (time: string) => `소요 ${time}`,
   record: "기록",
   toolSteps: (n: number) => `도구 사용 ${n}번`,
   repeated: (n: number) => `×${n}`,

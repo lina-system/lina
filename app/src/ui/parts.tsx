@@ -5,7 +5,7 @@ import type { AppLabel } from "../data/http-source";
 import type { Store } from "../data/store";
 import { restatesReason, type CardRow, type ItemLine, type Model, type Section } from "../model";
 import { linkClick } from "../router";
-import { ago, duration, total } from "../time";
+import { ago, duration } from "../time";
 import { KIND_WORD, SEP, STATE_WORD, stateLabel, W } from "../words";
 import { ChevronIcon, CodeIcon, DeviceKindIcon, DocsIcon, ResearchIcon } from "./icons";
 import type { CardKind } from "../model/kind";
@@ -131,8 +131,8 @@ export function stateWords(state: WorkState, reason?: string | null, stop?: Card
 
 /**
  * A card's time on a list: a running card counts up (n분째); every other card says how long ago, a finished one how
- * long ago it ended (완료 · 20분 전). How long a finished card took is in its detail (cardTook). A row that reads the same
- * lines as another of its group says when it moved instead (CardRow.when, lina-app#152).
+ * long ago it ended (완료 · 20분 전). A row that reads the same lines as another of its group says when it moved instead
+ * (CardRow.when, lina-app#152).
  */
 export function cardTime(card: CardRow, now: number): string {
   if (card.when) return card.when;
@@ -141,11 +141,6 @@ export function cardTime(card: CardRow, now: number): string {
   if (card.state === "in_progress" && card.startedAt !== null) return duration(now - card.startedAt);
   if (card.state === "done") return card.endedAt !== null ? ago(now - card.endedAt) : "";
   return card.stateAt !== null ? ago(now - card.stateAt) : "";
-}
-
-/** How long a finished card took (20분 걸림), for its detail. */
-export function cardTook(card: CardRow): string {
-  return card.state === "done" && card.totalSeconds !== null ? W.took(total(card.totalSeconds)) : "";
 }
 
 /** A record's time beside its state; a planned one has not started, so none, as on a card's row (cardTime, lina-app#179). */
