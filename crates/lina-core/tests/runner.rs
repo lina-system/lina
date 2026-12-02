@@ -6,8 +6,7 @@
 //! past its wall time times out, and a stopped run ends its tool.
 
 mod lina_runner;
-#[expect(dead_code, reason = "the core asks magpie nothing here")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "this test starts its core with arguments only")]
 mod server;
 mod support;

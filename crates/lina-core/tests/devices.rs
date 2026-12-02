@@ -2,8 +2,7 @@
 //! runners, recorded for the machine's own runner to carry out. The real `lina-core serve` behind the owner-device gate,
 //! against a test store and a mock magpie; the machine's runner side is the record functions the test calls.
 
-#[expect(dead_code, reason = "these tests make no model call")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(
     dead_code,
     reason = "these tests start every core with its output in files"
