@@ -247,6 +247,11 @@ event has its schedule's id. A change to a goal or to one of its tasks, runs or 
 The work functions run in `Store::shared`: one transaction on a `lina_app` connection with no `lina.agent_id` set.
 It commits and rolls back as `Store::scoped` does; every table with the agent policy shows no row in it.
 
+A work machine's runner holds a run by its claim and a lease (`docs/api/runner.yaml`). Each poll renews the lease of
+every claim it sends, which moves no state and appends no event; an end report under a claim that does not hold the
+run changes nothing. The tick of `lina-core serve` rejects a `running` run whose lease ran out with cause `lost` and
+queues its task's next attempt, in one commit. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
+
 `lina-core serve` runs the scheduler's tick every 10 seconds, the first at start. Each schedule that is `on` and due
 fires in one transaction of its keeper: the guarded move of `next_due` to the first slot after now, the fire row of
 the latest due slot with the earlier due slots counted in `missed`, and the queued turn in the schedule's
