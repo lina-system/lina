@@ -117,7 +117,9 @@ paths:
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
             `preview`, all before the messages of the final answer. Once the turn is stored, one
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
-            `done`; a failed turn ends with `error` and `done`.
+            `done`; a failed turn ends with `error` and `done`. A message the core writes during the turn that points
+            at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows
+            at once with no delta: it is stored when it is written, so it stays when the turn fails.
           content:
             text/event-stream:
               schema:
@@ -153,7 +155,8 @@ paths:
         "200":
           description: >
             The owner's and the agent's messages in the order they were said; none (and no session) before the first
-            turn. The core answers the stored rows of the conversation's turns; the relay answers every page of the
+            turn. The core answers the stored rows of the conversation's turns and the messages that point (`ref`),
+            each after the reply that was last stored when it was written; the relay answers every page of the
             gateway's, the turns a compaction archived included.
           content:
             application/json:
@@ -311,10 +314,32 @@ components:
                 enum: [user, assistant]
               content:
                 type: string
-                description: As stored; the owner's turns start with the app's first line.
+                description: As stored; the owner's turns start with the app's first line. Empty for a card.
               timestamp:
                 type: number
                 nullable: true
+              ref:
+                $ref: "#/components/schemas/MessageRef"
+    MessageRef:
+      type: object
+      required: [kind, id]
+      additionalProperties: false
+      description: >
+        What a message points at: one item of the work view or one report. Only the core writes it, and a message
+        that points at nothing has no `ref`. A card is an assistant message with empty `content` and a `ref` to an
+        item. The core writes it, never an agent, at most once for each item in a conversation, and the app draws
+        the card from the item it reads, so a change of the item writes no message. A report in the chat is an
+        assistant message with a `ref` to a report: the app shows the report's `summary` and `title`
+        (GET /reports/{id}, `docs/api/work-client.yaml` Report), and `content` holds only the agent's line on what
+        the person must do. A message the core writes with a `ref` belongs to no turn, and no model request
+        includes it.
+      properties:
+        kind:
+          type: string
+          enum: [item, report]
+        id:
+          type: string
+          description: The item's id, or the report's (rep_ and 12 hex digits).
     TalkCarriedEvent:
       type: object
       required: [event, data]
@@ -387,6 +412,8 @@ components:
                     role:
                       type: string
                       enum: [assistant]
+                    ref:
+                      $ref: "#/components/schemas/MessageRef"
     AssistantDeltaEvent:
       type: object
       required: [event, data]
