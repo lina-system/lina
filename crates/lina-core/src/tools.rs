@@ -11,6 +11,7 @@ mod patch;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod report;
 mod schedule_set;
 mod search_files;
 mod terminal;
@@ -33,6 +34,7 @@ pub use terminal::{Shells, end_terminals};
 
 use crate::ask::Question;
 use crate::frames::Frame;
+use crate::store::AgentId;
 use crate::turn::{Services, Turn};
 use checkpoint::Checkpoint;
 
@@ -87,6 +89,7 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub agent: &'a AgentId,
     /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
     pub conversation: Uuid,
     /// The turn's frames, where an MCP call asks the person a server's questions.
@@ -132,6 +135,7 @@ impl Tools {
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        report::register(&mut tools, needs);
         schedule_set::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);

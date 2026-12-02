@@ -28,6 +28,8 @@ mod mcp_refresh;
 mod parts;
 #[path = "talk/patch.rs"]
 mod patch;
+#[path = "talk/point.rs"]
+mod point;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]

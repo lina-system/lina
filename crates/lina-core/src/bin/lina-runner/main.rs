@@ -200,7 +200,9 @@ impl Runner {
             if let Some(before) = before {
                 let _ = before.await;
             }
-            if let Some(report) = drive::drive(&folder, given, tool, limits, &mut stopped).await {
+            if let Some(report) =
+                drive::drive(&core, &folder, given, tool, limits, &mut stopped).await
+            {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));
             }

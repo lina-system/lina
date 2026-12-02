@@ -3,7 +3,7 @@
 
 import uuid
 
-from hermes_state_store import MessageStore, move_agent_rows
+from hermes_state_store import MIN_COLLECT_DAYS, MessageStore, move_agent_rows
 
 _AGED = "now() - interval '40 days'"
 
@@ -45,3 +45,23 @@ def test_a_rename_moves_the_state_db_rows_and_leaves_the_core_turn_rows(memory_s
     assert move_agent_rows("alpha", "beta") == ["agent:beta:plain"]
     assert memory_store_sql("SELECT uid, agent_id FROM memory.messages ORDER BY uid") == [
         ("agent:alpha:core", "alpha"), ("agent:beta:plain", "beta")]
+
+
+def test_a_pointing_message_of_the_core_is_neither_collected_nor_moved(memory_store_sql):
+    """lina#1364: a pointing message has no turn and no state.db row, so its source keeps the state.db paths off it."""
+    uid, conversation = f"core:alpha:{uuid.uuid4().hex}", str(uuid.uuid4())
+    memory_store_sql(
+        "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content,"
+        " content_sha256, ts, observed_at, native)"
+        " VALUES (%s, 'core', 'alpha', %s, %s, 'assistant', 'agent', 'Read the report.',"
+        f" encode(sha256(convert_to('Read the report.', 'UTF8')), 'hex'), {_AGED}, {_AGED},"
+        """ '{"ref": {"kind": "report", "id": "rep_0123456789ab"}}')""",
+        (uid, conversation, conversation))
+    store = MessageStore("alpha")
+    try:
+        assert store.collect_unreferenced(lambda _uids: set(), older_than_days=MIN_COLLECT_DAYS) == 0
+    finally:
+        store.close()
+
+    move_agent_rows("alpha", "beta")
+    assert memory_store_sql("SELECT uid, agent_id FROM memory.messages") == [(uid, "alpha")]

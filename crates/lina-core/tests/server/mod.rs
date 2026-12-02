@@ -105,7 +105,14 @@ impl Core {
         Self::launch(database, magpie, &[], args)
     }
 
-    fn launch(database: &Database, magpie: &Magpie, vars: &[(&str, &str)], args: &[&str]) -> Self {
+    /// A core with both these variables and these arguments.
+    #[allow(dead_code, reason = "not every test binary sets both")]
+    pub fn launch(
+        database: &Database,
+        magpie: &Magpie,
+        vars: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
         let mut child = command(database, magpie)
             .args(args)
             .envs(vars.iter().copied())
