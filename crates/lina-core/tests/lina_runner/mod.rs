@@ -1,0 +1,154 @@
+//! A work machine for the tests: the real `lina-runner` in a folder of its own, a stand-in coding tool first on its
+//! PATH, and a local bare repository as a task's repo. Git gets its identity from the environment, never from the
+//! machine's git config.
+
+use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Child, Command};
+
+use crate::server::Core;
+
+/// Git's identity and an empty config, for the test's own git and for the runner, its git and the stand-in.
+const GIT: [(&str, &str); 6] = [
+    ("GIT_AUTHOR_NAME", "Stand-in"),
+    ("GIT_AUTHOR_EMAIL", "stand-in@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Stand-in"),
+    ("GIT_COMMITTER_EMAIL", "stand-in@example.invalid"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
+/// The stand-in coding tool, installed as `claude`: it prints its arguments, so log.txt shows them, then runs its
+/// brief, which comes on standard input, as a shell script. Every sleep a test writes in a brief is 20 seconds at most.
+const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nexec /bin/sh -e\n";
+
+/// A folder of the test's own under the target's tmp, removed when dropped.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(name: &str) -> Self {
+        let path =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("runner-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What git printed, trimmed; panics when it fails.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .envs(GIT)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The commit a branch of the repository points at, if it has the branch.
+pub fn tip(repo: &Path, branch: &str) -> Option<String> {
+    let output = Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(repo)
+        .envs(GIT)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+}
+
+/// A bare repository whose default branch `main` has one commit, and whose branch `feature` has one more.
+pub fn origin(scratch: &Path) -> PathBuf {
+    let seed = scratch.join("seed");
+    fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    fs::write(seed.join("README.md"), "seed\n").unwrap();
+    git(&seed, &["add", "README.md"]);
+    git(&seed, &["commit", "-qm", "seed"]);
+    git(&seed, &["checkout", "-qb", "feature"]);
+    fs::write(seed.join("feature.txt"), "feature\n").unwrap();
+    git(&seed, &["add", "feature.txt"]);
+    git(&seed, &["commit", "-qm", "feature"]);
+    git(&seed, &["checkout", "-q", "main"]);
+    let origin = scratch.join("origin.git");
+    git(
+        scratch,
+        &["clone", "-q", "--bare", "seed", origin.to_str().unwrap()],
+    );
+    origin
+}
+
+/// A bin folder holding the stand-in under the name `claude`.
+pub fn stand_in(scratch: &Path) -> PathBuf {
+    let bin = scratch.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let tool = bin.join("claude");
+    fs::write(&tool, STAND_IN).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// `lina-runner run` on one machine's folder, killed when dropped.
+pub struct Runner {
+    child: Child,
+}
+
+impl Runner {
+    /// Writes the folder's state.json and starts the runner with `bin` first on its PATH and these flags.
+    pub fn start(
+        folder: &Path,
+        core: &Core,
+        token: &str,
+        room: u32,
+        bin: &Path,
+        flags: &[&str],
+    ) -> Self {
+        fs::create_dir_all(folder).unwrap();
+        let base = core.agents.strip_suffix("/api/lina/agents").unwrap();
+        let state = serde_json::json!({"core": base, "token": token, "room": room});
+        fs::write(folder.join("state.json"), state.to_string()).unwrap();
+        let path = env::join_paths(
+            [bin.to_owned()]
+                .into_iter()
+                .chain(env::split_paths(&env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_lina-runner"))
+            .arg("run")
+            .arg(folder)
+            .args(flags)
+            .env("PATH", path)
+            .envs(GIT)
+            .spawn()
+            .unwrap();
+        Self { child }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
