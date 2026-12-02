@@ -278,6 +278,20 @@ test("talk posts the message with the session token and reads the reply off the 
   expect(await source.talk("none", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
 });
 
+test("stop posts no body and takes 204 as success", async () => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+  expect(await source.stopAgentTalk("ag-1")).toEqual({ ok: true, data: null });
+  expect(calls[0].url).toBe("/api/lina/agents/ag-1/talk/stop");
+  expect(calls[0].init.method).toBe("POST");
+  expect(calls[0].init.body).toBeUndefined();
+  expect((calls[0].init.headers as Record<string, string>)["X-Hermes-Session-Token"]).toBe("token-a");
+});
+
 const WRITTEN = { ok: true, changes: [{ path: "devices.workers.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
 
 test("a settings write is a merge patch (or a bare rollback) with the ETag of the settings read last as If-Match, never another revision's", async () => {

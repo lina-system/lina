@@ -1863,6 +1863,40 @@ button:disabled {
   color: var(--label-2);
 }
 
+/* 중단, the same round control as 보내기, in the field fill so 보내기 stays the accent. */
+.talk-stop {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--label);
+}
+
+.talk-stop svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 이 다음에, one quiet word on the field's row while a reply streams and the field has text. */
+.talk-after {
+  flex: none;
+  align-self: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.talk-after[aria-pressed="true"] {
+  color: var(--label);
+}
+
 /* Whole-pixel lines: one line, its padding and its border stay within the 44 px a phone's field is. */
 .stack .talk-form .note.is-inline textarea {
   min-height: 44px;
@@ -1872,7 +1906,8 @@ button:disabled {
   line-height: 22px;
 }
 
-.stack .talk-send {
+.stack .talk-send,
+.stack .talk-stop {
   width: 44px;
   height: 44px;
 }

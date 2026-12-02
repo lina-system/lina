@@ -77,30 +77,118 @@ const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }>
   none: { status: 409, code: "no_owning_agent" },
 };
 
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
+/**
+ * Wait `ms`, or return early when `stop` aborts (the owner stopped the turn). `signal` aborting still rejects, so a
+ * reader that went away does not look like a stop.
+ */
+function wait(ms: number, signal?: AbortSignal, stop?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (stop?.aborted) return resolve();
     if (signal?.aborted) return reject(signal.reason);
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", stop);
-      resolve();
-    }, ms);
-    const stop = () => {
+    const timer = setTimeout(finish, ms);
+    const onCaller = () => {
       clearTimeout(timer);
+      stop?.removeEventListener("abort", onStop);
       reject(signal?.reason);
     };
-    signal?.addEventListener("abort", stop, { once: true });
+    const onStop = () => finish();
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onCaller);
+      stop?.removeEventListener("abort", onStop);
+      resolve();
+    }
+    signal?.addEventListener("abort", onCaller, { once: true });
+    stop?.addEventListener("abort", onStop, { once: true });
   });
 }
 
+/** The one turn in flight for an agent's app conversation, shared by the window and a to-do's 대화. */
+interface TalkLane {
+  readonly controller: AbortController;
+  readonly done: Promise<void>;
+  settle: () => void;
+  stopped: boolean;
+  closed: boolean;
+}
+
+const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>();
+
+function talkLanesOf(scene: Scene): Map<string, TalkLane> {
+  let lanes = talkLanes.get(scene);
+  if (!lanes) talkLanes.set(scene, (lanes = new Map()));
+  return lanes;
+}
+
+function openTalkLane(scene: Scene, agent: string): TalkLane {
+  let settle!: () => void;
+  const done = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const lane: TalkLane = { controller: new AbortController(), done, settle, stopped: false, closed: false };
+  talkLanesOf(scene).set(agent, lane);
+  return lane;
+}
+
+function closeTalkLane(scene: Scene, agent: string, lane: TalkLane): void {
+  if (lane.closed) return;
+  lane.closed = true;
+  const lanes = talkLanesOf(scene);
+  if (lanes.get(agent) === lane) lanes.delete(agent);
+  lane.settle();
+}
+
+/** `run.cancelled` then `done`. Item talk's event type has no `delivery`, so a steered or queued start is the same shape with the field added. */
+function withDelivery(event: TalkEvent, delivery: "steered" | "queued"): TalkEvent {
+  if (event.event !== "talk.started") return event;
+  return { ...event, data: { ...event.data, delivery } } as unknown as TalkEvent;
+}
+
+function cancelledFrames<E extends { event: string; data: object }>(session: string, run: string, ts: number): E[] {
+  return [
+    { event: "run.cancelled", data: { session_id: session, run_id: run, seq: 1, ts, message_id: `stop-${run}` } },
+    { event: "done", data: { session_id: session, run_id: run, seq: 2, ts } },
+  ] as unknown as E[];
+}
+
+/** Play `frames` one `TALK_FRAME_MS` apart. A stop yields `run.cancelled` and `done` instead of the frames still left. */
+async function* playTurn<E extends { event: string; data: object }>(scene: Scene, agent: string, frames: readonly E[], lane: TalkLane, signal: AbortSignal | undefined, onFrame?: (frame: E) => void): AsyncGenerator<E> {
+  const seed = frames.find((frame) => frame.event === "run.started") ?? frames[0];
+  const data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
+  const session = data?.session_id ?? `app-${agent}`;
+  const run = data?.run_id ?? `run-${agent}-stop`;
+  const ts = typeof data?.ts === "number" ? data.ts : 0;
+  const stopped = () => cancelledFrames<E>(session, run, ts);
+  try {
+    for (const frame of frames) {
+      await wait(TALK_FRAME_MS, signal, lane.controller.signal);
+      if (lane.stopped) {
+        yield* stopped();
+        return;
+      }
+      onFrame?.(frame);
+      yield frame;
+    }
+  } catch (error) {
+    if (lane.stopped) {
+      yield* stopped();
+      return;
+    }
+    throw error;
+  } finally {
+    closeTalkLane(scene, agent, lane);
+  }
+}
+
 /** The frames the core relays for one turn, in its order: talk.started, the gateway's run, talk.carried after the reply, done. */
-export function syntheticTalkFrames(item: { id: string; title: string }, agent: string, message: string, ts: number): TalkEvent[] {
+export function syntheticTalkFrames(item: { id: string; title: string }, agent: string, message: string, ts: number, suffix = ""): TalkEvent[] {
   const session = `app-${agent}`;
-  const run = `run-${item.id}-${ts}`;
-  const messageId = `msg-${item.id}-${ts}`;
+  const run = `run-${item.id}-${ts}${suffix}`;
+  const messageId = `msg-${item.id}-${ts}${suffix}`;
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { item: { id: item.id, title: item.title }, agent, session_id: session, message_id: `user-${item.id}-${ts}` } },
+    { event: "talk.started", data: { item: { id: item.id, title: item.title }, agent, session_id: session, message_id: `user-${item.id}-${ts}${suffix}` } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...TALK_REPLY_DELTAS.map((delta): TalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -118,14 +206,14 @@ export const AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일
 export const APP_FIRST_LINE = "[LINA app]";
 
 /** The frames of one turn in the owner's window on an agent: like a to-do's, with no item and nothing carried. */
-export function syntheticAgentTalkFrames(agent: string, message: string, ts: number): AgentTalkEvent[] {
+export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = ""): AgentTalkEvent[] {
   const session = `app-${agent}`;
-  const run = `run-${agent}-${ts}`;
-  const messageId = `msg-${agent}-${ts}`;
+  const run = `run-${agent}-${ts}${suffix}`;
+  const messageId = `msg-${agent}-${ts}${suffix}`;
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { agent, session_id: session, message_id: `user-${agent}-${ts}` } },
+    { event: "talk.started", data: { agent, session_id: session, message_id: `user-${agent}-${ts}${suffix}` } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...AGENT_REPLY_DELTAS.map((delta): AgentTalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -323,6 +411,8 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   /** The revision of the settings this page read last: what its If-Match names. */
   private settingsRead: string | null = null;
+  /** Distinguishes two messages sent in the same second so their history ids do not collide. */
+  private talkSerial = 0;
   /** `&settings=stale`: another device still has to write before this page's first write. */
   private staleNext: boolean;
   /** `&settings=race`: another device still has to write right after this page's first write lands. */
@@ -470,7 +560,8 @@ export class SyntheticSource implements Source {
   /**
    * One talk turn like the core's: the same refusals, then the frames one TALK_FRAME_MS apart on timers, so fake
    * timers step through it. The exchange lives in the agent's conversation, not in the work record: the scene does
-   * not change.
+   * not change. A message sent while that conversation already has a turn steers it, or waits behind it when
+   * `after_this` is set.
    */
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult> {
     const row = this.scene.rows.find((each) => each.id === id);
@@ -480,19 +571,11 @@ export class SyntheticSource implements Source {
     if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
     if (this.talkRefusal) return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
     const agent = row.doer ?? row.owner;
+    const ahead = talkLanesOf(this.scene).get(agent);
+    if (ahead) return { ok: true, events: this.followTalk(row, agent, message, ahead, body.after_this, signal) };
+    const lane = openTalkLane(this.scene, agent);
     const frames = syntheticTalkFrames(row, agent, message, nowSeconds());
-    const over = () => this.talked(agent);
-    async function* events(): AsyncGenerator<TalkEvent> {
-      try {
-        for (const frame of frames) {
-          await wait(TALK_FRAME_MS, signal);
-          yield frame;
-        }
-      } finally {
-        over();
-      }
-    }
-    return { ok: true, events: events() };
+    return { ok: true, events: this.ownTurn(agent, frames, lane, signal) };
   }
 
   /** A turn in the owner's window on an agent: the same refusals as the core, then the frames on timers. */
@@ -502,22 +585,96 @@ export class SyntheticSource implements Source {
     if (!message) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
     if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
     if (this.talkRefusal === "busy" || this.talkRefusal === "down") return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
+    const ahead = talkLanesOf(this.scene).get(agent);
+    if (ahead) return { ok: true, events: this.followAgent(agent, message, ahead, body.after_this, signal) };
     const at = nowSeconds();
+    const lane = openTalkLane(this.scene, agent);
     const frames = syntheticAgentTalkFrames(agent, message, at);
-    const kept = this.agentHistory(agent);
+    const userId = `user-${agent}-${at}`;
+    return { ok: true, events: this.ownTurn(agent, frames, lane, signal, (frame) => this.keepReply(agent, userId, message, at, frame)) };
+  }
+
+  /** 204 either way. The live turn's stream ends with `run.cancelled`. */
+  stopAgentTalk(agent: string): Promise<WriteResult<null>> {
+    const lane = talkLanesOf(this.scene).get(agent);
+    if (lane) {
+      lane.stopped = true;
+      lane.controller.abort();
+    }
+    return Promise.resolve({ ok: true, data: null });
+  }
+
+  private keepReply(agent: string, userId: string, message: string, at: number, frame: TalkEvent | AgentTalkEvent): void {
+    if (frame.event !== "assistant.completed") return;
+    this.agentHistory(agent).push({ id: userId, role: "user", content: `${APP_FIRST_LINE}\n${message}`, timestamp: at }, { id: frame.data.message_id, role: "assistant", content: frame.data.content, timestamp: nowSeconds() });
+  }
+
+  private ownTurn<E extends TalkEvent | AgentTalkEvent>(agent: string, frames: readonly E[], lane: TalkLane, signal: AbortSignal | undefined, onFrame?: (frame: E) => void): AsyncGenerator<E> {
+    const scene = this.scene;
     const over = () => this.talked(agent);
-    async function* events(): AsyncGenerator<AgentTalkEvent> {
+    return (async function* () {
       try {
-        for (const frame of frames) {
-          await wait(TALK_FRAME_MS, signal);
-          if (frame.event === "assistant.completed") kept.push({ id: `user-${agent}-${at}`, role: "user", content: `${APP_FIRST_LINE}\n${message}`, timestamp: at }, { id: frame.data.message_id, role: "assistant", content: frame.data.content, timestamp: nowSeconds() });
-          yield frame;
-        }
+        yield* playTurn(scene, agent, frames, lane, signal, onFrame);
       } finally {
         over();
       }
+    })();
+  }
+
+  /** A message sent while `ahead` runs. Steered: the running turn takes it. Queued: it waits, then runs as its own turn. */
+  private followAgent(agent: string, message: string, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal): AsyncGenerator<AgentTalkEvent> {
+    const at = nowSeconds();
+    const suffix = `-${(this.talkSerial += 1)}`;
+    const frames = syntheticAgentTalkFrames(agent, message, at, suffix);
+    const started = frames[0];
+    const userId = started.event === "talk.started" ? started.data.message_id ?? `user-${agent}-${at}${suffix}` : `user-${agent}-${at}${suffix}`;
+    if (!afterThis) {
+      const session = `app-${agent}`;
+      return (async function* () {
+        if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
+        yield { event: "done", data: { session_id: session, run_id: `steer-${userId}`, seq: 1, ts: at } };
+      })();
     }
-    return { ok: true, events: events() };
+    const queued = started.event === "talk.started" ? { ...started, data: { ...started.data, message_id: userId, delivery: "queued" as const } } : started;
+    return this.queueAfter(agent, ahead, queued, frames.slice(1), signal, (frame) => this.keepReply(agent, userId, message, at, frame));
+  }
+
+  private followTalk(row: { id: string; title: string }, agent: string, message: string, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal): AsyncGenerator<TalkEvent> {
+    const at = nowSeconds();
+    const suffix = `-${(this.talkSerial += 1)}`;
+    const frames = syntheticTalkFrames(row, agent, message, at, suffix);
+    const started = frames[0];
+    if (!afterThis) {
+      const session = `app-${agent}`;
+      const userId = started.event === "talk.started" ? started.data.message_id : `user-${row.id}-${at}${suffix}`;
+      return (async function* () {
+        yield withDelivery(started, "steered");
+        yield { event: "done", data: { session_id: session, run_id: `steer-${userId}`, seq: 1, ts: at } };
+      })();
+    }
+    const queued = withDelivery(started, "queued");
+    return this.queueAfter(agent, ahead, queued, frames.slice(1), signal);
+  }
+
+  private queueAfter<E extends TalkEvent | AgentTalkEvent>(agent: string, ahead: TalkLane, started: E, rest: readonly E[], signal: AbortSignal | undefined, onFrame?: (frame: E) => void): AsyncGenerator<E> {
+    const scene = this.scene;
+    const over = () => this.talked(agent);
+    return (async function* () {
+      yield started;
+      await ahead.done;
+      if (signal?.aborted) return;
+      if (ahead.stopped) {
+        const session = "session_id" in started.data && typeof started.data.session_id === "string" ? started.data.session_id : `app-${agent}`;
+        yield* cancelledFrames<E>(session, `run-${agent}-stop`, 0);
+        return;
+      }
+      const lane = openTalkLane(scene, agent);
+      try {
+        yield* playTurn(scene, agent, rest, lane, signal, onFrame);
+      } finally {
+        over();
+      }
+    })();
   }
 
   /**
