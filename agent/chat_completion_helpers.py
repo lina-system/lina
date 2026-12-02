@@ -1418,34 +1418,16 @@ def _fallback_reason_text(reason: FailoverReason | None) -> str:
 
 
 def _fallback_api_mode_hint(fb: dict, fb_provider: str, fb_base_url_hint: Optional[str]) -> tuple[bool, str]:
-    """(explicit, api_mode) for a fallback entry. An explicit ``api_mode`` always wins (even
-    "chat_completions") and suppresses later re-detection."""
-    from hermes_cli.runtime_provider import _get_named_custom_provider, _parse_api_mode
-    # Entries accept the same ``api_mode`` / ``transport`` spellings as ``providers.<name>``.
-    explicit = _parse_api_mode(fb.get("api_mode") or fb.get("transport"))
-    if explicit:
-        return True, explicit
-    # A named ``providers.<name>`` block declares its wire once (``api_mode``/``transport``); a
-    # fallback entry naming that provider inherits it instead of being re-detected from the host
-    # (#33062, #81932: a declared relay on a plain host was downgraded to chat_completions while
-    # resolve_provider_client had already built the declared client).
-    if fb_provider and fb_provider not in {"custom", "moa"}:
-        declared = (_get_named_custom_provider(fb_provider) or {}).get("api_mode")
-        if declared:
-            return True, declared
-    return False, "chat_completions"
+    """(explicit, api_mode) for a fallback entry. Entries accept the same ``api_mode`` / ``transport``
+    spellings as ``providers.<name>``; a removed transport fails here."""
+    from hermes_cli.removed_routes import raise_if_removed
+    declared = fb.get("api_mode") or fb.get("transport")
+    raise_if_removed(api_mode=declared)
+    return bool(declared), "chat_completions"
 
 
 def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_url: str) -> str:
-    """Re-detect api_mode from provider / resolved base URL / model when the hint pass
-    landed on the chat_completions default (never called for an explicit api_mode)."""
-    from hermes_cli.models import opencode_model_api_mode
-    from hermes_cli.runtime_provider_custom import _opencode_family_for_custom
-    opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
-    if opencode_family is not None:
-        # OpenCode Zen/Go/free pick the wire per model; the primary /model path already
-        # re-derives per model — the fallback wire must agree (#102148).
-        return opencode_model_api_mode(opencode_family, fb_model)
+    """api_mode for a fallback entry once its base URL is resolved: chat completions is the only wire."""
     return "chat_completions"
 
 

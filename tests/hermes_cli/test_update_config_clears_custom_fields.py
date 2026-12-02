@@ -4,11 +4,6 @@ When the user switches from a custom provider (e.g. MiniMax with
 ``api_mode: plugin_dialect``, ``api_key: mxp-...``) to a built-in
 provider (e.g. OpenRouter), the stale ``api_key`` and ``api_mode`` would
 otherwise override the new provider's credentials and transport choice.
-
-Built-in providers that legitimately need a specific ``api_mode`` (copilot,
-xai) compute it at request-resolution time in
-``_copilot_runtime_api_mode`` / ``_detect_api_mode_for_url``, so removing
-the persisted value here is safe.
 """
 
 from __future__ import annotations

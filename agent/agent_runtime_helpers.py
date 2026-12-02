@@ -1759,9 +1759,7 @@ def _persist_switch_billing_route(agent) -> None:
         logger.warning("Failed to persist billing route after model switch", exc_info=True)
 
 
-def switch_model(
-    agent, new_model, new_provider, api_key='', base_url='', api_mode=''
-):
+def switch_model(agent, new_model, new_provider, api_key='', base_url=''):
     """Switch the model/provider in-place for a live agent (rebuild clients, caching flags,
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch

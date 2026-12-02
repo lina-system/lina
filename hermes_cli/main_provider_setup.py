@@ -63,41 +63,6 @@ def _ask_index(prompt: str, count: int, *, echo_cancel: bool):
             return _CANCELLED
 
 
-# (mode value, label, description, accepted answers); "" = auto-detect
-_CUSTOM_API_MODES = (
-    ("", "Auto-detect", "Use Hermes URL heuristics; best for standard OpenAI-compatible endpoints.",
-     ("1", "auto", "detect", "auto-detect")),
-    ("chat_completions", "Chat Completions", "Use /chat/completions for standard OpenAI-compatible servers.",
-     ("2", "chat", "chat_completions", "completions")))
-_CUSTOM_API_MODE_ANSWERS = {answer: value for value, _, _, answers in _CUSTOM_API_MODES for answer in answers}
-
-
-def _prompt_custom_api_mode_selection(base_url: str, current_api_mode: str = "") -> Optional[str]:
-    """Prompt for a custom provider API mode: an explicit mode string, or None for auto-detect."""
-    from hermes_cli.runtime_provider import _detect_api_mode_for_url
-    detected_mode = _detect_api_mode_for_url(base_url)
-    default_mode = str(current_api_mode or "").strip().lower() or detected_mode or ""
-
-    _say("", "Select API compatibility mode:")
-    for idx, (value, label, description, _answers) in enumerate(_CUSTOM_API_MODES, 1):
-        markers = [m for m, hit in (("detected", value == detected_mode), ("current", value == default_mode)) if hit]
-        suffix = f" [{' / '.join(markers)}]" if markers else ""
-        _say(f"  {idx}. {label}{suffix}", f"     {description}")
-
-    try:
-        raw = input("Choice [1-3, Enter to keep current/detected]: ").strip().lower()
-    except (KeyboardInterrupt, EOFError):
-        print("\nCancelled.")
-        raise
-
-    if not raw:
-        return default_mode or None
-    if raw in _CUSTOM_API_MODE_ANSWERS:
-        return _CUSTOM_API_MODE_ANSWERS[raw] or None
-    print(f"Invalid API mode choice: {raw}. Falling back to auto-detect.")
-    return None
-
-
 def _prompt_reasoning_effort_selection(efforts, current_effort="", *, default_label=""):
     """Prompt for a reasoning effort. Returns a level, 'none', "" (only with *default_label*: the
     "use the provider default" row), or None to keep current."""

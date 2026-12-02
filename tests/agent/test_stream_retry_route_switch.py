@@ -61,7 +61,7 @@ def test_stream_retry_does_not_replay_stale_route_after_switch_model():
         sent.append((kwargs["model"], agent.base_url))
         with patch("agent.model_metadata.get_model_context_length", return_value=128000):
             agent.switch_model("kimi-k2.6", "kimi-coding", api_key="k",
-                               base_url="https://api.moonshot.ai/v1", api_mode="chat_completions")
+                               base_url="https://api.moonshot.ai/v1")
         raise httpx.ReadError("stale stream killed")
 
     with pytest.raises(httpx.ReadError):

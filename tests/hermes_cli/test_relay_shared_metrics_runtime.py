@@ -1792,7 +1792,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
     assert end[2] == {
         "call_role": "primary",
         "error_class": "model_not_found",
-        "model": "custom",  # magpie's model ids are user-named
+        "model": "gpt-5",
         "outcome": "success",
         "provider": "magpie",
         "ttft_bucket": "unknown",
@@ -2445,7 +2445,7 @@ def test_task_retry_count_survives_provider_fallback_ordinal_reset(direct_runtim
         event for event in direct_runtime.events if event[0] == "llm.call_end"
     ]
     assert {k: model_end[2][k] for k in ("model", "outcome", "provider")} == {
-        "model": "custom",  # magpie's model ids are user-named
+        "model": "gpt-5",
         "outcome": "success",
         "provider": "magpie",
     }

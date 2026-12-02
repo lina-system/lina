@@ -379,10 +379,6 @@ def _show_model_picker(cli, ctx, force_refresh: bool) -> None:
             ctx, probe_custom_providers=force_refresh,
             probe_current_custom_provider=not force_refresh,
             capabilities=True,  # the effort step hides itself on reasoning-free routes
-            for_picker=True,
-            # Visibility only, not a faster probe: this call live-probes the current custom
-            # endpoint, which historically enjoyed the full 5s discovery budget (#103843).
-            fast_custom_probe=False,
         )["providers"]
     except Exception:
         providers = []
@@ -520,7 +516,7 @@ class CLIModelSwitchMixin:
             try:
                 self.agent.switch_model(
                     new_model=self.model, new_provider=self.provider, api_key=self.api_key or "",
-                    base_url=self.base_url or "", api_mode=self.api_mode or "")
+                    base_url=self.base_url or "")
             except Exception:
                 logger.debug("In-place agent model swap on resume failed", exc_info=True)
         msg = t("cli.model.restored_from_session", model=stored_model)
@@ -645,7 +641,7 @@ class CLIModelSwitchMixin:
                 restored = agent.switch_model(
                     new_model=snapshot.get("model", ""), new_provider=snapshot.get("provider", ""),
                     api_key=snapshot.get("api_key", ""), base_url=snapshot.get("base_url", ""),
-                    api_mode=snapshot.get("api_mode", ""), once=True, restore=True)
+                    once=True, restore=True)
             except Exception as exc:  # health: allow BLE001 -- runs in the turn's finally; reported below
                 logger.warning("CLI one-turn model restore failed: %s", exc)
                 restored = exc
@@ -727,7 +723,7 @@ class CLIModelSwitchMixin:
             try:
                 fields = dict(
                     new_model=result.new_model, new_provider=result.target_provider,
-                    api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode)
+                    api_key=result.api_key, base_url=result.base_url)
                 if getattr(self, "_model_switch_one_turn", False):
                     # The CLI and agent show the resolved model; the admission sends the alias.
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
