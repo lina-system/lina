@@ -1,9 +1,12 @@
 # The events socket
 
 `GET /api/lina/events` is the WebSocket of `ChangeMessage` in [`docs/api/board-client.yaml`](../api/board-client.yaml).
-It takes the token in `X-Hermes-Session-Token` or as `?token=`, because a browser cannot set a header on a
-WebSocket; without it the request is answered `401 unauthorized` before the upgrade. The talk paths do not take
-`?token=`.
+It takes the token in `X-Hermes-Session-Token`, or a one-time ticket as `?ticket=`. A browser cannot set a header
+on a WebSocket, so it calls `POST /api/lina/events/ticket` with the token and gets `{ticket, expires_in}`. The
+ticket is 32 random bytes. It works once and lasts 30 seconds, or the number of seconds
+`lina-core serve --ticket-life <seconds>` names. A used, expired or unknown ticket, a missing credential, or
+`?token=` is answered `401 unauthorized` before the upgrade.
+The talk paths do not take `?ticket=` or `?token=`.
 
 The cursor is the `seq` of the last event the socket was sent, in decimal. With no `since`, the first message is a
 batch at the last `seq` with no events. With a `since` the core can read, it is the events after it, in order. Any
