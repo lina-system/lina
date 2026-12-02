@@ -52,21 +52,13 @@ class TestFallbackReasoningOverride:
         assert result is None  # caller falls back to global
 
 
-    def test_fallback_recovery_restores_primary_reasoning(self):
-        """After fallback + restore_primary_runtime, reasoning_config returns to primary's value.
-
-        This tests the integration of Task 6 (_primary_runtime snapshot) with
-        Task 6b (fallback re-resolution). The full cycle:
-        1. Primary model = gemini-flash, reasoning = medium
-        2. /model switch → _primary_runtime captures reasoning_config
-        3. Fallback activates → reasoning re-resolved for fallback model
-        4. restore_primary_runtime → reasoning_config restored from snapshot
-        """
-        from agent.agent_runtime_helpers import restore_primary_runtime
+    def test_snapshot_reinstall_restores_primary_reasoning(self):
+        """Reinstalling the recorded route snapshot puts the primary's reasoning_config back
+        after a route bind re-resolved it for another model."""
+        from agent.route_binding import reinstall_runtime_snapshot
 
         agent = MagicMock()
-        # Simulate: _primary_runtime was captured during /model switch
-        agent._primary_runtime = {
+        snapshot = {
             "model": "gemini-flash",
             "provider": "google",
             "base_url": "",
@@ -84,14 +76,9 @@ class TestFallbackReasoningOverride:
             "compressor_api_mode": "",
             "compressor_threshold_tokens": 0,
         }
-        agent._fallback_activated = True
-        agent._fallback_index = 0
-        agent._fallback_chain = []
-        agent._fallback_model = None
         agent._transport_cache = {}
         agent._config_context_length = None
-        agent._rate_limited_until = 0
-        # During fallback, reasoning was changed to xhigh (fallback model's override)
+        # On the bound route, reasoning was changed to xhigh (that model's override)
         agent.model = "claude-opus-4.5"
         agent.provider = "anthropic"
         agent.reasoning_config = {"enabled": True, "effort": "xhigh"}
@@ -101,8 +88,7 @@ class TestFallbackReasoningOverride:
         agent._create_openai_client = MagicMock(return_value=MagicMock())
         agent._ensure_lmstudio_runtime_loaded = MagicMock()
 
-        result = restore_primary_runtime(agent)
-        assert result is True
+        reinstall_runtime_snapshot(agent, snapshot)
         # reasoning_config should be restored to primary's value (medium)
         assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
         assert agent.runtime_capabilities == {}

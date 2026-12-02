@@ -1,7 +1,8 @@
-"""Tests that _try_activate_fallback updates the context compressor."""
+"""Tests that binding a route entry updates the context compressor."""
 
 from unittest.mock import MagicMock, patch
 
+from agent.route_binding import bind_route_entry
 from run_agent import AIAgent
 from agent.context_compressor import ContextCompressor
 
@@ -19,15 +20,6 @@ def _make_agent_with_compressor() -> AIAgent:
     agent.client = MagicMock()
     agent.quiet_mode = True
 
-    # Fallback config
-    agent._fallback_activated = False
-    agent._fallback_model = {
-        "provider": "openai",
-        "model": "gpt-4o",
-    }
-    agent._fallback_chain = [agent._fallback_model]
-    agent._fallback_index = 0
-
     # Context compressor with primary model values
     compressor = ContextCompressor(
         model="primary-model",
@@ -44,8 +36,8 @@ def _make_agent_with_compressor() -> AIAgent:
 
 @patch("agent.auxiliary_client.resolve_provider_client")
 @patch("agent.model_metadata.get_model_context_length", return_value=128_000)
-def test_compressor_updated_on_fallback(mock_ctx_len, mock_resolve):
-    """After fallback activation, the compressor must reflect the fallback model."""
+def test_compressor_updated_on_route_bind(mock_ctx_len, mock_resolve):
+    """After a route bind, the compressor must reflect the bound model."""
     agent = _make_agent_with_compressor()
 
     assert agent.context_compressor.model == "primary-model"
@@ -58,10 +50,7 @@ def test_compressor_updated_on_fallback(mock_ctx_len, mock_resolve):
     agent._is_direct_openai_url = lambda url: "api.openai.com" in url
     agent._emit_status = lambda msg: None
 
-    result = agent._try_activate_fallback()
-
-    assert result is True
-    assert agent._fallback_activated is True
+    assert bind_route_entry(agent, {"provider": "openai", "model": "gpt-4o"}, "openai", "gpt-4o") == ("primary-model", "openrouter")
 
     c = agent.context_compressor
     assert c.model == "gpt-4o"

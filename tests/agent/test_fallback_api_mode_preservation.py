@@ -1,19 +1,18 @@
-"""Fallback activation keeps the entry's wire (PR #79787).
+"""Binding a route entry keeps the entry's wire (PR #79787).
 
-1. An explicit ``api_mode`` on the fallback entry is honored — and always
-   wins.
-2. ``api_mode`` is passed into ``resolve_provider_client`` at the fallback
-   call site.
+1. An explicit ``api_mode`` on the entry is honored — and always wins.
+2. ``api_mode`` is passed into ``resolve_provider_client`` at the bind call site.
 """
 
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.route_binding import bind_route_entry
 from run_agent import AIAgent
 
 
-def _make_agent(fallback_model=None):
+def _make_agent():
     with (
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
@@ -25,7 +24,6 @@ def _make_agent(fallback_model=None):
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
-            fallback_model=fallback_model,
         )
         agent.client = MagicMock()
         return agent
@@ -38,17 +36,13 @@ def _mock_client(base_url="https://openrouter.ai/api/v1", api_key="fb-key"):
     return mock
 
 
-def _activate(agent, resolved_base_url, resolved_model):
-    """Run _try_activate_fallback with the standard mock stack.
+def _activate(agent, entry, resolved_base_url, resolved_model):
+    """Bind ``entry`` with the standard mock stack.
 
     Returns the mock for resolve_provider_client so callers can assert on
-    the api_mode kwarg passed at the fallback call site.
+    the api_mode kwarg passed at the bind call site.
     """
     patches = [
-        patch(
-            "agent.chat_completion_helpers._fallback_entry_unavailable_without_network",
-            return_value=None,
-        ),
         patch(
             "agent.auxiliary_client.resolve_provider_client",
             return_value=(
@@ -61,8 +55,8 @@ def _activate(agent, resolved_base_url, resolved_model):
             side_effect=lambda m, p: m,
         ),
     ]
-    with patches[0], patches[1] as mock_rpc, patches[2]:
-        assert agent._try_activate_fallback() is True
+    with patches[0] as mock_rpc, patches[1]:
+        assert bind_route_entry(agent, entry, entry["provider"], entry["model"]) is not None
     return mock_rpc
 
 
@@ -70,15 +64,15 @@ class TestExplicitApiModeHonored:
 
     def test_explicit_chat_completions_not_overridden_by_redetection(self):
         """An explicit chat_completions must survive re-detection."""
-        fbs = [{
+        entry = {
             "provider": "custom",
             "model": "gpt-5.2",
             "base_url": "https://api.openai.com/v1",
             "api_key": "k",
             "api_mode": "chat_completions",
-        }]
-        agent = _make_agent(fallback_model=fbs)
-        _activate(agent, "https://api.openai.com/v1", "gpt-5.2")
+        }
+        agent = _make_agent()
+        _activate(agent, entry, "https://api.openai.com/v1", "gpt-5.2")
         assert agent.api_mode == "chat_completions"
 
 
@@ -86,25 +80,21 @@ class TestOriginalUrlDetection:
 
     def test_kimi_lookalike_host_stays_chat_completions(self):
         lookalike = "https://api.kimi.com.attacker.test/coding/v1"
-        agent = _make_agent(fallback_model=[{"provider": "custom", "model": "m", "base_url": lookalike, "api_key": "k"}])
-        _activate(agent, lookalike, "m")
+        agent = _make_agent()
+        _activate(agent, {"provider": "custom", "model": "m", "base_url": lookalike, "api_key": "k"}, lookalike, "m")
         assert agent.api_mode == "chat_completions"
 
 
 class TestPlainFallbackUnchanged:
     def test_plain_openrouter_fallback_stays_chat_completions(self):
-        fbs = [{
-            "provider": "openrouter",
-            "model": "z-ai/glm-5",
-            "api_key": "k",
-        }]
-        agent = _make_agent(fallback_model=fbs)
-        mock_rpc = _activate(agent, "https://openrouter.ai/api/v1", "z-ai/glm-5")
+        agent = _make_agent()
+        entry = {"provider": "openrouter", "model": "z-ai/glm-5", "api_key": "k"}
+        mock_rpc = _activate(agent, entry, "https://openrouter.ai/api/v1", "z-ai/glm-5")
         assert agent.api_mode == "chat_completions"
         assert mock_rpc.call_args.kwargs["api_mode"] == "chat_completions"
 
 class TestOpenCodeFamilyPerModelWire:
-    """A fallback entry on OpenCode Zen/Go must land on the same wire the primary /model path
+    """A route entry on OpenCode Zen/Go must land on the same wire the primary /model path
     picks (#102148)."""
 
     @pytest.mark.parametrize(
@@ -120,6 +110,6 @@ class TestOpenCodeFamilyPerModelWire:
         ],
     )
     def test_fallback_wire_matches_opencode_model_table(self, entry, resolved_base_url, expected_mode):
-        agent = _make_agent(fallback_model=[entry])
-        _activate(agent, resolved_base_url, entry["model"])
+        agent = _make_agent()
+        _activate(agent, entry, resolved_base_url, entry["model"])
         assert agent.api_mode == expected_mode
