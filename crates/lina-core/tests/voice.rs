@@ -343,7 +343,7 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
     let set: Value =
         serde_json::from_str(&fs::read_to_string(fixture().join("set.json")).unwrap()).unwrap();
     let persona = fs::read_to_string(fixture().join("persona.md")).unwrap();
-    let mut secrets: Vec<String> = [
+    let mut texts: Vec<String> = [
         GREETING,
         STORM,
         LOGBOOK,
@@ -358,7 +358,7 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
     .to_vec();
     for situation in set["situations"].as_array().unwrap() {
         for field in ["prompt", "accepted", "taste"] {
-            secrets.extend(situation[field].as_str().map(str::to_owned));
+            texts.extend(situation[field].as_str().map(str::to_owned));
         }
     }
     let lines = set["rubric"]
@@ -366,14 +366,14 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
         .unwrap()
         .iter()
         .chain(set["long"]["turns"].as_array().unwrap());
-    secrets.extend(lines.map(|line| line.as_str().unwrap().to_owned()));
-    secrets.extend(
+    texts.extend(lines.map(|line| line.as_str().unwrap().to_owned()));
+    texts.extend(
         persona
             .lines()
             .filter(|line| !line.is_empty())
             .map(str::to_owned),
     );
-    assert!(secrets.len() > 20);
+    assert!(texts.len() > 20);
 
     let files: Vec<_> = fs::read_dir(&output)
         .unwrap()
@@ -381,11 +381,11 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
         .collect();
     assert!(!files.is_empty());
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
-        for secret in &secrets {
+        let scores = fs::read_to_string(&file).unwrap();
+        for text in &texts {
             assert!(
-                !text.contains(secret.as_str()),
-                "{} holds {secret:?}",
+                !scores.contains(text.as_str()),
+                "{} holds {text:?}",
                 file.display()
             );
         }
