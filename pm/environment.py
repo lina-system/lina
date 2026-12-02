@@ -136,10 +136,10 @@ def prune_site_pth(venv_dir: Path) -> None:
     ``uv sync`` leaves two behind: ``_virtualenv.pth`` (repoints
     ``sys.prefix`` at the venv) and the project's ``__editable__`` pointer
     (names the BUILD machine — the payload wires the repo snapshot itself,
-    see scripts/build/launcher_wrapper.py). Bundled launchers process every
+    see scripts/build/launchers.py). Bundled launchers process every
     other .pth with ``site.addsitedir()``; pywin32.pth is load-bearing on
     Windows (win32\\lib on sys.path is what makes ``import pywintypes``
-    resolve, which portalocker/concurrent-log-handler need to write logs).
+    resolve).
     """
     if (venv_dir / "Scripts").is_dir():
         sites = [venv_dir / "Lib" / "site-packages"]

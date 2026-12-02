@@ -1,6 +1,6 @@
 """The tail every source install and update shares.
 
-A fresh install (``scripts/install.sh`` / ``scripts/install.ps1``) and a finished
+A fresh install (``scripts/install.sh``) and a finished
 update must land in the same state: launchers published, product builds current,
 and the post-build maintenance (skills sync, config migration) applied. One
 implementation, two callers -- an install and an update cannot drift apart.

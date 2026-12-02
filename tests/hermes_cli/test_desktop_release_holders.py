@@ -100,7 +100,7 @@ def test_a_consent_closes_only_what_the_user_saw_in_the_run_it_was_given_for(hol
 
 def test_a_holder_whose_program_path_is_unreadable_is_left_for_the_user(holder, monkeypatch, capsys):
     """Review N3: no close offer that can never be honoured, at the terminal or in the Desktop
-    (windows.ps1 hands the Desktop an empty exe for it, which gets no Close button)."""
+    (the Desktop gets an empty exe for it, which gets no Close button)."""
     release, proc = holder
     # What psutil answers for a protected process (another user's, elevated): no program path.
     monkeypatch.setattr(desktop_release_holders, "_exe_or_empty", lambda _proc: "")

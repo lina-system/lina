@@ -1,6 +1,8 @@
 //! The app's talk route, its stop path and its events socket: the token, the one-time ticket, the handlers, the turns
 //! that wait in each conversation, and the errors in the contract's `Error` shape.
 
+mod items;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -125,6 +127,8 @@ enum Refusal {
     Empty,
     TooLong,
     UnknownAgent(AgentId),
+    InvalidFilter,
+    UnknownItem,
     Store,
 }
 
@@ -158,6 +162,16 @@ impl IntoResponse for Refusal {
                 "unknown_agent",
                 format!("no agent {}", agent.as_str()),
             ),
+            Self::InvalidFilter => (
+                StatusCode::BAD_REQUEST,
+                "invalid_filter",
+                "conversation must be a uuid and limit a whole number above 0".to_owned(),
+            ),
+            Self::UnknownItem => (
+                StatusCode::NOT_FOUND,
+                "unknown_item",
+                "no goal, task or wait has this id".to_owned(),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -186,22 +200,22 @@ pub async fn serve(
         home,
         tickets: Tickets::new(ticket_life),
     });
-    let router = Router::new()
-        .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
-        .route("/api/lina/agents/{agent}/talk/stop", post(stop))
-        .route("/api/lina/events/ticket", post(issue_ticket))
+    // One layer over the whole prefix, so a route added later cannot miss the token check.
+    let api = Router::new()
+        .route("/agents", get(items::agents))
+        .route("/agents/{agent}/talk", post(talk).get(history))
+        .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/work/items", get(items::list))
+        .route("/work/items/{id}", get(items::one))
+        .route("/events/ticket", post(issue_ticket))
+        .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
             require_token,
-        ))
-        .route(
-            "/api/lina/events",
-            get(changes).layer(middleware::from_fn_with_state(
-                Arc::clone(&app),
-                require_socket_token,
-            )),
-        )
+        ));
+    let router = Router::new()
+        .nest("/api/lina", api)
         .with_state(Arc::clone(&app));
     tokio::spawn(schedules(app));
     axum::serve(listener, router).await
@@ -225,23 +239,13 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+/// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
+/// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
+/// credential. This runs before the upgrade, so a request with neither the header nor a live ticket is answered 401.
 async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    if holds_token(&app, header_token(&request)) {
-        next.run(request).await
-    } else {
-        Refusal::Unauthorized.into_response()
-    }
-}
-
-/// A browser cannot set a header on a WebSocket, so the socket also takes a one-time ticket as `?ticket=`. The token
-/// in the address is not a credential. This runs before the upgrade, so a request with neither the header nor a live
-/// ticket is answered 401.
-async fn require_socket_token(
-    State(app): State<Arc<App>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let ticket = query(request.uri(), "ticket");
+    let ticket = (request.uri().path() == "/events")
+        .then(|| query(request.uri(), "ticket"))
+        .flatten();
     if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {

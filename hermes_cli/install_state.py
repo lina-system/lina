@@ -254,25 +254,20 @@ def _registry_home() -> Iterable[Path]:
 
 
 def _service_homes() -> Iterable[Path]:
-    """The ``HERMES_HOME`` of every gateway service this OS user runs: its own definitions, the
-    machine-wide units that run as it, and the launchers its Scheduled Tasks start. Another account's
-    gateway is that account's install."""
-    from hermes_cli import gateway_windows
+    """The ``HERMES_HOME`` of every gateway service this OS user runs: its own definitions and the
+    machine-wide units that run as it. Another account's gateway is that account's install."""
     from hermes_platform.resolver import known_dirs
 
     for machine_wide, globs in ((False, known_dirs.gateway_service_definition_globs()),
                                 (True, known_dirs.system_gateway_service_definition_globs())):
         for definition in _expand_all(globs):
             yield from _definition_homes(definition, machine_wide=machine_wide)
-    for launcher in gateway_windows.registered_task_launchers():
-        yield from _definition_homes(Path(launcher), machine_wide=False, follow=False)
 
 
-def _definition_homes(definition: Path, *, machine_wide: bool, follow: bool = True) -> Iterator[Path]:
-    """The homes one definition names, and those named by the launchers it starts (the Windows
-    Startup-folder fallback names only its launcher). Unreadable: none."""
+def _definition_homes(definition: Path, *, machine_wide: bool) -> Iterator[Path]:
+    """The homes one definition names. Unreadable: none."""
     from hermes_cli.gateway_runtime_service_identity import launcher_text
-    from hermes_cli.gateway_service_owner import service_definition_homes, service_definition_launchers
+    from hermes_cli.gateway_service_owner import service_definition_homes
 
     try:
         text = launcher_text(_read_bytes(definition))
@@ -282,9 +277,6 @@ def _definition_homes(definition: Path, *, machine_wide: bool, follow: bool = Tr
     if account is not None and not _is_this_account(account):
         return
     yield from (Path(home.strip().strip('"')) for home in service_definition_homes(text))
-    if follow:
-        for launcher in service_definition_launchers(text):
-            yield from _definition_homes(Path(launcher), machine_wide=False, follow=False)
 
 
 def _unit_account(unit: str) -> str | None:

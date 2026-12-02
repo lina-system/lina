@@ -113,8 +113,7 @@ _TERMINAL_ENV_ROWS = {
 }
 
 # Gateway manager label when the runtime snapshot is unavailable, keyed by platform.
-_GATEWAY_FALLBACK = {"termux": ("unknown", "Termux / manual process"), "linux": ("unknown", "systemd/manual"),
-                     "darwin": ("unknown", "launchd")}
+_GATEWAY_FALLBACK = {"linux": ("unknown", "systemd/manual"), "darwin": ("unknown", "launchd")}
 
 
 def _banner(lines, *styles) -> None:

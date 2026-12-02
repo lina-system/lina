@@ -15,7 +15,6 @@ import threading
 import time
 
 from agent.i18n import t
-from hermes_constants import is_termux as _is_termux_environment
 from typing import Optional
 
 
@@ -68,11 +67,6 @@ class CLIVoiceMixin:
 
         reqs = check_voice_requirements()
         if not reqs["audio_available"]:
-            if _is_termux_environment():
-                # These RuntimeErrors are human copy: callers print ``{e}`` straight to the terminal.
-                if "Termux:API Android app is not installed" in reqs.get("details", ""):
-                    raise RuntimeError(t("cli.voice.err_termux_app_missing"))
-                raise RuntimeError(t("cli.voice.err_mic_access"))
             # check_voice_requirements already asked PM to enable audio-io; its detail line
             # says why that did not happen (lazy installs off, needs restart, platform gate).
             raise RuntimeError(t("cli.voice.err_audio_capture") + "\n" + reqs.get("details", ""))
@@ -128,8 +122,6 @@ class CLIVoiceMixin:
         _label = self._voice_record_key_label()
         if getattr(self._voice_recorder, "supports_silence_autostop", True):
             _recording_hint = t("cli.voice.hint_continuous", shortcut=_label)
-        elif _is_termux_environment():
-            _recording_hint = t("cli.voice.hint_termux", shortcut=_label)
         else:
             _recording_hint = t("cli.voice.hint_stop", shortcut=_label)
         _cprint(f"\n{_ACCENT}{t('cli.voice.recording')}{_RST} {_DIM}({_recording_hint}){_RST}")
@@ -479,7 +471,7 @@ class CLIVoiceMixin:
 
     def _enable_voice_mode(self):
         """Enable voice mode after checking requirements."""
-        from cli import _ACCENT, _BOLD, _DIM, _RST, _cprint
+        from cli import _ACCENT, _DIM, _RST, _cprint
         if self._voice_mode:
             _cprint(f"{_DIM}{t('cli.voice.already_enabled')}{_RST}")
             return
@@ -497,10 +489,6 @@ class CLIVoiceMixin:
             _cprint(f"\n{_ACCENT}{t('cli.voice.requirements_header')}{_RST}")
             for line in reqs["details"].split("\n"):
                 _cprint(f"  {_DIM}{line}{_RST}")
-            if reqs["missing_packages"]:
-                if _is_termux_environment():
-                    _cprint(f"\n  {_BOLD}{t('cli.voice.termux_install_cmd')}{_RST}")
-                    _cprint(f"  {_DIM}{t('cli.voice.termux_install_hint')}{_RST}")
             return
 
         with self._voice_lock:

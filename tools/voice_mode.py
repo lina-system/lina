@@ -24,7 +24,6 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from hermes_constants import is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from tools.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
@@ -139,75 +138,13 @@ def _default_input_samplerate(sd) -> int:
 def _voice_capture_install_hint(error: BaseException | None = None) -> str:
     """Why audio capture is unavailable. ``_import_audio`` already tried to enable the
     ``audio-io`` extra through PM, so the ImportError it raised IS the remediation."""
-    # On Termux PortAudio is a system package a pip install can't provide (#18432).
-    if _is_termux_environment():
-        return "pkg install python-numpy portaudio && python -m pip install sounddevice"
     return str(error) if error else "audio-io extra unavailable"
 
 
 def _portaudio_missing_message() -> str:
     """sounddevice imports but PortAudio's .so is missing — pip can't fix that."""
-    hint = ("  Termux: pkg install portaudio" if _is_termux_environment()
-            else "  Linux:  sudo apt-get install libportaudio2\n  macOS:  brew install portaudio")
+    hint = "  Linux:  sudo apt-get install libportaudio2\n  macOS:  brew install portaudio"
     return f"PortAudio system library not found -- install it first:\n{hint}\nThen retry /voice on."
-
-
-_TERMUX_APP_MISSING_WARNING = (
-    "Termux:API Android app is not installed. Install/update the Termux:API app to use termux-microphone-record."
-)
-
-
-def _termux_microphone_command() -> Optional[str]:
-    return shutil.which("termux-microphone-record") if _is_termux_environment() else None
-
-
-def _run_quiet(cmd: list[str], *, timeout: float, check: bool) -> subprocess.CompletedProcess:
-    """subprocess.run with captured, utf-8-decoded output and no stdin."""
-    return subprocess.run(
-        cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-        timeout=timeout, check=check, stdin=subprocess.DEVNULL)
-
-
-# `pm list packages` is canonical, but on some ROMs `pm` isn't on Termux's PATH
-# while `cmd package` is, and on others `pm` returns nothing for the calling
-# user even when the app is present — so both are tried.
-_TERMUX_API_PACKAGE_PROBES = (
-    ("pm", "list", "packages", "com.termux.api"),
-    ("cmd", "package", "list", "packages", "com.termux.api"),
-)
-
-
-def _termux_api_app_installed() -> bool:
-    """True iff the Termux:API Android app is installed.
-
-    A probe reporting ``package:com.termux.api`` is authoritative. If EVERY probe
-    is inconclusive (binary missing, denied, timeout, non-zero exit) trust the
-    ``termux-microphone-record`` binary on PATH: a false negative blocks ``/voice
-    on``, a false positive only surfaces a precise runtime error.
-    """
-    if not _is_termux_environment():
-        return False
-    inconclusive = False
-    for cmd in _TERMUX_API_PACKAGE_PROBES:
-        try:
-            result = _run_quiet(list(cmd), timeout=5, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            result = None
-        if result is None or result.returncode != 0:
-            inconclusive = True
-            continue
-        if "package:com.termux.api" in (result.stdout or "").lower():
-            return True
-    if inconclusive and shutil.which("termux-microphone-record") is not None:
-        logger.debug(
-            "Termux package-manager probes inconclusive; trusting "
-            "termux-microphone-record binary on PATH (issue #31015).")
-        return True
-    return False
-
-
-def _termux_voice_capture_available() -> bool:
-    return _termux_microphone_command() is not None and _termux_api_app_installed()
 
 
 def _pulse_socket_candidates() -> list[str]:
@@ -248,42 +185,32 @@ def _pulse_socket_reachable() -> bool:
     return False
 
 
-def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwarded_audio: bool,
-                           termux_mic_cmd: Optional[str], termux_app_installed: bool) -> None:
+def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwarded_audio: bool) -> None:
     """Import sounddevice and query devices; append the outcome to warnings/notices.
 
-    Host audio forwarding or Termux:API capture downgrade "no devices" / "query
-    failed" to notices — in WSL with PulseAudio the query can fail yet audio works.
+    Host audio forwarding downgrades "no devices" / "query failed" to notices —
+    in WSL with PulseAudio the query can fail yet audio works.
     """
-    termux_capture = bool(termux_mic_cmd and termux_app_installed)
 
-    def outcome(termux_notice, warning, *, forwarded_notice="", import_failed=False):
+    def outcome(warning, *, forwarded_notice=""):
         if forwarded_notice and has_forwarded_audio:
             notices.append(forwarded_notice)
-        elif termux_capture:
-            notices.append(termux_notice)
-        elif import_failed and termux_mic_cmd and not termux_app_installed:
-            warnings.append(_TERMUX_APP_MISSING_WARNING)
         else:
             warnings.append(warning)
 
     try:
         sd, _ = _import_audio()
     except ImportError as exc:
-        return outcome("Termux:API microphone recording available (sounddevice not required)",
-                       f"Audio libraries not installed ({_voice_capture_install_hint(exc)})", import_failed=True)
+        return outcome(f"Audio libraries not installed ({_voice_capture_install_hint(exc)})")
     except OSError:
-        return outcome("Termux:API microphone recording available (PortAudio not required)",
-                       _portaudio_missing_message(), import_failed=True)
+        return outcome(_portaudio_missing_message())
     try:
         if sd.query_devices():
             return
-        outcome("No PortAudio devices detected, but Termux:API microphone capture is available",
-                "No audio input/output devices detected",
+        outcome("No audio input/output devices detected",
                 forwarded_notice="No PortAudio devices detected but host audio forwarding is configured -- continuing")
     except Exception:
-        outcome("PortAudio device query failed, but Termux:API microphone capture is available",
-                "Audio subsystem error (PortAudio cannot query devices)",
+        outcome("Audio subsystem error (PortAudio cannot query devices)",
                 forwarded_notice="Audio device query failed but host audio forwarding is configured -- continuing")
 
 
@@ -294,8 +221,6 @@ def detect_audio_environment() -> dict:
     server (PulseAudio/PipeWire socket or forwarding env vars) is honored.
     """
     warnings, notices = [], []
-    termux_mic_cmd = _termux_microphone_command()
-    termux_app_installed = _termux_api_app_installed()
     has_forwarded_audio = bool(
         os.environ.get('PULSE_SERVER') or os.environ.get('PIPEWIRE_REMOTE') or _pulse_socket_reachable())
 
@@ -346,8 +271,7 @@ def detect_audio_environment() -> dict:
                 "  PipeWire:   export PIPEWIRE_REMOTE=$XDG_RUNTIME_DIR/pipewire-0\n"
                 "  Then verify: arecord -d 3 test.wav && aplay test.wav")
 
-    _probe_audio_libraries(warnings, notices, has_forwarded_audio=has_forwarded_audio,
-                           termux_mic_cmd=termux_mic_cmd, termux_app_installed=termux_app_installed)
+    _probe_audio_libraries(warnings, notices, has_forwarded_audio=has_forwarded_audio)
     return {"available": not warnings, "warnings": warnings, "notices": notices}
 
 
@@ -549,7 +473,7 @@ def _take_live_session(wav_path: str) -> Any:
 
 
 class _RecorderBase:
-    """Lock, recording flag, start time and live RMS shared by both recorder backends."""
+    """Lock, recording flag, start time and live RMS of a recorder backend."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -585,80 +509,6 @@ class _RecorderBase:
     def current_rms(self) -> int:
         """Current input RMS level (0-32767), updated each audio chunk."""
         return self._current_rms
-
-
-class TermuxAudioRecorder(_RecorderBase):
-    """Recorder backend that uses Termux:API microphone capture commands."""
-
-    supports_silence_autostop = False
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._recording_path: Optional[str] = None
-
-    def start(self, on_silence_stop=None) -> None:
-        del on_silence_stop  # Termux:API does not expose live silence callbacks.
-        mic_cmd = _termux_microphone_command()
-        if not mic_cmd:
-            raise RuntimeError(
-                "Termux voice capture requires the termux-api package and app.\n"
-                "Install with: pkg install termux-api\n"
-                "Then install/update the Termux:API Android app.")
-        if not _termux_api_app_installed():
-            raise RuntimeError(
-                "Termux voice capture requires the Termux:API Android app.\n"
-                "Install/update the Termux:API app, then retry /voice on.")
-        with self._lock:
-            if self._recording:
-                return
-            self._recording_path = _new_recording_path("aac")
-        command = [mic_cmd, "-f", self._recording_path, "-l", "0", "-e", "aac",
-                   "-r", str(SAMPLE_RATE), "-c", str(CHANNELS)]
-        try:
-            _run_quiet(command, timeout=15, check=True)
-        except subprocess.CalledProcessError as e:
-            details = (e.stderr or e.stdout or str(e)).strip()
-            raise RuntimeError(f"Termux microphone start failed: {details}") from e
-        except Exception as e:
-            raise RuntimeError(f"Termux microphone start failed: {e}") from e
-        with self._lock:
-            self._start_time, self._recording, self._current_rms = time.monotonic(), True, 0
-        logger.info("Termux voice recording started")
-
-    def _stop_termux_recording(self) -> None:
-        mic_cmd = _termux_microphone_command()
-        if mic_cmd:
-            _run_quiet([mic_cmd, "-q"], timeout=15, check=False)
-
-    def _reset_state(self) -> tuple:
-        """Clear recording state under the lock; return (was_recording, path, started_at)."""
-        with self._lock:
-            was_recording, path, started_at = self._recording, self._recording_path, self._start_time
-            self._recording, self._recording_path, self._current_rms = False, None, 0
-        return was_recording, path, started_at
-
-    def stop(self) -> Optional[str]:
-        was_recording, path, started_at = self._reset_state()
-        if not was_recording:
-            return None
-        self._stop_termux_recording()
-        if not path or not os.path.isfile(path):
-            return None
-        if time.monotonic() - started_at < 0.3 or os.path.getsize(path) <= 0:  # sub-0.3s taps / empty
-            _unlink_quietly(path)
-            return None
-        logger.info("Termux voice recording stopped: %s", path)
-        return path
-
-    def cancel(self) -> None:
-        _, path, _ = self._reset_state()
-        with suppress(Exception):
-            self._stop_termux_recording()
-        _unlink_quietly(path)
-        logger.info("Termux voice recording cancelled")
-
-    def shutdown(self) -> None:
-        self.cancel()
 
 
 class AudioRecorder(_RecorderBase):
@@ -932,9 +782,9 @@ class AudioRecorder(_RecorderBase):
         return wav_path
 
 
-def create_audio_recorder() -> AudioRecorder | TermuxAudioRecorder:
+def create_audio_recorder() -> AudioRecorder:
     """Return the best recorder backend for the current environment."""
-    return TermuxAudioRecorder() if _termux_voice_capture_available() else AudioRecorder()
+    return AudioRecorder()
 
 
 # ── STT dispatch ──
@@ -1514,12 +1364,10 @@ def check_voice_requirements() -> dict[str, Any]:
         stt_label = f"OK (plugin: {stt_provider})"
     stt_available = stt_enabled and stt_label is not None
 
-    termux_capture = _termux_voice_capture_available()
-    has_audio = _audio_available() or termux_capture
+    has_audio = _audio_available()
     env_check = detect_audio_environment()
     details = [
-        "Audio capture: OK (Termux:API microphone)" if termux_capture
-        else "Audio capture: OK" if has_audio
+        "Audio capture: OK" if has_audio
         else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label

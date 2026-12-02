@@ -119,14 +119,6 @@ def test_system_chromium_only_where_pm_builds_none(homes, monkeypatch):
     monkeypatch.setattr(pm, "current_target", lambda: "linux-x64")
     assert browser_runtime.chromium_executable() is None
     assert browser_runtime.chromium_missing_hint() == "Chromium is not installed: run `hermes pm install chromium`."
-    # Termux (linux-arm64-bionic): pm builds no Chromium, the system one is used.
-    monkeypatch.setattr(pm, "current_target", lambda: "linux-arm64-bionic")
+    # musl (linux-x64-musl): pm builds no Chromium, the system one is used.
+    monkeypatch.setattr(pm, "current_target", lambda: "linux-x64-musl")
     assert browser_runtime.chromium_executable() == str(exe)
-
-
-def test_termux_hint_never_mentions_npm(homes, monkeypatch):
-    from hermes_platform.host import runtime
-
-    monkeypatch.setattr(runtime, "is_termux", lambda: True)
-    hint = browser_runtime.chromium_missing_hint()
-    assert "pkg install" in hint and "npm" not in hint and "npx" not in hint

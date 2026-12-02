@@ -36,21 +36,6 @@ _IMAGE_EXTENSIONS = frozenset({
 })
 
 
-def _termux_example_image_path(filename: str = "cat.png") -> str:
-    """Return a realistic example media path for the current Termux setup."""
-    candidates = [
-        os.path.expanduser("~/storage/shared"),
-        "/sdcard",
-        "/storage/emulated/0",
-        "/storage/self/primary",
-    ]
-    # Literal "/" so the Android hint is right even on Windows.
-    for root in candidates:
-        if os.path.isdir(root):
-            return f"{root}/Pictures/{filename}"
-    return f"~/storage/shared/Pictures/{filename}"
-
-
 def _split_path_input(raw: str) -> tuple[str, str]:
     r"""Split a leading path token (quoted or with ``\ `` escapes) from trailing free-form text."""
     raw = str(raw or "").strip()

@@ -843,8 +843,7 @@ _supervisor_lock = threading.Lock()
 # silently drops coverage for children that are still running.
 _supervised_pgids: set = set()
 _SUPERVISOR_SCRIPT = Path(__file__).with_name("process_supervisor.sh")
-# Android (Termux) has no /bin/sh; its system shell is the same POSIX sh the script needs.
-_POSIX_SH = "/bin/sh" if os.path.exists("/bin/sh") else "/system/bin/sh"
+_POSIX_SH = "/bin/sh"
 
 
 def _spawn_supervisor():

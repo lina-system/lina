@@ -39,7 +39,7 @@ def archive(files: dict[str, bytes]) -> bytes:
 def realize(request):
     if request.param == "install":
         return partial(ensure, explicit=True)
-    return partial(stage_only, target="linux-arm64-bionic")
+    return partial(stage_only, target="linux-x64-musl")
 
 
 @pytest.mark.parametrize("cached", [False, True])
@@ -102,7 +102,7 @@ def test_install_pause_preserves_archives_and_resumes_the_same_pin(tmp_path, mon
     if fact is None:
         entry = result
         assert json.loads((entry / ".pm-stage-pin.json").read_text()) == {
-            "target": "linux-arm64-bionic", "sha256": [pin["sha256"] for pin in pins],
+            "target": "linux-x64-musl", "sha256": [pin["sha256"] for pin in pins],
         }
         assert not paths.facts_path().exists()
     else:

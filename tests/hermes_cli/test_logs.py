@@ -38,8 +38,7 @@ class TestParseLineTimestamp:
         ts = _parse_line_timestamp("2026-04-11 10:23:45 INFO gateway.run: msg")
         assert ts == datetime(2026, 4, 11, 10, 23, 45)
 
-    def test_iso_t_separated_update_and_handoff_stamps(self):
-        # posix.sh: date +%Y-%m-%dT%H:%M:%S%z; windows.ps1: yyyy-MM-ddTHH:mm:ssK
+    def test_iso_t_separated_stamps(self):
         assert _parse_line_timestamp("2026-09-29T21:36:18+08:00 update| step done") == datetime(
             2026, 9, 29, 21, 36, 18
         )
@@ -193,17 +192,6 @@ def _update_log_line() -> str:
     return f"\n=== hermes update started {dt.datetime.now().isoformat(timespec='seconds')} ===\n".lstrip()
 
 
-def _handoff_log_line() -> str:
-    """A desktop-update-handoff.log line from scripts/desktop-update/posix.sh's log()."""
-    import subprocess
-
-    line = subprocess.run(
-        ["bash", "-c", 'log() { echo "$(date +%Y-%m-%dT%H:%M:%S%z) $1"; }; log "update| → Checking if desktop app needs rebuilding..."'],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    return line.rstrip("\n")
-
-
 def _log_file_samples() -> dict:
     """One line per LOG_FILES entry, produced by that file's real writer where Python can run it."""
     return {
@@ -214,9 +202,8 @@ def _log_file_samples() -> dict:
         # Written by TypeScript; apps/desktop/electron/desktop-log-line.test.ts pins the same shape.
         "desktop": "2026-09-28 13:18:46,062 [hermes] [boot] ready",
         "mcp": _mcp_output_line(),
-        # update.log mirrors raw update output; handoff lines carry the shim's ISO-8601 stamp.
+        # update.log mirrors raw update output.
         "update": _update_log_line(),
-        "handoff": _handoff_log_line(),
     }
 
 
@@ -231,8 +218,8 @@ def test_every_log_file_writes_a_stamp_hermes_logs_since_can_read():
 
 
 def test_update_logs_are_read_from_the_root_home_under_a_profile(tmp_path, monkeypatch, capsys):
-    # ``hermes update`` mirrors to <root>/logs/update.log and the hand-off scripts write the root
-    # too; `hermes logs update` under a sticky profile read the profile's (absent) copy.
+    # ``hermes update`` mirrors to <root>/logs/update.log; `hermes logs update` under a sticky
+    # profile read the profile's (absent) copy.
     from hermes_cli.logs import list_logs, log_file_path, tail_log
 
     root = tmp_path / "root"
@@ -244,7 +231,6 @@ def test_update_logs_are_read_from_the_root_home_under_a_profile(tmp_path, monke
     monkeypatch.setenv("HERMES_HOME", str(profile))
 
     assert log_file_path("update") == root / "logs" / "update.log"
-    assert log_file_path("handoff") == root / "logs" / "desktop-update-handoff.log"
     assert log_file_path("agent") == profile / "logs" / "agent.log"
     tail_log("update", num_lines=5)
     assert "✓ Update complete!" in capsys.readouterr().out

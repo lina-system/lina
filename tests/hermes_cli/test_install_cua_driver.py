@@ -69,49 +69,6 @@ def test_broken_override_never_acquires_standard_driver(tmp_path, monkeypatch, u
         assert not cua.install_cua_driver(upgrade=upgrade)
 
 
-@pytest.mark.parametrize("config", [
-    {},
-    {"computer_use": {}},
-    {"computer_use": {"autostart": False}},
-])
-def test_autostart_opt_in_defaults_to_on_demand(config):
-    from hermes_cli import tools_config_cua as cua
-
-    with patch("hermes_cli.config.load_config", return_value=config):
-        assert cua._cua_autostart_opt_in() is False
-
-
-def test_autostart_opt_in_explicit_true_registers():
-    from hermes_cli import tools_config_cua as cua
-
-    with patch("hermes_cli.config.load_config",
-               return_value={"computer_use": {"autostart": True}}):
-        assert cua._cua_autostart_opt_in() is True
-
-
-def test_autostart_opt_in_unreadable_config_fails_closed():
-    from hermes_cli import tools_config_cua as cua
-
-    with patch("hermes_cli.config.load_config", side_effect=OSError("unreadable")):
-        assert cua._cua_autostart_opt_in() is False
-
-
-def test_autostart_registration_ps_command_quotes_paths_with_spaces():
-    """Start-Process structured ``-FilePath`` / ``-ArgumentList``: older
-    install.ps1 builds interpolated the binary path into a command string,
-    which split at the first space."""
-    from hermes_cli import tools_config_cua as cua
-
-    path = "C:\\Program Files\\cua driver\\cua-driver.exe"
-    ps = cua._cua_autostart_registration_ps_command(path)
-    assert "Start-Process -FilePath $exe" in ps
-    assert "@('autostart','enable')" in ps
-    assert "-Verb RunAs -Wait -PassThru" in ps
-    # The path is single-quoted (never interpolated bare into the command
-    # string), so spaces cannot split it.
-    assert f"$exe = '{path}'" in ps
-
-
 @pytest.mark.platforms("macos")
 def test_setup_refuses_bare_binary_without_required_signed_app(monkeypatch, tmp_path):
     from hermes_cli import tools_config_cua as cua

@@ -46,7 +46,6 @@ class TestSupportsSystemdServicesWSL:
         Linux-gated: ``supports_systemd_services()`` short-circuits on
         ``is_linux()``, so off Linux this asserted nothing about systemd.
         """
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         monkeypatch.setattr(
             gateway.shutil, "which", lambda _name: "/usr/bin/systemctl"
         )
@@ -54,15 +53,6 @@ class TestSupportsSystemdServicesWSL:
         monkeypatch.setattr(gateway, "_wsl_systemd_operational", lambda: True)
         assert gateway.supports_systemd_services() is True
 
-    @pytest.mark.platforms("linux")
-    def test_termux_still_excluded(self, monkeypatch):
-        """Termux → False regardless of WSL status.
-
-        Linux-gated: off Linux the ``not is_linux()`` arm returns False first,
-        so the Termux exclusion itself would never be exercised.
-        """
-        monkeypatch.setattr(gateway, "is_termux", lambda: True)
-        assert gateway.supports_systemd_services() is False
 
 # =============================================================================
 # WSL messaging in gateway commands
@@ -76,12 +66,8 @@ class TestGatewayCommandWSLMessages:
         """hermes gateway install on WSL without systemd shows guidance.
 
         Linux-gated: WSL *is* a Linux host, and the guidance branch sits after
-        the macOS/Windows arms in ``gateway_command``. Reaching it on another
-        host previously required stubbing ``is_macos``/``is_windows`` — on a
-        real Windows host the unstubbed version would have run
-        ``gateway_windows.install()`` against the user's real Startup folder.
+        the macOS arm in ``gateway_command``.
         """
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         monkeypatch.setattr(gateway, "is_wsl", lambda: True)
         monkeypatch.setattr(gateway, "supports_systemd_services", lambda: False)
         monkeypatch.setattr(gateway, "is_managed", lambda: False)
