@@ -26,7 +26,8 @@ use crate::turn::Services;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
 /// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
-/// string.
+/// string. A result's `images` member, a list of data URLs, is not part of its text: the round stores each as an
+/// image part.
 pub type Body =
     Box<dyn Fn(Value, Option<String>, Sofar) -> BoxFuture<'static, Value> + Send + Sync>;
 
