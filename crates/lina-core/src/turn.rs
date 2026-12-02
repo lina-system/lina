@@ -117,7 +117,7 @@ pub struct Services {
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Questions,
-    /// The MCP servers started before the core listened; every turn offers their tools.
+    /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
     pub shells: Shells,
@@ -434,12 +434,15 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(Tools::offered(&Needs {
-        conversation: turn.conversation,
-        services,
-        turn,
-        workdir: context.workdir.clone(),
-    }));
+    let mut round = Round::new(
+        Tools::offered(&Needs {
+            conversation: turn.conversation,
+            services,
+            turn,
+            workdir: context.workdir.clone(),
+        })
+        .await,
+    );
     let mut said = Vec::new();
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.

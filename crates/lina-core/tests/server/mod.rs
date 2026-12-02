@@ -25,7 +25,8 @@ pub struct Core {
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
-        .args(["serve", "--listen", "127.0.0.1:0"])
+        // A test core never reaches the internet, so no home of a test gets the default web servers.
+        .args(["serve", "--listen", "127.0.0.1:0", "--web-seed", "off"])
         .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
@@ -34,7 +35,7 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
     command
 }
 
-/// A fresh LINA_HOME with no MCP server: a home without an mcp.json would get one that reaches the internet.
+/// A fresh, empty LINA_HOME.
 fn home() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -42,7 +43,6 @@ fn home() -> PathBuf {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("core-home-{}-{next}", process::id()));
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
-    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
     home
 }
 
@@ -65,7 +65,13 @@ impl Core {
         Self::launch(database, magpie, &[], args)
     }
 
-    fn launch(database: &Database, magpie: &Magpie, vars: &[(&str, &str)], args: &[&str]) -> Self {
+    /// A core with these variables set and these arguments after `serve --listen`.
+    pub fn launch(
+        database: &Database,
+        magpie: &Magpie,
+        vars: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
         let mut child = command(database, magpie)
             .args(args)
             .envs(vars.iter().copied())

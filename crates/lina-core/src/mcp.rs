@@ -1,7 +1,7 @@
-//! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens, and their tools
-//! as entries of each turn's table. A server that fails to start is logged and skipped, so the tool definitions of a
-//! conversation never change while it runs. The values of a server's env and headers never leave the client: every
-//! string it logs or hands to the model has them masked.
+//! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens (the seeded web
+//! servers on the first turn instead), and their tools as entries of each turn's table. A server that fails to start is
+//! logged and skipped, so the tool definitions of a conversation never change while it runs. The values of a server's
+//! env and headers never leave the client: every string it logs or hands to the model has them masked.
 
 mod http;
 mod stdio;
@@ -15,6 +15,7 @@ use futures_util::future;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 
 use crate::tools::{Entry, Sharing, Tools};
 
@@ -29,7 +30,7 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const BUDGET: usize = 100_000;
 
 /// One server of the file. A `command` makes it a stdio server, else a `url` an HTTP one.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Config {
     command: Option<String>,
     #[serde(default)]
@@ -73,6 +74,7 @@ impl Transport {
 }
 
 /// A tool as the server listed it.
+#[derive(Clone)]
 struct Listed {
     name: String,
     description: Option<String>,
@@ -90,62 +92,95 @@ struct Server {
 /// A tool with the name the model calls it by.
 type Named = (String, Listed);
 
-/// The servers that started, shared by every turn.
+/// A server of the file, in its place: started before the core listened (`None` when it did not come up), or one of the
+/// seeded web servers, which is connected on first use so that starting the core calls no outside service.
+enum Slot {
+    Started(Option<(Arc<Server>, Vec<Listed>)>),
+    Seeded(String, Config),
+}
+
+/// The servers of the file, shared by every turn.
 pub struct Servers {
-    live: Vec<(Arc<Server>, Vec<Named>)>,
+    slots: Vec<Slot>,
+    /// Every server that came up with its tools named, set by the first turn.
+    live: OnceCell<Vec<(Arc<Server>, Vec<Named>)>>,
 }
 
 impl Servers {
-    /// Starts every server of the file at once and keeps the ones that came up.
+    /// Starts every server of the file but the seeded web ones at once.
     pub async fn start(home: &Path) -> Self {
         let configs = read(&home.join("mcp.json"));
-        let started = future::join_all(configs.into_iter().map(|(name, config)| async move {
-            let secrets = secrets(&config);
-            match connect(&name, &config, &secrets).await {
-                Ok((transport, listed)) => {
-                    let server = Server {
-                        timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
-                        name,
-                        secrets,
-                        transport,
-                    };
-                    Some((Arc::new(server), listed))
-                }
-                Err(reason) => {
-                    eprintln!(
-                        "lina-core: mcp server '{name}' did not start: {}",
-                        mask(&secrets, &reason)
-                    );
-                    None
-                }
+        let slots = future::join_all(configs.into_iter().map(|(name, config)| async move {
+            if config.command.is_none() && crate::web::seeded(&name, config.url.as_deref()) {
+                Slot::Seeded(name, config)
+            } else {
+                Slot::Started(launch(name, config).await)
             }
         }))
         .await;
-        // Named once, in the file's order, so every turn offers the same names.
-        let mut taken = HashSet::new();
-        let live = started
-            .into_iter()
-            .flatten()
-            .map(|(server, listed)| {
-                let named = listed
-                    .into_iter()
-                    .map(|tool| (unique(&mut taken, &server.name, &tool.name), tool))
-                    .collect();
-                (server, named)
-            })
-            .collect();
-        Self { live }
+        Self {
+            slots,
+            live: OnceCell::new(),
+        }
     }
 
-    /// Adds the tools of every live server to a turn's table.
-    pub(crate) fn register(&self, tools: &mut Tools) {
-        for (server, listed) in &self.live {
+    /// Adds the tools of every live server to a turn's table; the first turn connects the seeded servers.
+    pub(crate) async fn register(&self, tools: &mut Tools) {
+        for (server, listed) in self.live().await {
             for (name, tool) in listed {
                 tools.register(
                     name.clone(),
                     crate::web::guard(&tool.name, entry(server, tool)),
                 );
             }
+        }
+    }
+
+    async fn live(&self) -> &[(Arc<Server>, Vec<Named>)] {
+        self.live
+            .get_or_init(async || {
+                let started = future::join_all(self.slots.iter().map(async |slot| match slot {
+                    Slot::Started(started) => started.clone(),
+                    Slot::Seeded(name, config) => launch(name.clone(), config.clone()).await,
+                }))
+                .await;
+                // Named once, in the file's order, so every turn offers the same names.
+                let mut taken = HashSet::new();
+                started
+                    .into_iter()
+                    .flatten()
+                    .map(|(server, listed)| {
+                        let named = listed
+                            .into_iter()
+                            .map(|tool| (unique(&mut taken, &server.name, &tool.name), tool))
+                            .collect();
+                        (server, named)
+                    })
+                    .collect()
+            })
+            .await
+    }
+}
+
+/// Connects one server of the file; one that fails is logged and left out.
+async fn launch(name: String, config: Config) -> Option<(Arc<Server>, Vec<Listed>)> {
+    let secrets = secrets(&config);
+    match connect(&name, &config, &secrets).await {
+        Ok((transport, listed)) => {
+            let server = Server {
+                timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
+                name,
+                secrets,
+                transport,
+            };
+            Some((Arc::new(server), listed))
+        }
+        Err(reason) => {
+            eprintln!(
+                "lina-core: mcp server '{name}' did not start: {}",
+                mask(&secrets, &reason)
+            );
+            None
         }
     }
 }
