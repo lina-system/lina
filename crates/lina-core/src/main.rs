@@ -24,12 +24,13 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
-       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>]";
+       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>] [--tool-limit <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
+const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -79,12 +80,14 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     ticket_life: Duration,
+    tool_limit: Duration,
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
+    let mut tool_limit = DEFAULT_TOOL_LIMIT;
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
             return Err(Error::Usage);
@@ -103,6 +106,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 ticket_life = Duration::from_secs(seconds);
             }
+            "--tool-limit" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                tool_limit = Duration::from_secs(seconds);
+            }
             _ => return Err(Error::Usage),
         }
     }
@@ -110,6 +117,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         ticket_life,
+        tool_limit,
     })
 }
 
@@ -137,6 +145,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         servers,
         store,
         ticket_life: flags.ticket_life,
+        tool_limit: flags.tool_limit,
         token,
     };
     tokio::select! {
