@@ -1,4 +1,5 @@
 mod agent;
+mod machine_invite;
 mod migrate;
 mod schedule_set;
 
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: lina-core migrate
                                [--workdir <absolute path>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
+       lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>] [--tool-limit <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -133,6 +135,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    lina_core::web::seed(&home)?;
     let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
@@ -154,6 +157,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
 
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
+        ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => Ok(migrate::run(&mut owner_client().await?).await?),
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;

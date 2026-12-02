@@ -1,6 +1,7 @@
 //! Questions to the person through the app: a call that needs approval or an answer asks before it runs and waits,
-//! with no time limit, until the app answers on the routes of crate::serve::questions or the wait is dropped. The
-//! pending questions of the whole core live in memory, in asked order.
+//! with no time limit, until the app answers on the routes of crate::serve::questions, the person writes to the
+//! conversation (crate::serve::talk), or the wait is dropped. The pending questions of the whole core live in memory,
+//! in asked order.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -27,13 +28,6 @@ pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
     Approval { target: String, summary: String },
     /// A question in words with the choices offered; no choices for a free-form answer.
-    #[cfg_attr(
-        not(feature = "test-tools"),
-        expect(
-            dead_code,
-            reason = "no tool of the table asks a clarify question before it runs yet; the probe of the tests does"
-        )
-    )]
     Clarify {
         question: String,
         choices: Vec<String>,
@@ -52,6 +46,14 @@ pub struct Approval {
     state: &'static str,
 }
 
+/// The person's answer to an approval.
+pub enum Verdict {
+    Approved,
+    Rejected,
+    /// They wrote to the conversation instead; the call does not run, and the model reads their words.
+    Said(String),
+}
+
 /// Why a decision on an approval was not taken.
 pub enum Undecided {
     /// No approval with this id is pending.
@@ -60,14 +62,16 @@ pub enum Undecided {
     Changed,
 }
 
-/// A pending question with the sender of its answer.
+/// A pending question with its conversation and the sender of its answer.
 enum Waiting {
     Approval {
         shown: Approval,
         run_id: String,
-        answer: oneshot::Sender<bool>,
+        conversation: Uuid,
+        answer: oneshot::Sender<Verdict>,
     },
     Clarify {
+        conversation: Uuid,
         answer: oneshot::Sender<String>,
     },
 }
@@ -94,7 +98,7 @@ impl Drop for Withdraw<'_> {
 }
 
 impl Questions {
-    /// Asks the person whether the call may run and waits for the answer: true when they approved it.
+    /// Asks the person whether the call may run and waits for their answer.
     pub async fn approval(
         &self,
         turn: &Turn,
@@ -103,7 +107,7 @@ impl Questions {
         target: &str,
         summary: &str,
         frames: &UnboundedSender<Frame>,
-    ) -> bool {
+    ) -> Verdict {
         let digest = Sha256::digest(canonical(&json!({"name": name, "args": arguments})));
         let shown = Approval {
             agent: turn.agent.as_str().to_owned(),
@@ -120,6 +124,7 @@ impl Questions {
             Waiting::Approval {
                 shown: shown.clone(),
                 run_id: turn.id.to_string(),
+                conversation: turn.conversation,
                 answer,
             },
         );
@@ -130,13 +135,20 @@ impl Questions {
     /// Asks the person a question and waits for their answer.
     pub async fn clarify(
         &self,
+        conversation: Uuid,
         question: String,
         choices: Vec<String>,
         frames: &UnboundedSender<Frame>,
     ) -> String {
         let request_id = Uuid::new_v4().simple().to_string();
         let (answer, answered) = oneshot::channel();
-        let _withdraw = self.ask(request_id.clone(), Waiting::Clarify { answer });
+        let _withdraw = self.ask(
+            request_id.clone(),
+            Waiting::Clarify {
+                conversation,
+                answer,
+            },
+        );
         send(
             frames,
             Frame::ClarifyRequest {
@@ -183,7 +195,11 @@ impl Questions {
             unreachable!("the question at the index is the approval just found");
         };
         // A wait dropped while this held the lock hears nothing; its turn has ended.
-        let _ = answer.send(approved);
+        let _ = answer.send(if approved {
+            Verdict::Approved
+        } else {
+            Verdict::Rejected
+        });
         Ok(run_id)
     }
 
@@ -196,11 +212,40 @@ impl Questions {
         let Some(index) = found else {
             return false;
         };
-        let (_, Waiting::Clarify { answer }) = pending.remove(index) else {
+        let (_, Waiting::Clarify { answer, .. }) = pending.remove(index) else {
             unreachable!("the question at the index is the clarify question just found");
         };
         // A wait dropped while this held the lock hears nothing; its turn has ended.
         let _ = answer.send(text);
+        true
+    }
+
+    /// Answers the pending question of the conversation in the person's words; false when none is pending. A Clarify
+    /// question gets them as its answer; an approval is neither given nor refused, and its call does not run.
+    pub fn say(&self, conversation: Uuid, text: &str) -> bool {
+        let mut pending = self.pending();
+        let found = pending.iter().position(|(_, waiting)| match waiting {
+            Waiting::Approval {
+                conversation: asked,
+                ..
+            }
+            | Waiting::Clarify {
+                conversation: asked,
+                ..
+            } => *asked == conversation,
+        });
+        let Some(index) = found else {
+            return false;
+        };
+        // A wait dropped while this held the lock hears nothing; its turn has ended.
+        match pending.remove(index).1 {
+            Waiting::Approval { answer, .. } => {
+                let _ = answer.send(Verdict::Said(text.to_owned()));
+            }
+            Waiting::Clarify { answer, .. } => {
+                let _ = answer.send(text.to_owned());
+            }
+        }
         true
     }
 

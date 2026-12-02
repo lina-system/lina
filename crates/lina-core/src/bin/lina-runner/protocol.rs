@@ -68,12 +68,47 @@ struct End<'a> {
     report: &'a Report,
 }
 
+#[derive(Serialize)]
+struct Join<'a> {
+    code: &'a str,
+    room: u32,
+}
+
+/// What a join gives the machine.
+#[derive(Deserialize)]
+pub struct Joined {
+    pub machine: Uuid,
+    pub token: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
     #[error("the core could not be reached: {0}")]
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
     Status(StatusCode),
+}
+
+fn client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
+}
+
+/// Where the core at this URL serves the runner protocol.
+fn base(core: &str) -> String {
+    format!("{}/api/lina/runner", core.trim_end_matches('/'))
+}
+
+/// Trades a join code for a machine token. The one call with no bearer: the machine has no token yet.
+pub async fn join(core: &str, code: &str, room: u32) -> Result<Joined, CallError> {
+    let response = client()?
+        .post(format!("{}/join", base(core)))
+        .json(&Join { code, room })
+        .send()
+        .await?;
+    if response.status() != StatusCode::OK {
+        return Err(CallError::Status(response.status()));
+    }
+    Ok(response.json().await?)
 }
 
 /// The core this machine joined, and its machine token.
@@ -86,8 +121,8 @@ pub struct Core {
 impl Core {
     pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            client: reqwest::Client::builder().timeout(CALL_TIMEOUT).build()?,
-            base: format!("{}/api/lina/runner", core.trim_end_matches('/')),
+            client: client()?,
+            base: base(core),
             token,
         })
     }
