@@ -554,7 +554,7 @@ async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        response.text().await.unwrap()
+        super::whole(response).await
     });
     let deadline = Instant::now() + Duration::from_secs(30);
     while accepted_rx.try_recv().is_err() {

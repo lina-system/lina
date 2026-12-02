@@ -65,7 +65,8 @@ pub struct CoreLock {
 }
 
 impl CoreLock {
-    /// Takes the lock, then ends every turn left queued or running as interrupted.
+    /// Takes the lock, ends the process groups a crashed core's terminal commands left, then ends every turn left
+    /// queued or running as interrupted.
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
         let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
         let connection = tokio::spawn(connection);
@@ -79,6 +80,20 @@ impl CoreLock {
         if !locked {
             return Err(StoreError::Locked);
         }
+        // The groups go first. recover_turns marks the calls unknown, and a crash between the two leaves them
+        // staged, so the next start ends the groups again.
+        let groups: Vec<(i32, String)> = client
+            .query(
+                "SELECT process_group, group_started FROM memory.staged_groups()",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        tokio::task::spawn_blocking(move || crate::tools::end_recorded(&groups))
+            .await
+            .expect("ending the process groups a crash left");
         client.execute("SELECT memory.recover_turns()", &[]).await?;
         Ok(CoreLock {
             _client: client,

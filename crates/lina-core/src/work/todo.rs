@@ -1,0 +1,231 @@
+//! A to-do is what a character waits for, from the person or from an outside party: open until someone ends it.
+
+use chrono::NaiveDate;
+use uuid::Uuid;
+
+use super::{GoalId, Kind, TaskId, TodoId, event, lock, touch};
+use crate::store::{AgentId, StoreError, Transaction};
+
+/// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
+/// second open to-do with its key.
+const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
+                                           awaited, once_key, options, due)
+    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
+            $11, $12::text::date)
+    ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
+    RETURNING goal_id";
+
+const CLOSE: &str =
+    "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
+    WHERE todo_id = $1 AND state = 'open'
+    RETURNING goal_id";
+
+const REVISE: &str =
+    "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
+        state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    WHERE todo_id = $1
+    RETURNING goal_id";
+
+const STATE: &str = "SELECT state, options, recommend, goal_id FROM work.todos WHERE todo_id = $1";
+
+const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM work.items WHERE item_id = $1)";
+
+/// The other open to-dos of a goal that carry a recommendation, oldest first.
+const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
+    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> ''
+    ORDER BY created_at, todo_id";
+
+#[derive(Clone, Copy, Debug)]
+pub struct NewTodo<'a> {
+    pub goal: Option<GoalId>,
+    pub task: Option<TaskId>,
+    pub what: &'a str,
+    pub why: &'a str,
+    pub recommend: &'a str,
+    pub material: &'a str,
+    /// Who is awaited: the person when None, else an outside party the person tracks.
+    pub awaited: Option<&'a str>,
+    /// The core's key for a to-do it raises, so it never holds two open for one cause.
+    pub once_key: Option<&'a str>,
+    /// The answers the agent offers; empty for a plain to-do. `recommend` must be one of them when both are set.
+    pub options: &'a [String],
+    pub due: Option<NaiveDate>,
+}
+
+/// What an agent asks again when the person pushed back: the question, the answers it offers and its recommendation.
+#[derive(Clone, Copy, Debug)]
+pub struct Revision<'a> {
+    pub what: &'a str,
+    pub why: &'a str,
+    pub recommend: &'a str,
+    pub material: &'a str,
+    pub options: &'a [String],
+}
+
+/// The person's answer to a to-do: one of its options, their own words, or every recommendation of its goal.
+#[derive(Clone, Copy, Debug)]
+pub enum Answer<'a> {
+    Option(&'a str),
+    Text(&'a str),
+    Rest,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// The to-dos it ended, the one in the path first.
+    Ended(Vec<TodoId>),
+    /// No goal, task or to-do has the id.
+    Unknown,
+    /// The id is a goal, a task or a to-do that has ended.
+    NotOpen,
+    /// The option is not one the to-do offers.
+    NotAnOption,
+    /// `Rest` on a to-do with no recommendation.
+    NoRecommendation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndedBy {
+    Person,
+    Agent,
+    Core,
+}
+
+impl EndedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            EndedBy::Person => "person",
+            EndedBy::Agent => "agent",
+            EndedBy::Core => "core",
+        }
+    }
+}
+
+/// Opens a to-do kept by `keeper`; None when an open to-do already holds its `once_key`.
+pub async fn todo_open(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    new: NewTodo<'_>,
+) -> Result<Option<TodoId>, StoreError> {
+    lock(transaction).await?;
+    let todo = TodoId(Uuid::new_v4());
+    let Some(row) = transaction
+        .query_opt(
+            OPEN,
+            &[
+                &todo.0,
+                &keeper.as_str(),
+                &new.goal.map(|goal| goal.0),
+                &new.task.map(|task| task.0),
+                &new.what,
+                &new.why,
+                &new.recommend,
+                &new.material,
+                &new.awaited.unwrap_or("person"),
+                &new.once_key,
+                &new.options,
+                &new.due.map(|due| due.to_string()),
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    event(transaction, Kind::Todo, todo.0).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(Some(todo))
+}
+
+/// Ends an open to-do with the answer and who ended it.
+pub async fn todo_close(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    answer: &str,
+    ended_by: EndedBy,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str()])
+        .await?
+    else {
+        return Ok(false);
+    };
+    event(transaction, Kind::Todo, todo.0).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(true)
+}
+
+/// Changes the to-do in place and leaves it open, so its id and its card stay; an ended to-do opens again with no answer.
+/// False when no to-do has the id.
+pub async fn todo_revise(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    revision: Revision<'_>,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(
+            REVISE,
+            &[
+                &todo.0,
+                &revision.what,
+                &revision.why,
+                &revision.recommend,
+                &revision.material,
+                &revision.options,
+            ],
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    event(transaction, Kind::Todo, todo.0).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(true)
+}
+
+/// Ends the open to-do with the person's answer, each to-do it ends as the person's. `Rest` also ends every other open
+/// to-do of the goal that has a recommendation, each with its own, so the answer to one to-do can release others.
+pub async fn todo_answer(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    answer: Answer<'_>,
+) -> Result<Answered, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction.query_opt(STATE, &[&todo.0]).await? else {
+        let known: bool = transaction.query_one(IS_ITEM, &[&todo.0]).await?.get(0);
+        return Ok(if known {
+            Answered::NotOpen
+        } else {
+            Answered::Unknown
+        });
+    };
+    if row.get::<_, &str>(0) != "open" {
+        return Ok(Answered::NotOpen);
+    }
+    let (options, recommend): (Vec<String>, &str) = (row.get(1), row.get(2));
+    let closing = match answer {
+        Answer::Option(option) if !options.iter().any(|offered| offered == option) => {
+            return Ok(Answered::NotAnOption);
+        }
+        Answer::Rest if recommend.is_empty() => return Ok(Answered::NoRecommendation),
+        Answer::Option(words) | Answer::Text(words) => words,
+        Answer::Rest => recommend,
+    };
+    todo_close(transaction, todo, closing, EndedBy::Person).await?;
+    let mut ended = vec![todo];
+    if let (Answer::Rest, Some(goal)) = (answer, row.get::<_, Option<Uuid>>(3)) {
+        for other in transaction.query(RECOMMENDED, &[&goal, &todo.0]).await? {
+            let other_todo = TodoId(other.get(0));
+            todo_close(transaction, other_todo, other.get(1), EndedBy::Person).await?;
+            ended.push(other_todo);
+        }
+    }
+    Ok(Answered::Ended(ended))
+}

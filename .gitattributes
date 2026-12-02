@@ -33,3 +33,7 @@ docker/entrypoint.sh text eol=lf
 *.css   text eol=lf
 *.html  text eol=lf
 *.svg   text eol=lf
+
+# Outside sources kept byte for byte (UPSTREAM.md records each file's SHA-256): no line-ending conversion.
+paperthin/upstream/** -text
+pstack/upstream/** -text

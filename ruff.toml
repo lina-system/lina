@@ -7,7 +7,7 @@ indent-width = 4
 target-version = "py311"
 
 # Vendored subtrees keep their upstream's own lint config and CI: the list in scripts/vendored_subtrees.py.
-extend-exclude = ["services/honcho", "plugins/context_engine/lcm-x"]
+extend-exclude = ["services/honcho", "plugins/context_engine/lcm-x", "paperthin/upstream", "pstack/upstream"]
 
 [format]
 # Like Black, use double quotes for strings.

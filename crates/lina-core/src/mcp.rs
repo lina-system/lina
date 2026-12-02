@@ -183,7 +183,7 @@ struct Asker {
 
 impl Asker {
     /// Asks a clarify question and waits for the answer; None when the turn's stream is closed, now or while the
-    /// question waits, since nobody can see the question then.
+    /// question waits, since nobody can see the question then, or when the question limit ran out.
     async fn ask(&self, question: String, choices: Vec<String>) -> Option<String> {
         tokio::select! {
             biased;
@@ -194,7 +194,7 @@ impl Asker {
                 choices,
                 None,
                 &self.frames,
-            ) => Some(answer),
+            ) => answer,
         }
     }
 }
@@ -729,7 +729,7 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
         }),
         budget: Some(BUDGET),
         ask: Box::new(move |arguments| gate.question(&gated, read_only, conversation, arguments)),
-        body: Box::new(move |arguments, _, _| {
+        body: Box::new(move |arguments, _, _, _| {
             let (server, name, asker) = (Arc::clone(&server), name.clone(), asker.clone());
             Box::pin(async move { server.call(&name, arguments, &asker).await })
         }),

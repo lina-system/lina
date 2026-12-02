@@ -1,6 +1,7 @@
 //! The queue of turns: a message sent 'after this' while a turn runs waits, and a killed core's turn is interrupted.
 
 use std::sync::mpsc;
+use std::time::Instant;
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
@@ -8,7 +9,9 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{Frame, alpha, client, data, events, frames, history, post, read, said, send, talk};
+use super::{
+    Frame, WAIT, alpha, client, data, events, frames, history, more, post, read, said, send, talk,
+};
 
 #[tokio::test]
 async fn a_message_sent_after_this_while_a_turn_runs_waits_and_runs_next() {
@@ -111,9 +114,12 @@ async fn a_turn_killed_with_its_core_is_interrupted_at_the_next_start() {
         .await
         .unwrap();
     let mut body = String::new();
+    let deadline = Instant::now() + WAIT;
     while !body.contains("event: assistant.delta") {
-        let chunk = held.chunk().await.unwrap().unwrap();
-        body.push_str(&String::from_utf8_lossy(&chunk));
+        assert!(
+            more(&mut held, &mut body, deadline, "an assistant.delta").await,
+            "the stream ended with no assistant.delta: {body}"
+        );
     }
     // Drop kills the core with SIGKILL.
     drop(core);
