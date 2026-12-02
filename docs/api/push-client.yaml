@@ -217,7 +217,8 @@ components:
           description: The notification tag, `wait:<item id>`.
         kind:
           type: string
-          enum: [ask]
+          enum: [ask, reply, blocked, question]
+          description: The core sends only `ask`. The other three are the Python relay's, until it goes.
         target:
           type: string
           description: The item id of the wait, to open.
@@ -244,6 +245,13 @@ components:
           type: string
           enum: [close]
         tag:
+          type: string
+    Error:
+      type: object
+      description: Served by the Python relay until it goes; the core answers CoreError. No path of this file declares it.
+      required: [detail]
+      properties:
+        detail:
           type: string
     CoreError:
       type: object

@@ -81,7 +81,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
           description: "`invalid_service`: the body names no service worker or proxy."
           content:
@@ -150,7 +150,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
           description: >
             `invalid_runner`: the body names no runner; `unknown_runner`: the machine reports no runner of this name.
@@ -1118,7 +1118,7 @@ components:
               signingIn:
                 type: boolean
                 description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
-    DeviceAction:
+    DeviceAsk:
       type: object
       additionalProperties: false
       required: [ok, device, action, state]
@@ -1135,6 +1135,25 @@ components:
           type: string
           enum: [started]
           description: The ask is recorded; the machine's own runner carries it out and ends it.
+    DeviceAction:
+      type: object
+      description: Served by the Python relay until it goes; the core answers DeviceAsk. No path of this file declares it.
+      additionalProperties: false
+      required: [ok, device, action, state, reason]
+      properties:
+        ok:
+          type: boolean
+        device:
+          type: string
+        action:
+          type: string
+          enum: [restart, sign-in]
+        state:
+          type: string
+          description: restarted, or started for a sign-in.
+        reason:
+          type: string
+          nullable: true
     QuotaWindow:
       type: object
       required: [key, percent, left, resetAt, ratePerHour, warn]
