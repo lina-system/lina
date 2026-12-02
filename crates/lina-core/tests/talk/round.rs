@@ -10,20 +10,17 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, held, history, hold, owner, post, results, said, states, turns,
-    workdir,
+    alpha, call, client, data, events, held, history, hold, owner, post, results, said, states,
+    turns, workdir,
 };
 
 /// The tools every request offers, one to a line in name order, so two changes that each add one do not meet on a line.
 #[rustfmt::skip]
 const OFFERED: &[&str] = &[
     "read_file",
+    "search_files",
     "terminal",
 ];
-
-fn call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
-    (id.to_owned(), name.to_owned(), arguments.to_owned())
-}
 
 #[tokio::test]
 async fn a_read_file_call_is_stored_then_read_then_answered() {

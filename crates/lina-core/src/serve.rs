@@ -8,6 +8,7 @@ mod local;
 mod magpie;
 mod questions;
 mod reports;
+mod runner;
 mod settings;
 mod talk;
 mod view;
@@ -29,6 +30,7 @@ use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 
 use crate::ask::Questions;
+use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
@@ -39,7 +41,11 @@ use crate::turn::{self, Services};
 pub struct Core {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// How long a runner's claim holds its run without a poll.
+    pub lease: Duration,
     pub model: Magpie,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -49,6 +55,7 @@ pub struct Core {
 }
 
 struct App {
+    lease: Duration,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
@@ -113,11 +120,13 @@ impl IntoResponse for Refusal {
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let app = Arc::new(App {
+        lease: core.lease,
         push_key: local::push::public_key(),
         services: Services {
             home: core.home,
             model: core.model,
             questions: Questions::default(),
+            servers: core.servers,
             shells: Shells::default(),
             store: core.store,
             tool_limit: core.tool_limit,
@@ -144,7 +153,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         ));
     let router = Router::new()
         .nest("/api/lina", api)
+        // Beside the layer above: a work machine holds its machine token, not the app's.
+        .nest("/api/lina/runner", runner::routes())
         .with_state(Arc::clone(&app));
+    tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     axum::serve(listener, router).await
 }

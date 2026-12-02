@@ -6,6 +6,7 @@ pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod search_files;
 mod terminal;
 
 use std::collections::BTreeMap;
@@ -101,7 +102,10 @@ impl Tools {
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
+        // The servers' tools go in after the core's own.
+        needs.services.servers.register(&mut tools);
         tools
     }
 

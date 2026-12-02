@@ -35,4 +35,5 @@ assistant rows with text of complete and interrupted turns, never a tool row.
 Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
 
 - [`read_file`](tools/read_file.md)
+- [`search_files`](tools/search_files.md)
 - [`terminal`](tools/terminal.md)
