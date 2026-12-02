@@ -314,8 +314,24 @@ async fn run(
     let collector = Arc::new(Mutex::new(Collector::default()));
     let kept = collector.clone();
     *lock(&sofar) = Some(Box::new(move || json!({"output": lock(&kept).text()})));
-    let (status, state) = match follow(&mut running, &collector).await {
-        Ok(ended) => ended,
+    // The shell's state, while it fits STATE_CAP.
+    let mut state = Some(Vec::new());
+    let followed = follow(
+        &mut running,
+        |read| lock(&collector).push(read),
+        |read| {
+            state = state
+                .take()
+                .filter(|kept| kept.len() + read.len() <= STATE_CAP)
+                .map(|mut kept| {
+                    kept.extend_from_slice(read);
+                    kept
+                });
+        },
+    )
+    .await;
+    let status = match followed {
+        Ok(status) => status,
         Err(error) => return json!({"error": format!("terminal lost the shell: {error}")}),
     };
     if let Some(next) = state.as_deref().and_then(parsed) {
@@ -423,13 +439,15 @@ impl Drop for Running {
     }
 }
 
-/// Reads the shell's output into `collector` and its state until it exited and both pipes ended, or DRAIN after it
-/// exited: how it ended, and its state when that fit STATE_CAP. One future, with no task of its own, so dropping it
-/// leaves nothing reading.
-async fn follow(
+/// Hands what the leader writes to stdout to `on_out` and to stderr to `on_err` until it exited and both pipes ended,
+/// or DRAIN after it exited, then ends what it left in its group: how the leader ended. The leader's exit decides, so a
+/// child left in the background that holds a pipe cannot hold the call. One future, with no task of its own, so
+/// dropping it leaves nothing reading. A hook (crate::hooks) is followed the same way.
+pub(crate) async fn follow(
     running: &mut Running,
-    collector: &Mutex<Collector>,
-) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
+    mut on_out: impl FnMut(&[u8]),
+    mut on_err: impl FnMut(&[u8]),
+) -> io::Result<ExitStatus> {
     let mut stdout = running
         .shell
         .as_mut()
@@ -446,7 +464,6 @@ async fn follow(
         .expect("stderr is piped");
     let (mut out, mut err) = ([0; 8192], [0; 8192]);
     let (mut out_open, mut err_open) = (true, true);
-    let mut state = Some(Vec::new());
     let mut status = None;
     let mut deadline = None;
     while status.is_none() || out_open || err_open {
@@ -456,18 +473,11 @@ async fn follow(
                 deadline = Some(Instant::now() + DRAIN);
             }
             read = stdout.read(&mut out), if out_open => match read {
-                Ok(read @ 1..) => lock(collector).push(&out[..read]),
+                Ok(read @ 1..) => on_out(&out[..read]),
                 _ => out_open = false,
             },
             read = stderr.read(&mut err), if err_open => match read {
-                Ok(read @ 1..) => {
-                    state = state
-                        .filter(|kept| kept.len() + read <= STATE_CAP)
-                        .map(|mut kept| {
-                            kept.extend_from_slice(&err[..read]);
-                            kept
-                        });
-                }
+                Ok(read @ 1..) => on_err(&err[..read]),
                 _ => err_open = false,
             },
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => break,
@@ -483,7 +493,7 @@ async fn follow(
         })
         .await;
     }
-    Ok((status, state))
+    Ok(status)
 }
 
 /// The shell's state as the wrapper wrote it: its folder on the first line, then `NAME=value` entries, each ended by a

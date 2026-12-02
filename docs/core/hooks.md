@@ -112,7 +112,9 @@ A hook may print one JSON object on stdout; empty stdout says nothing.
 ## Failures
 
 - A hook that cannot start (`command not found`, `command not executable`, a command that cannot be split into words)
-  or that runs past its timeout is logged and says nothing.
+  or that runs past its timeout is logged and says nothing. A hook that exited in time never counts as timed out: it
+  gives its exit code and what it printed, even when a child it left in the background still holds its stdout or
+  stderr ([Time](#time)).
 - Exit code 2 of a `pre_tool_call` hook blocks the call. The message is the one of its block reply when stdout has one,
   else the first 400 characters of its stderr, else `Blocked by shell hook.`. At the other events, 2 is any non-zero
   code.
@@ -127,7 +129,9 @@ A hook may print one JSON object on stdout; empty stdout says nothing.
 ## Time
 
 A hook is held by its own timeout and by nothing else: 60 seconds unless its `timeout` says otherwise, at most 300.
-Writing its stdin, reading its stdout and stderr to their end and waiting for it to exit all fall within that time.
+Writing its stdin, waiting for it to exit and reading its stdout and stderr all fall within that time. Its exit
+decides the run: from then on stdout and stderr are read until they end, at most 300 ms more, and then its group is
+ended, so a child it left in the background cannot hold the run, and what such a child writes later is lost.
 The tool hooks run outside the round's tool limit ([tools.md](tools.md#the-tool-round)), `pre_tool_call` before the
 question and `post_tool_call` after the tools ran, so a tool hook has one limit, not two.
 
