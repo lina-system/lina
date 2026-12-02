@@ -14,6 +14,13 @@ use super::{
     turns, workdir,
 };
 
+/// The tools every request offers, one to a line in name order, so two changes that each add one do not meet on a line.
+#[rustfmt::skip]
+const OFFERED: &[&str] = &[
+    "read_file",
+    "search_files",
+];
+
 #[tokio::test]
 async fn a_read_file_call_is_stored_then_read_then_answered() {
     let database = support::database("talk_tool_round");
@@ -101,19 +108,15 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
 
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
-    let offered: Vec<(&Value, &Value)> = sent[0].body["tools"]
-        .as_array()
-        .unwrap()
+    let offered = sent[0].body["tools"].as_array().unwrap();
+    for tool in offered {
+        assert_eq!(tool["type"], "function");
+    }
+    let names: Vec<&str> = offered
         .iter()
-        .map(|tool| (&tool["type"], &tool["function"]["name"]))
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        offered,
-        [
-            (&json!("function"), &json!("read_file")),
-            (&json!("function"), &json!("search_files"))
-        ]
-    );
+    assert_eq!(names, OFFERED);
     let messages = sent[1].body["messages"].as_array().unwrap();
     let [.., call, _, _] = &messages[..] else {
         panic!("{messages:?}");
@@ -132,7 +135,10 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     let refused: Value = serde_json::from_str(&results[0].1).unwrap();
     assert_eq!(
         refused["error"],
-        "Tool 'write_file' does not exist. Available tools: read_file, search_files"
+        format!(
+            "Tool 'write_file' does not exist. Available tools: {}",
+            OFFERED.join(", ")
+        )
     );
     let read = &results[1].1;
     assert!(read.contains("second text, after the call row"), "{read}");

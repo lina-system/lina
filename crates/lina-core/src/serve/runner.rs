@@ -134,6 +134,7 @@ async fn poll(
 ) -> Result<Json<Answer>, Refusal> {
     let token = bearer(&headers)?;
     let (stop, claimed) = app
+        .services
         .store
         .shared(async |transaction| {
             let Some(machine) = work::machine_by_token(transaction, token).await? else {
@@ -173,6 +174,7 @@ async fn end(
 ) -> Result<StatusCode, Refusal> {
     let token = bearer(&headers)?;
     let ended = app
+        .services
         .store
         .shared(async |transaction| {
             if work::machine_by_token(transaction, token).await?.is_none() {
@@ -211,6 +213,7 @@ pub(super) async fn leases(app: Arc<App>) {
 /// is queued for any machine with the same brief, in one commit.
 async fn lost(app: &App) {
     let lost = app
+        .services
         .store
         .shared(async |transaction| {
             for lapsed in work::runs_lapsed(transaction).await? {
