@@ -14,7 +14,7 @@ Every file that carries a skill, a rule or a check:
 
 | Path | What it carries |
 | --- | --- |
-| `skills/` | All 45 skills (6 `breadth`, 11 `coil`, 27 `depth`, 1 `mesh`), every file of each: `SKILL.md`, references, agent cards, scripts, tests, fixtures |
+| `skills/` | All 45 skills (5 `breadth`, 11 `coil`, 28 `depth`, 1 `mesh`), every file of each: `SKILL.md`, references, agent cards, scripts, tests, fixtures |
 | `AGENTS.md` | The rules for an agent authoring skills: philosophy, anatomy, conventions, how a change ships |
 | `.agents/invocation.md` | The rules for the two invocation lanes, their flags and description style |
 | `CONTRIBUTING.md` | The rules for issues and pull requests |
@@ -34,37 +34,36 @@ No skill, playbook, principle, rule or check is left out. These files of the pin
 | `CLAUDE.md` | A symlink to `AGENTS.md`, which is brought in |
 | `.agents/install-block.md` | The install block for an agent handed only the repository; stays absent (see below) |
 | `.claude-plugin/marketplace.json` | Marketplace listing, the route of the marketplace auto-update; stays absent |
-| `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json` | Plugin packaging for two editors; the roster they list is the 45 skill folders brought in |
+| `.claude-plugin/plugin.json` | Plugin packaging; the roster they list is the 45 skill folders brought in |
 | `.github/workflows/ci.yml`, `.github/workflows/ssotize-local.yml` | CI wiring of the source repository; the checks they run are brought in |
 | `.github/workflows/schedule-e2e.yml` | A scheduled CI run of the daily update job; stays absent |
 | `.github/workflows/release.yml` | Release publishing of the source repository |
 | `.gitattributes`, `.gitignore` | Settings of the source repository |
-| `PRIVACY.md` | The source's privacy statement for its own distribution |
-| `llms.txt` | Generated from `README.md` and each skill's description, both brought in |
+| `llms.txt`, `llms-full.txt` | Generated from `README.md` and the skills, both brought in |
 | `package.json`, `package-lock.json` | npm manifest and lock of the source repository (`npm test` and `npm run check` are named in `AGENTS.md`) |
 | `assets/` (22 files, `assets/i18n/` included) | Images and ten translations of `README.md` |
 | `scripts/brand/` (9 files) | Renders the source's banner art, with its test and fonts |
-| `scripts/directory/` (2 files) | Builds release ZIPs for skill directories, with its test |
 
 ## Outside names in the copy
 
-These names of people and accounts outside LINA appear inside `upstream/`. Company and product names (OpenAI, Google DeepMind, NVIDIA, SpaceX, Tesla, npm, Vercel) are not listed. Paths are under `upstream/`.
+These names of people and accounts outside LINA appear inside `upstream/`. Company, product and institution names (OpenAI, Google DeepMind, NVIDIA, SpaceX, Tesla, npm, Vercel, Wikipedia) are not listed unless they own a repository named in the files. Paths are under `upstream/`.
 
 | Name | Who | Files |
 | --- | --- | --- |
-| LilMGenius, Bran Lee | The source's author (GitHub account and name); owner of `LilMGenius/paperthin`, `LilMGenius/vibeghost`, `LilMGenius/openflirt` | `LICENSE`, `README.md`, `CONTRIBUTING.md`, `scripts/gates/llms.cjs`, `scripts/gates/fixture.cjs`, `scripts/gates/prose.test.cjs`, `scripts/e2e/schedule.mjs`, `skills/breadth/re0-upgrade/SKILL.md`, `skills/breadth/re0-upgrade/scripts/upgrade.mjs`, `skills/breadth/re0-upgrade/scripts/upgrade.test.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs` |
-| `vibeghost` README text (`LilMGenius/vibeghost`, browser profile name "Bran") | Fixture files copied from another project of the author, whose repository no longer resolves, so its licence could not be checked. Whether LINA's set keeps them is a row of the merge issue's table | `skills/breadth/re0-readme/scripts/fixtures/vibeghost-before.txt`, `skills/breadth/re0-readme/scripts/fixtures/vibeghost-after.txt` |
+| LilMGenius, Bran Lee | The source's author (GitHub account and name); owner of `LilMGenius/paperthin`, `LilMGenius/vibeghost`, `LilMGenius/openflirt` and the LilMSkills collection | `LICENSE`, `README.md`, `CONTRIBUTING.md`, `scripts/e2e/schedule.mjs`, `scripts/gates/fixture.cjs`, `scripts/gates/llms.cjs`, `scripts/gates/prose.test.cjs`, `skills/breadth/re0-upgrade/SKILL.md`, `skills/breadth/re0-upgrade/scripts/upgrade.mjs`, `skills/breadth/re0-upgrade/scripts/upgrade.test.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs`, `skills/coil/re0-memo/references/failure-taxonomies.md` |
+| `vibeghost` README text (`LilMGenius/vibeghost`, browser profile name "Bran") | Fixture files copied from another project of the author, whose repository no longer resolves, so its licence could not be checked; the test names them. Whether LINA's set keeps them is a row of the merge issue's table | `skills/breadth/re0-readme/scripts/fixtures/vibeghost-before.txt`, `skills/breadth/re0-readme/scripts/fixtures/vibeghost-after.txt`, `skills/breadth/re0-readme/scripts/audit.test.mjs` |
 | mattpocock, Matt Pocock | Owner of `mattpocock/skills`, from which `.agents/invocation.md` and `CONTRIBUTING.md` are adapted, credited in `NOTICE` | `NOTICE`, `README.md`, `AGENTS.md` |
 | lidge-jun, code-yeongyu, router-for-me, oven-sh | Owners of repositories used as test data | `skills/coil/re0-watch/scripts/goal-rearm.test.mjs` |
-| openai (`openai/codex`) | Repository cited in a code comment | `skills/coil/re0-watch/scripts/goal-rearm.mjs` |
-| octocat, Copilot | GitHub's example account and bot, in test data | `scripts/gates/prose.test.cjs`, `scripts/gates/check-commit-messages.test.cjs` |
+| openai (`openai/codex`), vercel-labs (`vercel-labs/skills`) | Repositories cited in a code comment and a documentation link | `skills/coil/re0-watch/scripts/goal-rearm.mjs`, `skills/breadth/re0-upgrade/SKILL.md` |
+| daedal-games (`daedal-games/tools`) | Repository named as prior art in a code comment, which says no source was copied | `skills/breadth/ssotize/scripts/snapshot-candidates.mjs` |
+| octocat, Copilot, Claude, Codex | GitHub's example account and machine co-author identities, in test data | `scripts/gates/prose.test.cjs`, `scripts/gates/check-commit-messages.test.cjs` |
 | Elon Musk (`elonmusk`) | Public figure the `elon` skill is named after and quotes | `skills/depth/elon/` (all six files), `skills/coil/backprop/SKILL.md`, `skills/coil/re0-memo/SKILL.md`, `skills/breadth/re0-upgrade/SKILL.md`, `README.md`, `AGENTS.md`, `scripts/gates/check-commit-messages.test.cjs` |
-| Walter Isaacson (surname), Lex Fridman, Everyday Astronaut (`Erdayastronaut`) | Public figures cited as sources of the `elon` skill | `skills/depth/elon/SKILL.md`, `README.md` |
+| Walter Isaacson (surname), Lex Fridman, Everyday Astronaut (`Erdayastronaut`), Tim Urban, Benjamin Hardy, Myron Golden | Public figures cited as sources of the `elon` skill and the README | `skills/depth/elon/SKILL.md`, `README.md` |
 | Belcak | Author of the paper the README cites | `README.md` |
 | Gerard Meszaros, Martin Fowler | Authors cited by `demock` | `skills/depth/demock/SKILL.md` |
-| Nelson Mandela, Richard Feynman (eponyms) | "Mandela effect", the `mandela` skill's name; "Feynman technique" | `skills/depth/mandela/`, `skills/depth/sip/SKILL.md`, `skills/coil/re0-workflow/SKILL.md`, `skills/coil/re0-workflow/scripts/plan.mjs`, `skills/breadth/re0-upgrade/SKILL.md`, `AGENTS.md`, `README.md`, `.agents/invocation.md` |
-| José Ruíz, Jane Roe, Alex Example, Jane Doe, Ann, Bob | Made-up people in tests | `skills/depth/deid/scripts/deid.test.mjs`, `scripts/gates/check-commit-messages.test.cjs`, `skills/depth/re0-git/scripts/rebuild.test.mjs` |
-| acme, Me, Other, someone, o, a | Placeholder owners in test repository names | `skills/depth/re0-squash/scripts/squash.test.mjs`, `skills/breadth/re0-readme/scripts/audit.test.mjs`, `skills/breadth/re0-upgrade/scripts/upgrade.test.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs`, `skills/coil/re0-watch/scripts/goal-rearm.test.mjs` |
+| Nelson Mandela, Richard Feynman (eponyms) | "Mandela effect", the `mandela` skill's name; "Feynman technique", a former skill name | `skills/depth/mandela/`, `skills/depth/sip/SKILL.md`, `skills/breadth/re0-upgrade/SKILL.md`, `AGENTS.md`, `README.md`, `.agents/invocation.md` |
+| Jane Roe, Alex Example, Jane Doe, Ann, Bob, Tester, helper[bot] | Made-up people and accounts in tests | `skills/depth/deid/scripts/deid.test.mjs`, `skills/depth/re0-git/scripts/rebuild.test.mjs`, `skills/coil/re0-work/scripts/restart-handoff.test.mjs`, `scripts/gates/check-commit-messages.test.cjs` |
+| acme, owner, Me, Other, someone, handle, o, a, A, u, x, t | Placeholder owners, handles and git user names in examples and tests | `skills/depth/re0-squash/`, `skills/breadth/re0-readme/SKILL.md`, `skills/breadth/re0-readme/scripts/audit.mjs`, `skills/breadth/re0-readme/scripts/audit.test.mjs`, `skills/breadth/re0-upgrade/scripts/upgrade.test.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs`, `skills/coil/re0-watch/scripts/goal-rearm.test.mjs`, `skills/depth/re0-git/scripts/rebuild.test.mjs`, `skills/coil/re0-work/scripts/restart-handoff.test.mjs`, `skills/depth/re0-release/SKILL.md`, `skills/depth/re0-merge/SKILL.md`, `AGENTS.md`, `scripts/gates/prose.cjs`, `scripts/gates/prose.test.cjs`, `scripts/gates/check-commit-messages.test.cjs`, `scripts/gates/catalog.test.cjs`, `scripts/gates/fixture.cjs` |
 
 No secret is in the copy.
 
@@ -84,48 +83,43 @@ What stays absent from LINA: the daily update job (`re0-upgrade`'s scheduled ins
 
 ```sha256
 bac406a024b415f1cfff6f8815b661c7052a1b32e2f73c9c5e4096041ae581a5  .agents/invocation.md
-9cb91bb1f47d7eae8d8464bf70e6b851f089251500dd5d8cc3143155e352a0e9  AGENTS.md
-5aa4759f94efe34302e1b538d91a415fb0babebf77fd6ee09172d99edc09051d  CONTRIBUTING.md
+281b7d63e2bb5ff293c059bf6cad0b92f77c7c84c45b6d7ba07de20993d0a830  AGENTS.md
+6e49c0141deeb962c5d6157d6e75354e777a1625089fec9215a8f83385b01360  CONTRIBUTING.md
 a3f8d514b2bdd3e16ed555c53add0b3381d3890fe2af312859c0b043867c1fb3  LICENSE
 ca355031966845a3f75bf0031689508025c79fc4e01239860d986230a89ada10  NOTICE
-e87901cd293e2a21a77298554e25493d0df2ffb50986e8a1fff7e8090d5deaf6  README.md
+c509ccd464549c1bce80e001aa25641606c273c818e0e1cf26c16803face0ae8  README.md
 b63f4b75490b6a9661bdda9f5a96c9c6f8d2c577738b82b34c822d81f274dcd0  hooks/commit-msg
 3bcf5a04af2b734010201194d8121063b59f14e37e7045b677ea148afc97f262  scripts/e2e/identity-mutants.mjs
 bf3b15a6e963204a421edf184f081e7c4635376619e4158d9620e9f187bc917a  scripts/e2e/schedule.mjs
 0679414304fba42e123c460929a13722627ab64ae8fdecf5a8f16b7334737f20  scripts/gates/alias.test.cjs
-38f2332fb5c5dfc998d52d449c14b4c7c63fdd14fbd6804d9812b8b83b32fbc1  scripts/gates/catalog.cjs
-83299f2618b65c042cb0bf1bc14201d8b9ea93a53f032d74d7347ec6759c2d08  scripts/gates/catalog.test.cjs
-42b66dc522fb252ee129944325d8f4eb0878435d0d1b0b2977277afe03506deb  scripts/gates/check-commit-messages.cjs
-e5513b8f11140d75e14d42a5d392dfd4af7f720a5b3887f77eb2284f9ab3811f  scripts/gates/check-commit-messages.test.cjs
+7619fb858dcbbabd53234e0569b3cb69ca7cc7c2accb8de6fe1ab76b99c5751a  scripts/gates/catalog.cjs
+9d940fa680a4540a8f2eed15963f8fc449a91faabef0519406ca6a62505a3563  scripts/gates/catalog.test.cjs
+94606d88b298e7855347cfc74b57813440e69009f3db16add8f926a9ad7da482  scripts/gates/check-commit-messages.cjs
+ed43b9bca9b5ad12d807381e6ef950097ff302ec875e4e9b165d3fc94ebeee29  scripts/gates/check-commit-messages.test.cjs
 63eaab63a431854edfd19d3972a965df0095eeff5844f16c371de7e2706c72d1  scripts/gates/check.cjs
-e7d731c41a9ebc005fe4993af5f790661221f2e2f64fda78b0d5d617aac93683  scripts/gates/check.test.cjs
-f3660c21234a4403975f262fd086008ae5b7b0121a557c0e37926d6ca39c27c4  scripts/gates/fixture.cjs
+bb2c6bc7dfd0b1b85e2a2eefc3e0e0873acc0aa263b8b1023e21590b03353665  scripts/gates/check.test.cjs
+b2c9958810c8a96a74192464d9a65c70046f59fd91b4ba9219bb219a8fd48492  scripts/gates/fixture.cjs
 1793c9731a679a72e8ec80146f53d4c42f8ef04ba384ba009fdd2f1aac8dfee8  scripts/gates/links.cjs
 ba974c558f556d443dd956188b3b72ce67eca48637e13d67c3b45fd12934c2a6  scripts/gates/links.test.cjs
-55c4fff9ebe2c281b8a62ad646b0f9a02113913885296e5584612ae542edf89d  scripts/gates/llms.cjs
-192952005aaefcec619fe4b57a73d03c98387a81f9365721084b5fd675bd62bc  scripts/gates/llms.test.cjs
-fdc76ed27abb0f52093940768b40447dc28d54fa5a9f2f0a619d0050c56f0a5e  scripts/gates/prose.cjs
-69cf117e85d1ff7d44ff340f2c8b92b210ce80c3873c9c80579acb8b429a0f21  scripts/gates/prose.test.cjs
+7822b81e249477d50d18cea33d3611c36c09eb108d35c8f68825b359ddf1872c  scripts/gates/llms.cjs
+603dbbee6ca22994283337108a69c3bd231ed1a8f11f60b690fe67c313daf580  scripts/gates/llms.test.cjs
+203173e32e80e5e0250341732aa164ee0fc81eb0e2c6d9c2db3bcb84180a7b96  scripts/gates/prose.cjs
+801cb71e7f1317a68b8beda7d77ec9f5f1feb9435c073ee0119a3a769f102e2d  scripts/gates/prose.test.cjs
 b891e8ba263cf5d2d16d17e604dcc49406fbd5e80e1f38b2b2e85d48a07318e9  scripts/gates/repo.cjs
 35a4466b99d6947b0562330aaf06ed3a615ab6021ed5f08659315efea750467a  scripts/gates/skills.cjs
 0c024b4328e70633533f2865b4355765eb0860f2edfd78cb3a5d52a3c574a1c4  scripts/gates/skills.test.cjs
-17810aaa93b9905d4dfbe450df63b480cf565b8e08a57f4ee3c63d2e86600a7b  skills/breadth/labelchk/SKILL.md
-75484da961c9240b8b232b0f3f21fa8504522150250d578c341d10f2198839a8  skills/breadth/labelchk/agents/openai.yaml
-fbe8086731f818f474f5aebf204245149ee6b69ef6855b587fa427c229f42fbf  skills/breadth/labelchk/references/places.md
-0572abc1b8902548fda3c8f5c7ad9c1f89a163648c8a35002170fbce311624df  skills/breadth/labelchk/scripts/fit.mjs
-1465ec943fb4b2677d36a8f66186a4e4c8c06a0bacfcf8596dc6f1a89cd42c96  skills/breadth/labelchk/scripts/fit.test.mjs
 197a3246a1a8fb8136d85010cb80ea10819872556c283b24cc11c3598d2911e3  skills/breadth/re0-import/SKILL.md
 9389751ae84d23370517d90485a0ed006889d67a2e66fdb2844c4e3b66aae9e7  skills/breadth/re0-import/agents/openai.yaml
 988a2c96d1cd5c1db5315d45585be2af39ba4ca57318b3247013919b7d21f319  skills/breadth/re0-import/references/grammars.md
 47cbe8a16efa350e88efde24ac3e84491dd661dd7c8e136458f961fdd300d068  skills/breadth/re0-import/scripts/guard.mjs
 f3405a4e70207be04ec178dadd637e65da8f6d46ef5c0e7549ff787ce64eb2de  skills/breadth/re0-import/scripts/guard.test.mjs
-176db7137511a1402d52ae4ded2c155a438568582d32dcb141ac436516c724ea  skills/breadth/re0-readme/SKILL.md
+6de6060da44b9bc70cf59f3d09269b8265d4660fbcf2bb0020f47205bc5a27a3  skills/breadth/re0-readme/SKILL.md
 db1a0444524af1eb016c72774f2cf4d47c4a28202e4fc61bff13a5431b60a529  skills/breadth/re0-readme/agents/openai.yaml
-51cde991d463404059ed8995f2debd8d5e34422ecd6cefcad6309d73aab1a1f5  skills/breadth/re0-readme/scripts/audit.mjs
-1156ff62c9109809eb190597cf9ef74d7f1cf48a9418a307723a68e635d84a75  skills/breadth/re0-readme/scripts/audit.test.mjs
+c72319651be8104b922e80aa840d6048d61d151fd16972bf0cdb1b50c81e66c8  skills/breadth/re0-readme/scripts/audit.mjs
+0ac6314d01a72cdfe9acac0d6d5e538f4e5881001d3a78b83bbda5d048c40fce  skills/breadth/re0-readme/scripts/audit.test.mjs
 907cb238acf4e24a75a46a8624e7eecc8d469a6e151a5766909f30a601ac4cca  skills/breadth/re0-readme/scripts/fixtures/vibeghost-after.txt
 79bd0b71dcb330abb70753a76ffd337aae98ea69cf495bc6e240449e868b4ef7  skills/breadth/re0-readme/scripts/fixtures/vibeghost-before.txt
-bb83914efc26eaf4354330ddfd86254b07e3091a1fa5638fa27f3238b7ea96e4  skills/breadth/re0-upgrade/SKILL.md
+ea4c7ee2bcf575c3ac66ad8b3861de3d84c88c10ac9d8471ba706149fe249be1  skills/breadth/re0-upgrade/SKILL.md
 5e1c903ba55938d4826444726bfaec9903d7cd7fe11cef53c4cb060d6a4e3bc0  skills/breadth/re0-upgrade/agents/openai.yaml
 40bca16b764968c040730899b4f3c5ee41f4317cdc84ace1ddafcdd2fe6d37a3  skills/breadth/re0-upgrade/scripts/schedule/schedule.mjs
 33084beb5388a6313b9d588f3cd1cdaea6b60394e2845493e72be7b2abd6a65e  skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs
@@ -137,19 +131,21 @@ a6eb7436cf8a1c781ca2786c3553dec62b3b18426d31d502bce98dd2723625a3  skills/breadth
 c00821af19a5161681b40561ab6190935124de6a96a317c0242a18a1717dd2e3  skills/breadth/ssotize-local/scripts/identity.test.mjs
 579325e90c9533aa5f18532bb35fffc6ebda7d882b7326cd2f62ff906de02c21  skills/breadth/ssotize/SKILL.md
 cd24ee7bb30f47ebf7ac695ef3d9c32c4dd363b19a9fc23100a5b8fe68b8a4b9  skills/breadth/ssotize/agents/openai.yaml
-3be09140f229d207d1996386f5075f53f60425bdfd6cf9580eccfbbb23f015e2  skills/breadth/ssotize/scripts/snapshot-candidates.mjs
+57d675a5b3ef2558529e85ad55722593c8821b29c35071d14cff46e476e91a59  skills/breadth/ssotize/scripts/snapshot-candidates.mjs
 6eb436632450c3b05437a643076ea1bf78a69c36a02840bab0ae617a887c6237  skills/breadth/ssotize/scripts/snapshot-candidates.test.mjs
 b47f8079c44fa1aab492ad831f9393cade2cf7b37da79fff0760ce3e5700e56e  skills/coil/backprop/SKILL.md
 d62bf1dc24db3497d50583c0bda33b22ae07e7b36209870ef4dbe26c8321a600  skills/coil/backprop/agents/openai.yaml
+838bf77f0084c0fae9f4013e208c1e156aa72de4c4d561211e7594b1ea1783ca  skills/coil/catchup/SKILL.md
+b3bb5916be96c7dec290de584f0419c6046818c387cfc46d0ca1694ae97efc1d  skills/coil/catchup/agents/openai.yaml
 ab44651d80ff9e7aceff3eceb317ef8503c8c87919e88980d215a93222c6162f  skills/coil/nba/SKILL.md
 4cf5b3ae2b13b53dc403fab9a91d5e6bbc9c0d737f3ba5e61a63d8b6206a8557  skills/coil/nba/agents/openai.yaml
 4116b32a4233330be517657329acc540c701e0ce6e36cbdb8c2129d898d216bf  skills/coil/paperthin/SKILL.md
 a5c719543c3a8b059898bcdaf01f992fb15e0d96a9f0c1f27b926e2242ed3e70  skills/coil/paperthin/agents/openai.yaml
-1b7d72d152a59987ce45cccee102b284d04e96345242e0573a46c74195b3e621  skills/coil/re0-loop/SKILL.md
+2694662443191079c6418b1f5021667660cd39d296889690339b3e2ead9b970e  skills/coil/re0-loop/SKILL.md
 6254c6c6ee9535400af518db84e16dbae5810dce7504400de78196aafa157a18  skills/coil/re0-loop/agents/openai.yaml
-f2f09c419afc0b5fa6113ad0efda0ecd90364dad79583127c3ec2221440ba345  skills/coil/re0-memo/SKILL.md
+806f54e00988f86c059d45c445b705403dbd8c5aa66813890b08c3050d341a2a  skills/coil/re0-memo/SKILL.md
 ae0344b01ef3800b3db9e62f671393f7ba341c9d4f2ade02722625e384eae1f8  skills/coil/re0-memo/agents/openai.yaml
-6c579171bed15e13c0ffe4216535b3d02faaa8b09b583fc5b1a5512ee354e0ef  skills/coil/re0-memo/references/failure-taxonomies.md
+d3de0e54f75ae6b2531390c3ff4b68c74492888dd6c6b562b3564d3d5357cadb  skills/coil/re0-memo/references/failure-taxonomies.md
 4434a1fc40651c3be171cb754e2df9f602d54dfe746dce4be3053915cbfdf631  skills/coil/re0-plan/SKILL.md
 bfb658db47b24ebbdd3e82f0a2464d61de1e1286fc3271b42fa5562210b93910  skills/coil/re0-plan/agents/openai.yaml
 b699f506f72bfe359672cf0676bcdc0c28ef647cd0f5cd228f256ad20148d4d1  skills/coil/re0-tutorial/SKILL.md
@@ -162,16 +158,12 @@ e7765e5934857e1cff656431133a23168f669a7b86385f3eed6fd6d6d029722e  skills/coil/re
 a46759b2bd050421c9d0e2b6f010f824a80a465e3a73a9452c83f58e1409f2a4  skills/coil/re0-watch/scripts/goal-rearm.test.mjs
 edd7aa85518137d7ab4a0ed25e84c0ee231fce372991c09ffbef0c256fe33f83  skills/coil/re0-watch/scripts/wake.mjs
 7c8b70ed957c65c25aa5dbabe2b5f0f8060ec2425a1dd40ad93d00fbd8bdbe1c  skills/coil/re0-watch/scripts/wake.test.mjs
-e5f4065e9db59b87f947a4970e021551bc629eff61a9bd3b428a3ea8983b2164  skills/coil/re0-work/SKILL.md
+0dffc73a7c746ad36b73a9e17204c921fcedac9204cc2a15b80bdb154c78f956  skills/coil/re0-work/SKILL.md
 2605218508764dca29d54f809ddae3d9714bfaeabfa092da1fd1baec41898cff  skills/coil/re0-work/agents/openai.yaml
-0db8da7b5cf2172005c47222c6553e2eeba71b130eca7c09b24e7084d18ae576  skills/coil/re0-work/scripts/restart-handoff.mjs
-ef0995d699f00c491901cfb295b211ff2b0666cd06444eeb7865ba99e83cecf5  skills/coil/re0-work/scripts/restart-handoff.test.mjs
-77328fa53417c58f304bef7c326dc2872f97078c9ce62c03dcfcee8fd58c3746  skills/coil/re0-workflow/SKILL.md
-8e38825c266aade656b574307a8480a51432dd3d6850cffc5c409fafcc845b68  skills/coil/re0-workflow/agents/openai.yaml
-48288aa8a8f77a17854d4c0128c3a0a75283b82097283d230dcdf1570bee16cf  skills/coil/re0-workflow/scripts/plan.mjs
-ab5102b49e55d6539cbe60bb87d25e64e8602fff4bcdff1414ef5dcc522a2940  skills/coil/re0-workflow/scripts/plan.test.mjs
-79f3b264f35cf3f4dfad9c0fe67f4d5acfd1a2c674d70beb272d06178a9c5f7e  skills/coil/recap0/SKILL.md
-be5ad95349417c3a2943516083a27d0936650eb3f8d8e6040600d1b740eaad6b  skills/coil/recap0/agents/openai.yaml
+8b300c8bb808b4895c4801df37c6b49d0d1387e5df60bf9ee73608d480c2d9e4  skills/coil/re0-work/scripts/restart-handoff.mjs
+19ded3be60f092b6bab69b8e2cf10edf668afa482304df521506d9bf6be7f351  skills/coil/re0-work/scripts/restart-handoff.test.mjs
+a11c74257c23141226c705c34ac640117baa2eba19dd5bbb05c469d529b64bf9  skills/coil/re0-workflow/SKILL.md
+7bf56660a7736bab419f019abe38390d3f16f36e6589717faf70416d433b90a1  skills/coil/re0-workflow/agents/openai.yaml
 46bf7c6215f403b3e5569460efd1da68efe46165e9a04902c69e844cbd2d4a55  skills/depth/aim/SKILL.md
 801b26fdedb0685389d8a21e8e7df54042f7b44e9a1b291b384803e4771846d4  skills/depth/aim/agents/openai.yaml
 207ae6ac3a42020ac73b7e2ccbd66195e048c6a55ccb983ba1cf97e09ecb83f0  skills/depth/autobahn/SKILL.md
@@ -184,50 +176,53 @@ a94695996b52315ff02e0b6786ffc10d69f4d0e5657b8cb09e705e195b23c518  skills/depth/c
 86df94a3c9d68400fbce02404fe3194d3fe053fa8164e184cbb08e800ff0daad  skills/depth/dedash/agents/openai.yaml
 14a7b2c560f98ed747cfdb151ca4b1b516b82fbbbc7998c5828768a36ad81bf0  skills/depth/dedash/scripts/find.mjs
 9b74309e05815f80bfb747f4545edb06b2f27b5a6ca3c9d8ee574e931b16d394  skills/depth/dedash/scripts/find.test.mjs
-60c72f54c26eacd91c6aa3ad60a186f13c23d8bebd935c2e192062b5cb7b8429  skills/depth/dedot/SKILL.md
+72d2ac3f5297ee99af84f9c2fee81e33354859444deb7cfa1096925ed015c2da  skills/depth/dedot/SKILL.md
 ac2dbc1edd30bba6f58570f609fa8526fd06d1c35960de8f4123d664bba0b9ba  skills/depth/dedot/agents/openai.yaml
 03c96f99fe119848035598c1767208beba7e5ade4424444d74dfcb3f251020a7  skills/depth/dedot/scripts/find.mjs
-441c516077ac06f434a25f84cf4226910c3f1e3aa3863e4fefa8d0cdc7b5b49c  skills/depth/dedot/scripts/find.test.mjs
-3eb85435e78f6937d60f24de23eb8e493c4f245c9d1c17f210eec69e00b3c47d  skills/depth/deid/SKILL.md
+a83ae66d60883017841de2f1bace34a159891eb426cf3946955202f03154001b  skills/depth/dedot/scripts/find.test.mjs
+7fa0f8cf2ecefeeecf6b1b8edc71670e3716fd76f4faba30ecaf11bdb6b7cd09  skills/depth/deid/SKILL.md
 7205ca6a7b7171010796a49f878305f655cf9ea468426bacf839d403abf10281  skills/depth/deid/agents/openai.yaml
-226457a24cb56229507ba2949d203e97753937a8f468ca263decef66cb12d928  skills/depth/deid/scripts/deid.mjs
-e0ec0aef29d6e2ce5099763e7c76fee04e67ddb4499f97f6b1a3e8222c4b3d52  skills/depth/deid/scripts/deid.test.mjs
-ee0ad00c53a8953e001a39f17924e7620aa37897c163b25c7bc0b24413bc114c  skills/depth/demock/SKILL.md
+a1619e89218139395adb3459487b6c779da169842cca291f9e1ae5f6d725911c  skills/depth/deid/scripts/deid.mjs
+f599e16e992d481fb15d33ba48e33c37392dd651293fed2ccc01be08828012bc  skills/depth/deid/scripts/deid.test.mjs
+7b09c0806fde17e83368a0e468a62245706633f4a8d36d16abc44d35cfcb15c8  skills/depth/demock/SKILL.md
 b21db37397718c36030f4950394c9f9521b8232d5e25a7a30a29c2537f0d7557  skills/depth/demock/agents/openai.yaml
-d1e87dca89497f79d88e518cca3ddabaef2c0cf65f72ed64100834b74814cd7f  skills/depth/demock/scripts/scan.mjs
-d51b7f8562c685ca195b81a6fc8fe1b7b2ad7a81ec625f08bf95880cc295b6d8  skills/depth/demock/scripts/scan.test.mjs
+93e10cb3157ebcd208f2008752b8c1e322dc5ec8cf146ab6cfb78116c4ef1c6f  skills/depth/demock/scripts/scan.mjs
+de6e0458c43e280fe0ff45ba6da53b291b05384d7c2d74b08977d662e86480de  skills/depth/demock/scripts/scan.test.mjs
 41dd41ef8769a2cb83e5cb5e4bfe006c6b04fddffdc677acf0d0d1b4f0816eed  skills/depth/detool/SKILL.md
 b862c5e520cd54ed1aebf5e830be501b656a2b3efe46bf0b2027e943ce57058e  skills/depth/detool/agents/openai.yaml
-3336dce1a3ff4f18d7bf211590e664c94ece1a484acaea779268f22e1ba3e685  skills/depth/elon/SKILL.md
+28138108789b2f94f732abd084ee4d9a4e5a536aebe28c75129488a902331ee3  skills/depth/elon/SKILL.md
 a2de2c1d6a9de90dcd855a5bfb8ea5d0856fc37896f8e718b6d633a056bd4121  skills/depth/elon/agents/openai.yaml
 9f5a59214aaf76b79f2e4cf84a35e42d401d348cf30b1719d824c1f6870cfd14  skills/depth/elon/scripts/ledger.mjs
 839816d38bc69c218fea29b8024d7a4700df5bc6f0bb308915cde626573359bc  skills/depth/elon/scripts/ledger.test.mjs
-5a8ebbb053143e562b128bcfbb19bafc4f92bb1b78f8c6e8b30b66a2000b78bb  skills/depth/elon/scripts/table.mjs
-02e5926153eac65ed26ffa4a1302c5e5883f721ee902714c60b595d4f2ee8f74  skills/depth/elon/scripts/table.test.mjs
-5b17db6adaa5190c9477eeaf1ffb402e9a943face295f7f405e8f0c8fc985b8d  skills/depth/factchk/SKILL.md
+86ac7db7ecc3eda237586eb54a4ff488da2e624c6837d2f1712bdc7d38b9e02a  skills/depth/elon/scripts/table.mjs
+80b8a15f3f1d65636481c2aac079ff88a9669a388895df9def088f209f4c881c  skills/depth/elon/scripts/table.test.mjs
+f73e7cc2706102fdfe3ba6f5667344b65284405fdf9922497898a22960cefbba  skills/depth/factchk/SKILL.md
 45a4473c4cea88b0bcf2ec340602d980c88c93ffdab6e69964014739d93f9518  skills/depth/factchk/agents/openai.yaml
 25ea20820840e0b6c59cfae0bd0a9617e3a1c3caff0a3fda3e872b4f94d2545a  skills/depth/hate/SKILL.md
 5c9bc4869447bf2dc6857331f5f2cd871c67688cb3fac99e27f0a89cfeead4cd  skills/depth/hate/agents/openai.yaml
 d68b0e67c5d28a98c4d39ef2a8506cb1bf42f4343921a49f15ae6e476f8e717a  skills/depth/macrothink/SKILL.md
 142a67295090ac8e6451cc031e9dac949f4e55f7773f9902fbe506f7c55c5ad8  skills/depth/macrothink/agents/openai.yaml
-34241ba943adb11b6065b65a5528250de1298da25835245102047061d02436d2  skills/depth/mandela/SKILL.md
+054d7fe89da9410b25ec4caab12698ef9fcfea5ac2d33e3119496533d32f0cb5  skills/depth/mandela/SKILL.md
 1945a406719c57da026d05f88b123f68169a62e9bf69411b8095d01f122c499a  skills/depth/mandela/agents/openai.yaml
 e550510c7234d8efabd6fd63d788d43bcdd2f9ab231ef2acc1d0bcc28c659bf3  skills/depth/modelchk/SKILL.md
 d0813056b67a9b7afa9cf874f82ba7824eea706db8b2168e37781f1ee8b0dc7a  skills/depth/modelchk/agents/openai.yaml
-40134d910f092eb0f62a9ec3efc2ce973814943eecb6a99533bdba76a23cc17b  skills/depth/re0-git/SKILL.md
+f0a0285836b8b7362ee9f5ab33bae5d1e2e78b98ace62800bae0e682ace65294  skills/depth/re0-decide/SKILL.md
+5b7db975a37d59afe64038a03b3a844ee4d9748c2eefbabd118f70064b9a9404  skills/depth/re0-decide/agents/openai.yaml
+51468410e7f2064cecd658493ddc017513cd2c7a8218621ff019e4afd4cef07c  skills/depth/re0-decide/references/rendering-contract.md
+c979352b4856c2ff0543a5fd2b72c33faf7071edbe20d0392b6a0bdd7f7235b2  skills/depth/re0-decide/scripts/render.mjs
+2d4e4d1b5c19cacab0a95cb0f1c8994bf7c7ff6ae626615787981443547c4c0f  skills/depth/re0-decide/scripts/render.test.mjs
+c5e754552a00ec6033b57bc5bb8143a730ef69239454104c856616784f3ca8f8  skills/depth/re0-git/SKILL.md
 a46f64c017f45dd164fb650af3a9cc96af71efb49983f02acae2b99098679e40  skills/depth/re0-git/agents/openai.yaml
-2914f422b68271c68419b79ec22a422b308a0d2630e92ade44bdc4065dca9b9b  skills/depth/re0-git/scripts/rebuild.mjs
-cf5fb12c55698e4bbfefb16a9f53136df063bae56d9fe3969b4750e2e899ebc7  skills/depth/re0-git/scripts/rebuild.test.mjs
-88bcc37c640cbe46ff52560b1e89f2e19356466cc94fb3be5c5bdabeacf8c88d  skills/depth/re0-merge/SKILL.md
+af39e3e021c7252723c316f92af0ce93541e6f8b22a87dd036c30c37c72cf2ea  skills/depth/re0-git/scripts/rebuild.mjs
+0d3f55d43f820f8d57c3a85efce06b2fb5fb2b83f57b5e92c7849a32bd330fa8  skills/depth/re0-git/scripts/rebuild.test.mjs
+1ac67ed0bfd259a57cec78f08c16c1099c13fa0f8582efc63253cbcc3d8d25a3  skills/depth/re0-merge/SKILL.md
 3155a137b614869f564d0a04950115a26903cb8ec8aadb8bb80f432ec5e840c8  skills/depth/re0-merge/agents/openai.yaml
 7d85f647d932dda564cd183abeda328f4266c0416c503cb3fb08a4df0256aeb1  skills/depth/re0-order/SKILL.md
 3bc2172bb02ff858a59b673a10126f7a6d40c1526cb81446fdea3d8c4eb5b6d2  skills/depth/re0-order/agents/openai.yaml
 c982a9ea54938c16fd7a33c8f5aa8aef982a8e5bd551a7ac22f454b6fe8e1988  skills/depth/re0-order/scripts/same-set.mjs
 bab4b0ffd89ad32cc4bdf85524a488ea36091ee3021edfbeb997304a27bf8667  skills/depth/re0-order/scripts/same-set.test.mjs
-7b6ed5c90f5dd52565b96143b72c88092d918c5c611151cb62bc5fcce0ce1355  skills/depth/re0-release/SKILL.md
+418a6e3b667d47b23183f0f2849e7bab25ac9db33b58403ac6bdf9f6ebe42c12  skills/depth/re0-release/SKILL.md
 56a968155d156a15dafd6cc498ca60c7d2312247a0d7f0d22f1ac9dfbef4e9af  skills/depth/re0-release/agents/openai.yaml
-e841e93cd415e07218c5bfe1495c68f6c4f170f060bce91ec090ffe05b0ced12  skills/depth/re0-release/scripts/notes.mjs
-22b14f8867a873b092e1f0a19661cf6203ed563fed898ce8b7b5089c18eae974  skills/depth/re0-release/scripts/notes.test.mjs
 5341e4953724f7b2b125636331b4c0e99f72bf45c134b05100552cfc0f6cf4ff  skills/depth/re0-squash/SKILL.md
 e564cc6eb0ef8ad692b64a0ae434ee394b93471a1f28398f264151e03bf16130  skills/depth/re0-squash/agents/openai.yaml
 6285a98efc9241ed9f88a9d698b9ab17c8820fd720d62ee38aeb95abddd24b71  skills/depth/re0-squash/scripts/squash.mjs
@@ -240,9 +235,9 @@ c4b8e9e58f3bfb1cfdc00749b781cfd3b0727cd931b7cfb9c892604feebfa708  skills/depth/r
 6821edcf9d32129d183aadd45cadfa2326d12f35ac42fd696358b77ca6ff883e  skills/depth/re0/agents/openai.yaml
 836552fb9c3d7cb02e4c7af72702cb757a064f640b82578b8a6fc22106e317a2  skills/depth/re0/scripts/unwrap.mjs
 772f294bdeb1be142232ab917ccb1275d5eb26fd7e2faf9e9acc0657de879b87  skills/depth/re0/scripts/unwrap.test.mjs
-586d030f4b1ddffa5eaaeabb2cac54fade0f589439fac193df8ed758a393871b  skills/depth/readback/SKILL.md
+3bcf8b3d107e54aec5e05be18e738b5a768eb35c853fdb89a0639772c11f7402  skills/depth/readback/SKILL.md
 76e88957dbb436df15ca787e0f09212478e95ed2aaad09282dcc3517a560a646  skills/depth/readback/agents/openai.yaml
-3363f48ce21dd42e9f9f5d62a42793203c26e5c913ebe08f7c1bb08653326e67  skills/depth/scopechk/SKILL.md
+a65b71eb0d72e7be5330206676092aa52957aa7315da81fb174e4b462db8d30b  skills/depth/scopechk/SKILL.md
 7c324d3cf4cb9dc41853eb78019625a098bf0394a09c7e38f441d3479139dee2  skills/depth/scopechk/agents/openai.yaml
 15fc61158846efc5292907099862ed6261ae334c76af45c525b8d0230dd79718  skills/depth/shower/SKILL.md
 fd5f29aca90289e19ae3f7e01b10552164472ec43973b00ffb2383f23d17dcf0  skills/depth/shower/agents/openai.yaml
