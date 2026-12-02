@@ -47,6 +47,7 @@ pub(super) async fn models(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let revision = app
+        .services
         .store
         .shared(async |transaction| work::settings_revision(transaction, None).await)
         .await

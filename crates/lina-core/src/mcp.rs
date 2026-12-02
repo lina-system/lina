@@ -7,7 +7,7 @@ mod http;
 mod stdio;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,8 +92,6 @@ type Named = (String, Listed);
 
 /// The servers that started, shared by every turn.
 pub struct Servers {
-    /// The LINA home, where the core's own tools save a result too large to read whole.
-    home: PathBuf,
     live: Vec<(Arc<Server>, Vec<Named>)>,
 }
 
@@ -136,21 +134,16 @@ impl Servers {
                 (server, named)
             })
             .collect();
-        Self {
-            home: home.to_owned(),
-            live,
-        }
+        Self { live }
     }
 
-    /// The table of one turn: the core's own tools and those of every live server.
-    pub fn tools(&self, workdir: Option<PathBuf>) -> Tools {
-        let mut tools = Tools::new(workdir, self.home.clone());
+    /// Adds the tools of every live server to a turn's table.
+    pub(crate) fn register(&self, tools: &mut Tools) {
         for (server, listed) in &self.live {
             for (name, tool) in listed {
                 tools.register(name.clone(), entry(server, tool));
             }
         }
-        tools
     }
 }
 
