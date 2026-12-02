@@ -208,10 +208,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
-    let forge = flags.forge.map(|url| Git {
-        url: url.to_owned(),
-        scratch: home.join("forge"),
-    });
+    let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
         forge,
         home,
