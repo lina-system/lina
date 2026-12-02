@@ -9,20 +9,32 @@ pub mod guard;
 mod probe;
 mod read_file;
 mod search_files;
+mod terminal;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub use terminal::Shells;
 
 use crate::ask::Question;
 use crate::turn::{Services, Turn};
 
-/// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
-/// the result object. It never fails: a refusal is an object with an "error" string.
-pub type Body = Box<dyn Fn(Value, Option<String>) -> BoxFuture<'static, Value> + Send + Sync>;
+/// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
+/// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
+/// string.
+pub type Body =
+    Box<dyn Fn(Value, Option<String>, Sofar) -> BoxFuture<'static, Value> + Send + Sync>;
+
+/// What a call has when the round ends it at the limit: a body with something to keep leaves here how to read it, and
+/// the timed-out result carries that object's members.
+pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
 
 /// The question a call puts to the person before it runs, from its parsed argument object.
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -60,6 +72,7 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub conversation: Uuid,
     pub services: &'a Services,
     pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
@@ -69,29 +82,33 @@ pub struct Needs<'a> {
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
     home: PathBuf,
+    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it.
+    limit: Duration,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,
 }
 
 impl Tools {
     /// The empty table.
-    pub fn new(home: PathBuf) -> Self {
+    pub fn new(home: PathBuf, limit: Duration) -> Self {
         Self {
             entries: BTreeMap::new(),
             home,
+            limit,
         }
     }
 
     /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
     /// name order.
     pub fn offered(needs: &Needs) -> Self {
-        let mut tools = Self::new(needs.services.home.clone());
+        let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         checklist::register(&mut tools, needs);
         clarify::register(&mut tools);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
+        terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
         needs.services.servers.register(&mut tools);
         tools
@@ -127,6 +144,7 @@ impl Tools {
 
     /// Runs the calls of one reply, each with the person's answer to its Clarify question, and returns their results
     /// in reply order. Calls that may share run together; `progress` hears when the call at an index starts and ends.
+    /// A call still running at the limit is dropped there, which ends what it started, and answers that it timed out.
     pub async fn run(
         &self,
         calls: &[(&str, &Value, Option<String>)],
@@ -151,13 +169,19 @@ impl Tools {
         let mut results = Vec::with_capacity(calls.len());
         for run in plan(&sharing) {
             let started = run.clone().map(|index| {
+                let sofar = Sofar::default();
                 let call: BoxFuture<'static, Value> = match &checked[index] {
-                    Ok(entry) => (entry.body)(calls[index].1.clone(), calls[index].2.clone()),
+                    Ok(entry) => (entry.body)(
+                        calls[index].1.clone(),
+                        calls[index].2.clone(),
+                        sofar.clone(),
+                    ),
                     Err(refusal) => Box::pin(future::ready(refusal.clone())),
                 };
                 async move {
                     progress(index, Progress::Started);
-                    let result = call.await;
+                    let ended = tokio::time::timeout(self.limit, call).await;
+                    let result = ended.unwrap_or_else(|_| self.late(&sofar));
                     let failed = result.get("error").is_some();
                     progress(index, Progress::Ended { failed });
                     result
@@ -166,6 +190,18 @@ impl Tools {
             results.extend(future::join_all(started).await);
         }
         results
+    }
+
+    /// The result of a call the limit ended: what the call had so far, and the error that says so.
+    fn late(&self, sofar: &Sofar) -> Value {
+        let kept = sofar.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut result = kept.map_or_else(|| json!({}), |kept| kept());
+        result["error"] = json!(format!(
+            "Timed out: the call ran past the limit of {} s and was ended. Long work is handed on, not run here: a \
+             conversation session hands it to the goal session, and a goal session to a worker.",
+            self.limit.as_secs()
+        ));
+        result
     }
 
     /// Whether a call may have had an effect once it started; a call the table refuses never runs.
@@ -230,12 +266,11 @@ fn overlap(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
     use tokio::sync::Barrier;
 
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(60);
 
     fn home() -> PathBuf {
         std::env::temp_dir().join(format!("lina-core-tools-{}", uuid::Uuid::new_v4().simple()))
@@ -260,8 +295,8 @@ mod tests {
     #[tokio::test]
     async fn calls_on_different_paths_run_together_and_answer_in_order() {
         let barrier = Arc::new(Barrier::new(2));
-        let mut tools = Tools::new(home());
-        let body: Body = Box::new(move |args, _| {
+        let mut tools = Tools::new(home(), LIMIT);
+        let body: Body = Box::new(move |args, _, _| {
             let barrier = barrier.clone();
             Box::pin(async move {
                 barrier.wait().await;
@@ -282,10 +317,10 @@ mod tests {
     #[tokio::test]
     async fn a_call_that_writes_a_path_another_touches_runs_after_it() {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let mut tools = Tools::new(home());
+        let mut tools = Tools::new(home(), LIMIT);
         for (name, writes) in [("write", true), ("read", false)] {
             let log = log.clone();
-            let body: Body = Box::new(move |args, _| {
+            let body: Body = Box::new(move |args, _, _| {
                 let log = log.clone();
                 Box::pin(async move {
                     log.lock().unwrap().push(format!("start {name}"));
@@ -318,8 +353,8 @@ mod tests {
 
     #[test]
     fn a_result_over_its_budget_is_saved_and_shortened() {
-        let mut tools = Tools::new(home());
-        let body: Body = Box::new(|args, _| Box::pin(future::ready(args)));
+        let mut tools = Tools::new(home(), LIMIT);
+        let body: Body = Box::new(|args, _, _| Box::pin(future::ready(args)));
         tools.register("big", entry(false, Some(1_000), body));
         let text = "é line\n".repeat(300);
 
@@ -337,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_round_over_its_total_shortens_the_largest_first() {
-        let tools = Tools::new(home());
+        let tools = Tools::new(home(), LIMIT);
         let sizes = [60_000, 120_000, 50_000];
         let texts: Vec<String> = sizes.iter().map(|size| "x".repeat(*size)).collect();
 

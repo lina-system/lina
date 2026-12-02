@@ -16,8 +16,11 @@ One transaction then stores the reply's messages as assistant rows, with the kep
 (an empty row carries them when the reply said nothing), and stages each call in `memory.tool_calls`; this happens
 before any tool runs. A call id the conversation already has is not run again: one that is `done` gets its stored
 result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
-touches, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
-result's JSON as content, in the order of the reply, and sets each staged call `done`. The next request is read from the
+touches. A call still running at the limit, 60 seconds unless `lina-core serve --tool-limit <seconds>` sets another, is
+ended there; its result is an error that says it timed out, with what the call had so far. A question to the person is
+asked before the call starts, so its wait is not counted. One transaction stores every result as a row with role
+`tool`, its `tool_call_id`, `tool_name` and the result's JSON as content, in the order of the reply, and sets each
+staged call `done`. The next request is read from the
 store again, so it carries both. A result over its tool's budget, or the largest results of a round over 200,000
 characters, are saved under `LINA_HOME/tool-results` and the model reads a preview with the saved path. When the same
 call, same tool and arguments, fails or gives the same result five times in a row, the turn ends with a plain reply that
@@ -35,3 +38,4 @@ Each tool has its own file under `tools/`. A new tool adds its file and one line
 - [`clarify`](tools/clarify.md)
 - [`read_file`](tools/read_file.md)
 - [`search_files`](tools/search_files.md)
+- [`terminal`](tools/terminal.md)
