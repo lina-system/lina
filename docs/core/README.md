@@ -34,10 +34,12 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [events.md](events.md): the events socket and the events the core appends
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
+- [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick
 - [settings.md](settings.md): the table `work.settings` and the reads of the work settings
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
+- [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
 - [tools.md](tools.md): the tool round, and the links to each tool's file
 - [work.md](work.md): the work record: its tables, functions, views, and the item read
