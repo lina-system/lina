@@ -200,8 +200,9 @@ type Offer = Vec<(Arc<Server>, Vec<Named>)>;
 pub struct Servers {
     home: PathBuf,
     /// The seeded web servers of the file, not yet connected: the first new conversation connects them, so that
-    /// starting the core calls no outside service.
-    seeded: Mutex<Vec<(String, Config)>>,
+    /// starting the core calls no outside service. Emptied only once they are connected, so a turn stopped while
+    /// they connect leaves them to the next. Locked only while `latest` is.
+    seeded: tokio::sync::Mutex<Vec<(String, Config)>>,
     /// What each conversation so far was offered at its first turn, kept until the core restarts, so a conversation's
     /// tool definitions never change. Never held across an await: a turn of a conversation that holds an offer does
     /// not wait while a server lists its tools again.
@@ -221,13 +222,13 @@ impl Servers {
             });
         let started = future::join_all(
             configs
-                .into_iter()
-                .map(|(name, config)| launch(home, name, config)),
+                .iter()
+                .map(|(name, config)| launch(home, name.clone(), config)),
         )
         .await;
         Self {
             home: home.to_owned(),
-            seeded: Mutex::new(seeded),
+            seeded: tokio::sync::Mutex::new(seeded),
             held: Mutex::default(),
             latest: tokio::sync::Mutex::new(Arc::new(named(started.into_iter().flatten()))),
         }
@@ -260,15 +261,15 @@ impl Servers {
             return Arc::clone(offer);
         }
         let mut latest = self.latest.lock().await;
-        let seeded =
-            std::mem::take(&mut *self.seeded.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut seeded = self.seeded.lock().await;
         if !seeded.is_empty() {
             let connected = future::join_all(
                 seeded
-                    .into_iter()
-                    .map(|(name, config)| launch(&self.home, name, config)),
+                    .iter()
+                    .map(|(name, config)| launch(&self.home, name.clone(), config)),
             )
             .await;
+            seeded.clear();
             let mut listed: Vec<_> = latest
                 .iter()
                 .map(|(server, named)| {
@@ -322,12 +323,12 @@ impl Servers {
 }
 
 /// Connects one server of the file; one that fails is logged and left out.
-async fn launch(home: &Path, name: String, config: Config) -> Option<(Arc<Server>, Vec<Listed>)> {
-    let secrets = secrets(&config);
+async fn launch(home: &Path, name: String, config: &Config) -> Option<(Arc<Server>, Vec<Listed>)> {
+    let secrets = secrets(config);
     let changed = Arc::new(AtomicBool::new(false));
     let connected = async {
-        let costs = costs(&config)?;
-        let (transport, listed) = connect(home, &name, &config, &secrets, &changed).await?;
+        let costs = costs(config)?;
+        let (transport, listed) = connect(home, &name, config, &secrets, &changed).await?;
         Ok::<_, String>((costs, transport, listed))
     };
     match connected.await {
