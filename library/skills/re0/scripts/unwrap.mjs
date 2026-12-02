@@ -95,7 +95,7 @@ function frontmatterEnd(lines) {
 function htmlStart(raw) {
   const m = HTML_OPEN.exec(raw);
   if (!m) return null;
-  if (m[1] === '!--') return { end: /-->/ };
+  if (m[1] === '!--') return { end: /--!?>/ };
   if (m[1] === '?') return { end: /\?>/ };
   if (m[1].startsWith('![CDATA[')) return { end: /\]\]>/ };
   if (m[1] === '!') return { end: />/ };

@@ -47,7 +47,7 @@ function setup(doc) {
 function parse(html) {
   const tags = [];
   const texts = [];
-  const re = /<!--[\s\S]*?-->|<!doctype[^>]*>|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*\/?>|([^<]+)/g;
+  const re = /<!--[\s\S]*?-->|<!doctype[^>]*>|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s>]*))?)*)\s*\/?>|([^<]+)/g;
   let m;
   let last = 0;
   while ((m = re.exec(html))) {
@@ -167,7 +167,7 @@ test('the surface is one file with no network reference and no stored verdict', 
 
 test('the page script derives blocked, conditional and clear from the controls', () => {
   const r = render(valid());
-  const script = r.html().match(/<script>([\s\S]*)<\/script>/)[1];
+  const script = r.html().match(/<script>([\s\S]*)<\/script>/i)[1];
   for (const word of ['blocked', 'conditional', 'clear']) assert.match(script, new RegExp(word));
   assert.doesNotThrow(() => new Function(script));
   const verdictOf = new Function(script.match(/function verdictOf[^\n]*/)[0] + '; return verdictOf;')();
@@ -362,7 +362,7 @@ test('page wording follows the material language, Korean verdict words included,
   assert.match(ko.html(), /<html lang="ko">/);
   assert.ok(page.texts.includes('미충족'));
   assert.ok(!page.texts.includes('Not met'));
-  const script = ko.html().match(/<script>([\s\S]*)<\/script>/)[1];
+  const script = ko.html().match(/<script>([\s\S]*)<\/script>/i)[1];
   // The page script shows the verdict through the wording table the renderer writes on the page body.
   const words = JSON.parse(opens(page, 'body')[0].attrs['data-words'].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
   assert.deepEqual(words.state, { blocked: '막힘', conditional: '조건부', clear: '통과' });

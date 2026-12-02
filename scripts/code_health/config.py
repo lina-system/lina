@@ -41,7 +41,7 @@ METRIC_FIX = {
 # Vendored subtrees are held to their upstream's own checks. Spelled out, not imported: fixture repos
 # copy only scripts/code_health; tests/scripts/test_vendored_subtrees.py pins it to scripts/vendored_subtrees.py.
 PY_EXCLUDE = ("website/*", "*/node_modules/*", "node_modules/*", "services/honcho/*", "plugins/context_engine/lcm-x/*")
-# library/skills: a skill's scripts are its source's files, byte for byte (library/TABLE.md).
+# library/skills: a skill's scripts are its source's files; library/TABLE.md lists the few that differ.
 TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts", "library/skills/*")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a

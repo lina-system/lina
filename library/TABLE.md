@@ -12,13 +12,13 @@ version of a source is read: its changed lines are held against the rows here, o
 
 ## Skills, playbooks and principles
 
-The table has 129 rows: 45 skills of paperthin, 38 skills, 24 principles and 22 playbooks of pstack. Of these, 36 are kept as they are, 41 are kept with names changed, 42 are changed, 4 are merged into 2 skills and 6 are dropped.
+The table has 129 rows: 45 skills of paperthin, 38 skills, 24 principles and 22 playbooks of pstack. Of these, 35 are kept as they are, 39 are kept with names changed, 45 are changed, 4 are merged into 2 skills and 6 are dropped.
 
 The column "Where it went" has one of five values.
 
 - **Kept as it is.** Every file of the item is the source's file, byte for byte.
 - **Kept, names changed.** The text differs from the source only by names of [the names table](#names).
-- **Changed.** A rule, a step or a check differs. The last column names each one and gives its reason.
+- **Changed.** A rule, a step, a check or a script differs. The last column names each one and gives its reason.
 - **Merged.** The item and an item of the other source do one job for one situation, so they are one skill now.
   The last column says what each side gave and how each contradiction was settled.
 - **Dropped.** The item is not in the set. The last column gives the reason.
@@ -60,8 +60,8 @@ of kind "skill (benny)" is one of the three skills under `automations/benny/` of
 | paperthin | skill (depth) | `macrothink` | Kept, names changed: [`macrothink`](skills/macrothink/SKILL.md). | person | Names: "the user" → the person. |
 | paperthin | skill (depth) | `mandela` | Kept as it is: [`mandela`](skills/mandela/SKILL.md). | any |  |
 | paperthin | skill (depth) | `modelchk` | Kept, names changed: [`modelchk`](skills/modelchk/SKILL.md). | any | Names: "the user", "the operator" → the person. |
-| paperthin | skill (depth) | `re0` | Kept, names changed: [`re0`](skills/re0/SKILL.md). | any | Names: "the user" → the person. |
-| paperthin | skill (depth) | `re0-decide` | Kept as it is: [`re0-decide`](skills/re0-decide/SKILL.md). | person |  |
+| paperthin | skill (depth) | `re0` | Changed: [`re0`](skills/re0/SKILL.md). | any | Names: "the user" → the person. **`scripts/unwrap.mjs`: an HTML comment block ended only at a line with `-->`**: `js/bad-tag-filter`: the block ends at `-->` or `--!>`, as HTML ends a comment. CommonMark ends it only at `-->`, so the lines after a `--!>` are read as prose now. |
+| paperthin | skill (depth) | `re0-decide` | Changed: [`re0-decide`](skills/re0-decide/SKILL.md). | person | **`scripts/render.test.mjs`: in the test's tag tokenizer an unquoted attribute value could start with a quote, so `""` had two readings and a tag with many such values took time that doubled with each one**: `js/redos`: an unquoted value cannot start with a quote, so each attribute has one reading. **`scripts/render.test.mjs`: the test of the verdict found the page's script only under a lower-case `<script>` tag; `scripts/render.test.mjs`: the test of the page wording found the page's script only under a lower-case `<script>` tag**: `js/bad-tag-filter`: the match ignores case, as HTML tag names do. |
 | paperthin | skill (depth) | `re0-git` | Kept, names changed: [`re0-git`](skills/re0-git/SKILL.md). | person | Names: "the human" → the person. |
 | paperthin | skill (depth) | `re0-merge` | Changed: [`re0-merge`](skills/re0-merge/SKILL.md). | person | Names: "the user" → the person; "the Skill tool" → `skill_view`. **step 8, paperthin's own roster surfaces**: The parenthesis lists paperthin's plugin manifest, README Index and the dropped re0-upgrade catalog, which LINA does not have; the rule to register on the target repository's listed surfaces stays. |
 | paperthin | skill (depth) | `re0-order` | Kept, names changed: [`re0-order`](skills/re0-order/SKILL.md). | any | Names: "the human", "the user" → the person. |
@@ -125,7 +125,7 @@ of kind "skill (benny)" is one of the three skills under `automations/benny/` of
 | pstack | skill | `setup-pstack` | Dropped. |  | It writes a Cursor rule file that maps pstack's roles to one vendor's model names. LINA has no such rule file: the core sets the coding tool and the tier of each run. |
 | pstack | skill | `sharpen` | Kept as it is: [`sharpen`](skills/sharpen/SKILL.md). | named |  |
 | pstack | skill | `show-me-your-work` | Changed: [`show-me-your-work`](skills/show-me-your-work/SKILL.md). | named | Names: "the user" → the person. **where the audit reads this run's transcript**: The agent-transcripts folder and ~/.cursor/projects belong to one harness; each coding tool keeps its own transcript. **second opinion on another vendor's model**: The core sets each run's coding tool and tier, so a second opinion from another vendor is a separate run on another coding tool. **reasoning level of the reviewing subagent**: The reviewer is now a run, whose tier the core sets. **Attention section's reviewed-by line**: The reviewer is a run on another coding tool, so the line names the tool. |
-| pstack | skill | `statechart` | Kept, names changed: [`statechart`](skills/statechart/SKILL.md). | named | Names: "the operator" → the person. |
+| pstack | skill | `statechart` | Changed: [`statechart`](skills/statechart/SKILL.md). | named | Names: "the operator" → the person. **`scripts/test/labels.ts`: `fromSvg` took the tags out of SVG text in one pass**: `js/incomplete-multi-character-sanitization`: the pass repeats until the text stops changing. One pass of this regex already leaves no tag, so no output changes. **`scripts/test/cli.test.ts`: `byX` put the output of `JSON.stringify` into the code of a view module as it was; `scripts/test/cli.test.ts`: the test of a label with U+0000 put the output of `JSON.stringify` into the code of a view module as it was; `scripts/test/differential.test.ts`: `viewOf` put the output of `JSON.stringify` into the code of the `group` function as it was**: `js/bad-code-sanitization`: `<`, `>`, U+2028 and U+2029 in the output are written as `\uXXXX` escapes, which read back as the same characters. |
 | pstack | skill | `swarm` | Changed: [`swarm`](skills/swarm/SKILL.md). | named | Names: "the user" → the person. **phase list**: LINA's tool for a task list is `checklist`. **worker model from the rule file**: The per-role model rule file and vendor model slugs are absent in LINA, where the core sets each run's coding tool and tier. A race across models becomes runs on different coding tools. **cloud and local workers**: Cursor cloud agents and Task call fields are absent; a worker on its own checkout is a run, and a local worker is a subagent on the machine the skill runs on. **start branch of a worker**: The `cloud_base_branch` Task field is absent; the brief carries the branch. |
 | pstack | skill | `tdd` | Kept, names changed: [`tdd`](skills/tdd/SKILL.md). | named | Names: "the user" → the person. |
 | pstack | skill | `teach` | Kept as it is: [`teach`](skills/teach/SKILL.md). | named |  |
@@ -204,7 +204,7 @@ carried as a check: what a check decided is read by hand when a new version of a
 | paperthin | check | scripts/gates/skills.cjs: four sections | Changed: library/README.md, Changing the set | It required Goal, Workflow, Rules and Verification. This is read by hand when a source version is taken in, for skills from paperthin only. |
 | paperthin | check | scripts/gates/skills.cjs: no ../ links | Dropped | It refused a link into another skill's folder. The set is flat, so a relative link ../<name>/SKILL.md reaches another skill, and pstack's skills use such links. |
 | paperthin | check | scripts/gates/skills.cjs: calls and cycles | Changed: library/README.md, Changing the set | It checked that a call names a skill that exists and is not user-invoked, and that no call closes a cycle. These are read by hand when a source version is taken in, under the README's Conventions and its rule on who may start a skill. |
-| paperthin | check | scripts/gates/skills.cjs: bundled scripts | Changed: library/README.md, Changing the set | It checked that every script parses and that an entry check compares real paths. The scripts stay byte for byte, and the real-path rule is read by hand when a source version is taken in. |
+| paperthin | check | scripts/gates/skills.cjs: bundled scripts | Changed: library/README.md, Changing the set | It checked that every script parses and that an entry check compares real paths. A script is the source's file except where the table records a change, and the real-path rule is read by hand when a source version is taken in. |
 | paperthin | check | scripts/gates/catalog.cjs: roster | Dropped | It held plugin.json, re0-upgrade's Current catalog and every README Index to one set in one order. None of those surfaces exists in the set; the table's rows are its roster. |
 | paperthin | check | scripts/gates/catalog.cjs: Invoker column | Changed: library/TABLE.md | It matched each README row's Invoker word to the skill's flag. The table's column Started by is read by hand against each SKILL.md's flag when a source version is taken in. |
 | paperthin | check | scripts/gates/catalog.cjs: package, plugin and marketplace metadata | Dropped | It matched package.json, plugin.json and marketplace.json and forbade an .npmignore. The set has no npm package, plugin manifest or marketplace. |
@@ -246,6 +246,23 @@ carried as a check: what a check decided is read by hand when a new version of a
 | pstack | rule | automations/benny: every stage can stop the line | Dropped | Every stage of an automated line can stop it and hands over evidence. It was written for Cursor Automations, which LINA does not have, and the guide's row for self-starting lines holds the same rule. |
 | pstack | rule | README.md | Dropped | It is pstack's install and front page for Cursor and Claude Code users. The set has no installer or marketplace, its work rules are stated in skills, and library/README.md is written for the set. |
 | pstack | rule | plugin.json | Dropped | It is the plugin manifest. The set has no plugin manifest; its licence and pinned version are in the README's sources section. |
+
+## Scripts that differ from the source
+
+A script, a test or a fixture of a skill is the source's file, byte for byte, except for the changes below. Each one
+fixes a code-scanning alert that the LINA repository reports on that file. The unchanged copy keeps the source's
+line.
+
+| Skill | File | Rule | Before | Now |
+|---|---|---|---|---|
+| `re0` | `scripts/unwrap.mjs` | `js/bad-tag-filter` | An HTML comment block ended only at a line with `-->`. | The block ends at `-->` or `--!>`, as HTML ends a comment. CommonMark ends it only at `-->`, so the lines after a `--!>` are read as prose now. |
+| `re0-decide` | `scripts/render.test.mjs` | `js/redos` | In the test's tag tokenizer an unquoted attribute value could start with a quote, so `""` had two readings and a tag with many such values took time that doubled with each one. | An unquoted value cannot start with a quote, so each attribute has one reading. |
+| `re0-decide` | `scripts/render.test.mjs` | `js/bad-tag-filter` | The test of the verdict found the page's script only under a lower-case `<script>` tag. | The match ignores case, as HTML tag names do. |
+| `re0-decide` | `scripts/render.test.mjs` | `js/bad-tag-filter` | The test of the page wording found the page's script only under a lower-case `<script>` tag. | The match ignores case, as HTML tag names do. |
+| `statechart` | `scripts/test/labels.ts` | `js/incomplete-multi-character-sanitization` | `fromSvg` took the tags out of SVG text in one pass. | The pass repeats until the text stops changing. One pass of this regex already leaves no tag, so no output changes. |
+| `statechart` | `scripts/test/cli.test.ts` | `js/bad-code-sanitization` | `byX` put the output of `JSON.stringify` into the code of a view module as it was. | `<`, `>`, U+2028 and U+2029 in the output are written as `\uXXXX` escapes, which read back as the same characters. |
+| `statechart` | `scripts/test/cli.test.ts` | `js/bad-code-sanitization` | The test of a label with U+0000 put the output of `JSON.stringify` into the code of a view module as it was. | `<`, `>`, U+2028 and U+2029 in the output are written as `\uXXXX` escapes, which read back as the same characters. |
+| `statechart` | `scripts/test/differential.test.ts` | `js/bad-code-sanitization` | `viewOf` put the output of `JSON.stringify` into the code of the `group` function as it was. | `<`, `>`, U+2028 and U+2029 in the output are written as `\uXXXX` escapes, which read back as the same characters. |
 
 ## Names
 

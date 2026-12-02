@@ -911,7 +911,13 @@ test("a view with a group in a theme color draws that color and names the group 
   assert.match(chart, new RegExp(`^ {2}class ${legend} teal$`, "m"));
 });
 
-const byX = (labels: unknown[]) => `export const state = (v) => ${JSON.stringify(labels)}[v.x];\n`;
+const literal = (value: unknown) =>
+  JSON.stringify(value).replace(
+    /[<>\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+const byX = (labels: unknown[]) => `export const state = (v) => ${literal(labels)}[v.x];\n`;
 
 const fanOut = (n: number) => {
   const lines = ["strict digraph DiskGraph {", '0 [label="x = 0",style = filled]'];
@@ -925,7 +931,7 @@ const fanOut = (n: number) => {
 
 test("a flat view names a label with U+0000 as written when a loop cannot take a step out of it", () => {
   const view = writeView(
-    `export const state = (v) => (v.playback === "Stopped" || v.volume === "Muted" ? ${JSON.stringify("a\0b")} : v.playback);\n`,
+    `export const state = (v) => (v.playback === "Stopped" || v.volume === "Muted" ? ${literal("a\0b")} : v.playback);\n`,
   );
   const r = run(path.join(corpus, "MediaPlayerProps"), { view });
   assert.equal(r.status, 2);

@@ -248,9 +248,13 @@ function viewOf(v: NonNullable<Model["view"]>, vars: string[], actions: string[]
   if (v.title) lines.push(`export const title = ${json(v.title)};`);
   if (v.groups) {
     const colors = v.groups.map((g, k) => [g, COLORS[k]]);
+    const groups = json(v.groups).replace(
+      /[<>\u2028\u2029]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
     lines.push(
       `export const colors = Object.fromEntries(${json(colors)});`,
-      `export const group = (v) => pick(v[VARS[0]], 3, ${json(v.groups)});`,
+      `export const group = (v) => pick(v[VARS[0]], 3, ${groups});`,
     );
   }
   return `${lines.join("\n")}\n`;
