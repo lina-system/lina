@@ -339,51 +339,6 @@ def test_list_authenticated_providers_no_duplicate_labels_across_schemas(monkeyp
     )
 
 
-def test_list_authenticated_providers_dedup_honors_base_url_env_override(monkeypatch):
-    """The dedup must track the EFFECTIVE endpoint — if DASHSCOPE_BASE_URL
-    overrides the static inference_base_url, a custom provider pointing at
-    the overridden URL (not the static one) should still be recognized as
-    a duplicate."""
-    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
-    monkeypatch.setenv(
-        "DASHSCOPE_BASE_URL",
-        "https://custom-dashscope.example.com/v1",
-    )
-    monkeypatch.setattr(
-        "agent.models_dev.fetch_models_dev",
-        lambda: {
-            "alibaba": {
-                "name": "Alibaba Cloud (DashScope)",
-                "env": ["DASHSCOPE_API_KEY"],
-            }
-        },
-    )
-    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
-
-    custom_providers = [
-        {
-            "name": "my-dashscope-override",
-            # Same URL as DASHSCOPE_BASE_URL env override above.
-            "base_url": "https://custom-dashscope.example.com/v1",
-            "api_key": "sk-test",
-            "model": "qwen3.6-plus",
-        }
-    ]
-
-    providers = list_authenticated_providers(
-        current_provider="alibaba",
-        user_providers={},
-        custom_providers=custom_providers,
-        max_models=50,
-    )
-
-    slugs = [p["slug"] for p in providers]
-    assert not any("my-dashscope-override" in s for s in slugs), (
-        f"Custom entry matching env-overridden built-in endpoint should be "
-        f"dedup'd, got: {slugs}"
-    )
-
-
 # =============================================================================
 # Tests for _get_named_custom_provider with providers: dict
 # =============================================================================
@@ -645,26 +600,6 @@ def test_current_custom_model_not_leaked_into_other_provider_rows(monkeypatch):
     for row in providers:
         if row["slug"] != "openrouter" and not row.get("is_current"):
             assert custom not in row.get("models", []), f"leaked into {row['slug']}"
-
-
-def test_overlay_provider_row_merges_configured_models(monkeypatch):
-    """A ``providers.<overlay>.models`` block extends a Hermes-overlay row (deepseek) the way
-    it already extends built-in rows; the picker used to show only the live/current id (#27989)."""
-    from hermes_cli.providers import HERMES_OVERLAYS
-
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr("agent.models_dev.PROVIDER_TO_MODELS_DEV", {})
-    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {"deepseek": HERMES_OVERLAYS["deepseek"]})
-    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_k: ["gpt-5.6-sol", "shared"])
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-
-    rows = list_authenticated_providers(
-        current_provider="deepseek", max_models=50,
-        user_providers={"deepseek": {"models": ["gpt-5.5", "shared", "gpt-4.1-mini"]}})
-    row = next(r for r in rows if r["slug"] == "deepseek")
-    assert row["source"] == "hermes"
-    assert row["models"] == ["gpt-5.5", "shared", "gpt-4.1-mini", "gpt-5.6-sol"]
-    assert row["total_models"] == 4
 
 
 def test_cli_picker_provider_select_reads_the_disk_cached_catalog(monkeypatch):

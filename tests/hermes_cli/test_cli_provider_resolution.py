@@ -319,30 +319,6 @@ def test_ensure_runtime_credentials_passes_cli_model_as_target_model(monkeypatch
     assert seen["target_model"] == "mimo-v2.5"
 
 
-def test_fallback_runtime_resolves_the_fallback_entry_model(monkeypatch, tmp_path):
-    """The auth-fallback rung must resolve credentials for the ENTRY's model, exactly like the
-    primary path does for `-m`: a `*-free` config default must not decide the api_mode/base_url
-    a Go-only fallback entry is built with (#112600)."""
-    from hermes_cli.auth import AuthError
-    from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
-
-    home = tmp_path / "hermes"
-    home.mkdir()
-    (home / "config.yaml").write_text(
-        "model:\n  default: mimo-v2.5-free\n  provider: opencode\n  base_url: https://opencode.ai/zen/v1\n")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("OPENCODE_GO_API_KEY", "sk-test-go")
-    monkeypatch.setattr("cli._cprint", lambda *a, **k: None, raising=False)
-
-    shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
-    shell._fallback_model = [{"provider": "opencode-go", "model": "mimo-v2.5"}]
-    runtime = shell._resolve_fallback_runtime(AuthError("no key", provider="opencode-zen", code="missing_api_key"))
-
-    assert runtime is not None
-    assert shell.model == "mimo-v2.5"
-    assert runtime["base_url"] == "https://opencode.ai/zen/go/v1"
-
-
 @pytest.mark.parametrize(("exc_factory", "expected", "absent"), [
     (lambda: __import__("hermes_cli.auth", fromlist=["AuthError"]).AuthError(
         "no key", provider="nous", code="missing_api_key"), "Primary auth failed", "quota exhausted"),
@@ -780,4 +756,3 @@ def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():
 
     for identity in ("127.0.0.1_8080", "0.0.0.0", "10.0.0.7:11434", "", "-–-"):
         assert _ENV_VAR_NAME_RE.match(custom_endpoint_key_env(identity)), identity
-

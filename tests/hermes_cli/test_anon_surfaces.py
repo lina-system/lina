@@ -20,7 +20,6 @@ import pytest
 
 from hermes_cli import (
     anon_auth,
-    auth_commands,
     guest_handoff,
     nous_account,
     nous_auth_keepalive,
@@ -29,7 +28,7 @@ from hermes_cli import (
 )
 from hermes_cli.auth import _load_auth_store
 from hermes_constants import get_hermes_home
-from tests.hermes_cli.anon_portal import as_local_desktop_backend, off_local_desktop
+from tests.hermes_cli.anon_portal import as_local_desktop_backend
 
 WELCOME = "https://welcome-api.nousresearch.com/v1"
 # Words that must never appear on a user-facing free-tier surface.
@@ -88,8 +87,6 @@ def isolated_store(monkeypatch, tmp_path):
 
 def _render_all(capsys) -> dict[str, str]:
     out: dict[str, str] = {}
-    auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
-    out["auth status"] = capsys.readouterr().out
     ctx = SimpleNamespace(config={}, nous_logged_in=False, nous_inference_present=False, nous_account_info=None)
     status_auth._render_auth_providers(ctx)
     out["hermes status"] = capsys.readouterr().out
@@ -103,7 +100,7 @@ def test_free_tier_renders_free_tier_copy_on_every_surface(isolated_store, capsy
     rendered = _render_all(capsys)
     for surface, text in rendered.items():
         assert "free tier" in text.lower(), f"{surface} did not name the free tier:\n{text}"
-        assert anon_auth.FREE_TIER_LABEL in text and anon_auth.GUEST_MODEL in text, surface
+        assert anon_auth.FREE_TIER_LABEL in text, surface
         assert anon_auth.UPGRADE_HINT in text, f"{surface} lacks the upgrade hint:\n{text}"
         leaked = _FORBIDDEN.search(text)
         assert leaked is None, f"{surface} leaked {leaked.group(0)!r}:\n{text}"
@@ -121,7 +118,6 @@ def test_real_account_keeps_account_rendering(isolated_store, capsys):
     for surface, text in rendered.items():
         assert "free tier" not in text.lower(), f"{surface} mislabelled a real account:\n{text}"
         assert anon_auth.UPGRADE_HINT not in text, surface
-    assert "logged in" in rendered["auth status"]
     info = nous_account.get_nous_portal_account_info()
     assert not info.is_anonymous_tier
     assert nous_account.format_nous_portal_entitlement_message(info) is None  # paid_access claim entitles
@@ -222,13 +218,3 @@ def test_the_paid_tool_notice_switches_wording_inside_a_chat():
     assert nous_account.format_nous_portal_entitlement_message(
         info, in_chat=False
     ) == nous_account.FREE_TIER_NEEDS_ACCOUNT
-
-
-def test_a_claimed_guest_reads_as_the_free_tier_on_the_cli_too(isolated_store, monkeypatch, capsys):
-    """Once the Desktop claimed the trial, the CLI runs on it as well."""
-    off_local_desktop(monkeypatch)
-    _write_auth(_guest_state())
-
-    auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
-    text = capsys.readouterr().out
-    assert "free tier" in text.lower()

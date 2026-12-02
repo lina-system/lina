@@ -104,12 +104,11 @@ def acme_row(monkeypatch, tmp_path):
 
 def test_unknown_left_core_provider_says_it_left_on_every_surface(acme_row):
     from hermes_cli.auth import AuthError, resolve_provider
-    from hermes_cli.auth_commands import _unknown_provider_exit
     from hermes_cli.model_switch import _unknown_provider_message
 
     with pytest.raises(AuthError) as err:
         resolve_provider("acme-acp")
-    for text in (str(err.value), str(_unknown_provider_exit("acme")), _unknown_provider_message("ACME")):
+    for text in (str(err.value), _unknown_provider_message("ACME")):
         assert "Acme LLM is no longer part of LINA" in text
     assert lcm.provider_install_hint("other") == ""
 

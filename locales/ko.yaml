@@ -3301,7 +3301,7 @@ tips:
   t201: "hermes acp는 VS Code, Zed, JetBrains 연동을 위해 Hermes를 ACP 서버로 실행해요."
   t202: "사용자 정의 제공자: config.yaml의 custom_providers 아래에 이름 붙인 엔드포인트를 저장해요."
   t203: "HERMES_EPHEMERAL_SYSTEM_PROMPT는 기록에 절대 저장되지 않는 시스템 프롬프트를 주입해요."
-  t204: "hermes auth add nous로 OAuth 기반 제공자를 설정해요."
+  t204: "hermes model로 magpie의 URL과 키를 정하고 목록에서 모델을 골라요."
   t205: "API 서버는 Chat Completions와 서버 측 상태를 갖는 Responses API를 모두 지원해요."
   t206: "설정에서 tool_preview_length: 0으로 두면 스피너 활동 피드에 전체 파일 경로가 표시돼요."
   t207: "hermes status --deep은 모든 구성 요소에 대해 더 깊은 진단 검사를 실행해요."

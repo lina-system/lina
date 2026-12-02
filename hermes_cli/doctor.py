@@ -65,7 +65,7 @@ from hermes_cli.doctor_state import (
     _check_store_reader,
 )
 
-_PROVIDER_ENV_HINTS = ("MAGPIE_API_KEY", "MAGPIE_BASE_URL")
+_PROVIDER_ENV_HINTS = ("MAGPIE_API_KEY", "MAGPIE_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL")
 
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:

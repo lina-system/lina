@@ -156,7 +156,7 @@ def _inventory_other_providers() -> bool:
     from hermes_cli.auth import resolve_provider
     _inventory_stamp = _config_stamp()
     try:
-        return resolve_provider("auto", skip_free_tier=True) != "nous"
+        return resolve_provider("auto") != "nous"
     except Exception as exc:
         logger.debug("free tier bootstrap: nothing else carries inference (%s)", exc)
         return False

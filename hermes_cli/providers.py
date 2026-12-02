@@ -354,34 +354,9 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     return None
 
 
-def _lossy_alias_registry_pdef(raw: str, canonical: str) -> Optional[ProviderDef]:
-    """Exact Hermes registry ids win over LOSSY alias collapsing (kimi-coding-cn must stay distinct
-    from kimi-coding instead of collapsing through the shared models.dev alias "kimi-for-coding").
-    A collapse is lossy only when MULTIPLE registry providers normalize to the same canonical name;
-    single-entry rewrites (a Hermes id -> its models.dev id) are correct routing and keep resolving
-    through the built-in chain so overlay transports apply."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY as _AUTH_PROVIDER_REGISTRY
-        _pcfg = _AUTH_PROVIDER_REGISTRY.get(raw)
-        if _pcfg is None:
-            return None
-        overlays = _overlay_profiles()
-        _rows = [_row for _rid, _row in _AUTH_PROVIDER_REGISTRY.items() if normalize_provider(_rid, overlays) == canonical]
-        # A profile-declared overlay routes its own mirrored alias keys through the built-in chain.
-        if all(_row is _pcfg for _row in _rows) and _overlay_profile(canonical, overlays) is not None:
-            return None
-        if len(_rows) > 1:
-            return ProviderDef(id=_pcfg.id, name=_pcfg.name, transport="openai_chat",
-                               api_key_env_vars=tuple(_pcfg.api_key_env_vars or ()), base_url=_pcfg.inference_base_url or "",
-                               source="hermes-auth-registry")
-    except Exception:
-        pass
-    return None
-
-
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
-    """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
+    """Full resolution chain: user ``providers.<raw name>`` -> built-in
     (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
     models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
     the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
@@ -392,10 +367,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
-    if canonical != raw:
-        pdef = _lossy_alias_registry_pdef(raw, canonical)
-        if pdef is not None:
-            return pdef
     pdef = get_provider(canonical)
     if pdef is not None:
         if pdef.source == "plugin-profile" and user_providers:

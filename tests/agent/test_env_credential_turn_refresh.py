@@ -24,11 +24,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from run_agent import AIAgent
 
-DEFAULT_BASE = "https://api.deepseek.com/v1"
+DEFAULT_BASE = "http://127.0.0.1:3425/v1"
 LOCAL_BASE = "http://127.0.0.1:39080"
 
 
-def _make_agent(*, provider="deepseek", base_url=DEFAULT_BASE, api_key="sk-old"):
+def _make_agent(*, provider="magpie", base_url=DEFAULT_BASE, api_key="sk-old"):
     agent = object.__new__(AIAgent)
     agent.provider = provider
     agent.requested_provider = provider
@@ -59,8 +59,8 @@ class TestAdoptsEnvEdits:
         """The reported scenario: worker spawned before the user saved the
         override — first turn after the save must switch to the local URL."""
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_API_KEY"] = "sk-old"
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.base_url == LOCAL_BASE
@@ -73,21 +73,21 @@ class TestAdoptsEnvEdits:
         """No-op first turn, then the user saves an override → next turn
         rebuilds the client onto the new endpoint."""
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["MAGPIE_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.base_url == LOCAL_BASE
 
     def test_key_rotation_in_env_is_adopted(self, env):
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["MAGPIE_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["DEEPSEEK_API_KEY"] = "sk-new"
+        env["MAGPIE_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.api_key == "sk-new"
         assert agent._client_kwargs["api_key"] == "sk-new"
@@ -96,7 +96,7 @@ class TestAdoptsEnvEdits:
 class TestLeavesNonEnvStateAlone:
     def test_unchanged_env_is_a_noop(self, env):
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["MAGPIE_API_KEY"] = "sk-old"
 
         assert agent._try_refresh_env_client_credentials() is False
         agent._replace_primary_openai_client.assert_not_called()
@@ -105,7 +105,7 @@ class TestLeavesNonEnvStateAlone:
         """After the session moves onto a different key, an unchanged env
         must not flap the session back every turn."""
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["MAGPIE_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
 
         agent.api_key = "sk-moved-key"
@@ -116,8 +116,8 @@ class TestLeavesNonEnvStateAlone:
         """A session running on a config custom endpoint (not the
         registry default, not a previously-seen env value) keeps it."""
         agent = _make_agent(base_url="https://my-proxy.corp.example/v1")
-        env["DEEPSEEK_API_KEY"] = "sk-old"
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_API_KEY"] = "sk-old"
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
         assert agent.base_url == "https://my-proxy.corp.example/v1"
@@ -125,8 +125,8 @@ class TestLeavesNonEnvStateAlone:
     def test_skipped_while_failed_over(self, env):
         agent = _make_agent()
         agent._fallback_activated = True
-        env["DEEPSEEK_API_KEY"] = "sk-old"
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_API_KEY"] = "sk-old"
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
 
@@ -141,7 +141,7 @@ class TestLeavesNonEnvStateAlone:
 
     def test_skipped_when_no_key_resolves(self, env):
         agent = _make_agent()
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
 
         assert agent._try_refresh_env_client_credentials() is False
 
@@ -152,10 +152,10 @@ class TestFailedRebuildRetries:
         agent rolls back to the still-live old client's state and the same
         unchanged edit is retried on the next turn."""
         agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
+        env["MAGPIE_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
 
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
+        env["MAGPIE_BASE_URL"] = LOCAL_BASE
         agent._replace_primary_openai_client.return_value = False
         assert agent._try_refresh_env_client_credentials() is False
         # Rolled back: agent state still matches the old client.

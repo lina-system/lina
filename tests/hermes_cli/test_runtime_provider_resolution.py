@@ -5,7 +5,6 @@ import time
 import pytest
 
 from hermes_cli import runtime_provider as rp
-from hermes_constants import OPENROUTER_BASE_URL
 
 
 def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
@@ -13,19 +12,19 @@ def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
     monkeypatch.setattr(
         rp,
         "_get_model_config",
-        lambda: {"provider": "deepseek", "default": "deepseek-v4-pro"},
+        lambda: {"provider": "magpie", "default": "hub/some-model"},
     )
     monkeypatch.setattr(
         "hermes_cli.auth.resolve_api_key_provider_credentials",
         lambda _provider: {
-            "provider": "deepseek",
+            "provider": "magpie",
             "api_key": "",
-            "base_url": "https://api.deepseek.com/v1",
+            "base_url": "http://127.0.0.1:3425/v1",
             "source": "default",
         },
     )
 
-    with pytest.raises(rp.AuthError, match="No usable credentials.*deepseek"):
+    with pytest.raises(rp.AuthError, match="No usable credentials.*magpie"):
         rp.resolve_runtime_provider()
 
 
@@ -42,169 +41,7 @@ def _fake_invoke_jwt(ttl_seconds=3600):
     return f"{header}.{payload}.sig"
 
 
-def test_qwen_oauth_auto_fallthrough_on_auth_failure(monkeypatch):
-    """When requested_provider is 'auto' and Qwen creds fail, fall through."""
-    from hermes_cli.auth import AuthError
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "qwen-oauth")
-    monkeypatch.setattr(
-        rp,
-        "resolve_qwen_runtime_credentials",
-        lambda **kw: (_ for _ in ()).throw(AuthError("stale", provider="qwen-oauth", code="qwen_auth_missing")),
-    )
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-or-key")
-
-    # Should NOT raise — falls through to OpenRouter
-    resolved = rp.resolve_runtime_provider(requested="auto")
-    # The fallthrough means it won't be qwen-oauth
-    assert resolved["provider"] != "qwen-oauth"
-
-
-def test_resolve_runtime_provider_ai_gateway(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "ai-gateway")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setenv("AI_GATEWAY_API_KEY", "test-ai-gw-key")
-
-    resolved = rp.resolve_runtime_provider(requested="ai-gateway")
-
-    assert resolved["provider"] == "ai-gateway"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["base_url"] == "https://ai-gateway.vercel.sh/v1"
-    assert resolved["api_key"] == "test-ai-gw-key"
-    assert resolved["requested_provider"] == "ai-gateway"
-
-
-def test_resolve_runtime_provider_ai_gateway_explicit_override(monkeypatch):
-    def _unexpected_provider_resolution(provider):
-        raise AssertionError(f"resolve_api_key_provider_credentials should not be called for {provider}")
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "ai-gateway")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(
-        rp,
-        "resolve_api_key_provider_credentials",
-        _unexpected_provider_resolution,
-    )
-
-    resolved = rp.resolve_runtime_provider(
-        requested="ai-gateway",
-        explicit_api_key="ai-gateway-explicit-token",
-        explicit_base_url="https://proxy.example.com/v1/",
-    )
-
-    assert resolved["provider"] == "ai-gateway"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["api_key"] == "ai-gateway-explicit-token"
-    assert resolved["base_url"] == "https://proxy.example.com/v1"
-    assert resolved["source"] == "explicit"
-
-
-def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(
-        requested="openrouter",
-        explicit_api_key="test-key",
-        explicit_base_url="https://example.com/v1/",
-    )
-
-    assert resolved["provider"] == "openrouter"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["api_key"] == "test-key"
-    assert resolved["base_url"] == "https://example.com/v1"
-    assert resolved["source"] == "explicit"
-
-
-@pytest.mark.parametrize(
-    "case_name, model_cfg, expected_api_mode",
-    [
-        (
-            "stale_anthropic_api_mode_is_ignored_on_provider_switch",
-            {
-                "provider": "anthropic",
-                "api_mode": "plugin_dialect",
-                "default": "claude-3-5-sonnet",
-            },
-            "chat_completions",
-        ),
-    ],
-)
-def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
-    monkeypatch, case_name, model_cfg, expected_api_mode
-):
-    """A persisted model.api_mode from a different provider must not leak
-    into an explicitly-resolved provider after a switch (issue #74318).
-
-    Only when ``model_cfg["provider"]`` matches the provider actually being
-    resolved (or is unset) should the persisted api_mode be honoured.
-    """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
-    monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
-
-    resolved = rp.resolve_runtime_provider(
-        requested="gemini",
-        explicit_api_key="fake-gemini-key",
-        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
-    )
-
-    assert resolved["provider"] == "gemini", case_name
-    assert resolved["api_mode"] == expected_api_mode, case_name
-    assert resolved["api_key"] == "fake-gemini-key", case_name
-    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
-    assert resolved["source"] == "explicit", case_name
-
-
-def test_resolve_runtime_provider_openrouter_explicit_api_key_wins(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(
-        requested="openrouter",
-        explicit_api_key="explicit-key",
-    )
-
-    assert resolved["provider"] == "openrouter"
-    assert resolved["api_key"] == "explicit-key"
-    assert resolved["base_url"] == OPENROUTER_BASE_URL
-    assert resolved["source"] == "explicit"
-
-
-def test_resolve_runtime_provider_openrouter_ignores_foreign_config_base_url(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "xai",
-            "base_url": "https://api.x.ai/v1",
-        },
-    )
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["provider"] == "openrouter"
-    assert resolved["base_url"] == OPENROUTER_BASE_URL
-
-
 def test_resolve_runtime_provider_auto_uses_custom_config_base_url(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(
         rp,
         "_get_model_config",
@@ -220,153 +57,8 @@ def test_resolve_runtime_provider_auto_uses_custom_config_base_url(monkeypatch):
 
     resolved = rp.resolve_runtime_provider(requested="auto")
 
-    assert resolved["provider"] == "openrouter"
+    assert resolved["provider"] == "custom"
     assert resolved["base_url"] == "https://custom.example/v1"
-
-
-def test_openrouter_key_takes_priority_over_openai_key(monkeypatch):
-    """OPENROUTER_API_KEY should be used over OPENAI_API_KEY when both are set.
-
-    Regression test for #289: users with OPENAI_API_KEY in .bashrc had it
-    sent to OpenRouter instead of their OPENROUTER_API_KEY.
-    """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-should-lose")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-should-win")
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["api_key"] == "sk-or-should-win"
-
-
-def test_openai_key_used_when_no_openrouter_key(monkeypatch):
-    """A legacy OpenRouter key (sk-or-) kept in OPENAI_API_KEY is the fallback when
-    OPENROUTER_API_KEY is not set."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-or-v1-legacy-fallback")
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["api_key"] == "sk-or-v1-legacy-fallback"
-
-
-def test_real_openai_key_is_never_routed_or_sent_to_openrouter(monkeypatch):
-    """A non-OpenRouter OPENAI_API_KEY with OPENAI_BASE_URL unset neither auto-selects OpenRouter
-    nor becomes the bearer for openrouter.ai."""
-    from hermes_cli.auth import AuthError, resolve_provider
-    from hermes_cli.runtime_provider_backends import _resolve_openrouter_runtime
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"model": {}})
-    for var in ("OPENAI_BASE_URL", "OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "CUSTOM_BASE_URL"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-real-openai-key")
-
-    with pytest.raises(AuthError):
-        resolve_provider("auto")
-    resolved = _resolve_openrouter_runtime(requested_provider="openrouter")
-    assert resolved["base_url"] == "https://openrouter.ai/api/v1"
-    assert resolved["api_key"] == ""
-
-
-@pytest.mark.parametrize("openai_base_url, expected_key", [
-    ("https://proxy.corp.example/v1", ""),
-    ("proxy.corp.example:8080/v1", ""),  # scheme-less still names a foreign host
-    ("https://openrouter.ai/api/v1", "sk-openai-fallback"),
-    ("http://openrouter.ai/api/v1", ""),  # same host, http: another origin
-    ("https://openrouter.ai:8443/api/v1", ""),  # same host, another port
-    ("https://openrouter.ai:443/api/v1", "sk-openai-fallback"),  # default port spelled out: same origin
-])
-def test_openai_key_bound_to_another_host_never_reaches_openrouter(monkeypatch, openai_base_url, expected_key):
-    """OPENAI_API_KEY is an OpenRouter fallback only while OPENAI_BASE_URL doesn't bind it elsewhere:
-    a bound key follows its exact origin, so the same hostname over http:// or on another port is elsewhere."""
-    from hermes_cli.runtime_provider_backends import _resolve_openrouter_runtime
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setenv("OPENAI_BASE_URL", openai_base_url)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-fallback")
-
-    resolved = _resolve_openrouter_runtime(requested_provider="openrouter")
-
-    assert resolved["base_url"] == "https://openrouter.ai/api/v1"
-    assert resolved["api_key"] == expected_key
-
-
-def test_openrouter_env_file_key_resolves(monkeypatch):
-    """A key living only in ~/.hermes/.env resolves.
-
-    Regression test for #117667: the terminal resolver read os.environ only, so the documented
-    .env location was skipped and `hermes chat --provider openrouter` failed with
-    "No API key found" until the key was exported in the shell.
-    """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    or_env_name = "OPENROUTER_" + "API_KEY"
-    monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "dotenv-or-key"}
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["api_key"] == "dotenv-or-key"
-
-
-def test_openrouter_raw_op_ref_in_dotenv_loses_to_resolved_env(monkeypatch):
-    """A raw op:// reference in .env must lose to the resolved os.environ value on the
-    terminal resolver path.
-
-    Mirrors test_dotenv_read_prefers_resolved_env_over_raw_op_ref: a 1Password
-    user keeps ``OPENROUTER_API_KEY=op://Vault/Item/field`` in .env while the resolved
-    key is exported into os.environ at startup. The resolver must send the resolved key,
-    not the op:// URL (which the provider would reject with 401)."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    or_env_name = "OPENROUTER_" + "API_KEY"
-    monkeypatch.setenv(or_env_name, "resolved-or-key")
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "op://Vault/Item/field"}
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["api_key"] == "resolved-or-key"
-
-
-def test_openai_env_file_key_used_as_fallback_without_openrouter_key(monkeypatch):
-    """The OPENAI_API_KEY .env rung of the same fallback works like the OpenRouter one.
-
-    Covers the second candidate (runtime_provider_backends reads both keys through
-    get_env_value_prefer_dotenv): with no OpenRouter key anywhere, a key living only
-    in ~/.hermes/.env still resolves the rung-8 fallback."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    oa_env_name = "OPENAI_" + "API_KEY"
-    or_env_name = "OPENROUTER_" + "API_KEY"
-    monkeypatch.delenv(oa_env_name, raising=False)
-    monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {oa_env_name: "sk-or-dotenv-openai-key"}
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["api_key"] == "sk-or-dotenv-openai-key"
 
 
 def test_custom_endpoint_uses_saved_config_base_url_when_env_missing(monkeypatch):
@@ -558,11 +250,9 @@ def test_bare_custom_resolves_providers_dict_entry_named_custom(monkeypatch):
 
 
 def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypatch):
-    """#111741: a bare ``custom`` placeholder that falls through to the OpenRouter default with no
-    key must raise a typed AuthError naming the request at resolve time, instead of returning a
-    dead runtime that dies later as "No LLM provider configured". Local aliases also need an
-    endpoint: without one they must not adopt a cloud credential through OpenRouter. With an
-    OpenRouter key present, the bare custom request resolves exactly as before."""
+    """#111741: a bare ``custom`` placeholder with no endpoint anywhere must raise a typed AuthError
+    naming the request at resolve time, instead of returning a dead runtime that dies later as
+    "No LLM provider configured". Local aliases also need an endpoint."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
@@ -581,43 +271,15 @@ def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypa
     )
     monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "volcano"})
 
-    with pytest.raises(rp.AuthError, match="provider 'custom'.*credentials.*real name") as error:
+    with pytest.raises(rp.AuthError, match="provider 'custom' has no endpoint") as error:
         rp.resolve_runtime_provider(requested="custom")
     assert error.value.provider == "custom"
-    assert error.value.code == "missing_api_key"
+    assert error.value.code == "missing_base_url"
 
     with pytest.raises(rp.AuthError, match="provider 'vllm' has no endpoint") as alias_error:
         rp.resolve_runtime_provider(requested="vllm")
     assert alias_error.value.provider == "vllm"
     assert alias_error.value.code == "missing_base_url"
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-usable-key")
-    resolved = rp.resolve_runtime_provider(requested="custom")
-    assert resolved["provider"] == "custom"
-    assert resolved["api_key"] == "sk-or-v1-usable-key"
-
-
-@pytest.mark.parametrize("alias", ("vllm",))
-def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, alias):
-    """#113703: a local alias with no endpoint configured anywhere must raise a typed AuthError
-    naming the alias instead of walking the ladder to the OpenRouter fallback with a cloud key.
-    Neither ``OPENROUTER_BASE_URL`` (a mirror, not the alias endpoint) nor an explicit api_key
-    (meant for the alias's own server) lifts the guard; bare ``custom`` keeps its own contract."""
-    for name in ("OPENAI_API_KEY", "CUSTOM_BASE_URL", "OPENROUTER_BASE_URL"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-cloud-key")
-    monkeypatch.setattr(rp, "load_config", lambda: {"model": {"provider": alias}})
-
-    with pytest.raises(rp.AuthError, match=rf"provider '{alias}' has no endpoint.*providers\.{alias}\.base_url") as error:
-        rp.resolve_runtime_provider(requested=alias)
-    assert (error.value.provider, error.value.code) == (alias, "missing_base_url")
-
-    bare = rp.resolve_runtime_provider(requested="custom")
-    assert bare["provider"] == "custom" and bare["api_key"] == "sk-or-v1-cloud-key"
-
-    monkeypatch.setenv("OPENROUTER_BASE_URL", "https://mirror.example/api/v1")
-    with pytest.raises(rp.AuthError, match="has no endpoint"):
-        rp.resolve_runtime_provider(requested=alias, explicit_api_key="key-for-my-local-server")
 
 
 @pytest.mark.parametrize("configured", ("providers", "model", "explicit"))
@@ -767,177 +429,12 @@ def test_named_custom_provider_wins_over_builtin_alias(monkeypatch):
     assert entry["api_key"] == "my-kimi-key"
 
 
-def test_explicit_openrouter_skips_openai_base_url(monkeypatch):
-    """When the user explicitly requests openrouter, OPENAI_BASE_URL
-    (which may point to a custom endpoint) must not override the
-    OpenRouter base URL.  Regression test for #874."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://my-custom-llm.example.com/v1")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["provider"] == "openrouter"
-    assert "openrouter.ai" in resolved["base_url"]
-    assert "my-custom-llm" not in resolved["base_url"]
-    assert resolved["api_key"] == "or-test-key"
-
-
-def test_explicit_openrouter_honors_config_base_url_mirror(monkeypatch):
-    """requested='openrouter' + config provider='openrouter' + config base_url must
-    resolve to that mirror AND still select OPENROUTER_API_KEY for it — a
-    config-sourced mirror is an OpenRouter context for credential selection just
-    like the OPENROUTER_BASE_URL env path already is.  Regression test for #10622."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "openrouter",
-            "base_url": "https://openrouter-mirror.example.com/api/v1",
-        },
-    )
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["provider"] == "openrouter"
-    assert resolved["base_url"] == "https://openrouter-mirror.example.com/api/v1"
-    assert resolved["api_key"] == "router-key"
-
-
-def test_explicit_openrouter_config_mirror_is_a_custom_endpoint(monkeypatch):
-    """A config.yaml mirror under provider='openrouter' is a custom endpoint, not a reason
-    to silently route the request to openrouter.ai (#10622)."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "openrouter",
-            "base_url": "https://openrouter-mirror.example.com/api/v1",
-        },
-    )
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
-
-    resolved = rp.resolve_runtime_provider(requested="openrouter")
-
-    assert resolved["base_url"] == "https://openrouter-mirror.example.com/api/v1"
-    assert resolved["api_key"] == "router-key"
-
-    # An unrelated CUSTOM_BASE_URL outranks the mirror and must not receive the OpenRouter key.
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "openrouter", "base_url": "https://openrouter-mirror.example.com/api/v1"})
-    monkeypatch.setenv("CUSTOM_BASE_URL", "http://localhost:11434/v1")
-    custom = rp.resolve_runtime_provider(requested="openrouter")
-    assert custom["base_url"] == "http://localhost:11434/v1" and custom["api_key"] != "router-key"
-
-
 # ── api_mode config override tests ──────────────────────────────────────
-
-
-def test_minimax_config_base_url_overrides_hardcoded_default(monkeypatch):
-    """model.base_url in config.yaml should override the hardcoded default (#6039)."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "minimax")
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {
-        "provider": "minimax",
-        "base_url": "https://api.minimaxi.com/anthropic",
-    })
-    monkeypatch.setenv("MINIMAX_API_KEY", "test-minimax-key")
-    monkeypatch.delenv("MINIMAX_BASE_URL", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="minimax")
-
-    assert resolved["provider"] == "minimax"
-    assert resolved["base_url"] == "https://api.minimaxi.com/anthropic"
-    assert resolved["api_mode"] == "chat_completions"
-
-
-def test_opencode_go_resolution_heals_a_stale_zen_config_base_url(monkeypatch):
-    """End-to-end for #112600: a ``model.base_url`` pinned to the Zen relay must follow the
-    resolved provider family. The CLI inherits that pinned override across a switch, and the Zen
-    relay does not serve Go-subscription models, so the client was built against
-    ``https://opencode.ai/zen/v1`` and every request 401'd ("Model mimo-v2.5 is not supported").
-    """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "opencode-go")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "opencode-go",
-            "default": "mimo-v2.5",
-            "base_url": "https://opencode.ai/zen/v1",
-        },
-    )
-    monkeypatch.setenv("OPENCODE_GO_API_KEY", "test-opencode-go-key")
-    monkeypatch.delenv("OPENCODE_GO_BASE_URL", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="opencode-go")
-
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["base_url"] == "https://opencode.ai/zen/go/v1"
-
-
-@pytest.mark.parametrize("model", ["qwen3.8-flash", "glm-5.3-flash"])
-def test_opencode_go_explicit_key_matches_env_key_route(monkeypatch, model):
-    """#100854: an explicit ``--api-key`` must not change which OpenCode endpoint a model
-    reaches. The explicit-credential rung used to derive api_mode from config instead of the
-    model and skipped the /v1 normalization, so ``qwen3.8-flash`` (Anthropic-routed) was sent
-    to ``/zen/go/v1`` over chat_completions and 404'd, while the env-key rung routed it right.
-    Both rungs must agree on (api_mode, base_url) for every model.
-    """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "opencode-go")
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "opencode-go", "default": "glm-5.3-flash"})
-    monkeypatch.delenv("OPENCODE_GO_BASE_URL", raising=False)
-
-    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
-    explicit = rp.resolve_runtime_provider(requested="opencode-go", explicit_api_key="test-opencode-go-key", target_model=model)
-    monkeypatch.setenv("OPENCODE_GO_API_KEY", "test-opencode-go-key")
-    env_key = rp.resolve_runtime_provider(requested="opencode-go", target_model=model)
-
-    assert explicit["source"] == "explicit"
-    assert (explicit["api_mode"], explicit["base_url"]) == (env_key["api_mode"], env_key["base_url"])
-    assert explicit["api_mode"] == rp._models.opencode_model_api_mode("opencode-go", model)
 
 
 # ------------------------------------------------------------------
 # fix #2562 — resolve_provider("custom") must not remap to "openrouter"
 # ------------------------------------------------------------------
-
-
-def test_auto_detected_nous_auth_failure_falls_through_to_openrouter(monkeypatch):
-    """When auto-detect picks Nous but credentials are revoked, fall through to OpenRouter."""
-    from hermes_cli.auth import AuthError
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-or-key")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "load_config", dict)
-
-    # resolve_provider returns "nous" (stale active_provider in auth.json)
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "nous")
-    # Nous credential resolution fails with revoked token
-    monkeypatch.setattr(
-        rp, "resolve_nous_runtime_credentials",
-        lambda **kw: (_ for _ in ()).throw(
-            AuthError("Refresh session has been revoked",
-                      provider="nous", code="invalid_grant", relogin_required=True)
-        ),
-    )
-
-    # With requested="auto", should fall through to OpenRouter
-    resolved = rp.resolve_runtime_provider(requested="auto")
-    assert resolved["provider"] == "openrouter"
-    assert resolved["api_key"] == "test-or-key"
 
 
 # ------------------------------------------------------------------

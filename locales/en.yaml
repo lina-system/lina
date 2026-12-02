@@ -3393,7 +3393,7 @@ tips:
   t201: "hermes acp runs Hermes as an ACP server for VS Code, Zed, and JetBrains integration."
   t202: "Custom providers: save named endpoints in config.yaml under custom_providers."
   t203: "HERMES_EPHEMERAL_SYSTEM_PROMPT injects a system prompt that's never persisted to history."
-  t204: "hermes auth add nous sets up OAuth-based providers."
+  t204: "hermes model points LINA at magpie: its URL, its key, then a model from its list."
   t205: "The API server supports both Chat Completions and Responses API with server-side state."
   t206: "tool_preview_length: 0 in config shows full file paths in the spinner's activity feed."
   t207: "hermes status --deep runs deeper diagnostic checks across all components."

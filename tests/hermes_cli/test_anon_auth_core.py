@@ -48,8 +48,7 @@ class TestIdentityLifecycle:
         assert not state.get(anon_auth.WELCOME_CLAIM_FLAG)
         store = _load_auth_store()
         assert "active_provider" not in store
-        with pytest.raises(anon_auth.AuthError):
-            resolve_provider("auto")
+        assert resolve_provider("auto") != "nous"
         assert anon_auth.is_guest_state(store["providers"]["nous"])
         assert _shared_store(tmp_path).get("anon_token") == state["anon_token"]
         assert portal.minted == 1
