@@ -1091,9 +1091,13 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
       box.window?.redraw();
       return;
     }
-    // The core holds the message from here: the next read to begin can show it. The bubble waits until the first
-    // frame says this message has a reply of its own. A steer or a queue has none yet.
+    // The core holds the message from here. A turn of its own shows the reply placeholder at once, as it did before
+    // a follow-up could be sent (lina-app#154). A steer or a queue has no reply yet, so it waits for the first frame.
     turn.from = box.started + 1;
+    if (!box.turns.some((other) => other !== turn && (other.state === "streaming" || other.state === "queued"))) {
+      turn.state = "streaming";
+      turn.bubbles = [OPEN_BUBBLE];
+    }
     box.window?.reread();
     let failed = false;
     let cancelled = false;
@@ -1108,9 +1112,13 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
           case "talk.started":
             turn.id = event.data.message_id ?? turn.id;
             delivery = deliveryOf(event);
-            if (delivery === "steered") turn.state = "done";
-            else if (delivery === "queued") turn.state = "queued";
-            else openReply();
+            if (delivery === "steered") {
+              turn.state = "done";
+              turn.bubbles = [];
+            } else if (delivery === "queued") {
+              turn.state = "queued";
+              turn.bubbles = [];
+            } else openReply();
             box.window?.redraw();
             break;
           case "run.started":
