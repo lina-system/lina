@@ -22,7 +22,7 @@ use crate::support::Database;
 use super::{alpha, client, data, events, frames, owner, read, send, turns};
 
 /// What a core puts in place of a secret value of a server's `env` or `headers`.
-const REDACTED: &str = "«redacted-secret»";
+pub(super) const REDACTED: &str = "«redacted-secret»";
 
 /// Posts a message and reads the whole response body, within a minute.
 pub(super) async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
@@ -150,7 +150,7 @@ pub(super) fn called(log: &Path) -> Vec<String> {
 }
 
 /// Returns once a line of the core's stderr contains this text.
-async fn logged(core: &Core, text: &str) {
+pub(super) async fn logged(core: &Core, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !core.stderr().iter().any(|line| line.contains(text)) {
         assert!(
@@ -232,7 +232,7 @@ fn connection(
     answers: &Answers,
 ) {
     let mut reader = BufReader::new(socket);
-    while let Some((method, headers, body)) = read_request(&mut reader) {
+    while let Some((method, _, headers, body)) = read_request(&mut reader) {
         let socket = reader.get_mut();
         if headers.get(header.0).map(String::as_str) != Some(header.1) {
             refused.fetch_add(1, Ordering::SeqCst);
@@ -348,13 +348,16 @@ fn connection(
     }
 }
 
-/// The method, the headers (names in lower case) and the body of the next request, or none at the end of the connection.
-fn read_request(
-    reader: &mut BufReader<TcpStream>,
-) -> Option<(String, BTreeMap<String, String>, Vec<u8>)> {
+/// One request a fixture read: its method, its path, its headers (names in lower case) and its body.
+pub(super) type Request = (String, String, BTreeMap<String, String>, Vec<u8>);
+
+/// The next request, or none at the end of the connection.
+pub(super) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
-    let method = line.split_whitespace().next()?.to_owned();
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let path = parts.next()?.to_owned();
     let mut headers = BTreeMap::new();
     loop {
         line.clear();
@@ -374,10 +377,10 @@ fn read_request(
         .unwrap_or(0);
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Some((method, headers, body))
+    Some((method, path, headers, body))
 }
 
-fn respond(
+pub(super) fn respond(
     socket: &mut TcpStream,
     status: u16,
     content_type: &str,
@@ -394,7 +397,7 @@ fn respond(
     let _ = socket.write_all(format!("{head}\r\n{body}").as_bytes());
 }
 
-fn content(text: &str) -> Value {
+pub(super) fn content(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}]})
 }
 

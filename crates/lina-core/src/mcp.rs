@@ -4,10 +4,12 @@
 //! next new conversation. The values of a server's env and headers never leave the client: every string it logs or
 //! hands to the model has them masked. A write-capable tool of an untrusted server, and a call that takes a
 //! conversation past its server's spend limit, ask the person before they run. A server may ask the person a form's
-//! questions during a call (elicitation).
+//! questions during a call (elicitation). An HTTP server with `auth: "oauth"` is sent the token `lina mcp login` stored,
+//! refreshed when the server refuses it.
 
 mod elicit;
 mod http;
+mod oauth;
 mod stdio;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,6 +54,8 @@ struct Config {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    /// `"oauth"` sends the stored OAuth token of a `url` server.
+    auth: Option<String>,
     /// Seconds a tools/call may take.
     timeout: Option<f64>,
     /// Seconds for start, initialize and tools/list together.
@@ -110,6 +114,14 @@ impl Transport {
             Self::Http(transport) => transport.notify(method).await,
         }
     }
+
+    /// The tokens it holds now, which change at a refresh.
+    fn secrets(&self) -> Vec<String> {
+        match self {
+            Self::Stdio(_) => Vec::new(),
+            Self::Http(transport) => transport.secrets(),
+        }
+    }
 }
 
 /// A tool as the server listed it.
@@ -144,7 +156,7 @@ struct Server {
     connect_timeout: Duration,
     /// Set by the transport when the server says its tools changed; cleared when they are listed again.
     changed: Arc<AtomicBool>,
-    /// Longest first, so a secret that holds another is masked whole.
+    /// The values of its env and headers, longest first, so a secret that holds another is masked whole.
     secrets: Vec<String>,
     transport: Transport,
     /// Whether a write-capable tool asks before it runs.
@@ -202,7 +214,7 @@ impl Servers {
             let changed = Arc::new(AtomicBool::new(false));
             let connected = async {
                 let costs = costs(&config)?;
-                let (transport, listed) = connect(&name, &config, &secrets, &changed).await?;
+                let (transport, listed) = connect(home, &name, &config, &secrets, &changed).await?;
                 Ok::<_, String>((costs, transport, listed))
             };
             match connected.await {
@@ -468,6 +480,7 @@ fn mask_value(secrets: &[String], value: Value) -> Value {
 /// stdio child.
 /// The transport sets `changed` when the server says its tools changed.
 async fn connect(
+    home: &Path,
     name: &str,
     config: &Config,
     secrets: &[String],
@@ -483,7 +496,18 @@ async fn connect(
             Arc::clone(changed),
         )?),
         (None, Some(url)) => {
-            Transport::Http(http::Http::new(url, &config.headers, Arc::clone(changed))?)
+            let oauth = config
+                .auth
+                .as_deref()
+                .is_some_and(|auth| auth.trim().eq_ignore_ascii_case("oauth"))
+                .then(|| oauth::OAuth::load(home, name, url))
+                .transpose()?;
+            Transport::Http(http::Http::new(
+                url,
+                &config.headers,
+                oauth,
+                Arc::clone(changed),
+            )?)
         }
         (None, None) => return Err("it needs a command or a url".to_owned()),
     };
@@ -616,6 +640,14 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
 }
 
 impl Server {
+    /// What it masks, longest first: the values of its env and headers, and the tokens its transport holds now.
+    fn secrets_now(&self) -> Vec<String> {
+        let mut secrets = self.transport.secrets();
+        secrets.extend(self.secrets.iter().cloned());
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        secrets
+    }
+
     /// The server's tools listed again, within its connect timeout, with what changed logged; None, logged, when they
     /// could not be.
     async fn list_again(&self, last: &[Named]) -> Option<Vec<Listed>> {
@@ -633,7 +665,7 @@ impl Server {
                 eprintln!(
                     "lina-core: mcp server '{}' could not list its tools again: {}",
                     self.name,
-                    mask(&self.secrets, &reason)
+                    mask(&self.secrets_now(), &reason)
                 );
                 return None;
             }
@@ -658,7 +690,7 @@ impl Server {
         eprintln!(
             "lina-core: mcp server '{}' changed its tools{}",
             self.name,
-            mask(&self.secrets, &changes)
+            mask(&self.secrets_now(), &changes)
         );
         Some(listed)
     }
@@ -717,9 +749,10 @@ impl Server {
                 summary.push_str("\n... [arguments truncated]");
             }
         }
+        let secrets = self.secrets_now();
         Some(Question::Approval {
-            target: mask(&self.secrets, &format!("MCP server '{}'", self.name)),
-            summary: mask(&self.secrets, &summary),
+            target: mask(&secrets, &format!("MCP server '{}'", self.name)),
+            summary: mask(&secrets, &summary),
         })
     }
 
@@ -770,9 +803,9 @@ impl Server {
             }
         };
         match answer {
-            Ok(result) => mask_value(&self.secrets, outcome_of(&result)),
+            Ok(result) => mask_value(&self.secrets_now(), outcome_of(&result)),
             Err(reason) => json!({"error": mask(
-                &self.secrets,
+                &self.secrets_now(),
                 &format!("mcp server '{}': {reason}", self.name),
             )}),
         }
@@ -807,13 +840,13 @@ impl Server {
         if fields.is_empty() {
             let message = params["message"].as_str().unwrap_or_default();
             let choices = vec!["accept".to_owned(), "decline".to_owned()];
-            let answer = asker.ask(mask(&self.secrets, message), choices).await;
+            let answer = asker.ask(mask(&self.secrets_now(), message), choices).await;
             if answer.as_deref().map(str::trim) != Some("accept") {
                 return decline;
             }
         }
         for field in fields {
-            let question = mask(&self.secrets, &field.question);
+            let question = mask(&self.secrets_now(), &field.question);
             let Some(answer) = asker.ask(question, field.choices.clone()).await else {
                 return decline;
             };
