@@ -8,6 +8,7 @@ mod local;
 mod magpie;
 mod questions;
 mod reports;
+mod runner;
 mod settings;
 mod talk;
 mod view;
@@ -39,6 +40,8 @@ use crate::turn;
 pub struct Core {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// How long a runner's claim holds its run without a poll.
+    pub lease: Duration,
     pub model: Magpie,
     /// The MCP servers started before the core listened; every turn offers their tools.
     pub servers: Servers,
@@ -50,6 +53,7 @@ pub struct Core {
 
 struct App {
     home: PathBuf,
+    lease: Duration,
     model: Magpie,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
@@ -119,6 +123,7 @@ impl IntoResponse for Refusal {
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let app = Arc::new(App {
         home: core.home,
+        lease: core.lease,
         model: core.model,
         push_key: local::push::public_key(),
         questions: Questions::default(),
@@ -146,7 +151,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         ));
     let router = Router::new()
         .nest("/api/lina", api)
+        // Beside the layer above: a work machine holds its machine token, not the app's.
+        .nest("/api/lina/runner", runner::routes())
         .with_state(Arc::clone(&app));
+    tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     axum::serve(listener, router).await
 }
