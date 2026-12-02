@@ -1,6 +1,6 @@
 import { SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
-import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
@@ -47,6 +47,28 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
 /** `&reports=demo` (lina-app#50, #83, #114): the synthetic reports (src/fixtures/reports.ts), the long one on k-101; the first agent's window holds the lines that sent them. */
 export function reportsScene(scene: Scene): Scene {
   return { ...scene, reports: syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" }) };
+}
+
+/** `&cards=demo` (lina-app#293): one report beside the card rows, so a report card can stand in the first agent's window. */
+function cardsScene(scene: Scene): Scene {
+  const reports = syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" });
+  return { ...scene, reports: { ...scene.reports, [REPORT_IDS.long]: reports[REPORT_IDS.long] } };
+}
+
+/** The first agent's window in `&cards=demo`: a card per item (CARD_IDS) and the report, between ordinary lines, the open questions newest. */
+function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
+  const card = (id: string, timestamp: number) => ({ id: `card-${id}`, role: "assistant" as const, content: "", timestamp, ref: { kind: "item" as const, id } });
+  const said = (id: string, role: "user" | "assistant", text: string, timestamp: number) => ({ id: `${id}-${agent}`, role, content: role === "user" ? `${APP_FIRST_LINE}\n${text}` : text, timestamp });
+  return [
+    said("cards-ask", "user", "이번 주에 할 일 정리해 줘요.", at),
+    said("cards-reply", "assistant", "네, 하나씩 올려 둘게요.", at + 60),
+    ...CARD_IDS.goals.map((id, index) => card(id, at + 120 + index * 10)),
+    card(CARD_IDS.todo, at + 180),
+    { id: `report-${REPORT_IDS.long}`, role: "assistant" as const, content: "읽어만 보시면 돼요.", timestamp: at + 240, ref: { kind: "report" as const, id: REPORT_IDS.long } },
+    said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
+    said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
+    ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
+  ];
 }
 
 /**
@@ -390,6 +412,8 @@ export class SyntheticSource implements Source {
   private readonly talkRefusal: TalkRefusal | null;
   /** `&reports=demo`: the first agent's window holds the lines that sent the synthetic reports. */
   private readonly reportsDemo: boolean;
+  /** `&cards=demo`: the card rows, their cards in the first agent's window, and a typed line answers its open question. */
+  private readonly cardsDemo: boolean;
   /** The owner's window on each agent, as its gateway keeps it: the first agent has two earlier turns, the rest none. */
   get agentTalks(): Map<string, AgentTalkHistory["messages"]> {
     let talks = agentTalksOf.get(this.scene);
@@ -425,8 +449,9 @@ export class SyntheticSource implements Source {
   private readonly signing = new Set<string>();
 
   /** `scene` shares another source's copy, like a second device reading the same core. */
-  constructor(options: { seed?: number; now?: number; checksError?: boolean; noRunning?: boolean; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; checksError?: boolean; noRunning?: boolean; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false;
+    this.cardsDemo = options.cards ?? false;
     this.staleNext = options.settings === "stale";
     this.raceNext = options.settings === "race";
     this.talkRefusal = options.talk ?? null;
@@ -443,9 +468,11 @@ export class SyntheticSource implements Source {
         manyTodos: options.manyTodos,
         delegatedTodos: options.delegatedTodos,
         manyFinished: options.manyFinished,
+        cards: this.cardsDemo,
         settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
       });
-    this.scene = this.reportsDemo ? reportsScene(scene) : scene;
+    const reported = this.reportsDemo ? reportsScene(scene) : scene;
+    this.scene = this.cardsDemo ? cardsScene(reported) : reported;
   }
 
   async reportImage(id: string, position: number): Promise<ReportImage> {
@@ -508,7 +535,8 @@ export class SyntheticSource implements Source {
       closing.push([row, body.option]);
     } else if ("text" in body) {
       const text = body.text.trim();
-      if (!text) return fail(400, "text must not be empty");
+      // A to-do the person ticks is answered with no words; a wait that offers options needs them.
+      if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
       const open = this.scene.rows.filter((each): each is TodoItem => each.kind === "todo" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && each.todo.recommend !== "");
@@ -585,6 +613,8 @@ export class SyntheticSource implements Source {
     if (!message) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
     if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
     if (this.talkRefusal === "busy" || this.talkRefusal === "down") return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
+    const question = this.cardsDemo && !body.images?.length ? this.openQuestion(agent) : null;
+    if (question) return { ok: true, events: await this.answeredInTalk(agent, question, message) };
     const ahead = talkLanesOf(this.scene).get(agent);
     if (ahead) return { ok: true, events: this.followAgent(agent, message, ahead, body.after_this, signal) };
     const at = nowSeconds();
@@ -592,6 +622,27 @@ export class SyntheticSource implements Source {
     const frames = syntheticAgentTalkFrames(agent, message, at);
     const userId = `user-${agent}-${at}`;
     return { ok: true, events: this.ownTurn(agent, frames, lane, signal, (frame) => this.keepReply(agent, userId, message, at, frame)) };
+  }
+
+  /** The newest open question whose card stands in the agent's window, or null. */
+  private openQuestion(agent: string): TodoItem | null {
+    const carded = new Set(this.agentHistory(agent).flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
+    const open = this.scene.rows.filter((row): row is TodoItem => row.kind === "todo" && row.state === "waiting" && row.todo.options.length > 0 && carded.has(row.id));
+    return open.sort((a, b) => b.since - a.since)[0] ?? null;
+  }
+
+  /**
+   * A message sent while a question is open in the window is its free-text answer (talk-client.yaml, delivery
+   * answered): the question is answered with a work event, and the frames are `talk.started` then `done`.
+   */
+  private async answeredInTalk(agent: string, question: TodoItem, message: string): Promise<AsyncGenerator<AgentTalkEvent>> {
+    await this.answer(question.id, { text: message });
+    const at = nowSeconds();
+    const session = `app-${agent}`;
+    return (async function* () {
+      yield { event: "talk.started", data: { agent, session_id: session, delivery: "answered" } };
+      yield { event: "done", data: { session_id: session, run_id: `answer-${question.id}-${at}`, seq: 1, ts: at } };
+    })();
   }
 
   /** 204 either way. The live turn's stream ends with `run.cancelled`. */
@@ -711,6 +762,7 @@ export class SyntheticSource implements Source {
               { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
               { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
               ...(this.reportsDemo ? reportMessages(day + 120) : []),
+              ...(this.cardsDemo ? cardMessages(agent, day + 180) : []),
             ]
           : [];
       this.agentTalks.set(agent, kept);

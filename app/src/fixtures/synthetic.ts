@@ -57,7 +57,25 @@ export interface SceneOptions {
   readonly settings?: SettingsVariant | null;
   /** MANY_FINISHED more finished tasks (`&finished=many`, lina-app#186), three hours apart before k-105, each its own line. */
   readonly manyFinished?: boolean;
+  /** The rows the first agent's cards stand for (`&cards=demo`, lina-app#293): CARD_IDS. */
+  readonly cards?: boolean;
 }
+
+/** The items of `&cards=demo` that stand as cards in the first agent's window, the open questions last (newest). */
+export const CARD_IDS = {
+  goals: ["G6", "G7", "G8", "G9"],
+  todo: "c-todo",
+  questions: ["c-ask-1", "c-ask-2", "c-ask-3"],
+} as const;
+
+/** An option that is one picture with its label: a small inline SVG, written as the markdown image an agent writes. */
+function picture(label: string, svg: string): string {
+  const data = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30">${svg}</svg>`).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return `![${label}](data:image/svg+xml,${data})`;
+}
+
+const SEA = picture("바다", '<rect width="40" height="30" fill="#bfe3f5"/><circle cx="31" cy="8" r="4" fill="#f7d36b"/><rect y="18" width="40" height="12" fill="#3a8fc4"/>');
+const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polygon points="0,30 14,10 26,30" fill="#4f9a5a"/><polygon points="16,30 28,14 40,30" fill="#2f7a45"/>');
 
 export const MANY_FINISHED = 40;
 /** Which of them (from the newest) has the hub's holed title (lina-app#228): neither the newest five nor the oldest. */
@@ -249,6 +267,26 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }
 
   const rows: Item[] = [...goals, ...tasks.filter((task) => !(options.noRunning && task.state === "running")), ...waits];
+
+  if (options.cards) {
+    // One goal of each look: before its plan, with a plan, stuck, done with a file; the person's to-do; three questions.
+    const keeper = agentId(0);
+    const done = (at: number, artifacts: string[] = []) => ({ ...run(1, "accepted", at, machines[1]), artifacts });
+    rows.push(
+      goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "not_started", since: now - 2 * HOUR, direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
+      goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
+      goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", detail: ["은행 내보내기 파일이 열리지 않아요"], counts: { tasks_verified: 1, tasks_planned: 3 } }),
+      goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트가 공유 폴더에 있어요.", counts: { tasks_verified: 3, tasks_planned: 3 } }),
+      taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만들었어요.", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
+      taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누고 있어요.", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
+      taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
+      taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [done(now - 3 * HOUR - 10 * MIN, ["이사 체크리스트.pdf"])] }),
+      waitRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
+      waitRow({ id: "c-ask-1", goal: "G7", owner: keeper, title: "가족 앨범을 누구까지 볼 수 있게 할까요?", since: now - 40 * MIN, options: ["가족만", "친구까지", "링크 받은 사람 모두"], recommend: "가족만", reason: "아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요." }),
+      waitRow({ id: "c-ask-2", goal: "G7", owner: keeper, title: "앨범 표지는 어느 사진으로 할까요?", since: now - 30 * MIN, options: [SEA, HILL], recommend: SEA, reason: "바다 사진이 가장 많이 나온 여행이에요." }),
+      waitRow({ id: "c-ask-3", owner: keeper, title: "정기 점검은 어느 요일에 할까요?", since: now - 20 * MIN, options: ["화요일 오전", "목요일 오후"], reason: "두 날 모두 비어 있어요." }),
+    );
+  }
 
   if (options.manyFinished) {
     const done = tasks.find((task) => task.id === "k-105");
