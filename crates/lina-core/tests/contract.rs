@@ -509,7 +509,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let store = store(&database).await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
-    let asked = wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    let open_wait = wait(&store, "alpha", Some(goal), "Which day suits you?").await;
     store::report(
         &store,
         "alpha",
@@ -672,7 +672,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "work",
             operation: "POST /work/items/{id}/answer",
             succeeds: Call::with(
-                format!("/work/items/{}/answer", asked.0),
+                format!("/work/items/{}/answer", open_wait.0),
                 json!({"text": "Tuesday"}),
             ),
             fails: Some(Call::with(
