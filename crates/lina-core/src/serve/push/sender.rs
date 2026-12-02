@@ -1,4 +1,4 @@
-//! The sender: one task that keeps each subscribed device in step with the open waits on the person. Each sweep sends
+//! The sender: one task that keeps each subscribed device in step with the open to-dos on the person. Each sweep sends
 //! the difference between the record and what each device was last shown, so a restart neither repeats nor misses a
 //! message.
 

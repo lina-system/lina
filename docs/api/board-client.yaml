@@ -2262,7 +2262,7 @@ components:
     AgentCard:
       type: object
       additionalProperties: false
-      required: [id, name, specialty, reviewer]
+      required: [id, name, specialty]
       properties:
         id:
           type: string
@@ -2273,9 +2273,6 @@ components:
         specialty:
           type: string
           description: What it is for, in the person's words; empty when unset.
-        reviewer:
-          type: boolean
-          description: True when it reviews other agents' runs.
     Error:
       type: object
       required: [error]

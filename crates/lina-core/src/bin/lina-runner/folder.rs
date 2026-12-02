@@ -141,8 +141,8 @@ impl Folder {
         self.root.join("brief.md")
     }
 
-    /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale memo
-    /// is never reported.
+    /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale
+    /// result is never reported.
     pub async fn prepare(&self, given: &Given) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {

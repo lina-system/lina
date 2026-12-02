@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use super::stop::{probing, runs};
 use super::terminal::{core_at, home, in_scratch};
-use super::{Frame, alpha, data, events, frames, history, log, read, results, said, send, stored};
+use super::{
+    Frame, alpha, data, events, frames, history, log, read, results, said, send, stored, whole,
+};
 
 /// A turn that ran one round and ended with one final answer.
 const TURN: [&str; 9] = [
@@ -245,7 +247,7 @@ async fn typed(
     let mut first_body = String::new();
     read(&mut first, &mut first_body, Some(asked)).await;
 
-    let answer = send(&core, "alpha", text).await.text().await.unwrap();
+    let answer = whole(send(&core, "alpha", text).await).await;
 
     read(&mut first, &mut first_body, None).await;
     let first = frames(&first_body);

@@ -17,6 +17,9 @@ use rustix::process::{Pid, setpgid, test_kill_process};
 
 const OWNER_PASSWORD: &str = "owner";
 const APP_PASSWORD: &str = "app";
+/// A binary runs a test per CPU at once, each with a core that may hold its lock and a pool of 8 connections, and its
+/// background tasks grow that pool; Postgres's default of 100 runs out on a machine of many CPUs.
+const MAX_CONNECTIONS: &str = "max_connections=400";
 
 enum Postgres {
     /// A cluster of the machine's Postgres whose tools are in this bin directory.
@@ -207,7 +210,7 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
         .to_string();
     // No unix socket, so the length of the checkout's path never matters.
     let options = format!(
-        "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off"
+        "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS}"
     );
     run(Command::new(bin.join("pg_ctl"))
         .args(["-w", "-o", &options, "-D"])
@@ -254,7 +257,14 @@ fn start_container(name: String) -> Store {
             "{}:/docker-entrypoint-initdb.d:ro",
             initdb().display()
         ))
-        .args([image(), "postgres", "-c", "fsync=off"]));
+        .args([
+            image(),
+            "postgres",
+            "-c",
+            "fsync=off",
+            "-c",
+            MAX_CONNECTIONS,
+        ]));
     let published = run(&mut docker(&["port", &name, "5432/tcp"]));
     let port = published.trim().rsplit_once(':').unwrap().1.to_owned();
 

@@ -39,7 +39,7 @@ const TABLES: [&str; 12] = [
     "work.parts",
     "work.runs",
     "work.artifacts",
-    "work.waits",
+    "work.todos",
     "work.corrections",
     "work.retros",
     "work.schedules",
@@ -78,7 +78,7 @@ impl Runner {
 
     async fn end(&self, run: &str, claim: &str, memo: &str) -> StatusCode {
         let report =
-            json!({"claim": claim, "cause": "exit", "exit_code": 0, "memo": memo, "head": null});
+            json!({"claim": claim, "cause": "exit", "exit_code": 0, "result": memo, "head": null});
         let response = self
             .client
             .post(format!("{}/runs/{run}/end", self.base))
@@ -130,7 +130,6 @@ async fn queued_task(store: &Store, kind: TaskKind, brief: &str) -> (GoalId, Tas
             brief: brief.to_owned(),
             skills: Vec::new(),
             tool: None,
-            reviewer: None,
             after: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
@@ -324,8 +323,8 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         loser.end(next_run, next_claim, "shipped").await,
         StatusCode::NO_CONTENT
     );
-    // The memo is not a RESULT.md the core can read, so it judges the run unjudged at once.
-    let (cause, _, memo, _) = reaches(&store, RunId(next), "unjudged").await;
+    // The memo is not a RESULT.md the core can read, so it judges the run unverified at once.
+    let (cause, _, memo, _) = reaches(&store, RunId(next), "unverified").await;
     assert_eq!(
         (cause.as_str(), memo.as_deref()),
         (format!("exit{UNREAD}").as_str(), Some("shipped"))
@@ -562,8 +561,8 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
         &bin,
         &["--wall", "1"],
     );
-    // The core judges an ended run of this kind at once; with no RESULT.md it is unjudged, its end's cause kept.
-    let ending = reaches(&store, timed, "unjudged").await;
+    // The core judges an ended run of this kind at once; with no RESULT.md it is unverified, its end's cause kept.
+    let ending = reaches(&store, timed, "unverified").await;
     assert_eq!(ending, (format!("timeout{UNREAD}"), None, None, None));
     let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
     assert!(work.is_dir() && !work.join(".git").exists());
@@ -670,7 +669,7 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
     assert_eq!(second_attempt(&store, task).await, None);
 
     gate.open();
-    let (cause, exit_code, _, _) = reaches(&store, run_id, "unjudged").await;
+    let (cause, exit_code, _, _) = reaches(&store, run_id, "unverified").await;
     assert_eq!((cause, exit_code), (format!("exit{UNREAD}"), Some(0)));
 }
 
