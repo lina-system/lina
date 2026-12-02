@@ -52,7 +52,7 @@ so. The default is `off`.
 | --- | --- | --- |
 | `pre_llm_call` | once a turn, after the turn starts and before its tools are offered and its first model request | veto the turn, or add context |
 | `pre_tool_call` | for each call of a round that would run, before its question to the person; not for a call the core answered itself (a call id the conversation already has, or arguments that stay invalid), and for no call once a message waits to steer the turn ([talk.md](talk.md#a-message-while-a-turn-runs)) | block the call, or change its arguments |
-| `post_tool_call` | for each call handed to the tools, after they ran and before the results are stored, with its result; a call a steer kept from starting is among them with its not-run result | nothing |
+| `post_tool_call` | for each call that started, after the round's calls ran and before the results are stored, with its result; a call a steer kept from starting fires none | nothing |
 | `pre_verify` | when a reply with text and no calls would end a turn that edited files, at most 3 times a turn | keep the turn going |
 | `post_llm_call` | once for each turn that completed, a vetoed one too, after its `done` frame and the end of its stream | nothing |
 

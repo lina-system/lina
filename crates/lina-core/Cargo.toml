@@ -33,6 +33,7 @@ regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+serde_norway = "0.9.42"
 sha2 = "0.10.9"
 # The digest generation of p256 and hkdf, whose SHA-256 Web Push derives its keys with; `sha2` above is the older one.
 sha2-0-11 = { package = "sha2", version = "0.11.2" }
@@ -62,6 +63,5 @@ libc = "0.2.191"
 [dev-dependencies]
 lina-core = { path = ".", features = ["test-tools"] }
 jsonschema = { version = "0.33.0", default-features = false }
-serde_norway = "0.9.42"
 tokio = { version = "1.49.0", features = ["test-util"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }

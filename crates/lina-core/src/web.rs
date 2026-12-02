@@ -53,11 +53,11 @@ pub(crate) fn guard(tool: &str, entry: Entry) -> Entry {
     }
     let body = entry.body;
     Entry {
-        body: Box::new(move |arguments, answer, sofar| {
+        body: Box::new(move |arguments, answer, sofar, call| {
             if leaks(&arguments) {
                 return Box::pin(future::ready(json!({"error": REFUSAL})));
             }
-            body(arguments, answer, sofar)
+            body(arguments, answer, sofar, call)
         }),
         ..entry
     }
@@ -137,9 +137,15 @@ mod tests {
             }),
             budget: None,
             ask: Box::new(|_| None),
-            body: Box::new(|_, _, _| Box::pin(future::ready(json!({"result": "ran"})))),
+            body: Box::new(|_, _, _, _| Box::pin(future::ready(json!({"result": "ran"})))),
         };
-        (guard(name, entry).body)(json!({"urls": [url]}), None, Sofar::default()).await
+        (guard(name, entry).body)(
+            json!({"urls": [url]}),
+            None,
+            Sofar::default(),
+            "call".to_owned(),
+        )
+        .await
     }
 
     #[tokio::test]

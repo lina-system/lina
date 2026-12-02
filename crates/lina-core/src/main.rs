@@ -27,12 +27,14 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--safe-mode on|off] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]";
+                       [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
+                       [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
+                       [--web-seed on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
+const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -88,6 +90,7 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     owner: Owner,
+    question_limit: Duration,
     /// Whether the core runs no shell hook and sends no webhook.
     safe_mode: bool,
     ticket_life: Duration,
@@ -122,6 +125,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         login: String::new(),
         tailscale: "tailscale".to_owned(),
     };
+    let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
@@ -143,6 +147,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
             "--owner-login" => value.clone_into(&mut owner.login),
+            "--question-limit" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                question_limit = Duration::from_secs(seconds);
+            }
             "--safe-mode" => safe_mode = switch(value)?,
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
@@ -161,6 +169,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
+        question_limit,
         safe_mode,
         ticket_life,
         tool_limit,
@@ -209,6 +218,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         lease: flags.lease,
         model,
         owner: flags.owner,
+        question_limit: flags.question_limit,
         servers,
         store,
         ticket_life: flags.ticket_life,

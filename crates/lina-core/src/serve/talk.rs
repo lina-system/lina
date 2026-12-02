@@ -246,7 +246,7 @@ async fn enqueue(
 }
 
 /// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.
-fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
+pub(super) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
     let conversation = turn.0.conversation;
     match waiting.entry(conversation) {
         Entry::Occupied(mut queue) => queue.get_mut().push_back(turn),

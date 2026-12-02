@@ -1,16 +1,19 @@
 //! One round: a reply that ends with tool calls. Its calls are checked and its identical calls dropped, each call is
 //! staged with its call row before any body starts, each puts its question to the person one at a time, the rest run
 //! together where they may, and their results are stored in reply order, a result with images as text and image parts.
+//! A question left unanswered past the question limit becomes the person's to-do and ends the turn with no call run.
 //! A call id the conversation already staged never runs again. The shell hooks (crate::hooks) hear each call that
 //! would run before its question, and may block it or change its arguments, and each call that ran with its result.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::ask::todo::Todo;
 use crate::ask::{Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
@@ -60,6 +63,9 @@ const SAID: &str = "The person answered the approval request in words instead of
 
 /// The tools whose calls edit the files they name.
 const EDITS: [&str; 2] = ["patch", "write_file"];
+const UNANSWERED: &str = r#"{"error":"The person did not answer this question within the time limit, so the call did not run. The question is now on the person's to-do list, and their answer will arrive as a new message. Do not ask it again, and do not wait for it."}"#;
+
+const NOT_RUN: &str = r#"{"error":"Not run: the turn ended while a question of this response waited for the person."}"#;
 
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
@@ -196,21 +202,32 @@ impl Round {
 
         let steered = || services.steers.waits(turn.conversation);
         // No call runs once the person steered, so no hook hears it and none asks.
-        let mut replies = if steered() {
-            vec![None; calls.len()]
+        let (mut replies, todo) = if steered() {
+            (vec![None; calls.len()], None)
         } else {
             hooked(&services.hooks, at, &mut calls).await;
             self.ask(&services.questions, turn, frames, &mut calls, open)
                 .await
         };
+        // A question left unanswered ends the turn, so no call of the round runs.
+        if todo.is_some() {
+            for (.., answer) in &mut calls {
+                answer.get_or_insert_with(|| NOT_RUN.to_owned());
+            }
+        }
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
-        let named: Vec<(&str, &Value, Option<String>)> = runs
+        let named: Vec<(&str, &Value, Option<String>, &str)> = runs
             .iter()
             .map(|index| {
                 let (call, arguments, _) = &calls[*index];
-                (call.name.as_str(), arguments, replies[*index].take())
+                (
+                    call.name.as_str(),
+                    arguments,
+                    replies[*index].take(),
+                    call.id.as_str(),
+                )
             })
             .collect();
         *open = runs
@@ -232,10 +249,18 @@ impl Round {
                 .await
                 .map_err(stored)?;
         }
+        // A call a steer kept from starting never ran, so no post_tool_call hook hears it.
+        let started: Vec<AtomicBool> = runs.iter().map(|_| AtomicBool::new(false)).collect();
         let results = self
             .tools
             .run(&named, steered, |index, progress| {
                 let (call, arguments, _) = &calls[runs[index]];
+                if matches!(progress, Progress::Started) {
+                    started[index].store(true, Ordering::Relaxed);
+                    services
+                        .questions
+                        .spend(turn.conversation, &call.name, arguments);
+                }
                 let call = ToolCall {
                     call_id: call.id.clone(),
                     tool_name: call.name.clone(),
@@ -253,7 +278,9 @@ impl Round {
         let ran: Vec<(&Call, &Value, &Value)> = runs
             .iter()
             .zip(&results)
-            .map(|(index, result)| (&calls[*index].0, &calls[*index].1, result))
+            .zip(&started)
+            .filter(|(_, started)| started.load(Ordering::Relaxed))
+            .map(|((index, result), _)| (&calls[*index].0, &calls[*index].1, result))
             .collect();
         self.ran(&services.hooks, at, &ran).await;
         // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
@@ -297,6 +324,10 @@ impl Round {
         services
             .store
             .scoped(&turn.agent, async |transaction| {
+                // A work change takes the events lock before any other write.
+                if let Some(todo) = &todo {
+                    todo.open(transaction, &turn.agent).await?;
+                }
                 for ((call, (content, native)), staged) in
                     reply.calls.iter().zip(&rows).zip(&staged)
                 {
@@ -326,7 +357,11 @@ impl Round {
             .await
             .map_err(stored)?;
         open.clear();
-        Ok(halt.map_or(Outcome::Stored, |halt| Outcome::Halted(halt.reply())))
+        Ok(match (todo, halt) {
+            (Some(todo), _) => Outcome::Halted(todo.line()),
+            (None, Some(halt)) => Outcome::Halted(halt.reply()),
+            (None, None) => Outcome::Stored,
+        })
     }
 
     /// Each call that ran fires post_tool_call with its result, the calls together, and the files a patch or write_file
@@ -347,7 +382,8 @@ impl Round {
     /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
     /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
     /// words; the answer to a Clarify question comes back at its call's index, for the call's body. While a question
-    /// waits, its call is `open` with the withdrawn result.
+    /// waits, its call is `open` with the withdrawn result. A question whose wait runs out gets the unanswered result
+    /// and comes back as the person's to-do, and no question after it is asked.
     async fn ask(
         &self,
         questions: &Questions,
@@ -355,44 +391,54 @@ impl Round {
         frames: &UnboundedSender<Frame>,
         calls: &mut [(Call, Value, Option<String>)],
         open: &mut Vec<(Call, &'static str)>,
-    ) -> Vec<Option<String>> {
-        let mut replies = Vec::with_capacity(calls.len());
-        for (call, arguments, answer) in calls {
+    ) -> (Vec<Option<String>>, Option<Todo>) {
+        let mut replies = vec![None; calls.len()];
+        for (index, (call, arguments, answer)) in calls.iter_mut().enumerate() {
             let question = answer
                 .is_none()
                 .then(|| self.tools.question(&call.name, arguments))
                 .flatten();
-            if question.is_some() {
-                *open = vec![(call.clone(), WITHDRAWN)];
-            }
-            replies.push(match question {
-                None => None,
-                Some(Question::Approval { target, summary }) => {
-                    match questions
-                        .approval(turn, &call.name, arguments, &target, &summary, frames)
-                        .await
-                    {
-                        Verdict::Approved => {}
-                        Verdict::Rejected => *answer = Some(REJECTED.to_owned()),
-                        Verdict::Said(text) => {
-                            *answer = Some(json!({"error": SAID, "said": text}).to_string());
-                        }
-                    }
-                    None
-                }
-                Some(Question::Clarify {
+            let Some(question) = question else {
+                continue;
+            };
+            *open = vec![(call.clone(), WITHDRAWN)];
+            let answered = match &question {
+                Question::Approval { target, summary } => questions
+                    .approval(turn, &call.name, arguments, target, summary, frames)
+                    .await
+                    .map(|verdict| *answer = refused(verdict)),
+                Question::Clarify {
                     question,
                     choices,
                     recommend,
-                }) => Some(
-                    questions
-                        .clarify(turn.conversation, question, choices, recommend, frames)
-                        .await,
-                ),
-            });
+                } => questions
+                    .clarify(
+                        turn.conversation,
+                        question.clone(),
+                        choices.clone(),
+                        recommend.clone(),
+                        frames,
+                    )
+                    .await
+                    .map(|text| replies[index] = Some(text)),
+            };
             open.clear();
+            if answered.is_none() {
+                *answer = Some(UNANSWERED.to_owned());
+                let todo = Todo::new(turn.conversation, &call.name, arguments, &question);
+                return (replies, Some(todo));
+            }
         }
-        replies
+        (replies, None)
+    }
+}
+
+/// The result of a call the person did not approve; None for an approved call, which runs.
+fn refused(verdict: Verdict) -> Option<String> {
+    match verdict {
+        Verdict::Approved => None,
+        Verdict::Rejected => Some(REJECTED.to_owned()),
+        Verdict::Said(text) => Some(json!({"error": SAID, "said": text}).to_string()),
     }
 }
 

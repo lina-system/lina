@@ -5,6 +5,7 @@
 mod drive;
 mod folder;
 mod protocol;
+mod skills;
 mod tools;
 mod upkeep;
 
