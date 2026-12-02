@@ -15,6 +15,7 @@ use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
 use crate::ask::Question;
+use crate::turn::Services;
 
 /// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
 /// the result object. It never fails: a refusal is an object with an "error" string.
@@ -54,6 +55,12 @@ pub enum Progress {
     },
 }
 
+/// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
+pub struct Needs<'a> {
+    pub services: &'a Services,
+    pub workdir: Option<PathBuf>,
+}
+
 /// The tools of one turn.
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
@@ -63,16 +70,21 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn new(workdir: Option<PathBuf>, home: PathBuf) -> Self {
-        let mut tools = Self {
+    /// The empty table.
+    pub fn new(home: PathBuf) -> Self {
+        Self {
             entries: BTreeMap::new(),
-            home: home.clone(),
-        };
-        tools.register("read_file", read_file::entry(workdir, home));
-        #[cfg(feature = "test-tools")]
-        if std::env::var_os("LINA_CORE_PROBE").is_some() {
-            tools.register("probe", probe::entry());
+            home,
         }
+    }
+
+    /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
+    /// name order.
+    pub fn offered(needs: &Needs) -> Self {
+        let mut tools = Self::new(needs.services.home.clone());
+        #[cfg(feature = "test-tools")]
+        probe::register(&mut tools);
+        read_file::register(&mut tools, needs);
         tools
     }
 
@@ -239,7 +251,7 @@ mod tests {
     #[tokio::test]
     async fn calls_on_different_paths_run_together_and_answer_in_order() {
         let barrier = Arc::new(Barrier::new(2));
-        let mut tools = Tools::new(None, home());
+        let mut tools = Tools::new(home());
         let body: Body = Box::new(move |args, _| {
             let barrier = barrier.clone();
             Box::pin(async move {
@@ -261,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_that_writes_a_path_another_touches_runs_after_it() {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let mut tools = Tools::new(None, home());
+        let mut tools = Tools::new(home());
         for (name, writes) in [("write", true), ("read", false)] {
             let log = log.clone();
             let body: Body = Box::new(move |args, _| {
@@ -297,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_result_over_its_budget_is_saved_and_shortened() {
-        let mut tools = Tools::new(None, home());
+        let mut tools = Tools::new(home());
         let body: Body = Box::new(|args, _| Box::pin(future::ready(args)));
         tools.register("big", entry(false, Some(1_000), body));
         let text = "é line\n".repeat(300);
@@ -316,7 +328,7 @@ mod tests {
 
     #[test]
     fn a_round_over_its_total_shortens_the_largest_first() {
-        let tools = Tools::new(None, home());
+        let tools = Tools::new(home());
         let sizes = [60_000, 120_000, 50_000];
         let texts: Vec<String> = sizes.iter().map(|size| "x".repeat(*size)).collect();
 

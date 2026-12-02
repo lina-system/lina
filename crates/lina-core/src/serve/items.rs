@@ -69,6 +69,7 @@ fn refused(answered: Answered) -> Refusal {
 
 async fn agents(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
     let agents = app
+        .services
         .store
         .shared(async |transaction| work::agents(transaction).await)
         .await
@@ -99,6 +100,7 @@ async fn list(
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
     };
     let items = app
+        .services
         .store
         .shared(async |transaction| work::items(transaction, &filter).await)
         .await
@@ -113,6 +115,7 @@ async fn one(
 ) -> Result<Response, Refusal> {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let item = app
+        .services
         .store
         .shared(async |transaction| work::item(transaction, id).await)
         .await
@@ -189,6 +192,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
         .map_err(|_| bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let agent = AgentId::new(new.agent.unwrap_or_default());
     let added = app
+        .services
         .store
         .shared(async |transaction| {
             if !work::agent_served(transaction, &agent).await? {
@@ -231,6 +235,7 @@ async fn answer(
     })?;
     let answer = body.answer();
     let answered = app
+        .services
         .store
         .shared(async |transaction| {
             let waits = match work::wait_answer(transaction, WaitId(id), answer).await? {
