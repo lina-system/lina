@@ -20,6 +20,7 @@ const OFFERED: &[&str] = &[
     "read_file",
     "report",
     "search_files",
+    "terminal",
 ];
 
 #[tokio::test]

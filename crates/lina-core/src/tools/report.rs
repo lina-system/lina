@@ -23,8 +23,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "report",
         entry(
             needs.services.store.clone(),
-            needs.turn.agent.clone(),
-            needs.turn.conversation,
+            needs.agent.clone(),
+            needs.conversation,
             needs.frames.clone(),
         ),
     );
@@ -58,7 +58,7 @@ fn entry(
         }),
         budget: Some(BUDGET),
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
             Box::pin(async move { write(&store, &agent, conversation, &frames, &args).await })
         }),
