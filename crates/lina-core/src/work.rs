@@ -1,4 +1,4 @@
-//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits, machines, and schedules with
+//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, to-dos, machines, and schedules with
 //! their fires. These functions are its only writer. Each takes the caller's transaction, so a caller composes several
 //! changes and a message in one commit, and the store wakes the events sockets after it. Each change
 //! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
@@ -15,7 +15,7 @@ mod run;
 mod schedule;
 mod settings;
 mod settings_check;
-mod wait;
+mod todo;
 
 use uuid::Uuid;
 
@@ -34,8 +34,8 @@ pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
-    Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agent_served, agents, item, items,
-    machines, person_waits, stand,
+    Agent, Filter, Item, Machine, PersonTodo, Reading, Stand, agent_served, agents, item, items,
+    machines, person_todos, stand,
 };
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_check, run_claim, run_end,
@@ -46,8 +46,8 @@ pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
     settings_write,
 };
-pub use wait::{
-    Answer, Answered, EndedBy, NewWait, Revision, wait_answer, wait_close, wait_open, wait_revise,
+pub use todo::{
+    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_open, todo_revise,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub struct TaskId(pub Uuid);
 pub struct RunId(pub Uuid);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WaitId(pub Uuid);
+pub struct TodoId(pub Uuid);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineId(pub Uuid);
@@ -78,7 +78,7 @@ enum Kind {
     Goal,
     Task,
     Run,
-    Wait,
+    Todo,
     Machine,
     Schedule,
 }
@@ -89,7 +89,7 @@ impl Kind {
             Kind::Goal => "goal",
             Kind::Task => "task",
             Kind::Run => "run",
-            Kind::Wait => "wait",
+            Kind::Todo => "todo",
             Kind::Machine => "machine",
             Kind::Schedule => "schedule",
         }
@@ -114,7 +114,7 @@ async fn event(transaction: &Transaction<'_>, kind: Kind, id: Uuid) -> Result<()
     Ok(())
 }
 
-/// Marks a goal changed by a change to one of its tasks, runs or waits: `changed_at` is the `since` of its reading, and
+/// Marks a goal changed by a change to one of its tasks, runs or to-dos: `changed_at` is the `since` of its reading, and
 /// a change ends a run of wakes that changed nothing.
 async fn touch(transaction: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
     transaction.execute(TOUCH, &[&goal.0]).await?;

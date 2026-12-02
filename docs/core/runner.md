@@ -19,7 +19,7 @@ tools the machine names and the time it was seen.
 The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
 answer carries the files of the task's skills and of the skills those call, with one version of the whole folder. When a
-named or called skill is not there, the run ends `unjudged` with cause `skills: ...` and waits for the owner. The runner
+named or called skill is not there, the run ends `unverified` with cause `skills: ...` and waits for the owner. The runner
 writes each skill as `lina-<name>` under the tool's skills folder in `work/` (`work/skills/` for a tool with none),
 excludes it from the checkout and names it in the brief. Before it writes, the runner removes, in every tool's skills
 folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner` marker) and the checkout does not
@@ -34,8 +34,9 @@ the core was down, so a runner gets a whole lease to poll again.
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token` and `room`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
-beside the polls. The memo is the first 64 KiB of `work/RESULT.md`. A later run of a task in a folder the machine
-already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. A later run of a task in a folder the
+machine already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to
+it.
 
 `lina-runner join <url> <code> [--room <n>] [--folder <path>]` is the one command on a new machine. It trades the code
 for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by default, and goes on as

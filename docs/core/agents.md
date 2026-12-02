@@ -5,7 +5,7 @@ Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`, `0038_agent_workdir.s
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty`, `workdir` and `context_window` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `reviewer` (default false) marks an agent that only gives verdicts on runs. `lina_app` reads its own agent's row and cannot write it |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty`, `workdir` and `context_window` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
 [--display-name <text>] [--specialty <text>] [--workdir <absolute path>]` writes or updates one agent row with the

@@ -146,7 +146,7 @@ impl Folder {
     }
 
     /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run
-    /// left is removed, so a stale memo is never reported.
+    /// left is removed, so a stale result is never reported.
     pub async fn prepare(&self, given: &Given, tool: &Tool) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {

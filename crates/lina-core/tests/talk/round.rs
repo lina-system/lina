@@ -23,7 +23,7 @@ const OFFERED: &[&str] = &[
     "patch",
     "read_file",
     "report",
-    "schedule_set",
+    "routine_set",
     "search",
     "search_files",
     "terminal",
