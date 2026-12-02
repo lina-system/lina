@@ -26,10 +26,10 @@ row for each conversation it holds, with that row's app conversation, turns and 
 `taste-<situation id>` or `long`. A row has the set's model, reasoning effort, display name and specialty, and the
 persona of `persona.md`.
 
-Both folders stay outside every repository. A folder is refused when it, made absolute and canonical, or one of its
-ancestors holds an entry named `.git`, a folder or a file as in a worktree. An output folder that does not exist yet
-is judged by its nearest existing ancestor. The error names the folder and the repository's root, and comes before
-anything is read, connected or written. The output folder is made when it is missing.
+Both folders stay outside every repository. A folder is refused when it, or one of its ancestors, holds an entry named
+`.git`, a folder or a file as in a worktree. The folder is judged where the system would make it: a link is followed,
+and a `..` after a part that does not exist yet steps back out of that part. The error names the folder and the
+repository's root, and comes before anything is read, connected or written. The output folder is made when it is missing.
 
 ## The set
 
