@@ -15,6 +15,7 @@ use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
 use lina_core::serve::{Core, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
+use lina_core::voice::{self, VoiceError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -29,7 +30,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core serve --listen <addr> [--forge <git url with {repo}>] [--lease <seconds>]
                        [--owner-agents <a,b>] [--owner-devices <a,b>] [--owner-login <login>]
                        [--question-limit <seconds>] [--tailscale <command>] [--ticket-life <seconds>]
-                       [--tool-limit <seconds>] [--web-seed on|off]";
+                       [--tool-limit <seconds>] [--web-seed on|off]
+       lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -63,14 +65,20 @@ enum Error {
     #[error(transparent)]
     Schedule(#[from] ScheduleError),
     #[error(transparent)]
+    Voice(#[from] VoiceError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-async fn owner_client() -> Result<Client, Error> {
+fn owner_config() -> Result<Config, Error> {
     let dsn = env::var("LINA_STORE_OWNER_DSN").map_err(|_| Error::OwnerDsn)?;
     let mut config: Config = dsn.trim().parse().map_err(|_| Error::OwnerDsn)?;
-    let (client, connection) = config
-        .connect_timeout(Duration::from_secs(10))
+    config.connect_timeout(Duration::from_secs(10));
+    Ok(config)
+}
+
+async fn owner_client() -> Result<Client, Error> {
+    let (client, connection) = owner_config()?
         .connect(NoTls)
         .await
         .map_err(|_| Error::Connect)?;
@@ -83,6 +91,22 @@ fn required(name: &'static str) -> Result<String, Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or(Error::Unset(name))
+}
+
+fn magpie() -> Result<Magpie, Error> {
+    let key = required("MAGPIE_API_KEY")?;
+    let base_url =
+        env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
+    Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
+}
+
+/// The LINA home: `LINA_HOME`, else `~/.lina`.
+fn home() -> Result<PathBuf, Error> {
+    env::var_os("LINA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".lina")))
+        .ok_or(Error::Unset("LINA_HOME"))
 }
 
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
@@ -187,15 +211,8 @@ async fn end_terminals() -> Result<(), Error> {
 async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
     let token = required("LINA_APP_TOKEN")?;
-    let key = required("MAGPIE_API_KEY")?;
-    let base_url =
-        env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
-    let model = Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
-    let home = env::var_os("LINA_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".lina")))
-        .ok_or(Error::Unset("LINA_HOME"))?;
+    let model = magpie()?;
+    let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
     if flags.web_seed {
@@ -233,6 +250,21 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     }
 }
 
+/// `lina-core voice check`: the environment as `serve` reads it, and the owner's connection as `agent set` reads it.
+async fn voice_check(set: &str, output: &str) -> Result<(), Error> {
+    let run = voice::Run {
+        set: PathBuf::from(set),
+        output: PathBuf::from(output),
+        dsn: required("LINA_STORE_DSN")?,
+        owner: owner_config()?,
+        model: magpie()?,
+        home: home()?,
+        question_limit: DEFAULT_QUESTION_LIMIT,
+        tool_limit: DEFAULT_TOOL_LIMIT,
+    };
+    Ok(voice::check(run).await?)
+}
+
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
@@ -243,6 +275,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
+        ["voice", "check", set, output] => voice_check(set, output).await,
         _ => Err(Error::Usage),
     }
 }
