@@ -6,7 +6,7 @@ import { dayLabel } from "../time";
 import { QuickAddForm } from "../ui/quick-add";
 import { AgentMark, agentName, Dial, Empty, ErrorLine, useApp } from "../ui/parts";
 import { ROUND9_WORD, SEP, STATE_WORD, W } from "../words";
-import { GoalScreen } from "./details";
+import { CardScreen, GoalScreen } from "./details";
 import { DueDate, MoreRow } from "./lists";
 import { AgentTalk, TalkHead } from "./talk";
 
@@ -239,7 +239,12 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   );
 }
 
-/** What the panel holds: the agent's chat, at the card it names, or the goal's detail (the one view openDetail opens). */
+/**
+ * What the panel holds: the agent's chat, at the card it names, or the detail openDetail opens: a task's card page, with
+ * its result and runs, else the goal's or the to-do's page.
+ */
 export function TodoPanelBody({ panel }: { panel: TodoPanel }) {
-  return panel.kind === "chat" ? <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} /> : <GoalScreen key={panel.id} id={panel.id} />;
+  const { store } = useApp();
+  if (panel.kind === "chat") return <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} />;
+  return store.get("item", panel.id)?.kind === "task" ? <CardScreen key={panel.id} id={panel.id} /> : <GoalScreen key={panel.id} id={panel.id} />;
 }

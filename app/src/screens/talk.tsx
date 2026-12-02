@@ -364,6 +364,8 @@ function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; a
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
   useLayoutEffect(() => {
+    // Opened with no card (an agent's heading), the window forgets the last one, so that card can be opened at again.
+    if (!mark) marked.current = null;
     if (!mark || marked.current === mark) return;
     const card = [...(list.current?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
     if (!card) return;
