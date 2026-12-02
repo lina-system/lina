@@ -33,10 +33,7 @@ export function PinnedBar({ agent }: { agent: string }) {
   if (!todos.length) return null;
   return (
     <details class="pinned-bar" data-testid="pinned-bar">
-      <summary>
-        <span>{`${W.todos} ${todos.length}`}</span>
-        <span class="pinned-preview">{todos[0].title}</span>
-      </summary>
+      <summary>{`${W.todos} ${todos.length}`}</summary>
       <ul>
         {todos.map((todo) => (
           <li key={todo.id}>

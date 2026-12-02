@@ -4713,7 +4713,7 @@ const drivers = {
       const bar = page.getByTestId("pinned-bar");
       await bar.waitFor();
       const summary = await text(bar.locator("summary"));
-      check(summary.includes("할 일 2") && summary.includes("배포를 금요일 오후에 할지 결정 필요"), "folded bar reads " + summary);
+      check(summary.includes("할 일 2") && !summary.includes("배포를 금요일 오후에 할지 결정 필요"), "folded bar reads " + summary);
       check(!summary.includes("저장소 접근 권한 주기"), "another agent's to-do is in the bar: " + summary);
       await bar.locator("summary").click();
       const rows = await bar.locator("li button").allInnerTexts();

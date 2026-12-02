@@ -3452,17 +3452,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   transform: rotate(90deg);
 }
 
-.pinned-preview {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--label-2);
-  font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pinned-bar[open] .pinned-preview,
 .pinned-bar:not([open]) > ul {
   display: none;
 }

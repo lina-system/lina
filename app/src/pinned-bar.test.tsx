@@ -41,7 +41,7 @@ test("a chat whose agent waits on the person for two to-dos shows both, folds, j
   expect(turns.firstElementChild).toBe(bar);
   const summary = bar.querySelector("summary") as HTMLElement;
   expect(summary.textContent).toContain("할 일 2");
-  expect(summary.textContent).toContain(FIRST);
+  expect(summary.textContent).not.toContain(FIRST);
   expect(summary.textContent).not.toContain(OTHER);
   expect(bar.hasAttribute("open")).toBe(false);
 
