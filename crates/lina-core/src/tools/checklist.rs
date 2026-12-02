@@ -17,8 +17,12 @@ const MAX_ITEMS: usize = 100;
 const MAX_CHARS: usize = 500;
 const CUT: &str = "… [truncated]";
 
-const RESULTS: &str = "SELECT content FROM memory.messages
-    WHERE conversation_id = $1 AND role = 'tool' AND tool_name = 'checklist' ORDER BY message_id DESC";
+/// Newest first, the result of each call id's first row only: a call id the model repeats is answered with its old
+/// result, stored again as a newer row, which would otherwise roll the list back to that call.
+const RESULTS: &str = "SELECT content FROM (
+        SELECT DISTINCT ON (tool_call_id) message_id, content FROM memory.messages
+        WHERE conversation_id = $1 AND role = 'tool' AND tool_name = 'checklist' ORDER BY tool_call_id, message_id
+    ) AS first ORDER BY message_id DESC";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
