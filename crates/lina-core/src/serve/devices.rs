@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::gate::Device;
 use super::{App, Refusal};
@@ -76,7 +76,7 @@ fn sign_in_running() -> Refusal {
 
 /// The text of the body's field `name`; None when the body is not a JSON object with a string there.
 fn text(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
-    let body: Value = serde_json::from_slice(&body.ok()?).ok()?;
+    let Json(body) = Json::<Map<String, Value>>::from_bytes(&body.ok()?).ok()?;
     body.get(name)?.as_str().map(str::to_owned)
 }
 

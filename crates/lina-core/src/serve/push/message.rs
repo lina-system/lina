@@ -3,8 +3,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aes_gcm::aead::Aead as _;
-use aes_gcm::{Aes128Gcm, KeyInit as _};
+use aes_gcm::aead::{Aead as _, Nonce};
+use aes_gcm::{Aes128Gcm, Key, KeyInit as _};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
@@ -113,16 +113,16 @@ fn encrypt(
         .expand(&info, &mut ikm)
         .expect("32 bytes is one block of SHA-256");
     let keys = Hkdf::<Sha256>::new(Some(salt), &ikm);
-    let mut cek = [0u8; 16];
-    let mut nonce = [0u8; 12];
+    let mut cek = Key::<Aes128Gcm>::default();
+    let mut nonce = Nonce::<Aes128Gcm>::default();
     keys.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
         .expect("16 bytes is less than one block of SHA-256");
     keys.expand(b"Content-Encoding: nonce\0", &mut nonce)
         .expect("12 bytes is less than one block of SHA-256");
     // The delimiter 2 marks the last record, and here the only one.
     let record = [plaintext, &[2]].concat();
-    let sealed = Aes128Gcm::new(&cek.into())
-        .encrypt(&nonce.into(), record.as_slice())
+    let sealed = Aes128Gcm::new(&cek)
+        .encrypt(&nonce, record.as_slice())
         .expect("one record is far below the limit of AES-GCM");
     let key_length =
         u8::try_from(sender_public.as_bytes().len()).expect("a P-256 point is 65 bytes");

@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::gate::Device;
 use super::view::{holds, stamped};
@@ -151,10 +151,8 @@ async fn patch(
 ) -> Result<Response, Refusal> {
     let expect = if_match(&headers)?;
     // Any other JSON value would replace the settings whole.
-    let patch = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .filter(Value::is_object)
-        .ok_or_else(invalid_patch)?;
+    let Json(patch) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid_patch())?;
+    let patch = Value::Object(patch);
     write(&app, &expect, SettingsEdit::Patch(&patch), &device).await
 }
 

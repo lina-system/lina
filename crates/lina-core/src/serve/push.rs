@@ -121,7 +121,7 @@ struct RemoveRequest {
 }
 
 fn parse<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Option<T> {
-    serde_json::from_slice(&body.ok()?).ok()
+    Json::from_bytes(&body.ok()?).ok().map(|Json(value)| value)
 }
 
 /// An `https` address on a known push service, with no user and the default port.
