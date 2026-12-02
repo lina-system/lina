@@ -223,41 +223,37 @@ fn merge(target: &mut Value, patch: &Value) {
 /// One `{path, from, to}` for each leaf that differs, by dotted path; a list or an empty object is one leaf. The
 /// paths of `old` come first, in its order, then the new ones.
 fn changes(old: &Value, new: &Value) -> Vec<Value> {
+    // Leaves are matched by their keys, not by the dotted path: a key may hold a dot.
     let (before, after) = (leaves(old), leaves(new));
-    let was: HashMap<&str, &Value> = before
+    let was: HashMap<&[&str], &Value> = before
         .iter()
-        .map(|(path, value)| (path.as_str(), *value))
+        .map(|(path, value)| (path.as_slice(), *value))
         .collect();
-    let is: HashMap<&str, &Value> = after
+    let is: HashMap<&[&str], &Value> = after
         .iter()
-        .map(|(path, value)| (path.as_str(), *value))
+        .map(|(path, value)| (path.as_slice(), *value))
         .collect();
     let added = after
         .iter()
-        .map(|(path, _)| path.as_str())
+        .map(|(path, _)| path.as_slice())
         .filter(|path| !was.contains_key(path));
     before
         .iter()
-        .map(|(path, _)| path.as_str())
+        .map(|(path, _)| path.as_slice())
         .chain(added)
         .filter_map(|path| {
             let (from, to) = (was.get(path), is.get(path));
-            (from != to).then(|| json!({"path": path, "from": from, "to": to}))
+            (from != to).then(|| json!({"path": path.join("."), "from": from, "to": to}))
         })
         .collect()
 }
 
-fn leaves(value: &Value) -> Vec<(String, &Value)> {
-    fn walk<'a>(value: &'a Value, path: String, out: &mut Vec<(String, &'a Value)>) {
+fn leaves(value: &Value) -> Vec<(Vec<&str>, &Value)> {
+    fn walk<'a>(value: &'a Value, path: Vec<&'a str>, out: &mut Vec<(Vec<&'a str>, &'a Value)>) {
         match value {
             Value::Object(fields) if !fields.is_empty() => {
                 for (key, value) in fields {
-                    let path = if path.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{path}.{key}")
-                    };
-                    walk(value, path, out);
+                    walk(value, [path.as_slice(), &[key.as_str()]].concat(), out);
                 }
             }
             _ if !path.is_empty() => out.push((path, value)),
@@ -265,6 +261,6 @@ fn leaves(value: &Value) -> Vec<(String, &Value)> {
         }
     }
     let mut out = Vec::new();
-    walk(value, String::new(), &mut out);
+    walk(value, Vec::new(), &mut out);
     out
 }

@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use aes_gcm::aead::Aead as _;
-use aes_gcm::{Aes128Gcm, KeyInit as _};
+use aes_gcm::aead::{Aead as _, Nonce};
+use aes_gcm::{Aes128Gcm, Key, KeyInit as _};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -176,15 +176,13 @@ impl Device {
             .expand(&info, &mut ikm)
             .unwrap();
         let keys = Hkdf::<Sha256>::new(Some(salt), &ikm);
-        let mut cek = [0u8; 16];
-        let mut nonce = [0u8; 12];
+        let mut cek = Key::<Aes128Gcm>::default();
+        let mut nonce = Nonce::<Aes128Gcm>::default();
         keys.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
             .unwrap();
         keys.expand(b"Content-Encoding: nonce\0", &mut nonce)
             .unwrap();
-        let record = Aes128Gcm::new(&cek.into())
-            .decrypt(&nonce.into(), sealed)
-            .unwrap();
+        let record = Aes128Gcm::new(&cek).decrypt(&nonce, sealed).unwrap();
         let (delimiter, text) = record.split_last().unwrap();
         assert_eq!(*delimiter, 2, "one record, the last");
         let message: Value = serde_json::from_slice(text).unwrap();
