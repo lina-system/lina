@@ -125,9 +125,9 @@ which no lane's promise can catch.
 
 A change-detector fails whenever data *expected to change* is updated — model catalogs,
 `_config_version`, enumeration counts, hardcoded model lists. It adds no coverage and taxes
-every routine update. Don't: `assert "gemini-2.5-pro" in _PROVIDER_MODELS["gemini"]`,
+every routine update. Don't: `assert DEFAULT_CONTEXT_LENGTHS["claude-opus-4-6"] == 1_000_000`,
 `assert DEFAULT_CONFIG["_config_version"] == 21`, `assert len(models) == 8`. Do: `assert
-"gemini" in _PROVIDER_MODELS and len(_PROVIDER_MODELS["gemini"]) >= 1` (plumbing works);
+"claude" in DEFAULT_CONTEXT_LENGTHS and DEFAULT_CONTEXT_LENGTHS["claude"] > 0` (plumbing works);
 `assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]` (migration reaches
 latest); `assert not (set(moonshot_models) & coding_plan_only_models)` (no leak); every
 catalog model has a context-length entry (relationship). If it reads like a snapshot, delete

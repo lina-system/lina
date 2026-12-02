@@ -26,7 +26,6 @@ import hermes_yaml as yaml
 
 CONFIG = {
     "model": {"provider": "openrouter", "default": "anthropic/claude-opus-4.6"},
-    "model_catalog": {"excluded_providers": ["copilot"]},
     "providers": {
         "my-llm": {
             "name": "My LLM",
@@ -62,24 +61,6 @@ def configured_home(tmp_path, monkeypatch):
     return home
 
 # ─── The substrate contract ─────────────────────────────────────────────
-
-def test_aux_picker_surfaces_user_defined_providers(configured_home):
-    """Both config schemas for a user's own endpoint reach an aux picker.
-
-    This is #52642's bug: the aux picker built its own kwargs and passed
-    neither ``user_providers`` nor ``custom_providers``, so a user who had
-    configured their own endpoint could not route any auxiliary task to it.
-    """
-    from hermes_cli.inventory import build_aux_picker_rows
-
-    slugs = {r["slug"] for r in build_aux_picker_rows()}
-
-    assert "my-llm" in slugs, (
-        "a keyed providers: entry must be selectable for auxiliary tasks"
-    )
-    assert "custom:legacy-box" in slugs, (
-        "a legacy custom_providers: entry must be selectable for auxiliary tasks"
-    )
 
 def test_aux_picker_requests_exhausted_pool_visibility(configured_home):
     """#66624: a provider whose credential pool is entirely rate-limited

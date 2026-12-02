@@ -64,19 +64,3 @@ def test_same_endpoint_model_set_preserves_bare_custom_block(isolated_home):
     assert "custom_providers" not in raw
 
 
-def test_new_endpoint_model_set_still_registers_named_provider(isolated_home):
-    """The guard must not over-fix: introducing a GENUINELY new custom endpoint through the
-    dashboard still registers a named ``custom_providers`` row (the picker's ready row)."""
-    import hermes_yaml as yaml
-
-    from hermes_cli.web_server_config import _apply_model_assignment_sync
-
-    _write_cli_config(isolated_home)
-    _apply_model_assignment_sync(
-        "main", "custom", "other-model", "", "http://192.168.1.50:11434/v1", "")
-
-    cfg = yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8")) or {}
-    entries = [e for e in (cfg.get("custom_providers") or []) if isinstance(e, dict)]
-    assert any(e.get("base_url") == "http://192.168.1.50:11434/v1" for e in entries)
-    # The model block now points at the new endpoint, not the old one.
-    assert _model_cfg(isolated_home).get("base_url") == "http://192.168.1.50:11434/v1"

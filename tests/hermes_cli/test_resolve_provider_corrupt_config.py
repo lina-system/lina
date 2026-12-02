@@ -9,10 +9,7 @@ a completely different provider (e.g. ``nous``). Real money, zero
 consent.
 
 The fix: ``hermes_cli.config`` records active parse failures
-(``get_active_config_parse_failure``), and ``resolve_provider`` refuses
-env/pool auto-adoption with ``AuthError(code='corrupt_config')`` while the
-active config is corrupt. Explicit provider requests and valid-config
-env-sniff flows are untouched, and fixing the file in place clears the block.
+(``get_active_config_parse_failure``), and fixing the file in place clears the record.
 """
 
 
@@ -80,52 +77,3 @@ class TestParseFailureProbe:
         from hermes_cli.config_read_errors import get_active_config_parse_failure
 
         assert get_active_config_parse_failure() is None
-
-
-class TestResolveProviderCorruptConfig:
-    def test_corrupt_config_blocks_env_sniff_adoption(self, tmp_path, monkeypatch):
-        """Corrupt config + OPENROUTER_API_KEY must NOT resolve to openrouter."""
-        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
-        _load_config_fresh()
-
-        from hermes_cli.auth import AuthError, resolve_provider
-
-        with pytest.raises(AuthError) as excinfo:
-            resolve_provider("auto")
-        assert excinfo.value.code == "corrupt_config"
-        assert "config.yaml" in str(excinfo.value)
-
-    def test_valid_config_env_sniff_keep_path_unbroken(self, tmp_path, monkeypatch):
-        """KEEP: valid config that names no provider + env key still resolves."""
-        _setup_home(tmp_path, monkeypatch, VALID_YAML)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
-        _load_config_fresh()
-
-        from hermes_cli.auth import resolve_provider
-
-        assert resolve_provider("auto") == "openrouter"
-
-    def test_fixed_config_clears_block(self, tmp_path, monkeypatch):
-        """Rewriting the corrupt file valid clears the refusal immediately."""
-        _home, cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
-        _load_config_fresh()
-
-        from hermes_cli.auth import AuthError, resolve_provider
-
-        with pytest.raises(AuthError):
-            resolve_provider("auto")
-
-        cfg.write_text(VALID_YAML)
-        assert resolve_provider("auto") == "openrouter"
-
-    def test_explicit_provider_request_untouched(self, tmp_path, monkeypatch):
-        """Explicit user intent (requested != auto) resolves even with corrupt config."""
-        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
-        _load_config_fresh()
-
-        from hermes_cli.auth import resolve_provider
-
-        assert resolve_provider("openrouter") == "openrouter"

@@ -1,7 +1,7 @@
 """Shared constants, the lazy ``httpx`` proxy and :class:`AuthError` for the auth package.
 
 Pure leaf: imports nothing from ``hermes_cli.auth`` so the per-provider modules
-(``auth_nous``, ``auth_qwen``, ...) can import it at module scope without cycles."""
+(``auth_nous``, ...) can import it at module scope without cycles."""
 
 from __future__ import annotations
 
@@ -53,16 +53,8 @@ AUTH_LOCK_TIMEOUT_SECONDS = 15.0
 # Nous Portal defaults
 DEFAULT_NOUS_PORTAL_URL = "https://portal.nousresearch.com"
 DEFAULT_NOUS_INFERENCE_URL = "https://inference-api.nousresearch.com/v1"
-# The free tier's (anonymous account) inference host. NAS hands it to the client on every token
-# exchange (``inference_base_url``); this literal is the fallback when that field is absent or fails
-# the host allowlist, because the paid host cross-refuses an anonymous JWT with a 400.
-DEFAULT_NOUS_WELCOME_URL = "https://welcome-api.nousresearch.com/v1"
 DEFAULT_NOUS_CLIENT_ID = "hermes-cli"
-# On every guest minted since the welcome trial: True when the desktop's first install claimed it
-# (``hermes_cli.welcome_trial``), False for a connector mint. Absent = minted before the trial existed.
-WELCOME_CLAIM_FLAG = "welcome_claim"
 NOUS_INFERENCE_INVOKE_SCOPE = "inference:invoke"
-NOUS_BILLING_MANAGE_SCOPE = "billing:manage"
 DEFAULT_NOUS_SCOPE = NOUS_INFERENCE_INVOKE_SCOPE
 NOUS_AUTH_PATH_INVOKE_JWT = "invoke_jwt"
 ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120       # refresh 2 min before expiry
@@ -70,20 +62,8 @@ NOUS_INVOKE_JWT_MIN_TTL_SECONDS = ACCESS_TOKEN_REFRESH_SKEW_SECONDS
 DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS = 1     # poll at most every 1s
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 _FORM_JSON_HEADERS = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
-DEFAULT_QWEN_BASE_URL = "https://portal.qwen.ai/v1"
-DEFAULT_OLLAMA_CLOUD_BASE_URL = "https://ollama.com/v1"
-DEFAULT_ACTUAL_BASE_URL = "https://api.actual.inc/v1"
-DEFAULT_ACTUAL_LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
-STEPFUN_STEP_PLAN_INTL_BASE_URL = "https://api.stepfun.ai/step_plan/v1"
-STEPFUN_STEP_PLAN_CN_BASE_URL = "https://api.stepfun.com/step_plan/v1"
-QWEN_OAUTH_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56"
-QWEN_OAUTH_TOKEN_URL = "https://chat.qwen.ai/api/v1/oauth2/token"
-QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
-
-OAUTH_OVER_SSH_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/guides/oauth-over-ssh"
 # Unused here; shipped updaters import it from hermes_cli.auth mid-update (tests/compat/old_updater_surface.json).
 LMSTUDIO_NOAUTH_PLACEHOLDER = "dummy-lm-api-key"
-ACTUAL_LOCAL_NOAUTH_PLACEHOLDER = "dummy-actual-local-api-key"
 
 
 class AuthError(RuntimeError):
@@ -111,9 +91,8 @@ def _provider_error_factory(provider: str) -> Callable[..., AuthError]:
     return factory
 
 
-# Per-provider AuthError constructors: ``_qwen_err(message, code, relogin=True)``.
+# Per-provider AuthError constructors: ``_nous_err(message, code, relogin=True)``.
 _nous_err = _provider_error_factory("nous")
-_qwen_err = _provider_error_factory("qwen-oauth")
 
 
 def _decode_jwt_claims(token: Any) -> dict[str, Any]:

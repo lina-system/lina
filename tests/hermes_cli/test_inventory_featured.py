@@ -1,6 +1,6 @@
 """Regression tests for the ``featured_models`` shortlist in hermes_cli.inventory.
 
-The shortlist exists to keep multi-lab *routing aggregators* (OpenRouter) from
+The shortlist exists to keep multi-lab *routing aggregators* from
 flooding the desktop picker's default-visible set. A user-defined provider's
 ``models:`` list is an explicit allow-list: every configured model must stay
 default-visible, so such rows (and every other non-aggregator row) carry an
@@ -99,26 +99,3 @@ def test_builtin_flat_namespace_reseller_gets_no_featured_shortlist():
 
     assert row["featured_models"] == []
 
-
-def test_builtin_routing_aggregator_keeps_featured_shortlist():
-    """The affordance survives: OpenRouter's row still carries a curated
-    shortlist so its huge catalog does not flood the default-visible set."""
-    row = {
-        "slug": "openrouter",
-        "name": "OpenRouter",
-        "is_current": False,
-        "is_user_defined": False,
-        "models": [f"lab{i % 3}/model-{i}" for i in range(12)],
-        "total_models": 12,
-    }
-
-    _apply_featured([row])
-
-    assert row["featured_models"]
-    assert set(row["featured_models"]) <= set(row["models"])
-    # Top-_FEATURED_PER_LAB per lab, row order preserved.
-    assert len(row["featured_models"]) <= 3 * 5
-    order = {m: i for i, m in enumerate(row["models"])}
-    assert [order[m] for m in row["featured_models"]] == sorted(
-        order[m] for m in row["featured_models"]
-    )

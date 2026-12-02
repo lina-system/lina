@@ -710,7 +710,6 @@ def _run_nous_portal_login_only(*, capability: str) -> bool:
             auth_state = auth._try_import_shared_nous_state(timeout_seconds=15.0)
         if auth_state is None:
             auth_state = auth._nous_device_code_login()
-        from hermes_cli.anon_auth import settle_after_upgrade
         from hermes_cli.guest_handoff import drain, result_lines
         with auth._auth_store_lock():
             auth_store = auth._load_auth_store()
@@ -722,7 +721,6 @@ def _run_nous_portal_login_only(*, capability: str) -> bool:
             auth._save_auth_store(auth_store)
         auth._write_shared_nous_state(auth_state, renewal=False)
         handoff = drain()  # a replaced free tier hands its apps over once both saves land
-        settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
         print("  Nous Portal login successful.")
         for line in (line for view in handoff for line in result_lines(view)):
             print(f"  {line}")

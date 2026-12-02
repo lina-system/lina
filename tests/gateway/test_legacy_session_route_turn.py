@@ -68,9 +68,9 @@ def test_adopted_legacy_session_turn_goes_to_its_route_with_its_own_key(monkeypa
             f'custom_providers:\n  - name: legacy-box\n    base_url: {legacy.base_url}\n    api_key: sk-legacy-own\n'))
         if shape == 'tui-provider-only':
             # A registry provider's route is its name: the endpoint and key are that provider's own.
-            monkeypatch.setenv('OPENROUTER_BASE_URL', legacy.base_url)
-            monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-legacy-own')
-            policy, (model, runtime) = _adopt_and_resolve(home, {'provider': 'openrouter'})
+            monkeypatch.setenv('MAGPIE_BASE_URL', legacy.base_url)
+            monkeypatch.setenv('MAGPIE_API_KEY', 'sk-legacy-own')
+            policy, (model, runtime) = _adopt_and_resolve(home, {'provider': 'magpie'})
         elif shape == 'cli-billing':
             policy, (model, runtime) = _adopt_and_resolve(home, {}, source='cli', billing={
                 'billing_provider': 'custom', 'billing_base_url': legacy.base_url})

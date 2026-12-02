@@ -192,24 +192,3 @@ def test_direct_start_model_override_does_not_inherit_profile_context_length():
     assert agent.context_compressor.config_context_length is None
     assert agent.context_compressor.context_length == 272_000
 
-
-def test_direct_start_preserves_context_for_normalized_default_model_alias():
-    """Equivalent vendor-prefixed defaults still own their explicit window."""
-    cfg = {
-        "model": {
-            "default": "xai/grok-4.3",
-            "provider": "xai",
-            "base_url": "https://api.x.ai/v1",
-            "context_length": 272_000,
-        }
-    }
-
-    agent = _make_direct_start_agent(
-        cfg,
-        model="grok-4.3",
-        provider="xai",
-        base_url="https://api.x.ai/v1",
-    )
-
-    assert agent.context_compressor.config_context_length == 272_000
-    assert agent.context_compressor.context_length == 272_000

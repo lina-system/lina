@@ -60,7 +60,6 @@ def test_first_hosted_action_creates_one_connectors_only_guest(nas, monkeypatch)
         resolve_nous_runtime_credentials()
     assert refused.value.code == "nous_auth_missing" and not refused.value.relogin_required
     assert not get_nous_auth_status_local().get("logged_in")
-    assert not anon_auth.guest_notice_pending() and not anon_auth.has_free_tier_account()
     assert anon_auth.has_guest()
     assert [r["body"].get("purpose") for r in nas.token_requests] == ["connectors"]
 

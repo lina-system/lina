@@ -132,7 +132,6 @@ def observe(root, impl, binary, guard, model, *, spill=False, extra=None, kill_a
             # explicit JSON mode that the native host sends on every request.
             settings["custom_providers"][0]["extra_body"] = {"stream": False}
         path.write_text(json.dumps(settings), encoding="utf-8")
-    (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}')
     options = {"PARITY_SPILL": "1"} if spill else {}
     if extra and extra != "image":
         options["PARITY_EXTRA_SCHEMA"] = extra

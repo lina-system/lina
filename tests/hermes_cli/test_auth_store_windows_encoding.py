@@ -144,32 +144,6 @@ class TestAuthStoreEncodingRoundTrip:
 # asymmetry on Windows — these tests pin the sibling reads too.
 
 class TestAuthJsonSiblingReaders:
-    def test_auxiliary_nous_provider_reads_non_ascii_store(self, hermes_home, windows_default_encoding, monkeypatch):
-        """agent/auxiliary_client's Nous-provider lookup reads the same store.
-
-        The lookup returns None on any read failure, silently disabling Nous as
-        the auxiliary (vision/summarization) provider. A non-ASCII label must
-        not trigger that path.
-        """
-        store = {
-            "version": auth.AUTH_STORE_VERSION,
-            "active_provider": "nous",
-            "providers": {"nous": {"agent_key": "k", "label": "工作账号"}},
-        }
-        _write_utf8(hermes_home / "auth.json", store)
-
-        import agent.auxiliary_client as aux
-
-        # _AUTH_JSON_PATH is resolved at module import time, so the
-        # HERMES_HOME env from the fixture doesn't reach it — point it at
-        # the tmp store explicitly.
-        monkeypatch.setattr(aux, "_AUTH_JSON_PATH", hermes_home / "auth.json")
-
-
-        provider = aux._read_nous_auth()
-        assert provider is not None
-        assert provider.get("agent_key") == "k"
-
     def test_read_shared_nous_state_reads_non_ascii_store(
         self, tmp_path, monkeypatch, windows_default_encoding
     ):

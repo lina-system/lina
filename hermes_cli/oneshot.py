@@ -377,14 +377,10 @@ def _configured_model(model_cfg: object) -> str:
 
 
 def _resolve_model_and_provider(cfg: dict, model: Optional[str], provider: Optional[str]) -> _ModelChoice:
-    """Effective model = arg → env → config; provider = arg → auto-detect → config/env.
-
-    Auto-detection only runs when the model was explicitly requested (arg or env var) — same
-    semantic as ``/model <name>`` — because the configured default provider may not host it.
-    Config-sourced models are the "use my defaults" path and keep the configured provider.
+    """Effective model = arg → env → config; provider = arg → model alias / ``provider:model`` route
+    → config/env. Route resolution only runs when the model was explicitly requested (arg or env
+    var) — same semantic as ``/model <name>``. Config-sourced models keep the configured provider.
     """
-    from hermes_cli.models import detect_provider_for_model
-
     model_cfg = cfg.get("model") or {}
     env_model = os.getenv("HERMES_INFERENCE_MODEL", "").strip()
     explicit_model = (model or "").strip() or env_model
@@ -406,17 +402,13 @@ def _resolve_model_and_provider(cfg: dict, model: Optional[str], provider: Optio
             cfg_provider = str(model_cfg.get("provider") or "").strip().lower()
         current_provider = cfg_provider or os.getenv("HERMES_INFERENCE_PROVIDER", "").strip().lower() or "auto"
         # Same owner as HermesCLI startup: a provider-qualified string (``custom:<name>:<model>``,
-        # ``<provider>/<model>``) selects that provider before auto-detection can hand the unsplit
+        # ``<provider>/<model>``) selects that provider instead of handing the unsplit
         # string to the configured default (#73943).
         route = _ms.resolve_startup_model_route(
             explicit_model, current_provider=current_provider,
             user_providers=cfg.get("providers"), custom_providers=cfg.get("custom_providers"))
         if route is not None:
             choice.provider, choice.model = route.provider, route.model
-            return choice
-        detected = detect_provider_for_model(explicit_model, current_provider)
-        if detected:
-            choice.provider, choice.model = detected
         return choice
 
     choice.model = direct.model

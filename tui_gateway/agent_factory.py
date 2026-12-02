@@ -17,13 +17,8 @@ def _resolve_model() -> str:
         return str(m.get("default", "") or "").strip()
     if isinstance(m, str) and m:
         return m.strip()
-    # No env seed / config preference: the cost-safe silent default (cache-only read), never an unpicked flagship.
-    with contextlib.suppress(Exception):
-        from hermes_cli.models import get_preferred_silent_default_model
-        return get_preferred_silent_default_model()
-    # Data-only module (no heavy imports), so this holds when the lookup above fails.
-    from hermes_cli.models_catalog_static import PREFERRED_SILENT_DEFAULT_MODEL
-    return PREFERRED_SILENT_DEFAULT_MODEL
+    # No env seed / config preference: unset — the user picks a model from magpie's list.
+    return ""
 
 
 def _resolve_session_platform() -> str:
@@ -62,7 +57,6 @@ def _resolve_startup_runtime() -> tuple[str, str | None]:
         return model, None
     with contextlib.suppress(Exception):
         from hermes_cli.model_switch import resolve_startup_model_route
-        from hermes_cli.models import detect_static_provider_for_model
         full_cfg = _load_cfg()
         cfg = full_cfg.get("model") or {}
         current_provider = ((str(cfg.get("provider") or "").strip().lower() if isinstance(cfg, dict) else "")
@@ -72,9 +66,6 @@ def _resolve_startup_runtime() -> tuple[str, str | None]:
                 explicit_model, current_provider=current_provider,
                 user_providers=full_cfg.get("providers"), custom_providers=full_cfg.get("custom_providers")):
             return route.model, route.provider
-        if detected := detect_static_provider_for_model(explicit_model, current_provider):
-            provider, detected_model = detected
-            return detected_model, provider
     return model, None
 
 

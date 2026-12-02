@@ -174,43 +174,6 @@ class TestWebServerEndpoints:
             _web_server_sessions._open_session_db_at_path(db_path, read_only=True)
         assert opens == [True]
 
-    def test_pick_silent_default_model_empty_list_returns_empty_string(self):
-        """Empty model list must return \"\" so the caller degrades gracefully."""
-        from hermes_cli.models import pick_silent_default_model
-
-        assert pick_silent_default_model([], "nous") == ""
-        assert pick_silent_default_model([], "") == ""
-        assert pick_silent_default_model([], "openrouter") == ""
-
-    def test_is_anthropic_frontier_tier(self):
-        """Unit coverage for the frontier-tier predicate used by the cost-safe
-        silent policy. Anchored on the claude- prefix so community/distill
-        slugs whose lowercase form merely contains opus are rejected."""
-        from hermes_cli.models import _is_anthropic_frontier_tier
-
-        # Opus + Fable, dash + dot, vendor-prefixed, colon-suffixed.
-        assert _is_anthropic_frontier_tier("claude-opus-4-8") is True
-        assert _is_anthropic_frontier_tier("claude-opus-4.8") is True
-        assert _is_anthropic_frontier_tier("anthropic/claude-opus-4.8") is True
-        assert _is_anthropic_frontier_tier("claude-fable-5") is True
-        assert _is_anthropic_frontier_tier("anthropic/claude-fable-5") is True
-        assert _is_anthropic_frontier_tier("anthropic/claude-fable-5:thinking") is True
-        assert _is_anthropic_frontier_tier("claude-opus-5-0") is True  # forward-compat
-
-        # Sonnet / Haiku remain non-frontier.
-        assert _is_anthropic_frontier_tier("claude-sonnet-5") is False
-        assert _is_anthropic_frontier_tier("claude-haiku-4.5") is False
-        assert _is_anthropic_frontier_tier("anthropic/claude-sonnet-4.6") is False
-
-        # Community / distill / non-Anthropic must not match.
-        assert _is_anthropic_frontier_tier("qwopus3.6-27b-coder") is False
-        assert _is_anthropic_frontier_tier("jackrong/qwopus3.6-27b-coder") is False
-        assert _is_anthropic_frontier_tier("openai/gpt-5.5") is False
-        assert _is_anthropic_frontier_tier("z-ai/glm-5.2") is False
-        assert _is_anthropic_frontier_tier("") is False
-        assert _is_anthropic_frontier_tier(None) is False
-
-
 # ---------------------------------------------------------------------------
 # _build_schema_from_config tests
 # ---------------------------------------------------------------------------
@@ -659,8 +622,6 @@ class TestSubmittedCustomEndpointSurvivesAssignment:
         monkeypatch.setattr(
             "hermes_cli.models_validate.validate_requested_model",
             lambda *a, **k: {"accepted": True, "persist": True, "recognized": True, "message": None})
-        monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-        monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
 
         cfg = {"model": {"provider": "openrouter", "default": "m"}}
         result = _validated_main_model_selection(

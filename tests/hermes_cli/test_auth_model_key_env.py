@@ -32,19 +32,19 @@ def _write(home: Path, config: str, env: str) -> None:
 def test_model_key_env_pointer_is_honored_for_registry_provider(hermes_home):
     _write(
         hermes_home,
-        "model:\n  default: some-model\n  provider: deepseek\n"
+        "model:\n  default: some-model\n  provider: magpie\n"
         "  key_env: HERMES_CUSTOM_DEEPSEEK_API_KEY\n",
         "HERMES_CUSTOM_DEEPSEEK_API_KEY=sk-desktop-saved\n",
     )
     from hermes_cli.auth import resolve_api_key_provider_credentials
 
-    creds = resolve_api_key_provider_credentials("deepseek")
+    creds = resolve_api_key_provider_credentials("magpie")
     assert creds["api_key"] == "sk-desktop-saved"
     assert creds["source"] == "HERMES_CUSTOM_DEEPSEEK_API_KEY"
 
 
 def test_model_key_env_does_not_leak_across_providers(hermes_home):
-    # model targets a DIFFERENT provider: its key_env must not be consulted for deepseek.
+    # model targets a DIFFERENT provider: its key_env must not be consulted for magpie.
     _write(
         hermes_home,
         "model:\n  default: gpt-x\n  provider: openai\n"
@@ -53,5 +53,5 @@ def test_model_key_env_does_not_leak_across_providers(hermes_home):
     )
     from hermes_cli.auth import resolve_api_key_provider_credentials
 
-    creds = resolve_api_key_provider_credentials("deepseek")
+    creds = resolve_api_key_provider_credentials("magpie")
     assert creds["api_key"] != "sk-should-not-leak"

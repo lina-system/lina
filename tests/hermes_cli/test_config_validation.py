@@ -177,10 +177,9 @@ class TestQuotedContainerValues:
     def test_quoted_list_in_container_slot_is_flagged_with_remedy(self):
         issues = validate_config_structure({
             "plugins": {"enabled": '["a","b"]'},
-            "model_catalog": {"excluded_providers": '["deepseek"]'},
         })
         flagged = {i.message.split(" ", 1)[0]: i for i in issues if "quoted string" in i.message}
-        assert set(flagged) == {"plugins.enabled", "model_catalog.excluded_providers"}
+        assert set(flagged) == {"plugins.enabled"}
         assert "hermes config set plugins.enabled '[\"a\",\"b\"]'" in flagged["plugins.enabled"].hint
 
     def test_string_typed_and_tolerant_slots_are_not_flagged(self):
