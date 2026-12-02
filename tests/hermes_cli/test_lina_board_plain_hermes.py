@@ -1,6 +1,6 @@
 """Checked card lines (lina#151) of the connected Hermes board's work cards: the writer reads the last good pass of
 the reader in its own process (``lina_board_hermes.last_cards``) and keeps each line under the id and board the work
-API serves the card by, so ``work_api_hermes.cards`` and ``card`` return them as ``plain``. The reader is a stand-in
+API serves the card by, so ``kanban_work_hermes.cards`` and ``card`` return them as ``plain``. The reader is a stand-in
 holding one pass, so no Hermes CLI runs; the model is ``FakeModel``.
 """
 
@@ -67,10 +67,10 @@ def board(monkeypatch):
 
 
 def _served(shows: list[dict]) -> dict[str, dict]:
-    from plugins.kanban.dashboard import work_api_hermes
-    rows = {c["id"]: c["plain"] for c in work_api_hermes.cards(shows, NOW, None, None)["cards"]}
+    from hermes_cli.web_routers import kanban_work_hermes
+    rows = {c["id"]: c["plain"] for c in kanban_work_hermes.cards(shows, NOW, None, None)["cards"]}
     for card_id, plain in rows.items():
-        detail = work_api_hermes.card(shows, card_id, NOW)["plain"]
+        detail = kanban_work_hermes.card(shows, card_id, NOW)["plain"]
         assert detail == {**plain, "history": detail["history"]}
     return rows
 

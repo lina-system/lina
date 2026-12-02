@@ -3,10 +3,9 @@
 
 import logging
 import asyncio
-import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Optional
 
 from hermes_state_common import _RESET_CHILD_SQL, _sql_json_extract
 
@@ -436,120 +435,3 @@ def _open_session_db_for_profile(profile: Optional[str], *, read_only: bool):
     Access-mode semantics: see :func:`_open_session_db_at_path`.
     """
     return _open_session_db_at_path(_session_db_path_for_profile(profile), read_only=read_only)
-
-
-# In-process throttle for the opportunistic auto-archive trigger, keyed by
-# profile: bounds the config.yaml read to once per window; the sweep itself is
-# throttled far more coarsely by state_meta (sessions.min_interval_hours).
-_AUTO_ARCHIVE_CHECK_INTERVAL_S = 300.0
-_last_auto_archive_check: dict[str, float] = {}
-
-
-def _maybe_auto_archive_for_profile(profile: Optional[str]) -> None:
-    """Config-gated owner-lifetime maintenance, never invoked by browsing.
-
-    The standalone serve ticker maintains its own profile; a composed HTTP
-    listener relies on its gateway owner's startup and housekeeping hooks.
-    """
-    try:
-        key = profile or ""
-        now = time.monotonic()
-        last = _last_auto_archive_check.get(key)
-        if last is not None and now - last < _AUTO_ARCHIVE_CHECK_INTERVAL_S:
-            return
-        _last_auto_archive_check[key] = now
-
-        from hermes_cli.config import load_config as _load_full_config
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-        # The config that governs a store is the one in that store's OWN home. A zero-arg
-        # load_config() resolves through the PROCESS HERMES_HOME, so the dashboard swept every
-        # profile's sessions with the launch profile's sessions.auto_archive/auto_archive_days —
-        # one profile's retention silently decided another's.
-        profile_home = _session_db_path_for_profile(profile).parent
-        _home_token = set_hermes_home_override(str(profile_home))
-        try:
-            cfg = (_load_full_config().get("sessions") or {})
-        finally:
-            reset_hermes_home_override(_home_token)
-        if not cfg.get("auto_archive", False):
-            return
-        from hermes_cli.profiles import _check_gateway_running
-
-        # A live gateway owns this profile's store and runs the same sweep on its own
-        # housekeeping tick ("state.db maintenance tick" in gateway/run.py, profile-scoped so a
-        # multiplexed secondary's store is swept too). Opening it WRITABLE from `hermes
-        # serve` adds a second writer to a database another process is already archiving,
-        # for zero extra coverage (#110405). `_check_gateway_running` is the canonical
-        # per-profile predicate (`_maybe_run_skill_maintenance` below uses it): its
-        # multiplexer rung catches a served secondary, which owns no gateway.pid or lock
-        # of its own and a bare lock-file probe would report stopped.
-        if _check_gateway_running(profile_home):
-            return
-        db = _open_session_db_for_profile(profile, read_only=False)
-        try:
-            db.maybe_auto_archive(
-                idle_days=float(cfg.get("auto_archive_days", 3)),
-                min_interval_hours=int(cfg.get("min_interval_hours", 24)))
-        finally:
-            db.close()
-    except Exception as exc:
-        _log.debug("opportunistic auto-archive skipped: %s", exc)
-
-
-def _skill_maintenance_idle_for(started_at: float) -> Optional[float]:
-    """Measure chat inactivity, not socket inactivity (Desktop stays connected)."""
-    import tui_gateway.server as gateway
-
-    from hermes_constants import get_hermes_home
-
-    home = get_hermes_home().resolve()
-    with gateway._sessions_lock:
-        sessions = [session for session in gateway._sessions.values()
-                    if Path(session.get("profile_home") or home).resolve() == home]
-        if any(session.get("running") for session in sessions):
-            return None
-        last_active = max(
-            [started_at, gateway._closed_session_activity.get(str(home), 0)]
-            + [float(session.get("last_active") or started_at) for session in sessions])
-    return max(0.0, time.time() - last_active)
-
-
-def _maybe_run_skill_maintenance(started_at: float) -> None:
-    from hermes_constants import get_hermes_home
-    from hermes_cli.profiles import _check_gateway_running
-
-    # A live messaging gateway already owns these chores for this profile.
-    if _check_gateway_running(get_hermes_home()):
-        return
-
-    from agent.curator import maybe_run_curator
-
-    try:
-        idle_for = _skill_maintenance_idle_for(started_at)
-        if idle_for is not None:
-            maybe_run_curator(idle_for_seconds=idle_for)
-    except Exception as exc:
-        _log.debug("serve curator tick skipped: %s", exc)
-
-
-async def _auto_archive_ticker_loop(
-    interval_s: float = 3600.0, initial_delay_s: float = 90.0) -> None:
-    """Poll maintenance for this serve profile, including Desktop-only installs.
-
-    Individual chores own their config/interval gates. Curator additionally uses
-    real chat inactivity; merely keeping a Desktop WebSocket open is not activity.
-    """
-    started_at = time.time()
-
-    def _sweep() -> None:
-        _maybe_auto_archive_for_profile(None)
-        _maybe_run_skill_maintenance(started_at)
-
-    await asyncio.sleep(initial_delay_s)
-    while True:
-        try:
-            await asyncio.to_thread(_sweep)
-        except Exception as exc:
-            _log.debug("auto-archive tick skipped: %s", exc)
-        await asyncio.sleep(interval_s)

@@ -280,7 +280,7 @@ OFFICIAL_REPO_URLS = {
 }
 OFFICIAL_REPO_URL = "https://github.com/NousResearch/hermes-agent.git"
 # The product repository. A checkout of it updates from origin only: Hermes
-# intake is the maintainer procedure in docs/forking.md, not a user update.
+# intake is not a user update.
 LINA_REPOSITORY = "lina-system/lina"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"

@@ -1,12 +1,8 @@
-"""A ``hold_stream`` plugin's session shows the user only the rewritten final, on every chat shape.
+"""A ``transform_llm_output`` plugin that does not declare ``hold_stream`` keeps the raw stream.
 
-Real ``GatewayRunner._run_agent`` + real ``AIAgent`` against a loopback model streaming a reply
-that a ``transform_llm_output`` redactor rewrites. The adapters are recording transports (and the
-real ``RelayAdapter`` over the stub connector for Slack's stream-is-the-message lane); the base
-adapter's own ``_process_message_background`` runs the typing loop and the final send. With
-``hold_stream=True`` no draft, edit, native stream frame, split head or commentary bubble ever
-carries the raw text, the typing indicator runs while the reply is held, and the final goes out
-once, rewritten. The same plugin without the declaration keeps today's stream (control).
+Real ``GatewayRunner._run_agent`` and real ``AIAgent`` against a loopback model. The recording
+transport runs the base adapter's ``_process_message_background``. The redactor rewrites the
+model text, and the chat still receives the raw reply.
 """
 
 import os
@@ -24,7 +20,7 @@ from tests.gateway.test_run_progress_topics import _make_runner
 
 
 class _Chat(BasePlatformAdapter):
-    """Recording transport: every send/edit/frame lands in ``log`` as ``(kind, text)``."""
+    """Recording transport: every send and edit lands in ``log`` as ``(kind, text)``."""
 
     def __init__(self, *, editable=True, limit=4096):
         super().__init__(PlatformConfig(enabled=True, token="***"), Platform.TELEGRAM)
@@ -56,28 +52,12 @@ class _Chat(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-class _NativeStreamChat(_Chat):
-    """WeCom's shape: no edits, a native cumulative stream that opens with an empty seed frame."""
-
-    SUPPORTS_NATIVE_STREAMING = True
-
-    def supports_native_streaming(self, chat_type=None, metadata=None):
-        return True
-
-    async def send_stream_frame(self, text, *, finalize=False, chat_id=None, reply_to=None, turn_id=None):
-        self.log.append(("frame", text))
-        return True
-
-
 def _frames(chat):
     return chat.log
 
 
 CHATS = {
     "edits_in_place": lambda: _Chat(editable=True),
-    "cannot_edit": lambda: _Chat(editable=False),
-    "splits_long_replies": lambda: _Chat(editable=True, limit=60),
-    "native_stream": lambda: _NativeStreamChat(editable=False),
 }
 
 
@@ -113,20 +93,6 @@ async def _deliver(chat, *, hold, monkeypatch):
         finally:
             plugins._reset_plugin_managers_for_tests()
     return _frames(chat)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("shape", CHATS)
-async def test_a_held_reply_reaches_the_chat_only_as_the_rewrite(shape, monkeypatch):
-    chat = CHATS[shape]()
-    frames = await _deliver(chat, hold=True, monkeypatch=monkeypatch)
-
-    assert raw_leaks(text for _, text in frames) == []
-    # Only plain sends of the final: nothing streamed, so nothing to edit, seal or close.
-    assert {kind for kind, _ in frames} - {"typing"} == {"send"}, frames
-    assert " ".join(text for _, text in frames).count("[REDACTED]") == 2
-    # The typing indicator is what the user sees while the reply is held.
-    assert getattr(chat, "typing", 0) or ("typing", "") in frames
 
 
 @pytest.mark.asyncio

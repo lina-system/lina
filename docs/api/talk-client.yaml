@@ -3,7 +3,8 @@
 # (session token), the turn running on the agent's own gateway (hermes_cli/lina_talk.py). Its frames other than talk.*
 # are the gateway's own session chat stream (POST /api/sessions/{id}/chat/stream, gateway/platforms/api_server.py),
 # relayed as they are. The Rust core (`lina-core serve`, crates/lina-core) also serves `/agents/{agent}/talk`, POST
-# and GET, with the turn kept in the one store (lina#1114); `/work/items/{item_id}/talk` is served by the relay only.
+# and GET, with the turn kept in the one store (lina#1114), and it alone serves `/agents/{agent}/talk/stop`
+# (lina#1067); `/work/items/{item_id}/talk` is served by the relay only.
 # tests/hermes_cli/test_lina_talk_api.py validates every relayed frame against TalkEvent, and
 # tests/hermes_cli/test_lina_agent_talk_api.py and crates/lina-core/tests/talk.rs validate every streamed frame against
 # AgentTalkEvent, so a shape change here and in the code land together.
@@ -117,9 +118,11 @@ paths:
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
             `preview`, all before the messages of the final answer. Once the turn is stored, one
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
-            `done`; a failed turn ends with `error` and `done`. A message the core writes during the turn that points
-            at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows
-            at once with no delta: it is stored when it is written, so it stays when the turn fails.
+            `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
+            (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
+            waited has no `run.started`. A message the core writes during the turn that points at an item or a report
+            is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it
+            is stored when it is written, so it stays when the turn fails or is stopped.
           content:
             text/event-stream:
               schema:
@@ -155,8 +158,9 @@ paths:
         "200":
           description: >
             The owner's and the agent's messages in the order they were said; none (and no session) before the first
-            turn. The core answers the stored rows of the conversation's turns and the messages that point (`ref`),
-            each after the reply that was last stored when it was written; the relay answers every page of the
+            turn. The core answers the stored rows of the conversation's turns, a stopped turn's included, and the
+            messages that point (`ref`), each after the reply that was last stored when it was written; the relay
+            answers every page of the
             gateway's, the turns a compaction archived included.
           content:
             application/json:
@@ -172,6 +176,37 @@ paths:
           $ref: "#/components/responses/RefusedKey"
         "503":
           description: The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+  /agents/{agent}/talk/stop:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: The agent's id.
+        schema:
+          type: string
+        example: alpha
+    post:
+      operationId: stopAgentTalk
+      summary: Stop the agent's turns in the owner's app window. The core only.
+      description: >
+        Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as
+        interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays:
+        the owner's message, and each tool call with its result. The text of a reply that was still streaming is not
+        stored. A tool that was running is ended; a call that may have had an effect is stored with an
+        `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests.
+        A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The
+        request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
+      responses:
+        "204":
+          description: >
+            The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing.
+            It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     RefusedKey:
@@ -464,7 +499,10 @@ components:
               properties:
                 message_id:
                   type: string
-                  description: The turn's last message.
+                  description: >
+                    The turn's last message. On `run.cancelled` from the core, the last message of the turn that
+                    is stored: its last stored assistant message with text, else the owner's message. A message
+                    the stream started after it is not in the history.
                 usage:
                   type: object
     ProgressEvent:

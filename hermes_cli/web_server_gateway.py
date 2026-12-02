@@ -3,14 +3,12 @@ subprocess spawning, gateway restart plumbing, system platform display.
 """
 
 import logging
-import json
 import os
 import re
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli._subprocess_compat import windows_detach_flags, windows_detach_flags_without_breakaway
@@ -18,50 +16,6 @@ from hermes_cli.config import get_hermes_home
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
-
-
-# Defense against a hostile/compromised upstream serving an unbounded body to
-# the dashboard's JSON readers: refuse to buffer past this size.
-_DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES = 1024 * 1024
-
-
-def _read_dashboard_json_response(response) -> Any:
-    """Read a JSON HTTP response body with a hard size cap (issue #54808)."""
-    raw = response.read(_DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES + 1)
-    if len(raw) > _DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES:
-        raise ValueError(
-            "dashboard HTTP JSON response exceeded "
-            f"{_DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES} bytes"
-        )
-    return json.loads(raw.decode("utf-8"))
-
-
-def _probe_gateway_health() -> tuple[bool, dict | None]:
-    """Probe the gateway's HTTP health endpoint (cross-container). Blocking — run in an executor.
-
-    DEPRECATED: driven by the ``GATEWAY_HEALTH_URL`` / ``GATEWAY_HEALTH_TIMEOUT`` env vars,
-    to be replaced by a dashboard config key; do not add callers. Accepts a base URL or an
-    explicit ``/health`` / ``/health/detailed`` path; tries ``/health/detailed`` first.
-    """
-    from hermes_cli.web_server import _GATEWAY_HEALTH_TIMEOUT, _GATEWAY_HEALTH_URL
-    if not _GATEWAY_HEALTH_URL:
-        return False, None
-    base = re.sub(r"/health(/detailed)?$", "", _GATEWAY_HEALTH_URL.rstrip("/"))
-    # Bearer credential for an auth-protected gateway (issue #76051): sent to the
-    # authenticated /health/detailed probe ONLY — never to the public /health fallback,
-    # which is unauthenticated by design.
-    api_key = os.environ.get("API_SERVER_KEY", "").strip()
-    for path in (f"{base}/health/detailed", f"{base}/health"):
-        try:
-            req = urllib.request.Request(path, method="GET")
-            if api_key and path.endswith("/health/detailed"):
-                req.add_header("Authorization", f"Bearer {api_key}")
-            with urllib.request.urlopen(req, timeout=_GATEWAY_HEALTH_TIMEOUT) as resp:
-                if resp.status == 200:
-                    return True, _read_dashboard_json_response(resp)
-        except Exception:
-            continue
-    return False, None
 
 
 # ``platform-name -> (config port key, adapter default)`` for port-binding gateway platforms.
@@ -314,18 +268,6 @@ _ACTION_RESULTS: dict[str, dict[str, Any]] = {}
 # ``name`` → (pid, byte offset of that child's section in its log): a later spawn that fails after
 # writing its own header must not lend its text to the child that is still on record.
 _ACTION_LOG_STARTS: dict[str, tuple[int, int]] = {}
-
-
-def _terminate_desktop_managed_gateway() -> None:
-    """Stop a live gateway restart child when its Desktop backend shuts down."""
-    proc = _ACTION_PROCS.get("gateway-restart")
-    if proc is None:
-        return
-    try:
-        if proc.poll() is None:
-            proc.terminate()
-    except OSError:
-        pass  # exited between poll() and terminate()
 
 
 def _named_profile_from_action(subcommand: list[str]) -> Optional[str]:
@@ -674,67 +616,6 @@ def live_session_refusal(profile: Optional[str], verb: str) -> Optional[str]:
     return "\n".join(lines) or None
 
 
-def _restart_gateway_after(profile: Optional[str], *, what: str, label: str) -> dict[str, Any]:
-    """Best-effort gateway restart after a config change. The save stays authoritative: a failed
-    spawn is reported (``restart_started: False`` + ``restart_error``) so the UI can fall back to
-    its manual restart banner instead of failing the request. Live sessions refuse it the same way,
-    with ``restart_busy`` set so a UI can say so in its own words."""
-    from hermes_cli.web_server import _spawn_gateway_restart
-    refusal = live_session_refusal(profile, "restart")
-    if refusal:
-        return {"restart_started": False, "restart_error": refusal, "restart_busy": True}
-    try:
-        proc, reused = _spawn_gateway_restart(profile)
-    except Exception as exc:
-        _log.exception("Failed to auto-restart gateway after %s", what)
-        return {"restart_started": False, "restart_error": str(exc)}
-    if reused:
-        _log.info("%s: reusing in-flight gateway restart (pid %s)", label, proc.pid)
-    return {"restart_started": True, "restart_action": "gateway-restart", "restart_pid": proc.pid}
-
-
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_RESTART_REASON_MAX = 300
-
-
-def _restart_log_last_line(pid: int) -> str:
-    """The last line the ``gateway-restart`` child *pid* wrote to its log, or ``""``: its section
-    runs from the offset ``_spawn_hermes_action`` recorded to the next spawn's header."""
-    start = _ACTION_LOG_STARTS.get("gateway-restart")
-    if start is None or start[0] != pid:
-        return ""
-    log_path = _ACTION_LOG_DIR / _ACTION_LOG_FILES["gateway-restart"]
-    try:
-        with log_path.open("rb") as log:
-            log.seek(start[1])
-            section = log.read(256 * 1024).decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    header, _, body = section.lstrip("\n").partition("\n")
-    if not header.startswith("=== gateway-restart started"):
-        return ""  # the log was rotated or truncated since
-    body = body.split("\n=== gateway-restart started", 1)[0]
-    lines = [_ANSI_ESCAPE.sub("", line).strip() for line in body.splitlines()]
-    last = next((line for line in reversed(lines) if line), "")
-    return last[:_RESTART_REASON_MAX]
-
-
-def gateway_restart_failure(profile: Optional[str]) -> Optional[dict[str, Any]]:
-    """Why the newest restart of the *profile* gateway failed, or ``None`` while it runs, after it
-    succeeded, or when this process started none. A child that exits nonzero leaves the old
-    gateway serving the old config, so a UI waiting for the new one learns here that none is coming.
-    ``pid`` is the ``restart_pid`` the restart answered, so the UI ignores an older restart."""
-    from hermes_cli import web_server
-    recent = web_server._LAST_GATEWAY_RESTART
-    if recent is None:
-        return None
-    _spawned_at, proc, command = recent
-    if tuple(arg for arg in command if arg != "--interrupt") != tuple(_gateway_subcommand(profile, "restart")):
-        return None
-    exit_code = proc.poll()
-    if not exit_code:
-        return None
-    return {"pid": proc.pid, "exit_code": exit_code, "reason": _restart_log_last_line(proc.pid) or f"exit code {exit_code}"}
 
 
 def _split_text_for_speak_stream(text: str, cap: int) -> list:

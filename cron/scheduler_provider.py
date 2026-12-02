@@ -401,7 +401,7 @@ def resolve_cron_scheduler() -> CronScheduler:
     if not name or name in ("builtin", "in-process", "inprocess"):
         return InProcessCronScheduler()
 
-    # LINA carries no external cron providers (plugins/cron_providers is in prune-list.txt).
+    # LINA carries no external cron providers.
     logger.warning("cron.provider '%s' not found; using built-in ticker", name)
     return InProcessCronScheduler()
 

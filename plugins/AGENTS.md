@@ -37,8 +37,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 - **No new third-party-product plugins (June 2026).** Observability/metrics backends, vendor SaaS
   connectors, analytics dashboards, paid-service tie-ins ship outside LINA (an MCP server or a
   skill). Reason: every absorbed product is our maintenance burden against a fast-moving core for a
-  backend we don't own. `kanban/`, `disk-cleanup/` are precedent, not an invitation. Closing such a
-  PR is a coupling decision, not a quality judgment.
+  backend we don't own. Closing such a PR is a coupling decision, not a quality judgment.
 
 ## Plugin kinds and their discovery systems
 

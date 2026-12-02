@@ -38,32 +38,6 @@ def write_config(home: Path, port: int) -> None:
     (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")  # JSON is YAML
 
 
-async def _close_code(ws, seconds=10):
-    """The code the server closed *ws* with, reading past any frames it sends first."""
-    from websockets.exceptions import ConnectionClosed
-
-    try:
-        async with asyncio.timeout(seconds):
-            while True:
-                await ws.recv()
-    except ConnectionClosed as exc:
-        return exc.rcvd.code if exc.rcvd else None
-    except TimeoutError:
-        return "open"
-
-
-async def _upgrade(url, **kwargs):
-    """``"accepted"``, or the HTTP status of a refused upgrade."""
-    from websockets.asyncio.client import connect
-    from websockets.exceptions import InvalidStatus
-
-    try:
-        async with connect(url, **kwargs):
-            return "accepted"
-    except InvalidStatus as exc:
-        return exc.response.status_code
-
-
 def _refusal(response):
     """Status and error kind of a refused request, so the report never carries a credential."""
     try:
@@ -78,71 +52,48 @@ async def across_sign_out(runner, origin, ask):
     from websockets.asyncio.client import connect
 
     from gateway.runtime_bootstrap import TicketStore
-    from hermes_cli import web_host_terminal
     from tests.gateway.fixtures.local_recovery_probe import rpc
 
-    # A harmless program stands in for the user's login shell.
-    web_host_terminal.shell_spec = lambda: ([sys.executable, "-c", "import time; time.sleep(120)"], "python")
-    sockets = origin.replace("http:", "ws:")
     page = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}  # the Webapp's own page
     report = {}
-
-    def chat_protocols(value):
-        return ["hermes-gateway-v1", f"hermes-gateway-ticket.{value}"]
 
     async def sign_in(browser):
         signed_in = await browser.post("/auth/password-login", headers=page,
                                        json={"provider": "basic", "username": USER, "password": PASSWORD})
         return signed_in.status_code
 
-    async def ticket(browser, socket):
-        minted = await browser.post(f"/api/webapp/socket-ticket?socket={socket}", headers=page)
-        return minted.json()["ticket"] if minted.status_code == 200 else None
-
     authority = runner.session_authority
     runner.session_ticket_store = TicketStore("webapp-gated", frozenset({authority.profile_id}))
     native_ticket = runner.session_ticket_store.mint(
         profile_id=authority.profile_id, subject="fixture-same-user", purpose="interactive")
     async with httpx.AsyncClient(base_url=origin, timeout=20) as browser:
-        report["before_sign_in"] = _refusal(await browser.get("/api/sessions"))
+        report["before_sign_in"] = _refusal(await browser.get("/api/desk"))
         report["sign_in_status"] = await sign_in(browser)
-        report["sessions_before"] = (await browser.get("/api/sessions")).status_code
+        report["desk_before"] = (await browser.get("/api/desk")).status_code
         report["me_before"] = (await browser.get("/api/auth/me")).status_code
         stolen = dict(browser.cookies.items())
-        unused_terminal_ticket = await ticket(browser, "host-terminal")
-        async with connect(f"{sockets}/api/ws?native_dial=browser", origin=origin,
-                           subprotocols=chat_protocols(await ticket(browser, "gateway"))) as chat, \
-                connect(f"{sockets}/api/host-terminal?ticket={await ticket(browser, 'host-terminal')}",
-                        origin=origin) as terminal, \
-                connect(f"{sockets}/api/ws", subprotocols=chat_protocols(native_ticket)) as native:
-            report["terminal_open"] = (await terminal.recv()).startswith(web_host_terminal.META_PREFIX)
-            report["chat_open"] = "result" in await rpc(chat, "session.list")
+        async with connect(f"{origin.replace('http:', 'ws:')}/api/ws",
+                           subprotocols=["hermes-gateway-v1", f"hermes-gateway-ticket.{native_ticket}"]) as native:
             answer = ask("webapp-sign-out")
             report["sign_out_ok"] = answer["ok"]
             report["sign_out_result"] = answer.get("result")
-            report["chat_close"] = await _close_code(chat)
-            report["terminal_close"] = await _close_code(terminal)
             report["native_answers"] = "result" in await rpc(native, "session.list")
-        report["sessions_after"] = _refusal(await browser.get("/api/sessions"))
+        report["desk_after"] = _refusal(await browser.get("/api/desk"))
         report["me_after"] = _refusal(await browser.get("/api/auth/me"))
-        report["page_after"] = _refusal(await browser.get("/", follow_redirects=False))
-        report["terminal_ticket_after"] = _refusal(
-            await browser.post("/api/webapp/socket-ticket?socket=host-terminal", headers=page))
-        report["old_terminal_ticket_after"] = await _upgrade(
-            f"{sockets}/api/host-terminal?ticket={unused_terminal_ticket}", origin=origin)
+        report["page_after"] = _refusal(await browser.get("/app/", follow_redirects=False))
         async with httpx.AsyncClient(base_url=origin, timeout=20, cookies=stolen) as replay:
-            report["replayed_cookies_after"] = _refusal(await replay.get("/api/sessions"))
+            report["replayed_cookies_after"] = _refusal(await replay.get("/api/desk"))
         # The provider tokens those cookies held, presented on their own as a native app would.
         # The Webapp's listener names its cookies for the gateway (``hermes_session_at_<gateway>``).
         access, refresh = (next(value for key, value in stolen.items() if key.startswith(f"{name}_")).strip('"')
                            for name in ("hermes_session_at", "hermes_session_rt"))
         async with httpx.AsyncClient(base_url=origin, timeout=20) as thief:
             report["stolen_access_token_after"] = _refusal(
-                await thief.get("/api/sessions", headers={"Authorization": "Bearer " + access}))
+                await thief.get("/api/desk", headers={"Authorization": "Bearer " + access}))
             report["stolen_refresh_token_after"] = _refusal(
                 await thief.post("/auth/native/refresh", json={"refresh_token": refresh}))
         report["sign_in_again_status"] = await sign_in(browser)
-        report["sessions_after_sign_in_again"] = (await browser.get("/api/sessions")).status_code
+        report["desk_after_sign_in_again"] = (await browser.get("/api/desk")).status_code
     return report
 
 
