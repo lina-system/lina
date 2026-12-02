@@ -30,7 +30,7 @@ pub struct Http {
     /// Set when the server says its tool list changed.
     changed: Arc<AtomicBool>,
     /// The stored sign-in, for a server with `auth: "oauth"`; shared with a refresh that outlives its request.
-    oauth: Option<Arc<OAuth>>,
+    sign_in: Option<Arc<OAuth>>,
 }
 
 fn show(error: reqwest::Error) -> String {
@@ -41,7 +41,7 @@ impl Http {
     pub fn new(
         url: &str,
         headers: &BTreeMap<String, String>,
-        oauth: Option<OAuth>,
+        sign_in: Option<OAuth>,
         changed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let mut map = HeaderMap::new();
@@ -60,13 +60,13 @@ impl Http {
             version: Mutex::new(None),
             next: AtomicU64::new(1),
             changed,
-            oauth: oauth.map(Arc::new),
+            sign_in: sign_in.map(Arc::new),
         })
     }
 
     /// The tokens it holds now, for the server to mask.
     pub fn secrets(&self) -> Vec<String> {
-        self.oauth
+        self.sign_in
             .as_deref()
             .map(OAuth::secrets)
             .unwrap_or_default()
@@ -75,16 +75,16 @@ impl Http {
     /// Sends one message and returns its answer when the server took it. With OAuth on, a refused token is replaced
     /// and the message sent once more; a second refusal means the stored sign-in is no good.
     async fn post(&self, body: &Value) -> Result<Response, String> {
-        let Some(oauth) = &self.oauth else {
+        let Some(sign_in) = &self.sign_in else {
             return accepted(self.send(body, None).await?);
         };
-        let bearer = oauth.bearer();
+        let bearer = sign_in.bearer();
         let response = self.send(body, Some(&bearer)).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return accepted(response);
         }
-        oauth.refused(&self.client, &bearer).await?;
-        let response = self.send(body, Some(&oauth.bearer())).await?;
+        sign_in.refused(&self.client, &bearer).await?;
+        let response = self.send(body, Some(&sign_in.bearer())).await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(oauth::REFUSED.to_owned());
         }
