@@ -15,7 +15,7 @@ mod stdio;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::future;
@@ -191,16 +191,15 @@ impl Asker {
 /// The tools of every server that started, in the file's order, as one conversation is offered them.
 type Offer = Vec<(Arc<Server>, Vec<Named>)>;
 
-/// What a new conversation is offered, and what each conversation so far was offered at its first turn.
-struct Offers {
-    latest: Arc<Offer>,
-    /// Kept until the core restarts, so a conversation's tool definitions never change.
-    held: HashMap<Uuid, Arc<Offer>>,
-}
-
 /// The servers that started, shared by every turn.
 pub struct Servers {
-    offers: tokio::sync::Mutex<Offers>,
+    /// What each conversation so far was offered at its first turn, kept until the core restarts, so a conversation's
+    /// tool definitions never change. Never held across an await: a turn of a conversation that holds an offer does
+    /// not wait while a server lists its tools again.
+    held: Mutex<HashMap<Uuid, Arc<Offer>>>,
+    /// What a new conversation is offered. Held while changed servers list their tools again, so new conversations
+    /// that meet there wait for one another.
+    latest: tokio::sync::Mutex<Arc<Offer>>,
 }
 
 impl Servers {
@@ -241,10 +240,8 @@ impl Servers {
         }))
         .await;
         Self {
-            offers: tokio::sync::Mutex::new(Offers {
-                latest: Arc::new(named(started.into_iter().flatten())),
-                held: HashMap::new(),
-            }),
+            held: Mutex::default(),
+            latest: tokio::sync::Mutex::new(Arc::new(named(started.into_iter().flatten()))),
         }
     }
 
@@ -269,52 +266,64 @@ impl Servers {
     /// The offer this conversation holds; a new conversation holds the latest, made again first when a server said
     /// its tools changed.
     async fn offer(&self, conversation: Uuid) -> Arc<Offer> {
-        let mut offers = self.offers.lock().await;
-        if let Some(offer) = offers.held.get(&conversation) {
+        if let Some(offer) = self.held().get(&conversation) {
             return Arc::clone(offer);
         }
-        if offers
-            .latest
+        let mut latest = self.latest.lock().await;
+        if latest
             .iter()
             .any(|(server, _)| server.changed.load(Ordering::Relaxed))
         {
-            let listed = future::join_all(offers.latest.iter().map(|(server, named)| async move {
+            let listed = future::join_all(latest.iter().map(|(server, named)| async move {
                 let last = || named.iter().map(|(_, tool)| tool.clone()).collect();
-                let listed = match Notice::take(&server.changed) {
-                    Some(notice) => match server.list_again(named).await {
-                        Some(listed) => {
-                            notice.done();
-                            listed
-                        }
-                        None => last(),
-                    },
-                    None => last(),
+                let Some(notice) = Notice::take(&server.changed) else {
+                    return (Arc::clone(server), last(), None);
                 };
-                (Arc::clone(server), listed)
+                match server.list_again(named).await {
+                    Some(listed) => (Arc::clone(server), listed, Some(notice)),
+                    // The notice drops here, which sets it again.
+                    None => (Arc::clone(server), last(), None),
+                }
             }))
             .await;
-            offers.latest = Arc::new(named(listed));
+            let mut notices = Vec::new();
+            let listed: Vec<_> = listed
+                .into_iter()
+                .map(|(server, listed, notice)| {
+                    notices.extend(notice);
+                    (server, listed)
+                })
+                .collect();
+            *latest = Arc::new(named(listed));
+            // Spent only now that the lists are taken: a turn dropped while any server still listed spends none.
+            notices.into_iter().for_each(Notice::done);
         }
-        let latest = Arc::clone(&offers.latest);
-        offers.held.insert(conversation, Arc::clone(&latest));
-        latest
+        Arc::clone(
+            self.held()
+                .entry(conversation)
+                .or_insert_with(|| Arc::clone(&latest)),
+        )
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<Offer>>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// A server's list-changed notice, taken by the listing that answers it: cleared while the list is fetched, and set again
 /// when the listing fails or is dropped before its list is taken, so the next new conversation lists again. A notice
 /// that comes while the list is fetched stays set.
-struct Notice<'a> {
-    changed: &'a AtomicBool,
+struct Notice {
+    changed: Arc<AtomicBool>,
     taken: bool,
 }
 
-impl<'a> Notice<'a> {
+impl Notice {
     /// The notice, when one is set.
-    fn take(changed: &'a AtomicBool) -> Option<Self> {
+    fn take(changed: &Arc<AtomicBool>) -> Option<Self> {
         if changed.swap(false, Ordering::Relaxed) {
             Some(Self {
-                changed,
+                changed: Arc::clone(changed),
                 taken: false,
             })
         } else {
@@ -328,7 +337,7 @@ impl<'a> Notice<'a> {
     }
 }
 
-impl Drop for Notice<'_> {
+impl Drop for Notice {
     fn drop(&mut self) {
         if !self.taken {
             self.changed.store(true, Ordering::Relaxed);
@@ -1065,7 +1074,7 @@ mod tests {
 
     #[test]
     fn a_list_changed_notice_is_spent_only_when_its_list_is_taken() {
-        let changed = AtomicBool::new(true);
+        let changed = Arc::new(AtomicBool::new(true));
 
         let failed = Notice::take(&changed).unwrap();
         drop(failed);

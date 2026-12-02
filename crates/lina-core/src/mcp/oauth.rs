@@ -342,10 +342,13 @@ mod tests {
 
         assert_eq!(sign_in.bearer(), "new-access");
         let secrets = sign_in.secrets();
-        for token in ["old-access", "old-refresh", "new-access", "new-refresh"] {
+        for (place, held) in ["old-access", "old-refresh", "new-access", "new-refresh"]
+            .into_iter()
+            .enumerate()
+        {
             assert!(
-                secrets.iter().any(|secret| secret == token),
-                "{token} is not masked"
+                secrets.iter().any(|kept| kept == held),
+                "the mask lacks entry {place} of the four"
             );
         }
         fs::remove_dir_all(&home).unwrap();
