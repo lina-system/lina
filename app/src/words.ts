@@ -275,7 +275,7 @@ export const W = {
   /** The person, in the sidebar's footer: the contract carries no name for them. */
   me: "나",
   desk: "데스크",
-  /** The one line of a screen that is not built yet (the to-do list, the Desk). */
+  /** The one line of a screen that is not built yet (the Desk). */
   soon: "준비 중",
   today: "오늘",
   todayDecide: (n: number) => `결정 필요 ${n}`,
@@ -287,6 +287,16 @@ export const W = {
   readAll: "모두 읽음",
   unread: (n: number) => `안 읽음 ${n}`,
   close: "닫기",
+  /** The to-do list (lina-app#295): its group after 오늘 and 이번 주, the dated ones after this week and the person's own with no date. */
+  todoLater: "나중",
+  /** Who keeps a to-do, on its row opened in place. */
+  kept: (name: string) => `${name} 챙김`,
+  /** The panel's control that opens its chat in the main area. */
+  panelWide: "크게 보기",
+  /** A count that may not be all: the finished rows while a page more may remain. */
+  atLeast: (n: number) => `${n}+`,
+  /** The finished fold's last row: reads a page more. */
+  readMore: "더 보기",
   quickAdd: "할 일 추가",
   quickAddField: "할 일",
   save: "저장",
@@ -328,7 +338,6 @@ export const W = {
   latest: (time: string) => `최근 활동 ${time}`,
   allAgents: "전체",
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,
-  took: (time: string) => `소요 ${time}`,
   record: "기록",
   toolSteps: (n: number) => `도구 사용 ${n}번`,
   repeated: (n: number) => `×${n}`,
@@ -420,6 +429,12 @@ export const W = {
   rollbackOne: "한 단계 되돌리기",
   rollbackQuestion: "이전 설정으로 되돌립니다. 되돌리기도 기록에 남습니다.",
   rollbackConfirm: "이전 설정으로 되돌리기",
+
+  // lina-app#293: the card.
+  /** A stuck goal's status line says so first, then how it is being handled. */
+  stuck: "문제 생김",
+  /** Under a question's tiles while two or more questions wait for its goal: answers each with its recommendation. */
+  restAsRecommended: "나머지는 추천대로",
 
   // lina-app#153: the detail frame, UI QA round 5.
   /** An answered decision's slot: its question and the owner's answer (`질문 · 답`). */

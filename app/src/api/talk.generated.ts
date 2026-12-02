@@ -124,7 +124,7 @@ export interface components {
             /** @enum {string} */
             event: "assistant.delta";
         };
-        /** @description The core only. A tool asks the owner a question; the turn waits with no time limit. The answer goes to `POST /clarify/{request_id}` of `docs/api/approval-client.yaml` and becomes the tool's result. The owner may answer in their own words whatever choices are offered. It comes before the `tool.started` of the call that asked. */
+        /** @description The core only. A tool asks the owner a question; the turn waits up to the question limit, then ends and the question becomes the owner's to-do on the work view. The answer goes to `POST /clarify/{request_id}` of `docs/api/approval-client.yaml` and becomes the tool's result. The owner may answer in their own words whatever choices are offered. It comes before the `tool.started` of the call that asked. */
         ClarifyRequestEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 /** @description The offered answers; empty for a free-form question. */

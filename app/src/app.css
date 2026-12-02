@@ -1741,6 +1741,20 @@ button:disabled {
   }
 }
 
+/* The card a chat opens at from the to-do list (lina-app#295): an outline that fades. */
+.item-card.is-marked {
+  animation: card-mark 1.6s ease-out;
+}
+
+@keyframes card-mark {
+  from {
+    outline: 2px solid var(--accent);
+  }
+  to {
+    outline: 2px solid transparent;
+  }
+}
+
 /* The reply's markdown (src/markdown.tsx). A code block and a table scroll sideways inside the bubble, never the page. */
 .md > * + * {
   margin-top: 6px;
@@ -3713,54 +3727,9 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   gap: 2px;
 }
 
-.report-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: min(100%, 360px);
-  min-height: var(--row);
-  margin: 4px 0;
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: var(--line) solid var(--separator);
-  background: var(--bg);
-  color: var(--label);
-  text-decoration: none;
-}
-
-.report-card:hover {
-  background: color-mix(in srgb, var(--label) 4%, var(--bg));
-}
-
-.report-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.report-card-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
-.report-card-lines {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.report-card-title {
-  font-weight: 600;
-}
-
-.report-card-meta {
-  font-size: var(--text-small);
-  color: var(--label-2);
+.talk-turn > .report-card {
+  width: 460px;
+  max-width: 100%;
 }
 
 .report-cards {
@@ -3769,9 +3738,300 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   gap: 6px;
 }
 
-.report-cards .report-card {
-  max-width: none;
-  margin: 0;
+/* The card (lina-app#293): one item as a full-width row in the chat column, its mark, a large title and one status
+   line, a question's tiles under it, a done card's file under a line. A report card is the same row. */
+.talk-card {
+  min-width: 0;
+}
+
+.talk-card:empty {
+  display: none;
+}
+
+.item-card {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 460px;
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--label);
+  text-decoration: none;
+  overflow: hidden;
+}
+
+a.item-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.item-card-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+}
+
+@media (hover: hover) {
+  .item-card-row:hover {
+    background: var(--fill);
+  }
+}
+
+.item-card-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.item-card-title {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The title is the row's one tap: its hit area covers the row, and the checkbox stands above it. */
+button.item-card-title {
+  cursor: pointer;
+}
+
+button.item-card-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+button.item-card-title:focus-visible {
+  outline: none;
+}
+
+button.item-card-title:focus-visible::after {
+  border-radius: 13px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A question's sentence may take two lines. */
+.item-card.is-question .item-card-title {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.item-card.is-struck .item-card-title {
+  color: var(--label-2);
+  text-decoration: line-through;
+}
+
+/* A folded card is one line: the question gives way first, so the answer after it stays in sight. */
+.item-card.is-folded .item-card-text {
+  flex-direction: row;
+  font-size: 15px;
+}
+
+.item-card.is-folded .item-card-title {
+  min-width: 3em;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.item-card-answer {
+  flex: none;
+  max-width: calc(100% - 3em);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.item-card-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 1px;
+  color: var(--label-2);
+  font-size: 14px;
+}
+
+.item-card-status > .mark {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+/* The marks: the checkbox is the only control; the question's dashed circle and the others are not. */
+.item-card-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid var(--label-3);
+  border-radius: 50%;
+  background: none;
+}
+
+.item-card-mark.is-checkbox {
+  position: relative;
+  z-index: 1;
+  cursor: pointer;
+}
+
+.item-card-mark.is-question {
+  border-style: dashed;
+}
+
+/* A task is a step, smaller than the circle the person ticks. */
+.item-card-mark.is-task {
+  width: 18px;
+  height: 18px;
+  border-width: 1.5px;
+}
+
+.item-card-mark.is-going {
+  border-color: var(--accent);
+}
+
+.item-card-mark.is-done,
+.item-card-mark.is-passed {
+  border-color: #34c759;
+  background: #34c759 center / 14px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E");
+}
+
+.item-card-mark.is-task.is-passed {
+  background-size: 10px;
+}
+
+.item-card-mark.is-report {
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.item-card-ring {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.item-card-ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+
+.item-card-ring-track {
+  stroke: var(--fill);
+}
+
+.item-card-ring-fill {
+  stroke: var(--dot, var(--label-3));
+}
+
+/* A question's options: one tile per line, pictures two in a row; the recommended one first and filled. */
+.item-card-tiles {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px;
+}
+
+.item-card-tiles.is-pictures {
+  grid-template-columns: 1fr 1fr;
+}
+
+.item-card-tile {
+  display: block;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--separator);
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--label);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item-card-tiles.is-pictures .item-card-tile {
+  padding: 8px;
+}
+
+.item-card-tile > img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.item-card-tile.is-recommended {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.item-card-tile:disabled,
+.item-card-rest:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.item-card-rest {
+  display: block;
+  margin: 0 14px 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.item-card-file {
+  display: block;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  border-top: 1px solid var(--separator);
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.item-card > .write-error {
+  margin: 0 14px 12px;
 }
 
 /* The viewer. Three text sizes; the line spacing and heading steps follow the size. */
@@ -4575,4 +4835,92 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 
 .token-entry > .note.is-inline {
   flex: none;
+}
+
+/* The to-do list (lina-app#295). A row's line: its card's mark (lina-app#293), a control of its own when it is the
+   checkbox, then the row's button. */
+.row > .todo-line {
+  display: flex;
+  align-items: center;
+  padding-left: var(--inset);
+}
+
+.todo-line > .row-button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: var(--row);
+  padding: 6px var(--inset) 6px 10px;
+  text-align: left;
+  transition: background-color var(--motion);
+}
+
+@media (hover: hover) {
+  .todo-line > .row-button:hover {
+    background: var(--fill);
+  }
+}
+
+/* A to-do's goal, a grey tag cut at its width. */
+.todo-goal {
+  flex: 0 1 auto;
+  max-width: 30%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--fill);
+  color: var(--label-2);
+  font-weight: 400;
+}
+
+/* A goal's status on the right of its row. */
+.goal-status {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+
+/* An agent's heading opens its chat: the head's own words, after its face. */
+.todo-agent-head > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+}
+
+/* The panel beside the list on a wide window, as wide as a detail beside a list: its head stays, its chat or detail
+   scrolls under it. */
+.todo-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.todo-panel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px var(--inset);
+  border-bottom: var(--line) solid var(--separator);
+}
+
+.todo-panel-head > .talk-head {
+  flex: 1;
+}
+
+.todo-panel-head h2 {
+  min-width: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.todo-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }

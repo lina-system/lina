@@ -2,15 +2,11 @@ import type { ComponentChildren } from "preact";
 import { finalItems } from "../api/client";
 import { wholeTitle } from "../model";
 import { story } from "../model/story";
-import { href, navigate } from "../router";
+import { href } from "../router";
 import { clockAt } from "../time";
+import { openDetail } from "../ui/card";
 import { agentName, Box, useApp } from "../ui/parts";
 import { glossaryToolName, SEP, W } from "../words";
-
-/** Opens an item's detail: the one entry for whatever shows an item (a card, the right panel). */
-export function openDetail(id: string): void {
-  navigate({ name: "item", id });
-}
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   return (

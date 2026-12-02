@@ -4760,6 +4760,192 @@ const drivers = {
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
   },
 
+  // lina-app#293: an item's card in the chat, on the synthetic cards (`&cards=demo`): its row and marks, the ring, the
+  // checkbox's pause, a question's tiles, the rest control, a typed answer, the folded line, the file strip and the
+  // report row. The writes are read back from the record (window.__linaScene).
+  "item-card": async (page, step) => {
+    const card = (id) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
+    const row = (id) => page.evaluate((id) => window.__linaScene.rows.find((each) => each.id === id), id);
+    const open = async () => {
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      await card("c-ask-3").waitFor({ timeout: 10_000 });
+    };
+    const folded = async (id) => {
+      await card(id).getByRole("group").waitFor({ state: "detached", timeout: 10_000 });
+      return card(id).evaluate((element) => ({ folded: element.classList.contains("is-folded"), text: element.innerText.replace(/\s+/g, " ").trim(), size: getComputedStyle(element.querySelector(".item-card-title")).fontSize, check: element.querySelector(".item-card-mark").classList.contains("is-done") }));
+    };
+    await step("open the first agent's window on the cards: the row's frame, title and status line", async () => {
+      await open();
+      const look = await card("c-todo").evaluate((element) => {
+        const style = (node) => getComputedStyle(node);
+        const rowNode = element.querySelector(".item-card-row");
+        const title = element.querySelector(".item-card-title");
+        const status = element.querySelector(".item-card-status");
+        const face = status.firstElementChild.getBoundingClientRect();
+        const column = element.closest("[data-testid=agent-talk] .talk").getBoundingClientRect().width;
+        return {
+          width: Math.round(element.getBoundingClientRect().width), column: Math.round(column), border: `${style(element).borderTopWidth} ${style(element).borderTopStyle}`, radius: style(element).borderTopLeftRadius,
+          padding: `${style(rowNode).paddingTop} ${style(rowNode).paddingLeft}`, gap: Math.round(title.getBoundingClientRect().left - element.querySelector(".item-card-mark").getBoundingClientRect().right),
+          title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, face: `${Math.round(face.width)}x${Math.round(face.height)}`, faceFirst: status.firstElementChild.classList.contains("mark"),
+        };
+      });
+      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "14px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
+      check(look.padding === "13px 14px" && look.gap === 12 && look.title === "17px 600" && look.status === "14px" && look.face === "18x18" && look.faceFirst, "the row reads " + JSON.stringify(look));
+      return JSON.stringify(look);
+    });
+    await step("read the marks: checkbox, question's circle, rings, done check; no chevron, count or time on a face", async () => {
+      const marks = await page.evaluate(() => {
+        const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
+        const box = (node) => node.getBoundingClientRect();
+        const style = (node) => getComputedStyle(node);
+        const checkbox = of("c-todo").querySelector(".item-card-mark");
+        const question = of("c-ask-1").querySelector(".item-card-mark");
+        const ring = (id) => {
+          const svg = of(id).querySelector(".item-card-ring");
+          const fill = svg.querySelector(".item-card-ring-fill");
+          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : style(svg.querySelector(".item-card-ring-track")).strokeWidth, colour: fill ? style(fill).stroke : null };
+        };
+        const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
+        return {
+          checkbox: { tag: checkbox.tagName, size: `${Math.round(box(checkbox).width)}x${Math.round(box(checkbox).height)}`, border: `${style(checkbox).borderTopWidth} ${style(checkbox).borderTopStyle}`, radius: style(checkbox).borderTopLeftRadius },
+          question: { tag: question.tagName, size: `${Math.round(box(question).width)}x${Math.round(box(question).height)}`, border: `${style(question).borderTopWidth} ${style(question).borderTopStyle}`, focusable: question.tabIndex >= 0 },
+          agentColour: style(document.querySelector("[data-testid=agent-talk] .item-card-status .mark")).backgroundColor,
+          G6: ring("G6"), G7: ring("G7"), G8: ring("G8"),
+          G8status: of("G8").querySelector(".item-card-status > .one-line").innerText.trim(),
+          G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), divider: `${style(of("G9").querySelector(".item-card-file")).borderTopWidth} ${style(of("G9").querySelector(".item-card-file")).borderTopStyle}` },
+          goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(/\s+/g, " ").trim()),
+          chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
+          timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
+        };
+      });
+      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "26x26" && marks.checkbox.border === "2px solid" && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
+      check(marks.question.tag !== "BUTTON" && marks.question.size === "26x26" && marks.question.border === "2px dashed" && !marks.question.focusable, "the question's mark is " + JSON.stringify(marks.question));
+      check(marks.G6.size === "28x28" && marks.G6.part === 0 && marks.G6.stroke === "4px", "the goal before its plan has the ring " + JSON.stringify(marks.G6));
+      check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
+      check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
+      check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));
+      check(marks.goalFaces.every((face) => !/\d/.test(face.replace(/\.pdf$/, ""))), "a goal's card shows a number: " + JSON.stringify(marks.goalFaces));
+      check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
+      return JSON.stringify(marks);
+    });
+    await step("read the questions: tiles, the recommended one first and filled, pictures two in a row, the rest control", async () => {
+      const asks = await page.evaluate(() => {
+        const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
+        const style = (node) => getComputedStyle(node);
+        const tiles = (id) => [...of(id).querySelectorAll(".item-card-tile")];
+        const filled = (node) => style(node).backgroundColor !== style(of("c-ask-3").querySelector(".item-card-tile")).backgroundColor;
+        const text = tiles("c-ask-1").map((node) => node.getBoundingClientRect());
+        const pictures = tiles("c-ask-2").map((node) => node.getBoundingClientRect());
+        const images = [...of("c-ask-2").querySelectorAll(".item-card-tile img")].map((node) => node.getBoundingClientRect());
+        const title = of("c-ask-1").querySelector(".item-card-title");
+        return {
+          text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius,
+          textGap: Math.round(text[1].top - text[0].bottom), onePerLine: text.every((each, index) => index === 0 || each.top >= text[index - 1].bottom),
+          pictures: tiles("c-ask-2").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
+          pictureAbove: images.every((image, index) => image.bottom <= tiles("c-ask-2")[index].querySelector("span").getBoundingClientRect().top + 1), ratios: images.map((image) => Number((image.width / image.height).toFixed(2))),
+          plain: tiles("c-ask-3").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")),
+          rest: ["c-ask-1", "c-ask-2", "c-ask-3"].filter((id) => [...of(id).querySelectorAll("button")].some((node) => node.innerText.trim() === "나머지는 추천대로")),
+          status: ["c-todo", "c-ask-1", "c-ask-3"].map((id) => of(id).querySelector(".item-card-status > .one-line").innerText.trim()),
+          titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
+          fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
+        };
+      });
+      check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "12px" && asks.textGap === 10 && asks.onePerLine, "the text tiles read " + JSON.stringify(asks));
+      check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 10 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
+      check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
+      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status[0]) && asks.status[1] === "가족 사진첩 정리" && asks.status[2] === asks.status[0].split(" · ")[1], "the status lines read " + JSON.stringify(asks.status));
+      check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
+      return JSON.stringify(asks);
+    });
+    await step("tick the to-do and take it back within the pause: nothing is sent", async () => {
+      const box = card("c-todo").getByRole("button", { name: "세탁소 옷 찾기 완료로 표시" });
+      await box.click();
+      const shown = { pressed: await box.getAttribute("aria-pressed"), struck: await card("c-todo").locator(".item-card-title").evaluate((node) => getComputedStyle(node).textDecorationLine) };
+      await page.waitForTimeout(800);
+      await box.click();
+      await page.waitForTimeout(2_700);
+      const record = await row("c-todo");
+      check(shown.pressed === "true" && shown.struck === "line-through", "the tick did not show at once: " + JSON.stringify(shown));
+      check((await box.getAttribute("aria-pressed")) === "false" && record.state === "waiting" && record.todo.answer === null, `after taking it back: pressed ${await box.getAttribute("aria-pressed")}, record ${record.state}, answer ${record.todo.answer}`);
+      return `tick ${JSON.stringify(shown)}, taken back at 0.8 s; 3.5 s later the record is ${record.state}, answer ${record.todo.answer}`;
+    });
+    await step("tick the to-do and leave it: the answer goes after 2.5 s, the to-do is done and stays done", async () => {
+      const node = await card("c-todo").elementHandle();
+      await card("c-todo").getByRole("button", { name: "세탁소 옷 찾기 완료로 표시" }).click();
+      await page.waitForTimeout(1_800);
+      const before = await row("c-todo");
+      await page.waitForFunction(() => window.__linaScene.rows.find((each) => each.id === "c-todo").state === "done", null, { timeout: 3_000 });
+      const after = await row("c-todo");
+      await card("c-todo").locator(".item-card-mark.is-done").waitFor({ timeout: 5_000 });
+      const look = await card("c-todo").evaluate((element) => ({ mark: element.querySelector(".item-card-mark").tagName, struck: getComputedStyle(element.querySelector(".item-card-title")).textDecorationLine, controls: element.querySelectorAll(".item-card-row button").length }));
+      check(before.state === "waiting" && before.todo.answer === null, `at 1.8 s the record is already ${before.state}`);
+      check(after.todo.answer === "" && after.todo.answered_by === "person", "the answer recorded is " + JSON.stringify(after.todo.answer));
+      check(look.mark === "SPAN" && look.struck === "line-through" && look.controls === 1 && (await node.evaluate((element) => element.isConnected)), "the done to-do reads " + JSON.stringify(look));
+      await page.waitForTimeout(1_000);
+      const later = await row("c-todo");
+      check(later.state === "done", "the to-do reopened: " + later.state);
+      return `at 1.8 s ${before.state}; then ${after.state} with answer ""; the mark a ${look.mark} check, the title struck, the same card in place; a second later still ${later.state}`;
+    });
+    await step("answer the text question by a tile: it folds in place to one line with the check", async () => {
+      await card("c-ask-1").getByRole("button", { name: "친구까지", exact: true }).click();
+      const look = await folded("c-ask-1");
+      const record = await row("c-ask-1");
+      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === "15px" && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check((await card("c-ask-2").getByRole("button", { name: "나머지는 추천대로" }).count()) === 0, "the rest control stays with one question left on the goal");
+      return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
+    });
+    await step("answer the question with no goal by a line typed in the chat", async () => {
+      await page.getByRole("textbox", { name: "메시지" }).fill("화요일 오전이 좋아요");
+      await page.getByRole("textbox", { name: "메시지" }).press("Enter");
+      const look = await folded("c-ask-3");
+      const record = await row("c-ask-3");
+      check(record.todo.answer === "화요일 오전이 좋아요" && look.folded && look.check, `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check((await page.getByTestId("agent-talk").getByTestId("write-error").count()) === 0 && !(await page.getByTestId("agent-talk").innerText()).includes("답을 받지 못함"), "the chat shows an error after the typed answer");
+      return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
+    });
+    await step("answer the picture question by a tile", async () => {
+      await card("c-ask-2").getByRole("button", { name: "산", exact: true }).click();
+      const look = await folded("c-ask-2");
+      const record = await row("c-ask-2");
+      check(record.todo.answer.startsWith("![산](") && look.text.endsWith(" · 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
+      return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
+    });
+    await step("tap a goal's row away from its title: its detail opens", async () => {
+      await card("G7").scrollIntoViewIfNeeded();
+      const box = await card("G7").boundingBox();
+      await page.mouse.click(box.x + box.width - 12, box.y + 30);
+      await page.waitForFunction(() => location.hash === "#/goals/G7");
+      await page.goBack();
+      await card("G9").waitFor();
+      return "#/goals/G7";
+    });
+    await step("tap the done goal's file strip: its detail opens (the file view is lina-app#40's)", async () => {
+      await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
+      await page.waitForFunction(() => location.hash === "#/goals/G9");
+      await page.goBack();
+      await card("G9").waitFor();
+      return "#/goals/G9";
+    });
+    await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
+      const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");
+      const look = await report.evaluate((element) => ({ tag: element.tagName, title: element.querySelector(".item-card-title").innerText.trim(), status: element.querySelector(".item-card-status").innerText.replace(/\s+/g, " ").trim(), mark: Math.round(element.querySelector(".item-card-mark").getBoundingClientRect().width), face: element.querySelector(".item-card-status").firstElementChild.classList.contains("mark") }));
+      check(look.tag === "A" && look.title === "차트, 흐름도, 확인 기록까지" && look.status.endsWith("읽어만 보시면 돼요.") && look.face && look.mark === 26, "the report row reads " + JSON.stringify(look));
+      await report.click();
+      await page.waitForFunction(() => location.hash === "#/reports/rep_5e1f0a7c2b90");
+      return JSON.stringify(look);
+    });
+    await step("on a fresh scene, the rest control answers each open question of the goal with its recommendation", async () => {
+      await open();
+      await card("c-ask-1").getByRole("button", { name: "나머지는 추천대로" }).click();
+      const [one, two] = [await folded("c-ask-1"), await folded("c-ask-2")];
+      const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
+      check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
+      check(one.folded && two.folded && two.text.endsWith(" · 바다"), `the cards read ${one.text} and ${two.text}`);
+      return `${one.text} / ${two.text}; c-ask-3 still open`;
+    });
+  },
+
   // lina-app#50, #83, #114: the report card in the chat, the inspector beside it or the sheet over it, the reading
   // layout, images, blocks, updates and history, on the synthetic reports (`&reports=demo`).
   async reports(page, step) {
@@ -4768,12 +4954,13 @@ const drivers = {
     const BROKEN = "rep_9c2e7f41d6a3";
     const viewer = () => (wide ? page.getByTestId("report-inspector") : page.getByTestId("detail-frame"));
     const heading = () => viewer().getByRole("heading", { level: 1 });
-    await step("open the first agent's window: one card per report, title and agent, no body", async () => {
+    await step("open the first agent's window: one card per report, its conclusion and the agent, no body and no time", async () => {
       await openApp(page, "#/talk/ag-1", "&reports=demo");
       const cards = page.getByTestId("agent-talk").getByTestId("report-card");
       await cards.nth(1).waitFor({ timeout: 10_000 });
-      const lines = (await cards.allInnerTexts()).map((line) => line.replace(/\s+/g, " ").trim());
-      check(lines.length === 2 && lines[0].startsWith("가상 릴리스 변경 정리 · 중간 보고") && / · 업데이트 /.test(lines[0]), "the cards read " + JSON.stringify(lines));
+      // The same row as an item's card (lina-app#293): the summary as the title, the agent's face and name under it.
+      const lines = await cards.evaluateAll((nodes) => nodes.map((node) => [node.querySelector(".item-card-title").innerText.trim(), node.querySelector(".item-card-status > .one-line").innerText.trim()].join(" | ")));
+      check(lines.length === 2 && lines[0] === "차트, 흐름도, 확인 기록까지 | Pesk" && lines[1] === "백업 세 곳의 상태 | Pesk", "the cards read " + JSON.stringify(lines));
       const words = await page.getByTestId("agent-talk").innerText();
       check(!words.includes("묶음별 변경") && !words.includes("[[report:"), "the chat holds the report's body or its reference line");
       return lines.join(" / ");

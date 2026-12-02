@@ -2,9 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
 
 export type ListName = "inbox" | "running" | "due" | "done" | "goals" | "status" | "settings" | "today" | "talks" | "todos" | "desk";
+/**
+ * What the to-do list's panel holds (lina-app#295): an agent's chat, scrolled to a card's message when it names one, or a
+ * goal's detail.
+ */
+export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
 export type Route =
   | { readonly name: "home" }
-  | { readonly name: Exclude<ListName, "done"> }
+  | { readonly name: Exclude<ListName, "done" | "todos"> }
+  /** The to-do list, its panel open beside it when the address names one (`#/todos?chat=<agent>&card=<id>`, `?detail=<id>`). */
+  | { readonly name: "todos"; readonly panel?: TodoPanel }
   /** 완료, optionally filtered to one agent: the filter lives in the address (`#/done?agent=<id>`), never in storage. */
   | { readonly name: "done"; readonly agent?: string }
   | { readonly name: "agent" | "goal" | "item" | "card"; readonly id: string }
@@ -72,6 +79,10 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     const agent = scope.get("agent");
     const goal = scope.get("goal");
     route = { name: "group", id: parts[1], ...(agent ? { agent } : {}), ...(goal ? { goal } : {}) };
+  } else if (parts.length === 1 && parts[0] === "todos") {
+    const panel = new URLSearchParams(query);
+    const [chat, card, detail] = [panel.get("chat"), panel.get("card"), panel.get("detail")];
+    route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
   } else if (parts.length === 1 && parts[0] === "talk") route = { name: "talks" };
   else if (parts.length === 2 && parts[0] === "talk") {
     const goal = new URLSearchParams(query).get("goal");
@@ -99,6 +110,10 @@ export function href(route: Route): string {
   }
   if ("id" in route) return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
   if (route.name === "done" && route.agent) return `#/done?${new URLSearchParams({ agent: route.agent })}`;
+  if (route.name === "todos" && route.panel) {
+    const panel = route.panel;
+    return `#/todos?${new URLSearchParams(panel.kind === "detail" ? { detail: panel.id } : panel.card ? { chat: panel.agent, card: panel.card } : { chat: panel.agent })}`;
+  }
   if (route.name === "talks") return "#/talk";
   return `#/${route.name}`;
 }
@@ -230,6 +245,15 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
   else window.history.pushState(next, "", hash);
   const direction = options.direction ?? directionOf(current.stack, stack);
   for (const listener of listeners) listener(direction);
+}
+
+/**
+ * Opens the panel beside the to-do list (lina-app#295). Opened over the list alone it is a step of its own, so back
+ * closes it (on a phone, where it is the whole screen); a panel already open gives way to the next in place.
+ */
+export function openTodoPanel(panel: TodoPanel): void {
+  const shown = parse(currentHash());
+  navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });
 }
 
 /** Set by our own back (the control or the edge swipe) until its popstate arrives; a browser back is not ours. */
