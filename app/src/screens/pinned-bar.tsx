@@ -2,8 +2,6 @@ import { pinnedTodos } from "../model/todos";
 import { useApp } from "../ui/parts";
 import { W } from "../words";
 
-const MARK_MS = 1600;
-
 function scrollerOf(element: Element): HTMLElement {
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     const overflow = getComputedStyle(parent).overflowY;
@@ -15,7 +13,7 @@ function scrollerOf(element: Element): HTMLElement {
 function jumpTo(from: HTMLElement, id: string): void {
   const chat = from.closest(".agent-talk");
   if (!chat) return;
-  const card = chat.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+  const card = chat.querySelector(`[data-item="${CSS.escape(id)}"]`);
   if (!(card instanceof HTMLElement)) return;
   const scroller = scrollerOf(card);
   const cardRect = card.getBoundingClientRect();
@@ -23,8 +21,9 @@ function jumpTo(from: HTMLElement, id: string): void {
   const delta = cardRect.top - scrollerRect.top - (scrollerRect.height - cardRect.height) / 2;
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: reduce ? "auto" : "smooth" });
-  card.classList.add("is-jumped");
-  window.setTimeout(() => card.classList.remove("is-jumped"), MARK_MS);
+  card.classList.remove("is-marked");
+  void card.offsetWidth;
+  card.classList.add("is-marked");
 }
 
 export function PinnedBar({ agent }: { agent: string }) {

@@ -3490,11 +3490,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   cursor: pointer;
 }
 
-.agent-talk [data-item-id].is-jumped {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pinned-bar > summary::before {
     transition: none;

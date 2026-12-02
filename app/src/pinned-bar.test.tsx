@@ -53,7 +53,7 @@ test("a chat whose agent waits on the person for two to-dos shows both, folds, j
   expect(bar.hasAttribute("open")).toBe(false);
 
   const card = document.createElement("div");
-  card.dataset.itemId = "T2";
+  card.dataset.item = "T2";
   card.textContent = FIRST;
   turns.append(card);
   const scroll = scrollBox(turns);
@@ -61,7 +61,7 @@ test("a chat whose agent waits on the person for two to-dos shows both, folds, j
   fireEvent.click(summary);
   fireEvent.click(within(bar).getByRole("button", { name: FIRST }));
   expect(scroll.top).toBe(620);
-  expect(card.classList.contains("is-jumped")).toBe(true);
+  expect(card.classList.contains("is-marked")).toBe(true);
 
   await source.answer("T3", { text: "확인" });
   await waitFor(() => {
