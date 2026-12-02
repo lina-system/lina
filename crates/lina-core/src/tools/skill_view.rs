@@ -3,8 +3,10 @@
 //! goes into that shell only, so the value is in no row, event, log line or result, and a restart forgets it as it
 //! forgets the shell.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -23,6 +25,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "skill_view",
         entry(View {
             agent: needs.agent.clone(),
+            asked: Arc::default(),
             conversation: needs.conversation,
             home: needs.services.home.clone(),
             shells: needs.services.shells.clone(),
@@ -35,6 +38,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 #[derive(Clone)]
 struct View {
     agent: AgentId,
+    /// The variable each skill's question named, for the body that takes its answer. A reply's questions are all asked
+    /// before any of its calls runs, so by then another call may have set that variable, and the skill's first unset
+    /// one is no longer the one the person answered for.
+    asked: Arc<Mutex<HashMap<String, String>>>,
     conversation: Uuid,
     home: PathBuf,
     shells: Shells,
@@ -103,8 +110,7 @@ impl View {
         }
     }
 
-    /// The first variable the skill needs that the conversation's shell does not have. The ask and the body both read
-    /// it here, so an answer goes to the variable the person was asked for.
+    /// The first variable the skill needs that the conversation's shell does not have.
     fn unset<'a>(&self, skill: &'a Skill) -> Option<&'a Required> {
         skill
             .required
@@ -125,6 +131,10 @@ impl View {
             .map(|prompt| prompt.trim().trim_end_matches('.'))
             .filter(|prompt| !prompt.is_empty())
             .unwrap_or("Enter its value");
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(skill.name.clone(), variable.name.clone());
         Some(Question::Clarify {
             question: format!(
                 "The skill '{}' needs {}. {prompt}. Your answer is kept for this conversation's terminal only and is \
@@ -148,9 +158,14 @@ impl View {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != SKIP);
-        if let (Some(value), Some(variable)) = (value, self.unset(&skill)) {
+        let asked = self
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&skill.name);
+        if let (Some(value), Some(variable)) = (value, asked) {
             self.shells
-                .export(self.conversation, self.start.clone(), &variable.name, value);
+                .export(self.conversation, self.start.clone(), &variable, value);
         }
         self.whole(&skill)
     }
