@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::{Kind, MachineId, event, lock};
+use super::{EndedBy, Kind, MachineId, NewWait, WaitId, event, lock, wait_close, wait_open};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`. A `tools`
@@ -45,6 +45,11 @@ const SEEN: &str = "UPDATE work.machines
     SET seen_at = now(),
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
     WHERE machine_id = $1";
+
+const KEEPER: &str = "SELECT keeper, name FROM work.machines WHERE machine_id = $1";
+
+const OPEN_TOOL_WAITS: &str =
+    "SELECT wait_id FROM work.waits WHERE once_key = ANY($1) AND state = 'open'";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -139,6 +144,58 @@ pub async fn machine_seen(
 ) -> Result<(), StoreError> {
     lock(transaction).await?;
     transaction.execute(SEEN, &[&machine.0, &tools]).await?;
+    Ok(())
+}
+
+/// A tool whose proof run failed on the machine, with what failed and the next step for the person.
+#[derive(Clone, Copy, Debug)]
+pub struct FailingTool<'a> {
+    pub tool: &'a str,
+    pub why: &'a str,
+    pub recommend: &'a str,
+}
+
+/// The key of the one wait a failing tool holds on a machine.
+fn tool_key(machine: MachineId, tool: &str) -> String {
+    format!("tool:{}:{tool}", machine.0)
+}
+
+/// Keeps the person's waits on the machine's tools. A failing tool opens one wait, kept by the machine's keeper; the
+/// open key makes a repeated poll open no second. A tool that passed its proof ends its wait itself.
+pub async fn machine_tools(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    passing: &[String],
+    failing: &[FailingTool<'_>],
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    if !failing.is_empty() {
+        let row = transaction.query_one(KEEPER, &[&machine.0]).await?;
+        let keeper = AgentId::new(row.get::<_, String>(0));
+        let name: String = row.get(1);
+        for failed in failing {
+            let what = format!("{} on machine {name} failed its proof run", failed.tool);
+            let key = tool_key(machine, failed.tool);
+            let new = NewWait {
+                goal: None,
+                task: None,
+                what: &what,
+                why: failed.why,
+                recommend: failed.recommend,
+                material: "",
+                awaited: None,
+                once_key: Some(&key),
+                options: &[],
+                due: None,
+            };
+            wait_open(transaction, &keeper, new).await?;
+        }
+    }
+    let keys: Vec<String> = passing.iter().map(|tool| tool_key(machine, tool)).collect();
+    for row in transaction.query(OPEN_TOOL_WAITS, &[&keys]).await? {
+        let answer = "the tool passed its proof run";
+        wait_close(transaction, WaitId(row.get(0)), answer, EndedBy::Core).await?;
+    }
     Ok(())
 }
 
