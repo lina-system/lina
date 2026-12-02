@@ -1,7 +1,7 @@
 //! The one place a hook runs: its command split into words without a shell, in a process group of its own with the
-//! environment the terminal gives a command, sent its payload on stdin and read to the end of its output, all within
-//! its timeout. However the run ends (the hook exited, it ran out of time, or a stop dropped the turn) its whole group
-//! is ended with it, so nothing a hook starts outlives the call that fired it.
+//! environment the terminal gives a command, sent its payload on stdin and followed as the terminal follows a command,
+//! all within its timeout. However the run ends (the hook exited, it ran out of time, or a stop dropped the turn) its
+//! whole group is ended with it, so nothing a hook starts outlives the call that fired it.
 
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -9,10 +9,10 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::tools::terminal::{Running, env, group};
+use crate::tools::terminal::{Running, env, follow, group};
 
 /// How one run of a hook ended.
 pub enum Ran {
@@ -64,8 +64,6 @@ pub async fn run(
         }
     };
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
     // Dropped when this returns or is dropped, which ends the group.
     let mut running = Running::new(child);
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -74,13 +72,12 @@ pub async fn run(
             // A hook that does not read its stdin closes it before the payload is written; that is no failure.
             let _ = stdin.write_all(payload).await;
         };
-        let ((), read_out, read_err, status) = tokio::join!(
-            fed,
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-            running.exited()
+        let followed = follow(
+            &mut running,
+            |read| out.extend_from_slice(read),
+            |read| err.extend_from_slice(read),
         );
-        read_out.and(read_err).and(status)
+        tokio::join!(fed, followed).1
     })
     .await;
     match ended {

@@ -279,6 +279,50 @@ sleep 300"#,
 }
 
 #[tokio::test]
+async fn a_hook_that_exits_with_a_child_holding_its_output_is_read_at_once_and_the_child_ended() {
+    let name = "hooks_background";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let log = home.join("hooks.log");
+    let guard = script(
+        &home,
+        "guard",
+        &format!(
+            r#"cat > /dev/null
+sleep 300 &
+echo "pid $!" >> '{}'
+printf '{{"decision":"block","reason":"No terminal today."}}'"#,
+            log.display()
+        ),
+    );
+    configure(
+        &home,
+        json!({"hooks": {"pre_tool_call": [{"command": guard, "timeout": 10}]}}),
+        &[("pre_tool_call", &guard)],
+    );
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![terminal("call_echo", "echo hello")]),
+        answers(),
+    ]);
+    let core = core(&database, &magpie, &home);
+    let began = Instant::now();
+
+    post(&core, "alpha", "Say hello.").await;
+
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        result(&magpie, "call_echo"),
+        json!({"error": "No terminal today."})
+    );
+    gone(&pid(&log).await).await;
+}
+
+#[tokio::test]
 async fn a_missing_command_and_stdout_that_is_not_json_are_logged_and_the_call_runs() {
     let name = "hooks_ignored";
     let database = support::database(name);
