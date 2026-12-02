@@ -30,6 +30,10 @@ Both paths answer, in this order: `403 not_owner_device` from the gate below; `4
 `<dotted path>: <why>` and ` (+N more)` when there are more; else `200` with the revision, its changes and its
 `ETag`, which is the next read's, so the app can write again with it. There is no rate limit.
 
+`GET /api/lina/work/settings` answers the revision's `ETag` to a caller the gate admits and the same tag ending in
+`-ro` to any other. A caller whose first read met a whois that failed is then not answered `304` once the gate
+admits it, and reads `writable: true`.
+
 ## What a write must pass
 
 `work/settings_check.rs` has one table for each object of the `Settings` schema in
