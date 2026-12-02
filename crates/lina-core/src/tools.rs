@@ -245,6 +245,12 @@ impl Tools {
         result
     }
 
+    /// The paths a call touches; none for a call the table refuses.
+    pub fn paths(&self, name: &str, arguments: &Value) -> Vec<PathBuf> {
+        self.check(name, arguments)
+            .map_or_else(|_| Vec::new(), |entry| (entry.sharing)(arguments).paths)
+    }
+
     /// Whether a call may have had an effect once it started; a call the table refuses never runs.
     pub fn writes(&self, name: &str, arguments: &Value) -> bool {
         self.check(name, arguments)

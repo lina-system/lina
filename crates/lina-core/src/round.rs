@@ -1,15 +1,19 @@
 //! One round: a reply that ends with tool calls. Its calls are checked and its identical calls dropped, each call is
 //! staged with its call row before any body starts, each puts its question to the person one at a time, the rest run
 //! together where they may, and their results are stored in reply order, a result with images as text and image parts.
-//! A call id the conversation already staged never runs again.
+//! A call id the conversation already staged never runs again. The shell hooks (crate::hooks) hear each call that
+//! would run before its question, and may block it or change its arguments, and each call that ran with its result.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
 
+use futures_util::future;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ask::{Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
+use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
@@ -54,6 +58,9 @@ const WITHDRAWN: &str = r#"{"error":"The person stopped the turn while this ques
 const SAID: &str = "The person answered the approval request in words instead of approving or rejecting it, so the \
                     call did not run. Act on what they said.";
 
+/// The tools whose calls edit the files they name.
+const EDITS: [&str; 2] = ["patch", "write_file"];
+
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
 const INVALID: u32 = 3;
@@ -74,6 +81,8 @@ pub struct Round {
     guard: Guard,
     /// Replies in a row whose arguments were not all JSON.
     invalid: u32,
+    /// The files the turn's patch and write_file calls edited.
+    edited: BTreeSet<PathBuf>,
 }
 
 impl Round {
@@ -82,6 +91,7 @@ impl Round {
             tools,
             guard: Guard::default(),
             invalid: 0,
+            edited: BTreeSet::new(),
         }
     }
 
@@ -92,6 +102,7 @@ impl Round {
     pub async fn take(
         &mut self,
         services: &Services,
+        at: &At<'_>,
         turn: &Turn,
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
@@ -179,10 +190,11 @@ impl Round {
         }
 
         let steered = || services.steers.waits(turn.conversation);
-        // No call runs once the person steered, so none asks.
+        // No call runs once the person steered, so no hook hears it and none asks.
         let mut replies = if steered() {
             vec![None; calls.len()]
         } else {
+            hooked(&services.hooks, at, &mut calls).await;
             self.ask(&services.questions, turn, frames, &mut calls, open)
                 .await
         };
@@ -233,6 +245,12 @@ impl Round {
                 );
             })
             .await;
+        let ran: Vec<(&Call, &Value, &Value)> = runs
+            .iter()
+            .zip(&results)
+            .map(|(index, result)| (&calls[*index].0, &calls[*index].1, result))
+            .collect();
+        self.ran(&services.hooks, at, &ran).await;
         // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
         // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
         let mut results = results.into_iter();
@@ -306,6 +324,21 @@ impl Round {
         Ok(halt.map_or(Outcome::Stored, |halt| Outcome::Halted(halt.reply())))
     }
 
+    /// Each call that ran fires post_tool_call with its result, the calls together, and the files a patch or write_file
+    /// call that did not fail edited join the turn's.
+    async fn ran(&mut self, hooks: &Hooks, at: &At<'_>, ran: &[(&Call, &Value, &Value)]) {
+        future::join_all(
+            ran.iter()
+                .map(|(call, arguments, result)| hooks.post_tool_call(at, call, arguments, result)),
+        )
+        .await;
+        for (call, arguments, result) in ran {
+            if EDITS.contains(&call.name.as_str()) && result.get("error").is_none() {
+                self.edited.extend(self.tools.paths(&call.name, arguments));
+            }
+        }
+    }
+
     /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
     /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
     /// words; the answer to a Clarify question comes back at its call's index, for the call's body. While a question
@@ -356,6 +389,25 @@ impl Round {
         }
         replies
     }
+}
+
+/// Fires pre_tool_call for each call the core has not answered, the calls together and the hooks of one call in order.
+/// A blocked call is answered with the block's message, so it never asks or runs and the model reads why; any other
+/// runs with the arguments its hooks left, which the question and the guard see too. The stored call keeps the
+/// arguments the model sent.
+async fn hooked(hooks: &Hooks, at: &At<'_>, calls: &mut [(Call, Value, Option<String>)]) {
+    future::join_all(
+        calls
+            .iter_mut()
+            .filter(|(.., answer)| answer.is_none())
+            .map(async |(call, arguments, answer)| {
+                match hooks.pre_tool_call(at, call, arguments.clone()).await {
+                    Ok(changed) => *arguments = changed,
+                    Err(message) => *answer = Some(json!({"error": message}).to_string()),
+                }
+            }),
+    )
+    .await;
 }
 
 /// The staged calls of a stopped turn become unknown, and each of `open` among them gets its row: the outcome_unknown

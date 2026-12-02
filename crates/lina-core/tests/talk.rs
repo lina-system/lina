@@ -12,6 +12,8 @@ mod support;
 mod checklist;
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/hooks.rs"]
+mod hooks;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/mcp.rs"]
