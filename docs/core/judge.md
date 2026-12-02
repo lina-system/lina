@@ -42,6 +42,23 @@ transaction. Bytes are addressed by their hash, so a write never changes bytes a
 claim leaves only a file no row names. The app reads a file's bytes with `GET /api/lina/runs/{run}/artifacts/{name}`
 ([`docs/api/work-client.yaml`](../api/work-client.yaml)).
 
+The staged copy is not the original: the forge copy is. `lina-core serve --forge <git url>` names each repository with
+`{repo}` in the URL, for example `https://github.com/<owner>/{repo}.git`, and git signs in as the core's environment
+has it set up. Every 10 seconds the core commits the files of each `proven` or `accepted` run of a task that is not
+code (`crates/lina-core/src/forge.rs`), in this order:
+
+1. One commit on the default branch of the goal's area's repository, or of the `inbox` repository for a goal with no
+   area, adds every file of the run at `<goal id>/<name>`. The push is not forced, so a branch that moved is left as
+   it is.
+2. The run's rows of `work.artifacts` get that commit in `commit` (migration `0070_work_artifact_commit.sql`).
+3. `LINA_HOME/artifacts/<run>/` is removed.
+
+A step that fails leaves the steps after it undone, so the next pass starts again at step 1, and it never changes a
+setting of the forge. A pass that finds the files on the branch with the same bytes, after a commit whose rows were
+not written, makes no new commit and records the branch's head. The read path reads a file from the forge at its
+row's commit once it has one (`502 forge_error` when the forge cannot be read), and from the staged copy before.
+Without `--forge` the files stay staged. A task of code is unchanged: its result is a branch and a pull request.
+
 ## The plain subagent
 
 A run whose tool is `subagent` is never offered to a machine. The core starts it (`work::run_start`) with the model of
