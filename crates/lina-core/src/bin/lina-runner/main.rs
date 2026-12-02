@@ -8,27 +8,34 @@ mod protocol;
 mod tools;
 
 use std::collections::HashMap;
+use std::env;
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{env, fs, io};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use drive::Limits;
-use protocol::{Core, Given, Held, Report};
+use protocol::{CallError, Core, Given, Held, Report};
 use tools::Tool;
 
-const USAGE: &str = "usage: lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>]";
+const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--folder <path>]
+       lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>]";
 
 const DEFAULT_LIMITS: Limits = Limits {
     push_every: Duration::from_secs(600),
     wall: Duration::from_secs(12 * 60 * 60),
 };
+
+/// The runs a joined machine drives at once, unless the join says otherwise.
+const DEFAULT_ROOM: u32 = 2;
 
 /// The wait before the next round after a call to the core failed.
 const PAUSE: Duration = Duration::from_secs(5);
@@ -43,10 +50,16 @@ enum Error {
     State(#[from] serde_json::Error),
     #[error(transparent)]
     Client(#[from] reqwest::Error),
+    #[error("the join failed: {0}")]
+    Join(#[from] CallError),
+    #[error("there is no home directory; name the folder with --folder")]
+    NoHome,
+    #[error("could not write state.json: {0}")]
+    Write(io::Error),
 }
 
 /// state.json of the runner's folder.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct State {
     core: String,
     token: String,
@@ -196,26 +209,108 @@ fn seconds(text: &str) -> Option<Duration> {
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
 }
 
-fn parse(args: &[String]) -> Option<(PathBuf, Limits)> {
-    let [command, folder, flags @ ..] = args else {
-        return None;
-    };
-    if command != "run" {
-        return None;
-    }
-    let mut limits = DEFAULT_LIMITS;
-    for pair in flags.chunks(2) {
-        let [flag, value] = pair else {
-            return None;
-        };
-        let value = seconds(value)?;
-        match flag.as_str() {
-            "--push-every" => limits.push_every = value,
-            "--wall" => limits.wall = value,
-            _ => return None,
+enum Command {
+    Join {
+        core: String,
+        code: String,
+        room: u32,
+        /// None for .lina-runner in the home directory.
+        folder: Option<PathBuf>,
+    },
+    Run {
+        folder: PathBuf,
+        limits: Limits,
+    },
+}
+
+/// The flags after a command, each with its value. None when the last has none.
+fn pairs(flags: &[String]) -> Option<Vec<(&str, &str)>> {
+    flags
+        .chunks(2)
+        .map(|pair| match pair {
+            [flag, value] => Some((flag.as_str(), value.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn parse(args: &[String]) -> Option<Command> {
+    match args {
+        [command, core, code, flags @ ..] if command == "join" => {
+            let (mut room, mut folder) = (DEFAULT_ROOM, None);
+            for (flag, value) in pairs(flags)? {
+                match flag {
+                    "--room" => room = value.parse().ok()?,
+                    "--folder" => folder = Some(PathBuf::from(value)),
+                    _ => return None,
+                }
+            }
+            Some(Command::Join {
+                core: core.clone(),
+                code: code.clone(),
+                room,
+                folder,
+            })
         }
+        [command, folder, flags @ ..] if command == "run" => {
+            let mut limits = DEFAULT_LIMITS;
+            for (flag, value) in pairs(flags)? {
+                let value = seconds(value)?;
+                match flag {
+                    "--push-every" => limits.push_every = value,
+                    "--wall" => limits.wall = value,
+                    _ => return None,
+                }
+            }
+            Some(Command::Run {
+                folder: PathBuf::from(folder),
+                limits,
+            })
+        }
+        _ => None,
     }
-    Some((PathBuf::from(folder), limits))
+}
+
+/// Writes state.json so that only its owner reads it: it holds the machine token.
+fn save(folder: &Path, state: &State) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(state)?;
+    let write = || {
+        fs::create_dir_all(folder)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(folder.join("state.json"))?;
+        // The mode above counts only for a new file; a state.json that was there gets it before the token goes in.
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        file.write_all(&bytes)
+    };
+    write().map_err(Error::Write)
+}
+
+/// Joins the core with the code, keeps what it gave in the folder, and runs there in the foreground.
+async fn join(core: String, code: &str, room: u32, folder: Option<PathBuf>) -> Result<(), Error> {
+    // Found before the call, which uses up the code.
+    let folder = match folder {
+        Some(folder) => folder,
+        None => env::home_dir().ok_or(Error::NoHome)?.join(".lina-runner"),
+    };
+    let joined = protocol::join(&core, code, room).await?;
+    save(
+        &folder,
+        &State {
+            core,
+            token: joined.token,
+            room,
+        },
+    )?;
+    eprintln!(
+        "lina-runner: joined as machine {}; its folder is {}",
+        joined.machine,
+        folder.display()
+    );
+    run(&folder, DEFAULT_LIMITS).await
 }
 
 async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
@@ -246,7 +341,13 @@ async fn main() -> ExitCode {
         .map(|arg| arg.into_string().ok())
         .collect();
     let result = match args.as_deref().and_then(parse) {
-        Some((folder, limits)) => run(&folder, limits).await,
+        Some(Command::Join {
+            core,
+            code,
+            room,
+            folder,
+        }) => join(core, &code, room, folder).await,
+        Some(Command::Run { folder, limits }) => run(&folder, limits).await,
         None => Err(Error::Usage),
     };
     match result {
