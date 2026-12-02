@@ -219,6 +219,10 @@ async fn an_agent_s_stored_picture_is_served_as_stored_and_anything_else_is_unkn
         assets("beta").join("avatar.png"),
     )
     .unwrap();
+    // The default profile keeps its picture in the home's own assets folder.
+    database.lina_core(&["agent", "set", "default", "--model", "test-model"]);
+    fs::create_dir_all(home.join("assets")).unwrap();
+    fs::write(home.join("assets").join("avatar.png"), PNG).unwrap();
     let core = core(&database, &home, &[]);
 
     // The picture is bytes, which the tests' text answer would not hold.
@@ -243,6 +247,14 @@ async fn an_agent_s_stored_picture_is_served_as_stored_and_anything_else_is_unkn
         etag,
     )
     .await;
+    let default = client()
+        .get(url(&core, "/agents/default/avatar"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(default.status(), 200);
+    assert_eq!(default.bytes().await.unwrap(), PNG);
     for agent in ["beta", "nobody", "..%2fbeta", "alpha%2f..%2fbeta"] {
         let missing = get(
             &core,
