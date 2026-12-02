@@ -132,7 +132,7 @@ Every inline rule copy and orchestrator edge stays coherent with this map: touch
 
 [NOTICES.md](NOTICES.md) holds the MIT notice of each source in full, as `LICENSES/Paperthin-MIT.txt` and
 `LICENSES/pstack-MIT.txt` do for the repository. The unchanged copy of each source is in `paperthin/upstream/` and
-`pstack/upstream/`. Its source record, `paperthin/UPSTREAM.md` and `pstack/UPSTREAM.md`, names the pinned commit and
+`pstack/upstream/`. Its source record, [`paperthin/UPSTREAM.md`](../paperthin/UPSTREAM.md) and [`pstack/UPSTREAM.md`](../pstack/UPSTREAM.md), names the pinned commit and
 the SHA-256 of every file of the copy.
 
 A new version of a source comes in only by choice, as a new pinned commit. Nothing updates itself. Each changed

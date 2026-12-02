@@ -7,8 +7,8 @@ version of a source is read: its changed lines are held against the rows here, o
 
 | Source | Unchanged copy | Source record | Pinned commit |
 |---|---|---|---|
-| paperthin 1.0.0 | `paperthin/upstream/` | `paperthin/UPSTREAM.md` | `1306ea4a` of `LilMGenius/paperthin` |
-| pstack 0.15.50 | `pstack/upstream/` | `pstack/UPSTREAM.md` | `eb55343a` of `cursor/plugins`, folder `pstack` |
+| paperthin 1.0.0 | [`paperthin/upstream/`](../paperthin/upstream/) | [`paperthin/UPSTREAM.md`](../paperthin/UPSTREAM.md) | `1306ea4a` of `LilMGenius/paperthin` |
+| pstack 0.15.50 | [`pstack/upstream/`](../pstack/upstream/) | [`pstack/UPSTREAM.md`](../pstack/UPSTREAM.md) | `eb55343a` of `cursor/plugins`, folder `pstack` |
 
 ## Skills, playbooks and principles
 
