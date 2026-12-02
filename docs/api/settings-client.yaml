@@ -1,7 +1,7 @@
 # The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
 # defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
 # resolver. `lina-core serve` (crates/lina-core) serves GET /work/settings, GET /work/settings/history, GET
-# /work/settings/history/{rev} and POST /work/settings/route behind the token check of /api/lina; the writes of
+# /work/settings/history/{rev}, GET /work/settings/models and POST /work/settings/route behind the token check of /api/lina; the writes of
 # lina#1107 are not served yet. The rest is served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard
 # auth gate (session token); writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
 # (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).

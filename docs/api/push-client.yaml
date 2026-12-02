@@ -1,5 +1,6 @@
 # Web Push to the owner's devices (lina#244). Served by hermes_cli/web_routers/lina_push.py behind the dashboard auth
-# gate (session token), like the other client routes; the sender is hermes_cli/lina_push_watch.py.
+# gate (session token), like the other client routes; the sender is hermes_cli/lina_push_watch.py. `lina-core serve`
+# (crates/lina-core) serves GET /push/key behind the token check of /api/lina; the writes of lina#1107 are not served yet.
 # tests/hermes_cli/test_lina_push_api.py validates every served body against these schemas, and
 # tests/hermes_cli/test_lina_push_watch.py every decrypted push message against PushMessage, so a shape change here and
 # in the code land together.

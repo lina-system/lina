@@ -1,8 +1,8 @@
 # Board endpoints the app reads beyond docs/api/work-client.yaml (lina#112): devices and quota; the owner's own to-dos
 # (lina#693); each agent's picture (lina#738); the agents the core serves (lina#1365); the change stream's messages
 # (lina#150, a WebSocket: see ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
-# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks and the
-# agent avatar behind the token check of /api/lina.
+# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks, /quota,
+# /usage, /models/state and the agent avatar behind the token check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
