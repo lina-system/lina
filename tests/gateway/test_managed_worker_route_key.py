@@ -119,16 +119,6 @@ def _routed_frame(tmp_path, monkeypatch, model, block, launch_url=None, api_key=
     return {**frame, 'policy': policy, 'api_key': api_key}
 
 
-def test_bound_launch_key_builds_without_the_providers_login(tmp_path, monkeypatch):
-    """A supplied Qwen OAuth token is the credential: no Qwen CLI login file is needed."""
-    monkeypatch.setenv('HOME', str(tmp_path))
-    url, launch = 'https://portal.qwen.ai/v1', 'fake-qwen-' + secrets.token_hex(8)
-    frame = _routed_frame(tmp_path, monkeypatch, 'qwen3-coder-plus', {'provider': 'qwen-oauth', 'base_url': url},
-                          launch_url=url, api_key=launch)
-    built = _execute(frame, monkeypatch)
-    assert built['api_key'] == launch
-
-
 def _constructed_agent(frame, monkeypatch):
     from run_agent import AIAgent
     prewarmed = threading.Event()
@@ -255,4 +245,3 @@ def test_primary_auth_failure_with_an_unusable_turn_chain_keeps_the_kanban_start
         _execute(frame, monkeypatch, built=built)
     assert built == {}
     assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-

@@ -1980,7 +1980,7 @@ class TestAuthErrorNamesOffRouteEndpoint:
 
     def test_stale_base_url_names_contacted_host(self):
         e = MockAPIError("Unauthorized", status_code=401, body=self._BODY)
-        result = classify_api_error(e, provider="deepseek", model="deepseek-chat", base_url="https://chatgpt.com/backend-api/codex")
+        result = classify_api_error(e, provider="magpie", model="hub/some-model", base_url="https://chatgpt.com/backend-api/codex")
         assert result.reason == FailoverReason.auth
         assert result.message == "API keys are not supported by this endpoint. (endpoint: chatgpt.com)"
 

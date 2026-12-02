@@ -2867,10 +2867,10 @@ def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[st
     """Step-1 target: (provider, model, base_url, api_key, api_mode) of the main runtime, after the
     fast-model opt-in and the MoA aggregator substitution."""
     main_provider = str(runtime.get("provider", "") or _read_main_provider() or "")
-    if main_provider in {"auto", ""}:  # "auto" is magpie: aux runs on the main magpie route
-        main_provider = "magpie"
     main_model = str(runtime.get("model") or _read_main_model() or "")
     runtime_base_url = str(runtime.get("base_url") or "")
+    if main_provider == "auto":  # "auto" is magpie, so aux runs on the main magpie route
+        main_provider = "magpie"
     runtime_api_key = runtime.get("api_key", "")
     runtime_api_mode = str(runtime.get("api_mode") or "")
     # Latency-critical tasks (titling only) opt in to the provider's fast model. Opt-in only:

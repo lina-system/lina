@@ -673,17 +673,6 @@ def _save_provider_state_to_source(
         _persist_provider_state_to_store(provider_id, state, source_path, set_active=False)
 
 
-def mark_provider_active_if_unset(provider_id: str) -> None:
-    """Set ``active_provider`` only when none is set yet: the first ``hermes auth add`` credential must
-    make its provider active (else setup reports "No inference provider configured"); later adds
-    leave the user's choice untouched."""
-    with _auth_store_lock():
-        auth_store = _load_auth_store()
-        if not (auth_store.get("active_provider") or "").strip():
-            auth_store["active_provider"] = provider_id
-            _save_auth_store(auth_store)
-
-
 def is_known_auth_provider(provider_id: str) -> bool:
     normalized = (provider_id or "").strip().lower()
     return _registry_lookup(normalized) is not None
