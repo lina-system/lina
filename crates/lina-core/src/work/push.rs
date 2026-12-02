@@ -8,12 +8,12 @@ use tokio_postgres::types::ToSql;
 
 use crate::store::{StoreError, Transaction};
 
-/// The messages a device should show now: one `show` of the contract's `ShowMessage` for each open wait on the
+/// The messages a device should show now: one `show` of the contract's `ShowMessage` for each open to-do on the
 /// person, as JSON text built whole by the SELECT, so there is one model. Title and body are cut to 300 characters.
 macro_rules! wanted {
     () => {
         "WITH asked AS (
-            SELECT 'wait:' || i.item_id AS tag, i.item_id::text AS target,
+            SELECT 'todo:' || i.item_id AS tag, i.item_id::text AS target,
                    floor(extract(epoch FROM i.since))::bigint AS at, i.title,
                    coalesce(a.name, i.owner) || coalesce(' · ' || g.title, '') AS body
             FROM work.items i

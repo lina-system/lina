@@ -152,7 +152,7 @@ struct Job {
     update: bool,
     every: Every,
     /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
-    /// for the person the wait asks.
+    /// for the person the to-do asks.
     folder: PathBuf,
 }
 

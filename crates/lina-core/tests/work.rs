@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
 use lina_core::work::{
-    self, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewWait, Reading, RunId,
-    StartedBy, TaskId, TaskKind, Verdict,
+    self, Answer, Answered, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewTodo,
+    Reading, RunId, StartedBy, TaskId, TaskKind, Verdict,
 };
 use serde_json::{Value, json};
 use support::Database;
@@ -34,7 +34,7 @@ const TABLES: [&str; 12] = [
     "work.parts",
     "work.runs",
     "work.artifacts",
-    "work.waits",
+    "work.todos",
     "work.corrections",
     "work.retros",
     "work.schedules",
@@ -179,13 +179,12 @@ fn task(title: &str, after: &[i32]) -> NewTask {
         brief: format!("do {title}"),
         skills: Vec::new(),
         tool: None,
-        reviewer: None,
         after: after.to_vec(),
     }
 }
 
-fn wait(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewWait<'_> {
-    NewWait {
+fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
+    NewTodo {
         goal,
         task,
         what,
@@ -340,17 +339,17 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
 
     let opened = record
         .shared(async |transaction| {
-            work::wait_open(
+            work::todo_open(
                 transaction,
                 &record.owner,
-                wait(Some(goal), None, "pick a name"),
+                todo(Some(goal), None, "pick a name"),
             )
             .await
         })
         .await
         .unwrap();
     walk.step(
-        &[event("wait", opened.0)],
+        &[event("todo", opened.0)],
         Reading::Waiting,
         &["to start: two", "person: pick a name"],
     )
@@ -358,12 +357,12 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
 
     let closed = record
         .shared(async |transaction| {
-            work::wait_close(transaction, opened, "lina", EndedBy::Person).await
+            work::todo_close(transaction, opened, "lina", EndedBy::Person).await
         })
         .await;
     assert!(closed);
     walk.step(
-        &[event("wait", opened.0)],
+        &[event("todo", opened.0)],
         Reading::Waiting,
         &["to start: two"],
     )
@@ -593,10 +592,10 @@ async fn reading_the_record_changes_no_row() {
     record.claim(machine, "codex", LEASE).await;
     record
         .shared(async |transaction| {
-            work::wait_open(
+            work::todo_open(
                 transaction,
                 &record.owner,
-                wait(None, Some(tasks[1]), "which one"),
+                todo(None, Some(tasks[1]), "which one"),
             )
             .await
         })
@@ -621,10 +620,10 @@ async fn reading_the_record_changes_no_row() {
     for _ in 0..3 {
         let (stand, _) = record.stand(goal).await;
         assert_eq!(stand.reading, Reading::Waiting);
-        let waits = record
-            .shared(async |transaction| work::person_waits(transaction).await)
+        let todos = record
+            .shared(async |transaction| work::person_todos(transaction).await)
             .await;
-        assert_eq!(waits.len(), 1);
+        assert_eq!(todos.len(), 1);
     }
     assert_eq!(fingerprint().await, before);
 }
@@ -635,7 +634,6 @@ enum Case {
     Queued,
     Running,
     Checking,
-    Reviewing,
     Unjudged,
     Proven,
     Accepted,
@@ -649,17 +647,12 @@ enum Case {
 async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
     use Case::*;
     let record = Record::new("work_run_states", 2).await;
-    record
-        .database
-        .lina_core(&["agent", "set", "rho", "--model", "test-model"]);
-    let reviewer = AgentId::new("rho");
     let machine = record.machine("box").await;
     // The run's state, and whether the task takes another run.
     let cases = [
         (Queued, "queued", false),
         (Running, "running", false),
         (Checking, "checking", false),
-        (Reviewing, "reviewing", false),
         (Unjudged, "unjudged", false),
         (Proven, "proven", false),
         (Accepted, "accepted", false),
@@ -672,11 +665,7 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
         // Each case's runs carry its own tool, so a claim takes only that case's run.
         let tool = format!("{case:?}");
         let goal = record.goal(&tool).await;
-        let reviewed = NewTask {
-            reviewer: matches!(case, Reviewing | Accepted).then(|| reviewer.clone()),
-            ..task("one", &[])
-        };
-        let task = record.add(goal, &[reviewed]).await[0];
+        let task = record.add(goal, &[task("one", &[])]).await[0];
         let run = record.queue(task, Some(&tool)).await.unwrap();
         if !matches!(case, Queued | Cancelled) {
             let lease = if matches!(case, Lost) {
@@ -704,8 +693,10 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             assert!(changed, "{case:?}");
         }
         let changed = match case {
-            Reviewing | Proven | Accepted => record.check(run, Check::Proven).await,
-            Unjudged | RejectedByVerdict => record.check(run, Check::Unjudged("unclear")).await,
+            Proven => record.check(run, Check::Proven).await,
+            Unjudged | Accepted | RejectedByVerdict => {
+                record.check(run, Check::Unjudged("unclear")).await
+            }
             RejectedByCheck => record.check(run, Check::Rejected("tests fail")).await,
             Cancelled => {
                 record
@@ -726,7 +717,7 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             let judged = record
                 .shared(async |transaction| {
-                    work::run_verdict(transaction, run, &reviewer, verdict, "seen").await
+                    work::run_verdict(transaction, run, &record.owner, verdict, "seen").await
                 })
                 .await;
             assert!(judged, "{case:?}");
@@ -819,14 +810,14 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     assert_eq!(record.events(cursor).await.0, [event("run", run.0)]);
     assert_eq!(record.task_state(dropped).await, "dropped");
 
-    // Closing a wait releases the task parked on it. The wait belongs to its task's goal, also when another is named.
+    // Closing a to-do releases the task parked on it. The to-do belongs to its task's goal, also when another is named.
     let other = record.goal("other").await;
     let opened = record
         .shared(async |transaction| {
-            work::wait_open(
+            work::todo_open(
                 transaction,
                 &record.owner,
-                wait(Some(other), Some(parked), "which colour"),
+                todo(Some(other), Some(parked), "which colour"),
             )
             .await
         })
@@ -842,7 +833,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     );
     record
         .shared(async |transaction| {
-            work::wait_close(transaction, opened, "red", EndedBy::Person).await
+            work::todo_close(transaction, opened, "red", EndedBy::Person).await
         })
         .await;
     let (stand, _) = record.stand(goal).await;
@@ -856,8 +847,8 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
 }
 
 #[tokio::test]
-async fn the_person_sees_each_characters_waits_until_one_of_them_ends_it() {
-    let record = Record::new("work_person_waits", 2).await;
+async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
+    let record = Record::new("work_person_todos", 2).await;
     record
         .database
         .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
@@ -865,29 +856,38 @@ async fn the_person_sees_each_characters_waits_until_one_of_them_ends_it() {
     let open = async |keeper: &AgentId, what: &str, once_key: Option<&str>| {
         record
             .shared(async |transaction| {
-                let new = NewWait {
+                let new = NewTodo {
                     once_key,
-                    ..wait(None, None, what)
+                    ..todo(None, None, what)
                 };
-                work::wait_open(transaction, keeper, new).await
+                work::todo_open(transaction, keeper, new).await
             })
             .await
     };
+    let tables: (bool, bool) = record
+        .shared(async |transaction| {
+            let sql =
+                "SELECT to_regclass('work.todos') IS NOT NULL, to_regclass('work.waits') IS NULL";
+            let row = transaction.query_one(sql, &[]).await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(tables, (true, true));
     let by_beta = open(&beta, "call the bank", Some("bank")).await.unwrap();
     let by_alpha = open(&record.owner, "buy milk", None).await.unwrap();
     assert_eq!(open(&beta, "call the bank again", Some("bank")).await, None);
 
-    let waits = record
-        .shared(async |transaction| work::person_waits(transaction).await)
+    let todos = record
+        .shared(async |transaction| work::person_todos(transaction).await)
         .await;
-    let listed: Vec<_> = waits
+    let listed: Vec<_> = todos
         .iter()
-        .map(|wait| {
+        .map(|todo| {
             (
-                wait.wait,
-                wait.keeper.clone(),
-                wait.what.as_str(),
-                wait.goal,
+                todo.todo,
+                todo.keeper.clone(),
+                todo.what.as_str(),
+                todo.goal,
             )
         })
         .collect();
@@ -899,17 +899,23 @@ async fn the_person_sees_each_characters_waits_until_one_of_them_ends_it() {
         ]
     );
 
-    for (wait, ended_by) in [(by_alpha, EndedBy::Agent), (by_beta, EndedBy::Person)] {
-        let closed = record
-            .shared(async |transaction| work::wait_close(transaction, wait, "done", ended_by).await)
-            .await;
-        assert!(closed);
-    }
+    let closed = record
+        .shared(async |transaction| {
+            work::todo_close(transaction, by_alpha, "done", EndedBy::Agent).await
+        })
+        .await;
+    assert!(closed);
+    let answered = record
+        .shared(async |transaction| {
+            work::todo_answer(transaction, by_beta, Answer::Text("done")).await
+        })
+        .await;
+    assert_eq!(answered, Answered::Ended(vec![by_beta]));
     let ended: Vec<String> = record
         .shared(async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT ended_by FROM work.waits WHERE wait_id = ANY ($1) ORDER BY keeper",
+                    "SELECT ended_by FROM work.todos WHERE todo_id = ANY ($1) ORDER BY keeper",
                     &[&vec![by_alpha.0, by_beta.0]],
                 )
                 .await?;
@@ -917,10 +923,10 @@ async fn the_person_sees_each_characters_waits_until_one_of_them_ends_it() {
         })
         .await;
     assert_eq!(ended, ["agent", "person"]);
-    let waits = record
-        .shared(async |transaction| work::person_waits(transaction).await)
+    let todos = record
+        .shared(async |transaction| work::person_todos(transaction).await)
         .await;
-    assert!(waits.is_empty());
+    assert!(todos.is_empty());
 }
 
 #[tokio::test]
@@ -929,9 +935,9 @@ async fn the_store_refuses_a_state_outside_the_table() {
     let goal = record.goal("guarded").await;
     let task = record.add(goal, &[task("one", &[])]).await[0];
     let run = record.queue(task, None).await.unwrap();
-    let wait = record
+    let todo = record
         .shared(async |transaction| {
-            work::wait_open(transaction, &record.owner, wait(Some(goal), None, "ok?")).await
+            work::todo_open(transaction, &record.owner, todo(Some(goal), None, "ok?")).await
         })
         .await
         .unwrap();
@@ -940,7 +946,7 @@ async fn the_store_refuses_a_state_outside_the_table() {
         ("goals", "goal_id", goal.0),
         ("tasks", "task_id", task.0),
         ("runs", "run_id", run.0),
-        ("waits", "wait_id", wait.0),
+        ("todos", "todo_id", todo.0),
     ] {
         let sql = format!("UPDATE work.{table} SET state = 'paused' WHERE {column} = $1");
         let refused = record

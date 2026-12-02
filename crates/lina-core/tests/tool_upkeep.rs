@@ -1,8 +1,8 @@
 //! The upkeep of a work machine's coding tools (lina#1150, check W12 of the build 3 design on lina#1306) through the
 //! real `lina-core serve` and the real `lina-runner`: the vendor's updater changes a stand-in tool's version and its
 //! proof run then fails. The machine reports the tool as failing and takes no run for it, though it still takes a run
-//! for another tool. The core holds exactly one wait on the person, however many polls report the failure. Once the
-//! stand-in is repaired its next proof passes, the core ends the wait itself, and the machine takes the run.
+//! for another tool. The core holds exactly one to-do on the person, however many polls report the failure. Once the
+//! stand-in is repaired its next proof passes, the core ends the to-do itself, and the machine takes the run.
 
 #[expect(
     dead_code,
@@ -84,7 +84,6 @@ async fn queued(store: &Store, tool: &str) -> RunId {
             brief: "true".to_owned(),
             skills: Vec::new(),
             tool: Some(tool.to_owned()),
-            reviewer: None,
             after: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
@@ -124,10 +123,10 @@ async fn tools(store: &Store, machine: MachineId) -> Value {
     .await
 }
 
-/// The waits that carry the key, as (state, ended_by, keeper), oldest first.
-async fn waits(store: &Store, key: &str) -> Vec<(String, Option<String>, String)> {
+/// The to-dos that carry the key, as (state, ended_by, keeper), oldest first.
+async fn todos(store: &Store, key: &str) -> Vec<(String, Option<String>, String)> {
     shared(store, async |transaction| {
-        let sql = "SELECT state, ended_by, keeper FROM work.waits WHERE once_key = $1 ORDER BY created_at";
+        let sql = "SELECT state, ended_by, keeper FROM work.todos WHERE once_key = $1 ORDER BY created_at";
         let rows = transaction.query(sql, &[&key]).await?;
         Ok(rows
             .iter()
@@ -192,13 +191,13 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     // A tool that passed its proof takes runs as before.
     let first = queued(&store, "claude").await;
     reaches_checking(&store, first).await;
-    assert!(waits(&store, &key).await.is_empty());
+    assert!(todos(&store, &key).await.is_empty());
 
-    // The updater moves the tool to a version that fails its proof: one wait on the keeper, and no claude among the
+    // The updater moves the tool to a version that fails its proof: one to-do on the keeper, and no claude among the
     // tools the machine offers.
     fs::write(bin.join("release"), "").unwrap();
     let raised = eventually(async || {
-        let kept = waits(&store, &key).await;
+        let kept = todos(&store, &key).await;
         let offered = tools(&store, machine).await;
         (kept.len() == 1 && offered.get("claude").is_none()).then_some(kept)
     })
@@ -206,18 +205,18 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     assert_eq!(raised, [("open".to_owned(), None, "alpha".to_owned())]);
     assert!(tools(&store, machine).await.get("codex").is_some());
 
-    // A run for the failing tool stays queued, a run for the other tool is taken, and more polls open no second wait.
+    // A run for the failing tool stays queued, a run for the other tool is taken, and more polls open no second to-do.
     let held = queued(&store, "claude").await;
     let other = queued(&store, "codex").await;
     reaches_checking(&store, other).await;
     polls(&store, machine, 2).await;
     assert_eq!(state(&store, held).await, "queued");
-    assert_eq!(waits(&store, &key).await, raised);
+    assert_eq!(todos(&store, &key).await, raised);
 
-    // The tool is repaired: its next proof passes, the core ends the wait itself, and the run is taken.
+    // The tool is repaired: its next proof passes, the core ends the to-do itself, and the run is taken.
     fs::remove_file(bin.join("broken")).unwrap();
     reaches_checking(&store, held).await;
-    let ended = waits(&store, &key).await;
+    let ended = todos(&store, &key).await;
     assert_eq!(
         ended,
         [(

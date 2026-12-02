@@ -24,7 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewWait, Revision, WaitId};
+use lina_core::work::{self, EndedBy, NewTodo, Revision, TodoId};
 use magpie::Magpie;
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -268,9 +268,9 @@ impl Setup {
         Core::start_with(&self.database, &self.magpie, &vars)
     }
 
-    /// An open wait on the person, kept by alpha.
-    async fn open(&self, what: &str) -> WaitId {
-        let new = NewWait {
+    /// An open to-do on the person, kept by alpha.
+    async fn open(&self, what: &str) -> TodoId {
+        let new = NewTodo {
             goal: None,
             task: None,
             what,
@@ -284,18 +284,18 @@ impl Setup {
         };
         self.store
             .shared(async |transaction| {
-                work::wait_open(transaction, &AgentId::new("alpha"), new).await
+                work::todo_open(transaction, &AgentId::new("alpha"), new).await
             })
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn answer(&self, wait: WaitId) {
+    async fn answer(&self, todo: TodoId) {
         let closed = self
             .store
             .shared(async |transaction| {
-                work::wait_close(transaction, wait, "yes", EndedBy::Person).await
+                work::todo_close(transaction, todo, "yes", EndedBy::Person).await
             })
             .await
             .unwrap();
@@ -303,22 +303,22 @@ impl Setup {
     }
 }
 
-/// `message` without its `at`, which is the wait's time.
+/// `message` without its `at`, which is the to-do's time.
 fn shown(mut message: Value) -> Value {
     assert!(message["at"].is_i64(), "{message}");
     message.as_object_mut().unwrap().remove("at");
     message
 }
 
-fn show(wait: WaitId, title: &str) -> Value {
+fn show(todo: TodoId, title: &str) -> Value {
     json!({
-        "v": 1, "type": "show", "tag": format!("wait:{}", wait.0), "kind": "ask",
-        "target": wait.0.to_string(), "title": title, "body": "Alpha",
+        "v": 1, "type": "show", "tag": format!("todo:{}", todo.0), "kind": "ask",
+        "target": todo.0.to_string(), "title": title, "body": "Alpha",
     })
 }
 
-fn close(wait: WaitId) -> Value {
-    json!({"v": 1, "type": "close", "tag": format!("wait:{}", wait.0)})
+fn close(todo: TodoId) -> Value {
+    json!({"v": 1, "type": "close", "tag": format!("todo:{}", todo.0)})
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -330,9 +330,9 @@ async fn a_question_is_shown_once_shown_again_when_it_changes_and_closed_when_an
     let core = setup.core();
     let public = push_key(&core).await;
 
-    let wait = setup.open("Pick the venue").await;
+    let todo = setup.open("Pick the venue").await;
     let opened = service.after(1).await;
-    assert_eq!(shown(phone.read(&opened[0])), show(wait, "Pick the venue"));
+    assert_eq!(shown(phone.read(&opened[0])), show(todo, "Pick the venue"));
 
     let revision = Revision {
         what: "Pick the venue by Friday",
@@ -343,19 +343,19 @@ async fn a_question_is_shown_once_shown_again_when_it_changes_and_closed_when_an
     };
     let revised = setup
         .store
-        .shared(async |transaction| work::wait_revise(transaction, wait, revision).await)
+        .shared(async |transaction| work::todo_revise(transaction, todo, revision).await)
         .await
         .unwrap();
     assert!(revised);
     let changed = service.after(2).await;
     assert_eq!(
         shown(phone.read(&changed[1])),
-        show(wait, "Pick the venue by Friday")
+        show(todo, "Pick the venue by Friday")
     );
 
-    setup.answer(wait).await;
+    setup.answer(todo).await;
     let answered = service.after(3).await;
-    assert_eq!(phone.read(&answered[2]), close(wait));
+    assert_eq!(phone.read(&answered[2]), close(todo));
 
     tokio::time::sleep(IDLE).await;
     assert_eq!(service.taken().len(), 3, "a push was sent twice");
@@ -379,7 +379,7 @@ async fn a_device_whose_service_answers_404_or_410_is_removed_and_the_other_stil
     }
     let _core = setup.core();
 
-    let wait = setup.open("Pick the venue").await;
+    let todo = setup.open("Pick the venue").await;
     let taken = service.after(3).await;
     let names: BTreeSet<&str> = taken.iter().map(|pushed| pushed.device.as_str()).collect();
     assert_eq!(names, BTreeSet::from(["gone", "missing", "phone"]));
@@ -389,7 +389,7 @@ async fn a_device_whose_service_answers_404_or_410_is_removed_and_the_other_stil
         .unwrap();
     assert_eq!(
         shown(devices[2].read(to_phone)),
-        show(wait, "Pick the venue")
+        show(todo, "Pick the venue")
     );
 
     let endpoints = async || -> Vec<String> {

@@ -39,7 +39,7 @@ const TABLES: [&str; 12] = [
     "work.parts",
     "work.runs",
     "work.artifacts",
-    "work.waits",
+    "work.todos",
     "work.corrections",
     "work.retros",
     "work.schedules",
@@ -130,7 +130,6 @@ async fn queued_task(store: &Store, kind: TaskKind, brief: &str) -> (GoalId, Tas
             brief: brief.to_owned(),
             skills: Vec::new(),
             tool: None,
-            reviewer: None,
             after: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
