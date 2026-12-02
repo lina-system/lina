@@ -59,7 +59,7 @@ pub struct Core {
     pub owner: Owner,
     /// The longest a question to the person holds a turn; then it becomes their to-do.
     pub question_limit: Duration,
-    /// The MCP servers started before the core listened; every turn offers their tools.
+    /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.
