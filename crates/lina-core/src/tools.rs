@@ -98,6 +98,8 @@ pub struct Needs<'a> {
     pub conversation: Uuid,
     /// The turn's frames, where an MCP call asks the person a server's questions.
     pub frames: &'a UnboundedSender<Frame>,
+    /// The agent's stored role, which decides the skills it is offered.
+    pub role: &'a str,
     pub services: &'a Services,
     pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
