@@ -273,7 +273,7 @@ Three views read the record; `lina_app` can select from each:
 `work.run`, ...) are untouched; they go with the Python work module. `work.artifacts`, `work.corrections` and
 `work.parts` have no writer yet.
 
-Migration `0041_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
+Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
 and waits gain `line`, the one sentence an agent writes for an item's state; goals and waits gain a `due` date; waits
 gain `options`, the answers they offer, and the check `waits_recommend_is_an_option` refuses a `recommend` outside a
 non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `lina-core serve`'s reads:
