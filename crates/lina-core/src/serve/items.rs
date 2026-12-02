@@ -5,11 +5,12 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,10 +23,51 @@ use crate::work::{self, Answer, Answered, Filter, NewWait, WaitId};
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
 
-pub(super) async fn agents(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/agents", get(agents))
+        .route("/work/items", get(list).post(add))
+        .route("/work/items/{id}", get(one))
+        .route("/work/items/{id}/answer", post(answer))
+}
+
+fn invalid_filter() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_filter",
+        "conversation must be a uuid and limit a whole number above 0",
+    )
+}
+
+fn unknown_item() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_item",
+        "no goal, task or wait has this id",
+    )
+}
+
+fn bad_request(code: &'static str, message: &str) -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, code, message)
+}
+
+fn refused(answered: Answered) -> Refusal {
+    match answered {
+        Answered::Unknown => unknown_item(),
+        Answered::NotOpen => Refusal::new(
+            StatusCode::CONFLICT,
+            "not_open",
+            "the item is not an open wait",
+        ),
+        Answered::NotAnOption => bad_request("not_an_option", "the wait offers no such option"),
+        Answered::NoRecommendation => {
+            bad_request("no_recommendation", "the wait has no recommendation")
+        }
+        Answered::Ended(_) => unreachable!("an answer that ended waits is not refused"),
+    }
+}
+
+async fn agents(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
     let agents = app
         .store
         .shared(async |transaction| work::agents(transaction).await)
@@ -34,7 +76,7 @@ pub(super) async fn agents(
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
-pub(super) async fn list(
+async fn list(
     State(app): State<Arc<App>>,
     uri: Uri,
     headers: HeaderMap,
@@ -43,12 +85,12 @@ pub(super) async fn list(
     let conversation = query(&uri, "conversation")
         .map(|value| value.parse::<Uuid>())
         .transpose()
-        .map_err(|_| Refusal::InvalidFilter)?;
+        .map_err(|_| invalid_filter())?;
     // A limit below 1 is refused here, not by the store as an error.
     let limit = query(&uri, "limit")
         .map(|value| value.parse::<NonZeroU32>())
         .transpose()
-        .map_err(|_| Refusal::InvalidFilter)?
+        .map_err(|_| invalid_filter())?
         .map_or(FINISHED, |limit| i64::from(limit.get()));
     let filter = Filter {
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
@@ -64,18 +106,18 @@ pub(super) async fn list(
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
-pub(super) async fn one(
+async fn one(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
-    let id = Uuid::parse_str(&id).map_err(|_| Refusal::UnknownItem)?;
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let item = app
         .store
         .shared(async |transaction| work::item(transaction, id).await)
         .await
         .map_err(Refusal::store)?
-        .ok_or(Refusal::UnknownItem)?;
+        .ok_or_else(unknown_item)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -133,18 +175,18 @@ impl AnswerBody {
     }
 }
 
-pub(super) async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refusal> {
+async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refusal> {
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
-        return Err(Refusal::EmptyText);
+        return Err(bad_request("empty_text", "text is empty"));
     }
     let due = new
         .due
         .map(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d"))
         .transpose()
-        .map_err(|_| Refusal::InvalidDue)?;
+        .map_err(|_| bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let agent = AgentId::new(new.agent.unwrap_or_default());
     let added = app
         .store
@@ -171,27 +213,29 @@ pub(super) async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Resp
         })
         .await
         .map_err(Refusal::store)?;
-    let item = added.ok_or(Refusal::UnknownAgent(agent))?;
+    let item = added.ok_or_else(|| Refusal::unknown_agent(&agent))?;
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
-pub(super) async fn answer(
+async fn answer(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Response, Refusal> {
-    let id = Uuid::parse_str(&id).map_err(|_| Refusal::UnknownItem)?;
-    let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| Refusal::InvalidAnswer)?;
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
+    let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| {
+        bad_request(
+            "invalid_answer",
+            "the body holds exactly one of option, text and rest: as_recommended",
+        )
+    })?;
     let answer = body.answer();
     let answered = app
         .store
         .shared(async |transaction| {
             let waits = match work::wait_answer(transaction, WaitId(id), answer).await? {
                 Answered::Ended(waits) => waits,
-                Answered::Unknown => return Ok(Err(Refusal::UnknownItem)),
-                Answered::NotOpen => return Ok(Err(Refusal::NotOpen)),
-                Answered::NotAnOption => return Ok(Err(Refusal::NotAnOption)),
-                Answered::NoRecommendation => return Ok(Err(Refusal::NoRecommendation)),
+                refusal => return Ok(Err(refused(refusal))),
             };
             let mut items = Vec::new();
             for wait in waits {
