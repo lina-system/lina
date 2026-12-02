@@ -2,8 +2,9 @@
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
 //! client. Tools: echo, look (echo marked read-only), env (the value of an environment variable), crash (exits
-//! mid-call), hang (never answers), and sample and ping (ask the client a sampling/createMessage or ping request mid-call
-//! and return what it answered).
+//! mid-call), hang (never answers), sample and ping (ask the client a sampling/createMessage or ping request mid-call
+//! and return what it answered), and elicit (asks the client an elicitation/create request with its arguments as the
+//! params and returns the answer).
 
 use std::fs::OpenOptions;
 use std::io::{Write, stdin, stdout};
@@ -55,8 +56,9 @@ fn main() {
                             .unwrap_or_default(),
                     ),
                     "crash" => exit(1),
-                    "sample" => ask("sampling/createMessage"),
-                    "ping" => ask("ping"),
+                    "sample" => ask("sampling/createMessage", &json!({})),
+                    "ping" => ask("ping", &json!({})),
+                    "elicit" => ask("elicitation/create", &params["arguments"]),
                     // Never answers; the loop goes on reading, so the end of stdin still ends the process.
                     "hang" => continue,
                     _ => {
@@ -83,8 +85,8 @@ fn next_line() -> Option<String> {
 
 /// Sends the client a request of this method, reads the next line as its answer, and returns the answer's error message
 /// (or its result) as the tool's text.
-fn ask(method: &str) -> Value {
-    reply(&json!({"jsonrpc": "2.0", "id": "asked-1", "method": method, "params": {}}));
+fn ask(method: &str, params: &Value) -> Value {
+    reply(&json!({"jsonrpc": "2.0", "id": "asked-1", "method": method, "params": params}));
     let answer: Value = serde_json::from_str(&next_line().unwrap_or_default()).unwrap_or_default();
     text(
         answer["error"]["message"]
@@ -117,5 +119,8 @@ fn tools() -> Value {
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
         {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
         {"name": "ping", "description": "Pings the client.", "inputSchema": schema(json!({}))},
+        {"name": "elicit", "description": "Asks the client to fill in a form.",
+            "inputSchema": schema(json!({"message": {"type": "string"}, "requestedSchema": {"type": "object"},
+                "mode": {"type": "string"}}))},
     ])
 }

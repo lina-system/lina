@@ -6,6 +6,7 @@
 use std::error::Error as _;
 use std::iter;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
-use crate::mcp::Servers;
+use crate::mcp::{Asker, Servers};
 use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -313,7 +314,7 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
 pub async fn run(
     store: &Store,
     model: &impl Model,
-    questions: &Questions,
+    questions: &Arc<Questions>,
     servers: &Servers,
     turn: Turn,
     frames: UnboundedSender<Frame>,
@@ -373,7 +374,7 @@ pub async fn run(
 async fn answer(
     store: &Store,
     model: &impl Model,
-    questions: &Questions,
+    questions: &Arc<Questions>,
     servers: &Servers,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
@@ -392,7 +393,11 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(servers.tools(turn.conversation, context.workdir.clone()));
+    let asker = Asker {
+        questions: Arc::clone(questions),
+        frames: frames.clone(),
+    };
+    let mut round = Round::new(servers.tools(turn.conversation, context.workdir.clone(), &asker));
     let mut said = Vec::new();
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;

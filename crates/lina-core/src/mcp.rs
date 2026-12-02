@@ -2,8 +2,10 @@
 //! as entries of each turn's table. A server that fails to start is logged and skipped, so the tool definitions of a
 //! conversation never change while it runs. The values of a server's env and headers never leave the client: every
 //! string it logs or hands to the model has them masked. A write-capable tool of an untrusted server, and a call that
-//! takes a conversation past its server's spend limit, ask the person before they run.
+//! takes a conversation past its server's spend limit, ask the person before they run. A server may ask the person a
+//! form's questions during a call (elicitation).
 
+mod elicit;
 mod http;
 mod stdio;
 
@@ -14,12 +16,13 @@ use std::time::Duration;
 
 use futures_util::future;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
-use crate::ask::Question;
+use crate::ask::{Question, Questions};
+use crate::frames::Frame;
 use crate::tools::{Entry, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
@@ -145,6 +148,25 @@ struct Server {
 /// A tool with the name the model calls it by.
 type Named = (String, Listed);
 
+/// What a call asks the person through: the core's questions and the frames of the turn it runs in.
+#[derive(Clone)]
+pub struct Asker {
+    pub questions: Arc<Questions>,
+    pub frames: UnboundedSender<Frame>,
+}
+
+impl Asker {
+    /// Asks a clarify question and waits for the answer; None when the turn's stream is closed, now or while the
+    /// question waits, since nobody can see the question then.
+    async fn ask(&self, question: String, choices: Vec<String>) -> Option<String> {
+        tokio::select! {
+            biased;
+            () = self.frames.closed() => None,
+            answer = self.questions.clarify(question, choices, &self.frames) => Some(answer),
+        }
+    }
+}
+
 /// The servers that started, shared by every turn.
 pub struct Servers {
     /// The LINA home, where the core's own tools save a result too large to read whole.
@@ -205,12 +227,13 @@ impl Servers {
         }
     }
 
-    /// The table of one turn of this conversation: the core's own tools and those of every live server.
-    pub fn tools(&self, conversation: Uuid, workdir: Option<PathBuf>) -> Tools {
+    /// The table of one turn of this conversation: the core's own tools and those of every live server, whose calls
+    /// ask the person through `asker`.
+    pub fn tools(&self, conversation: Uuid, workdir: Option<PathBuf>, asker: &Asker) -> Tools {
         let mut tools = Tools::new(workdir, self.home.clone());
         for (server, listed) in &self.live {
             for (name, tool) in listed {
-                tools.register(name.clone(), entry(server, tool, conversation));
+                tools.register(name.clone(), entry(server, tool, conversation, asker));
             }
         }
         tools
@@ -407,7 +430,7 @@ async fn connect(
 async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
     let params = json!({
         "protocolVersion": PROTOCOL,
-        "capabilities": {},
+        "capabilities": {"elicitation": {}},
         "clientInfo": {"name": "lina-core", "version": env!("CARGO_PKG_VERSION")},
     });
     transport.request("initialize", params, None).await?;
@@ -492,8 +515,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid) -> Entry {
-    let (server, name) = (Arc::clone(server), tool.name.clone());
+fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker) -> Entry {
+    let (server, name, person) = (Arc::clone(server), tool.name.clone(), asker.clone());
     let (asker, asked, read_only) = (Arc::clone(&server), name.clone(), tool.read_only);
     Entry {
         description: tool
@@ -513,8 +536,8 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid) -> Entry {
         budget: Some(BUDGET),
         ask: Box::new(move |arguments| asker.question(&asked, read_only, conversation, arguments)),
         body: Box::new(move |arguments, _| {
-            let (server, name) = (Arc::clone(&server), name.clone());
-            Box::pin(async move { server.call(&name, arguments).await })
+            let (server, name, person) = (Arc::clone(&server), name.clone(), person.clone());
+            Box::pin(async move { server.call(&name, arguments, &person).await })
         }),
     }
 }
@@ -604,7 +627,7 @@ impl Server {
     /// The result object of one tools/call; a failure of any kind is an "error" the model reads, and the turn goes on.
     /// The server may ask the client things while the call runs; each answer restarts the call's timer, so the time it
     /// took does not count against the call.
-    async fn call(&self, tool: &str, arguments: Value) -> Value {
+    async fn call(&self, tool: &str, arguments: Value, asker: &Asker) -> Value {
         let params = json!({"name": tool, "arguments": arguments});
         let (asked, mut requests) = mpsc::unbounded_channel();
         let response = self.transport.request("tools/call", params, Some(&asked));
@@ -614,7 +637,7 @@ impl Server {
             tokio::select! {
                 answer = &mut response => break answer,
                 Some(request) = requests.recv() => {
-                    let reply = self.answer(&request).await;
+                    let reply = self.answer(&request, asker).await;
                     if let Err(reason) = self.transport.respond(&reply).await {
                         break Err(reason);
                     }
@@ -635,9 +658,54 @@ impl Server {
         }
     }
 
-    /// The response to a request the server sent during a call.
-    async fn answer(&self, request: &Value) -> Value {
-        unasked(request)
+    /// The response to a request the server sent during a call: an elicitation is put to the person, anything else is
+    /// `unasked`.
+    async fn answer(&self, request: &Value, asker: &Asker) -> Value {
+        if request["method"] != "elicitation/create" {
+            return unasked(request);
+        }
+        let result = self.elicit(&request["params"], asker).await;
+        json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+    }
+
+    /// The person's answer to an elicitation, asked one property at a time. Only a form is asked; a form with no
+    /// property asks whether to accept. Any answer that does not fit, and a question nobody can see, decline.
+    async fn elicit(&self, params: &Value, asker: &Asker) -> Value {
+        let decline = json!({"action": "decline"});
+        match params["mode"].as_str() {
+            None | Some("form") => {}
+            Some(mode) => {
+                eprintln!(
+                    "lina-core: mcp server '{}' asked for a {mode}-mode elicitation, which is declined",
+                    self.name
+                );
+                return decline;
+            }
+        }
+        let fields = elicit::fields(params);
+        let mut content = Map::new();
+        if fields.is_empty() {
+            let message = params["message"].as_str().unwrap_or_default();
+            let choices = vec!["accept".to_owned(), "decline".to_owned()];
+            let answer = asker.ask(mask(&self.secrets, message), choices).await;
+            if answer.as_deref().map(str::trim) != Some("accept") {
+                return decline;
+            }
+        }
+        for field in fields {
+            let question = mask(&self.secrets, &field.question);
+            let Some(answer) = asker.ask(question, field.choices.clone()).await else {
+                return decline;
+            };
+            match field.value(&answer) {
+                Ok(Some(value)) => {
+                    content.insert(field.name, value);
+                }
+                Ok(None) => {}
+                Err(elicit::Unfit) => return decline,
+            }
+        }
+        json!({"action": "accept", "content": content})
     }
 }
 
