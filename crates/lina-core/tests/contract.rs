@@ -4,11 +4,7 @@
 
 #[path = "contract/local.rs"]
 mod local;
-#[expect(
-    dead_code,
-    reason = "these tests only end turns and read one recorded header"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
 mod server;

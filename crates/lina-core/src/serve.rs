@@ -36,6 +36,7 @@ use url::form_urlencoded;
 
 use crate::ask::Questions;
 use crate::forge::Git;
+use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
@@ -56,6 +57,8 @@ pub struct Core {
     pub forge: Option<Git>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// The shell hooks of the home, read once when the core starts.
+    pub hooks: Hooks,
     /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
@@ -148,6 +151,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             home: core.home,
+            hooks: core.hooks,
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),

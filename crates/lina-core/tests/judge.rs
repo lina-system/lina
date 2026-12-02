@@ -3,8 +3,7 @@
 //! its goal's item, and writes no message; and the files of a run go up through the runner route and back through the
 //! app's.
 
-#[expect(dead_code, reason = "the core asks magpie nothing here")]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "these tests start their core with variables")]
 mod server;
 mod support;

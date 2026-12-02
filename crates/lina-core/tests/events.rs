@@ -1,11 +1,7 @@
 //! The events socket of `lina-core serve` (lina#1109) and the token on every path: the real binary against a test
 //! store and a mock magpie, every socket message validated against `ChangeMessage` of docs/api/board-client.yaml.
 
-#[expect(
-    dead_code,
-    reason = "these tests only end turns; they hold no reply and read no recorded request"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 mod server;
 mod support;
 

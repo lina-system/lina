@@ -2,11 +2,7 @@
 //! the agent's model and the judge. The set and output folders of a run are under the system's temporary folder, since
 //! the check refuses every folder inside a repository, and the target folder is inside this one.
 
-#[expect(
-    dead_code,
-    reason = "the agent and the judge stream text, and the agent calls a tool"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "the check makes its own agent rows")]
 mod support;
 

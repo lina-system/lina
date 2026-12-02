@@ -39,6 +39,11 @@ the frames are those of the agent's talk route. `GET` on the same path answers t
 the same shape. An item that is unknown, or an id that is not a uuid, is answered `404 unknown_item`. The stop path
 of the agent ends these turns too.
 
+The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_call` before its first request,
+which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
+going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
+`[LINA hook]` user row of the turn, which every later request carries and the history does not show.
+
 ## A message while a turn runs
 
 No migration: a message that steers waits in the core's memory until a turn takes it. The answer to every message

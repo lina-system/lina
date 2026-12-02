@@ -5,11 +5,7 @@
 //! when every run has a verdict, and the core writes no message for it; and the person's words reach a goal's session
 //! once, at its next wake or its next step, while the conversation's own steps carry one note on the goals.
 
-#[expect(
-    dead_code,
-    reason = "these tests play calls, streams and statuses and read request bodies"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
