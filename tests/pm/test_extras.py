@@ -127,7 +127,7 @@ def test_available_missing_module():
 
 
 @pytest.mark.parametrize(("extra", "module"), [
-    ("azure-identity", "azure.identity"),
+    ("exa", "exa_py"),
 ])
 def test_available_counts_sys_modules_fakes(monkeypatch, extra, module):
     monkeypatch.setitem(sys.modules, module, SimpleNamespace())
@@ -227,15 +227,13 @@ def test_legacy_selection_carries_extras_the_main_era_venv_lazily_installed(monk
     (site / "mistralai").mkdir(parents=True)
     (site / "telegram").mkdir()
     (site / "piper").mkdir()
-    (site / "google").mkdir()
-    (site / "google" / "auth").mkdir()
     (site / "exa_py.cpython-311-x86_64-linux-gnu.so").write_bytes(b"")
     (site / "hindsight_client").mkdir()
 
     selection = extras.legacy_selection(tmp_path)
 
     assert selection[0] == "all"
-    assert {"mistral", "telegram", "vertex", "exa"} <= set(selection)
+    assert {"mistral", "telegram", "exa"} <= set(selection)
     assert "messaging" not in selection
     assert "piper" not in selection
     assert "hindsight" not in selection  # Catalog plugin owns this dependency, not a core extra.

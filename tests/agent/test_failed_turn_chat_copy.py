@@ -87,7 +87,7 @@ def test_oauth_rejection_chat_text_names_the_provider_slug_and_the_failing_profi
         provider="qwen-oauth", model="qwen3-coder-plus",
     )
     text = result["final_response"]
-    assert "`hermes -p work auth add qwen-oauth --type oauth`" in text
+    assert "`hermes -p work auth add qwen-oauth`" in text
     assert "<provider>" not in text
     assert "token_revoked" in text  # the raw error survives for the judge to quote
 

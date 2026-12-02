@@ -230,7 +230,7 @@ def test_a_background_review_fork_inherits_the_parents_note_bytes(home):
     parent._cached_system_prompt = build_system_prompt(parent)
     _write_note(home, NOTE_B)
     runtime = {"provider": parent.provider, "model": parent.model, "api_key": "test-key", "base_url": None,
-               "api_mode": None, "credential_pool": None, "request_overrides": {}, "max_tokens": None,
+               "api_mode": None, "request_overrides": {}, "max_tokens": None,
                "command": None, "args": [], "routed": False}
 
     with patch.object(run_agent, "AIAgent", _make_recorder_class()), \
@@ -467,7 +467,7 @@ def test_background_review_keeps_the_parent_prompt_except_for_core_tastes(home, 
     parent = _agent(sid)
     parent._cached_system_prompt = _build_admitted(parent, home)
     runtime = {"provider": parent.provider, "model": parent.model, "api_key": "test-key",
-               "base_url": None, "api_mode": None, "credential_pool": None,
+               "base_url": None, "api_mode": None,
                "request_overrides": {}, "max_tokens": None, "command": None, "args": [], "routed": False}
 
     with patch.object(run_agent, "AIAgent", _make_recorder_class()), \
@@ -486,7 +486,7 @@ def test_background_review_strips_picks_only_from_paired_recall_results(home, ro
     parent = _agent("20261115_090000_aaaaaa")
     parent._cached_system_prompt = build_system_prompt(parent)
     runtime = {"provider": parent.provider, "model": parent.model, "api_key": "test-key",
-               "base_url": None, "api_mode": None, "credential_pool": None,
+               "base_url": None, "api_mode": None,
                "request_overrides": {}, "max_tokens": None, "command": None, "args": [], "routed": routed}
     parent_note = "Ordinary recalled memory."
     pick = "<owner-taste-picks>\n- Likes silverpoint drawings.\n</owner-taste-picks>"

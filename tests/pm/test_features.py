@@ -94,7 +94,7 @@ def test_lazy_sync_never_creates_the_first_selection_for_a_foreign_interpreter(r
     """A process running from an environment PM did not select (a build_environment test venv,
     a dev venv, nix) imports an adapter whose extra is missing. Letting that lazy sync commit
     the install's FIRST selection strands every later process: they boot into a generation
-    that lacks whatever the foreign interpreter carried (the CI "anthropic/aiohttp vanished"
+    that lacks whatever the foreign interpreter carried (the CI "SDK/aiohttp vanished"
     class). Only an explicit install may create it. Exercised at the client seam every
     ensure_import caller goes through, in the in-process (is_runtime) shape."""
     from pm import client
@@ -116,10 +116,10 @@ def test_lazy_sync_never_creates_the_first_selection_for_a_foreign_interpreter(r
 
     assert not runtime_facts_path(repo).exists()
     with pytest.raises(InstallError, match="not running from the install's dependency environment"):
-        client.sync_venv(["bedrock"])
+        client.sync_venv(["exa"])
     assert not runtime_facts_path(repo).exists(), "a refused sync must not commit a selection"
 
     # The remedy the refusal names still works: an explicit install creates the selection.
     monkeypatch.setattr(venv_pkg, "apply", lambda *args, **kwargs: {})
-    client.sync_venv(["bedrock"], explicit=True)
+    client.sync_venv(["exa"], explicit=True)
     assert runtime_facts_path(repo).is_file()

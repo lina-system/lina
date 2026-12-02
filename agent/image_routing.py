@@ -173,86 +173,6 @@ def _supports_vision_override(
     return next((v for v in (_model_supports_vision_override(m, model) for m in model_maps) if v is not None), None)
 
 
-def _resolve_inference_value(
-    cfg: Optional[dict[str, Any]],
-    provider: str,
-    key: str,
-    *,
-    runtime_ok: Callable[[str], bool],
-) -> str:
-    """``base_url`` / ``api_key`` of the active inference provider. Order: runtime
-    value (when ``runtime_ok`` accepts it) → ``model.<key>`` → ``providers.<name>.<key>``
-    → ``custom_providers[].<key>``, ``<name>`` covering the provider and
-    ``model.provider`` in both bare and ``custom:``-prefixed forms."""
-    runtime = _runtime_main(key)
-    # A declared source owns authentication even when its mint fails.
-    if key == "api_key":
-        from agent.command_token_source import materialize_probe_api_key
-        if callable(runtime):
-            return materialize_probe_api_key(runtime)
-        runtime = materialize_probe_api_key(runtime)
-    if runtime and runtime_ok(runtime):
-        return runtime
-    if not isinstance(cfg, dict):
-        return ""
-    model_cfg = _dict_or_empty(cfg.get("model"))
-    value = _clean_str(model_cfg.get(key))
-    if value:
-        return value
-
-    names: set[str] = set()
-    for p in filter(None, (provider, _clean_str(model_cfg.get("provider")))):
-        names.add(p)
-        names.add(p.split(":", 1)[1] if p.lower().startswith("custom:") else f"custom:{p}")
-    lowered = {n.lower() for n in names}
-    providers_cfg = _dict_or_empty(cfg.get("providers"))
-    entries = [e for e in map(providers_cfg.get, names) if isinstance(e, dict)]
-    entries += [
-        e for e in _custom_provider_list(cfg)
-        if _clean_str(e.get("name")) in names or _clean_str(e.get("name")).lower() in lowered
-    ]
-    return next((v for v in (_clean_str(e.get(key)) for e in entries) if v), "")
-
-
-def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
-    """Best-effort base URL for the active inference provider; the runtime value is
-    only trusted when it belongs to the requested provider (or none was requested)."""
-    requested = _clean_str(provider).lower()
-    return _resolve_inference_value(
-        cfg, provider, "base_url",
-        runtime_ok=lambda _: not requested or requested == _runtime_main("provider").lower(),
-    )
-
-
-def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str:
-    """Best-effort API key, resolved like :func:`_resolve_inference_base_url` so it
-    matches the base URL actually probed; otherwise the local server-type probe hits
-    a keyed remote endpoint without Authorization and sprays 401s on every image turn.
-
-    Mirrors :func:`_resolve_inference_base_url`'s resolution order (runtime value, then ``model.api_key``,
-    then the providers blocks) so the key matches the base URL actually being probed. See #89863.
-    """
-    return _resolve_inference_value(cfg, provider, "api_key", runtime_ok=lambda _: True)
-
-
-def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str = "") -> bool:
-    """True when the active provider likely fronts a local Ollama server. Fingerprint
-    probing is only valid for LOCAL endpoints: remote OpenAI-compatible APIs (sglang,
-    vLLM) expose Ollama-compat routes that can misidentify, and probing them without
-    an api_key returns 401 on every leg."""
-    if _clean_str(provider).lower() == "ollama":
-        return True
-    if not base_url:
-        return False
-    try:
-        from agent.model_metadata import detect_local_server_type, is_local_endpoint
-
-        # Forward the key: an unauthorized probe can never produce a positive verdict.
-        return bool(is_local_endpoint(base_url)) and detect_local_server_type(base_url, api_key=api_key) == "ollama"
-    except Exception:
-        return False
-
-
 def _coerce_mode(raw: Any) -> str:
     """Normalize a config value into one of the valid modes (default ``auto``)."""
     mode = raw.strip().lower() if isinstance(raw, str) else ""
@@ -271,17 +191,6 @@ def _explicit_aux_vision_override(cfg: Optional[dict[str, Any]]) -> bool:
     )
 
 
-def _probe_managed_runtime(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
-    """Managed local runtime verdict: the server receiving the image is the authority
-    on whether it can see (its /props reports modalities). Cloud catalogs have never
-    heard of a local GGUF, so without this every local model reads as text-only and
-    screenshots detour to a cloud auxiliary."""
-    from hermes_cli.local_runtime.capabilities import is_managed_provider, managed_model_supports_vision
-
-    managed = is_managed_provider(provider, _resolve_inference_base_url(cfg, provider) or "")
-    return managed_model_supports_vision(model) if managed else None
-
-
 def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
     """models.dev catalog verdict. ``allow_network=True`` on purpose: this runs only
     when an image needs routing, and the text-only-main guard depends on catalog
@@ -298,25 +207,10 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
     return None if caps is None else caps.supports_vision
 
 
-def _probe_ollama(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
-    """Ollama ``/api/show`` verdict for local endpoints (see :func:`_should_probe_ollama_vision`)."""
-    base_url = _resolve_inference_base_url(cfg, provider)
-    if not base_url and _clean_str(provider).lower() == "ollama":
-        base_url = "http://localhost:11434/v1"
-    api_key = _resolve_inference_api_key(cfg, provider)
-    if not _should_probe_ollama_vision(provider, base_url, api_key=api_key):
-        return None
-    from agent.model_metadata import query_ollama_supports_vision
-
-    return query_ollama_supports_vision(model, base_url, api_key=api_key)
-
-
 # Capability probes after the config override, in priority order; each returns
 # True/False or None (unknown → next probe). Exceptions are logged and treated as None.
 _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
-    ("managed-runtime caps lookup", _probe_managed_runtime),
     ("caps lookup", _probe_models_dev),
-    ("ollama vision probe", _probe_ollama),
 )
 
 
@@ -330,7 +224,7 @@ def _lookup_supports_vision(
     """Return True/False if vision capability can be resolved, None if unknown.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
-    (managed local runtime → models.dev catalog → Ollama probe). A plugin's
+    (models.dev catalog). A plugin's
     per-model ``ProviderProfile.model_capabilities`` reaches this through the
     catalog probe. The provider-wide ``ProviderProfile.supports_vision`` flag is
     deliberately NOT consulted: it declares that tool-result messages may carry
@@ -476,21 +370,6 @@ def _guess_mime(path: Path, raw: Optional[bytes] = None) -> str:
     return _SUFFIX_MIMES.get(path.suffix.lower(), "image/jpeg")
 
 
-def _accepted_mimes() -> frozenset:
-    """Provider-accepted MIME set for the current main runtime. The managed local
-    server decodes fewer formats (no WebP — and a WebP part fails SILENTLY: the model
-    confabulates a description), so its narrower set transcodes those here."""
-    try:
-        from agent.auxiliary_client import _runtime_main_value
-        from hermes_cli.local_runtime.capabilities import ACCEPTED_IMAGE_MIMES, is_managed_provider
-
-        if is_managed_provider(str(_runtime_main_value("provider") or ""), str(_runtime_main_value("base_url") or "")):
-            return ACCEPTED_IMAGE_MIMES
-    except Exception:
-        pass
-    return _UNIVERSALLY_SUPPORTED_MIMES
-
-
 def _file_to_data_url(path: Path) -> Optional[str]:
     """Encode a local image as a base64 data URL at native size (the agent retry
     loop shrinks on rejection, so lenient providers pay no silent quality tax);
@@ -511,7 +390,7 @@ def _file_to_data_url(path: Path) -> Optional[str]:
         logger.warning("image_routing: failed to read %s — %s", path, exc)
         return None
     mime = _guess_mime(path, raw=raw)
-    if mime not in _accepted_mimes():
+    if mime not in _UNIVERSALLY_SUPPORTED_MIMES:
         if (transcoded := _transcode_to_png(raw)) is None:
             logger.warning(
                 "image_routing: %s is %s which is not accepted by the active provider "

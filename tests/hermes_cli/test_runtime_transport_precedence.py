@@ -1,10 +1,7 @@
 """Runtime transport precedence: declared provider transport is the fallback.
 
-Contract pinned here: when URL detection has no opinion, the runtime falls
-back to ``providers.determine_api_mode(provider, base_url, model)`` (the
-provider's declared transport), and lands on ``chat_completions`` for
-genuinely unknown providers/endpoints. The explicit-runtime, API-key-provider
-and pool-entry paths share the same helper.
+Contract pinned here: when URL detection has no opinion, the runtime lands on
+``chat_completions``, for known and genuinely unknown providers/endpoints alike.
 """
 
 from __future__ import annotations

@@ -36,9 +36,6 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
             Err(error) => turn::report(&error),
         }
     }
-    if !turns.is_empty() {
-        store.appended();
-    }
     turns
 }
 

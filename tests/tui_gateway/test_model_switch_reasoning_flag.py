@@ -25,8 +25,7 @@ class _Agent:
 def _quiet_switch(monkeypatch):
     result = SimpleNamespace(
         success=True, new_model="new/model", target_provider="nous", base_url="", api_key="key",
-        api_mode="chat_completions", warning_message="", model_info=None, error_message="",
-        runtime_capabilities=None)
+        api_mode="chat_completions", warning_message="", model_info=None, error_message="")
     monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **_kw: result)
     monkeypatch.setattr("hermes_cli.model_switch.persist_model_selection", lambda _r: None)
     monkeypatch.setattr("hermes_cli.model_cost_guard.expensive_model_warning", lambda *a, **k: None)

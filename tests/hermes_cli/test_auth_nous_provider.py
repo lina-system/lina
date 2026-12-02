@@ -200,11 +200,6 @@ def test_resolve_nous_runtime_credentials_prefers_invoke_jwt_and_mirrors(
     assert singleton["agent_key"] == token
     assert datetime.fromisoformat(singleton["agent_key_expires_at"]).timestamp() > time.time() + 300
 
-    pool_entries = payload["credential_pool"]["nous"]
-    assert len(pool_entries) == 1
-    assert pool_entries[0]["agent_key"] == token
-    assert pool_entries[0]["source"] == auth_mod.NOUS_DEVICE_CODE_SOURCE
-
 def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
     tmp_path,
     monkeypatch,
@@ -256,20 +251,8 @@ def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
     def _unexpected_shared_write(*args, **kwargs):
         raise AssertionError("unchanged invoke JWT resolution should not sync shared store")
 
-    sync_calls = []
-
     monkeypatch.setattr(auth_mod, "_write_shared_nous_state", _unexpected_shared_write)
     monkeypatch.setattr(auth_nous, "_write_shared_nous_state", _unexpected_shared_write)
-    monkeypatch.setattr(
-        auth_mod,
-        "_sync_nous_pool_from_auth_store",
-        lambda: sync_calls.append(True),
-    )
-    monkeypatch.setattr(
-        auth_nous,
-        "_sync_nous_pool_from_auth_store",
-        lambda: sync_calls.append(True),
-    )
 
     creds = auth_mod.resolve_nous_runtime_credentials()
 
@@ -277,7 +260,6 @@ def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
     assert creds["source"] == auth_mod.NOUS_AUTH_PATH_INVOKE_JWT
     assert auth_path.read_text() == before_content
     assert auth_path.stat().st_mtime_ns == before_mtime
-    assert sync_calls == []
     payload = json.loads(auth_path.read_text())
     assert (
         payload["providers"]["nous"]["agent_key_obtained_at"]
@@ -315,7 +297,6 @@ def test_resolve_nous_runtime_credentials_reauths_when_invoke_scope_missing(
     assert exc.value.relogin_required is True
     payload = json.loads((hermes_home / "auth.json").read_text())
     assert payload["providers"]["nous"]["agent_key"] is None
-    assert "credential_pool" not in payload or not payload["credential_pool"].get("nous")
 
 def test_nous_inference_auth_logs_do_not_include_secret_values(
     tmp_path,
@@ -368,50 +349,8 @@ def test_nous_inference_auth_logs_do_not_include_secret_values(
     assert refreshed_token not in logged
     assert refresh_token not in logged
 
-def test_get_nous_auth_status_checks_credential_pool(tmp_path, monkeypatch):
-    """get_nous_auth_status() should find Nous credentials in the pool
-    even when the auth store has no Nous provider entry — this is the
-    case when login happened via the dashboard device-code flow which
-    saves to the pool only.
-    """
-    from hermes_cli.auth import get_nous_auth_status
-
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    # Empty auth store — no Nous provider entry
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1, "providers": {},
-    }))
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-    # Seed the credential pool with a Nous entry
-    from agent.credential_pool import PooledCredential, load_pool
-    pool = load_pool("nous")
-    token = _invoke_jwt(seconds=3600)
-    expires_at = _future_iso(3600)
-    entry = PooledCredential.from_dict("nous", {
-        "access_token": token,
-        "refresh_token": "test-refresh-token",
-        "portal_base_url": "https://portal.example.com",
-        "inference_base_url": "https://inference.example.com/v1",
-        "agent_key": token,
-        "agent_key_expires_at": expires_at,
-        "scope": "inference:invoke",
-        "label": "dashboard device_code",
-        "auth_type": "oauth",
-        "source": "manual:dashboard_device_code",
-        "base_url": "https://inference.example.com/v1",
-    })
-    pool.add_entry(entry)
-
-    status = get_nous_auth_status()
-    assert status["logged_in"] is True
-    assert "example.com" in str(status.get("portal_base_url", ""))
-
 def test_get_nous_auth_status_empty_returns_not_logged_in(tmp_path, monkeypatch):
-    """get_nous_auth_status() returns logged_in=False when both pool
-    and auth store are empty.
-    """
+    """get_nous_auth_status() returns logged_in=False when the auth store is empty."""
     from hermes_cli.auth import get_nous_auth_status
 
     hermes_home = tmp_path / "hermes"
@@ -625,17 +564,9 @@ def _full_state_fixture() -> dict:
         "tls": {"insecure": False, "ca_bundle": None},
     }
 
-def test_persist_nous_credentials_idempotent_no_duplicate_pool_entries(tmp_path, monkeypatch):
-    """Re-running persist must upsert — not accumulate duplicate device_code rows.
-
-    Regression guard for the review comment on PR #11858: before normalisation,
-    the helper wrote `manual:device_code` while `_seed_from_singletons` wrote
-    `device_code`, so the pool grew a second duplicate entry on every
-    ``load_pool()``. The helper now writes providers.nous and lets seeding
-    materialise the pool entry under the canonical ``device_code`` source, so
-    two persists still leave the pool with exactly one row.
-    """
-    from hermes_cli.auth import persist_nous_credentials, NOUS_DEVICE_CODE_SOURCE
+def test_persist_nous_credentials_upserts_the_singleton(tmp_path, monkeypatch):
+    """Re-running persist upserts providers.nous with the latest write."""
+    from hermes_cli.auth import persist_nous_credentials
 
     hermes_home = tmp_path / "hermes"
     hermes_home.mkdir(parents=True, exist_ok=True)
@@ -659,16 +590,6 @@ def test_persist_nous_credentials_idempotent_no_duplicate_pool_entries(tmp_path,
     # providers.nous reflects the latest write (singleton semantics)
     assert payload["providers"]["nous"]["access_token"] == second_token
     assert payload["providers"]["nous"]["agent_key"] == second_token
-
-    # credential_pool.nous has exactly one entry, carrying the latest agent_key
-    pool_entries = payload["credential_pool"]["nous"]
-    assert len(pool_entries) == 1, pool_entries
-    assert pool_entries[0]["source"] == NOUS_DEVICE_CODE_SOURCE
-    assert pool_entries[0]["agent_key"] == second_token
-    # And no stray `manual:device_code` / `manual:dashboard_device_code` rows
-    assert not any(
-        e["source"].startswith("manual:") for e in pool_entries
-    )
 
 def test_refresh_token_reuse_detection_surfaces_actionable_message():
     """Regression for #15099.
@@ -943,8 +864,8 @@ def test_persist_nous_credentials_mirrors_to_shared_store(
     tmp_path, monkeypatch, shared_store_env,
 ):
     """persist_nous_credentials must populate BOTH per-profile auth.json
-    AND the shared store, so a future profile's `hermes auth add nous
-    --type oauth` can one-tap import instead of redoing device-code.
+    AND the shared store, so a future profile's `hermes auth add nous`
+    can one-tap import instead of redoing device-code.
     """
     from hermes_cli.auth import (
         _nous_shared_store_path,

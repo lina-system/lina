@@ -22,7 +22,7 @@ _BARE = {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type":
 
 
 def _wire(provider, base_url, model="m", rejected=()):
-    route = reasoning_replay_route("chat_completions", provider, model, base_url, rejected=rejected)
+    route = reasoning_replay_route(provider, model, base_url, rejected=rejected)
     out = []
     for source in (_TURN, _BARE):
         api_msg = deepcopy(source)
@@ -107,7 +107,7 @@ def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
     rejected = lane._reasoning_rejecting_routes[("nous", "inference-api.nousresearch.com", "z-ai/glm-5.3-flash:US")]
     assert rejected == {"reasoning", "reasoning_details"}
     # The retry re-shapes the same api_messages for the narrowed route: reasoning_content survives.
-    route = reasoning_replay_route("chat_completions", "nous", lane.model, lane.base_url, rejected=rejected)
+    route = reasoning_replay_route("nous", lane.model, lane.base_url, rejected=rejected)
     reapply_reasoning_echo(sent, route.pad, route.carriers)
     assert sent[1]["reasoning_content"] == "thought"
     assert "reasoning" not in sent[1] and "reasoning_details" not in sent[1]
@@ -116,7 +116,7 @@ def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
     # A resumed process (fresh agent, same session) never re-learns it with another 400.
     assert rejected_reasoning_carriers(_agent(lane.model, db)) == {"reasoning", "reasoning_details"}
     # A sibling model on the same gateway keeps every carrier.
-    sibling = reasoning_replay_route("chat_completions", "nous", "moonshotai/kimi-k3", lane.base_url)
+    sibling = reasoning_replay_route("nous", "moonshotai/kimi-k3", lane.base_url)
     assert "reasoning_details" in sibling.carriers
 
 
@@ -129,7 +129,7 @@ def test_route_shaping_keeps_private_native_carrier_for_the_transport():
     base = "https://generativelanguage.googleapis.com/v1beta/openai"
     record = {"type": CARRIER_TYPE, "extra_content": {"google": {"thought_signature": "SIG"}}}
     row = {"role": "assistant", "content": "391", "reasoning_details": [{"type": "reasoning.text", "text": "t"}, record]}
-    route = reasoning_replay_route("chat_completions", "gemini", "gemini-3.5-pro", base)
+    route = reasoning_replay_route("gemini", "gemini-3.5-pro", base)
     api = dict(row)
     apply_reasoning_content_policy(row, api, route.pad, route.carriers)
     wire = shape_wire_carriers([api], model="gemini-3.5-pro", base_url=base)[0]

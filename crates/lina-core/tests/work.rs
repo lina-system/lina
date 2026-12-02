@@ -194,6 +194,8 @@ fn wait(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewWait<'_> {
         material: "",
         awaited: None,
         once_key: None,
+        options: &[],
+        due: None,
     }
 }
 

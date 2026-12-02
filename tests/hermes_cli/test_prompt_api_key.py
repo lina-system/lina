@@ -38,33 +38,6 @@ def _run_prompt(existing_key, choice, new_key="", provider_id="", pconfig_name="
         return main_provider_setup._prompt_api_key(pconfig, existing_key, provider_id=provider_id)
 
 
-def test_pool_only_key_does_not_offer_or_execute_clear(profile_env, monkeypatch, capsys):
-    from hermes_cli import main as m
-
-    pconfig = _pconfig("deepseek")
-    prompts = []
-
-    def choose_clear(prompt):
-        prompts.append(prompt)
-        return "c"
-
-    monkeypatch.setattr("builtins.input", choose_clear)
-    with patch("hermes_cli.config.save_env_value") as save_env:
-        key, abort = main_provider_setup._prompt_api_key(
-            pconfig,
-            "pool-secret",
-            provider_id="deepseek",
-            existing_source="credential_pool:deepseek",
-        )
-
-    assert key == "pool-secret"
-    assert abort is False
-    assert prompts and "[C]lear" not in prompts[0]
-    assert "[K]eep / [R]eplace" in prompts[0]
-    save_env.assert_not_called()
-    assert "API key cleared" not in capsys.readouterr().out
-
-
 # First-time entry ────────────────────────────────────────────────────────────
 
 
@@ -88,22 +61,3 @@ def test_clear_wipes_env_and_aborts(profile_env):
     # Cleared, but sibling entries untouched.
     assert not get_env_value("DEEPSEEK_API_KEY")
     assert get_env_value("OTHER_VAR") == "keep-me"
-
-
-
-
-# LM Studio no-auth placeholder ────────────────────────────────────────────────
-
-def test_lmstudio_first_time_empty_uses_placeholder(profile_env):
-    from hermes_cli.auth import LMSTUDIO_NOAUTH_PLACEHOLDER
-    from hermes_cli.config import get_env_value
-
-    key, abort = _run_prompt(
-        existing_key="", choice="", new_key="",
-        provider_id="lmstudio", pconfig_name="lmstudio",
-    )
-    assert key == LMSTUDIO_NOAUTH_PLACEHOLDER
-    assert abort is False
-    assert get_env_value("LM_API_KEY") == LMSTUDIO_NOAUTH_PLACEHOLDER
-
-

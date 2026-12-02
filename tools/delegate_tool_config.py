@@ -257,86 +257,6 @@ def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surf
             return url, (live_key or surface_api_key)
     return (surface_base_url or None), surface_api_key
 
-def _loaded_pool(key: Any):
-    """``load_pool(key)`` when it holds credentials, else None."""
-    from agent.credential_pool import load_pool
-    pool = load_pool(key)
-    return pool if pool is not None and pool.has_credentials() else None
-
-def _pool_serves_endpoint(pool: Any, provider: Optional[str], base_url: Optional[str]) -> bool:
-    """Provider identity AND at least one entry for the child's endpoint; pools without entry metadata pass."""
-    from agent.credential_pool import (
-        credential_pool_entry_serves_endpoint as _entry_serves_endpoint, credential_pool_matches_provider,
-    )
-    if not credential_pool_matches_provider(pool, provider, base_url=base_url):
-        return False
-    entries_fn = getattr(pool, "entries", None)
-    if not callable(entries_fn):
-        return True
-    entries = entries_fn()
-    return not isinstance(entries, list) or any(_entry_serves_endpoint(entry, base_url) for entry in entries)
-
-def _resolve_child_credential_pool(
-    effective_provider: Optional[str], parent_agent, effective_base_url: Optional[str] = None,
-    effective_requested_provider: Optional[str] = None,
-):
-    """Credential pool for the child: parent's pool (same provider), that provider's own pool, or None (child keeps
-    its fixed credential). Custom endpoints all collapse to ``provider="custom"``, so they are matched by endpoint
-    identity (the ``custom:<name>`` pool key) — sharing the parent's pool across different custom endpoints would
-    overwrite the child's delegated base_url on lease; an unregistered custom endpoint (no custom_providers entry)
-    keeps the child's fixed credential rather than inherit the parent's.
-
-    Custom endpoints are a special case: every direct ``delegation.base_url`` runtime collapses to
-    ``provider="custom"``, so bare provider equality would treat two *different* custom endpoints as
-    interchangeable and let the child inherit the parent's pool. We therefore resolve custom runtimes by
-    endpoint identity (the ``custom:<name>`` pool key derived from the base_url) and only share the parent's
-    pool when both resolve to the *same* custom endpoint. See #7833.
-
-    Named custom providers may share one gateway URL with different credentials, so the inherited
-    ``requested_provider`` identity takes precedence over URL-only matching (#45763): the child must not
-    lease the first pool registered for the shared endpoint.
-    """
-    parent_pool = getattr(parent_agent, "_credential_pool", None)
-    if not effective_provider:
-        return parent_pool
-    parent_provider = getattr(parent_agent, "provider", None) or ""
-    try:
-        if effective_provider == "custom":
-            from agent.credential_pool import get_custom_provider_pool_key
-            child_key = get_custom_provider_pool_key(effective_base_url, provider_name=effective_requested_provider)
-            if child_key is None:
-                return None
-            parent_key = get_custom_provider_pool_key(
-                getattr(parent_agent, "base_url", None), provider_name=getattr(parent_agent, "requested_provider", None),
-            )
-            if parent_pool is not None and parent_provider == "custom" and parent_key is not None and parent_key == child_key:
-                return parent_pool
-            # The entry's slug may also be a same-named built-in's pool: lease only the rows the entry
-            # owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
-            from agent.custom_entry_pool import custom_entry_for_endpoint, entry_scoped_pool
-            owner = custom_entry_for_endpoint(effective_base_url, effective_requested_provider)
-            return entry_scoped_pool(_loaded_pool(child_key), child_key, owner[1] if owner else None)
-        if effective_provider == parent_provider:
-            # A same-provider parent with no pool is using a fixed credential.
-            # Loading a separate provider pool here can replace the inherited
-            # endpoint and key when the child acquires its startup lease (#71424).
-            if parent_pool is None:
-                return None
-            if not effective_base_url or _pool_serves_endpoint(parent_pool, effective_provider, effective_base_url):
-                return parent_pool
-            logger.debug("Parent %s pool has no entry for child endpoint %s; not sharing it",
-                         effective_provider, effective_base_url)
-        pool = _loaded_pool(effective_provider)
-        if pool is not None and effective_base_url and not _pool_serves_endpoint(pool, effective_provider, effective_base_url):
-            return None  # child keeps its fixed credential
-        return pool
-    except Exception as exc:
-        if effective_provider == "custom":
-            logger.debug("Could not resolve custom credential pool for child endpoint '%s': %s", effective_base_url, exc)
-        else:
-            logger.debug("Could not load credential pool for child provider '%s': %s", effective_provider, exc)
-    return None
-
 def _merge_request_overrides(runtime_overrides, explicit_overrides):
     """Merge explicit ``delegation.request_overrides`` OVER runtime-derived ones. Explicit top-level keys win;
     ``extra_body`` is deep-merged ONE level so provider personality (e.g. ``thinking: {type: disabled}``) survives
@@ -359,8 +279,6 @@ def _merge_request_overrides(runtime_overrides, explicit_overrides):
         merged["extra_body"] = explicit_extra
     return merged or None
 
-_EXPLICIT_API_MODES = frozenset({"chat_completions"})
-
 def _credential_bundle(model, provider, base_url, api_key, api_mode, request_overrides, **extra) -> dict:
     """The child credential dict every branch of ``_resolve_delegation_credentials`` returns."""
     return {
@@ -369,15 +287,8 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
     }
 
 def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
-    """``delegation.base_url`` branch: provider/api_mode from URL heuristics."""
-    from hermes_cli.runtime_provider import _detect_api_mode_for_url
+    """``delegation.base_url`` branch: a ``custom`` chat-completions endpoint."""
     provider = "custom"
-    api_mode = _detect_api_mode_for_url(v["base_url"]) or "chat_completions"
-    # Explicit delegation.api_mode always wins over the URL heuristic; a provider plugin's
-    # registered dialect counts as explicit.
-    from agent.transports import registered_api_modes
-    if v["api_mode"] in _EXPLICIT_API_MODES or (v["api_mode"] and v["api_mode"] in registered_api_modes()):
-        api_mode = v["api_mode"]
 
     # Preserve the configured provider's request personality on an explicit endpoint.
     request_overrides = None
@@ -394,7 +305,7 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
             )
     # api_key None → inherited from parent in _build_child_agent
     return _credential_bundle(
-        v["model"], provider, v["base_url"], v["api_key"], api_mode,
+        v["model"], provider, v["base_url"], v["api_key"], "chat_completions",
         _merge_request_overrides(request_overrides, explicit_request_overrides),
     )
 
@@ -440,7 +351,6 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     None values, child inherits everything. ``request_overrides`` is honored on every branch. Raises ValueError
     with a user-facing message."""
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
-    values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
 
     if values["base_url"]:

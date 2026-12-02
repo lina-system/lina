@@ -174,13 +174,12 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         if runtime is not None:
             return runtime, None
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
-        # resolver already reads from the frozen scope, so a URL-matched credential pool still
-        # serves (and rotates on) the frozen endpoint.
+        # resolver already reads from the frozen scope, so it still serves the frozen endpoint.
         # Same resolution-time walker the in-process one-shot used (#81209): an AuthError
-        # from the frozen primary (expired token, Portal down, exhausted pool) tries the
+        # from the frozen primary (expired token, Portal down) tries the
         # route's own ``fallback_providers`` before the turn is refused. Only a launch URL is
         # explicit (classic one-shot parity): the frozen ``model.base_url`` is resolved by
-        # the provider chain, which keeps the credential pool an explicit URL would drop.
+        # the provider chain, which keeps the credential an explicit URL would drop.
         if not fallback:
             # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
             return resolve_runtime_provider(requested=provider, target_model=model,
@@ -207,16 +206,8 @@ def worker_route(policy, construct):
     runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
     if fallback_entry is not None:
         return {}
-    api_mode = runtime.get('api_mode')
-    # A built-in provider's chat_completions is the resolver's default unless model.api_mode set it: None
-    # leaves the agent's model-aware upgrade (GPT-5 on OpenRouter to Responses). A custom route's mode
-    # is its endpoint's own (providers.<name>/custom_providers[] or URL-detected), which the in-process
-    # turn's ``custom`` provider never upgrades; the worker's ``custom:<name>`` would.
-    if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
-            and not (frozen.get('model') or {}).get('api_mode')):
-        api_mode = None
     return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+            'api_mode': runtime.get('api_mode')}
 
 
 def checkpoint_agent_kwargs(config):

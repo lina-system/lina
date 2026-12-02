@@ -676,11 +676,10 @@ _REASONING_CARRIER_ROUTES: tuple = (
 
 class ReasoningReplayRoute(NamedTuple):
     """``pad``: must-echo tier (missing reasoning_content -> " "). ``carriers``: the reasoning
-    keys an assistant wire copy carries; ``None`` outside chat_completions, where the native
-    adapters own reasoning replay (only the must-echo pad is applied, details are untouched)."""
+    keys an assistant wire copy carries."""
 
     pad: bool
-    carriers: frozenset | None
+    carriers: frozenset
 
 
 def matches_reasoning_echo_family(family: str, provider: Any, model: Any, base_url: Any) -> bool:
@@ -737,14 +736,11 @@ def _profile_declares_native_details(provider_lower: str) -> bool:
 
 
 def reasoning_replay_route(
-    api_mode: Any, provider: Any, model: Any, base_url: Any, *, echo_opt_in: bool = False,
-    rejected: Iterable[str] = (),
+    provider: Any, model: Any, base_url: Any, *, echo_opt_in: bool = False, rejected: Iterable[str] = (),
 ) -> ReasoningReplayRoute:
     """Replay decision for one route. Deterministic in its inputs, so the wire prefix is byte-stable
     across turns and changes only on a route switch or a recorded rejection (``rejected``)."""
     pad = bool(echo_opt_in) or needs_reasoning_echo(provider, model, base_url)
-    if (api_mode or "chat_completions") != "chat_completions":
-        return ReasoningReplayRoute(pad, None)
     carriers = route_reasoning_carriers(provider, base_url) - frozenset(rejected)
     # A strict route never gets a reasoning key, not even the must-echo pad.
     return ReasoningReplayRoute(pad and RC in carriers, carriers)
@@ -761,10 +757,7 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
     if not api_mode:
         # No route facts (a bare compressor): only the must-echo tier is known to replay.
         return needs_reasoning_echo(provider, model, base_url)
-    route = reasoning_replay_route(api_mode, provider, model, base_url)
-    if route.carriers is None:
-        return route.pad
-    return bool(route.carriers & {RC, R})
+    return bool(reasoning_replay_route(provider, model, base_url).carriers & {RC, R})
 
 
 def _replayable_reasoning_text(msg: dict) -> str | None:
@@ -926,8 +919,6 @@ def record_reasoning_field_rejection(agent: Any, error_body: Any, sent_messages:
     (provider, host, model) for the rest of the session. A repeat rejection of an already
     recorded key returns empty, so recovery can never loop. History is never touched.
     """
-    if getattr(agent, "api_mode", "chat_completions") != "chat_completions":
-        return frozenset()
     fields = rejected_reasoning_fields(error_body, sent_messages)
     if needs_reasoning_echo(getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", "")):
         # Must-echo routes 400 on any tool turn WITHOUT reasoning_content; a body naming it is a

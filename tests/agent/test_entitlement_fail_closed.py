@@ -46,18 +46,6 @@ def test_marker_fires_only_on_single_credential_entitlement_400_and_fallback_wal
         SimpleNamespace(status_code=403, message="model is not supported when using Codex with a ChatGPT account."),
     ):
         assert _mark_entitlement_rejected_model(agent, err) is False
-    # Pool still has an entry eligible for this model: rotation owns it, no session marker (#71970).
-    pool = MagicMock()
-    pool.has_available.return_value = True
-    agent._credential_pool = pool
-    assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is False
-    pool.has_available.assert_called_once_with(model="glm-5.2")
-    assert getattr(agent, "_entitlement_rejected_models", None) is None
-    # Every pool entry is benched for the model: the fail-closed marker fires even with a pool.
-    pool.has_available.return_value = False
-    assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is True
-
-    agent._credential_pool = None
     assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is True
     assert agent._entitlement_rejected_models == {("zai", "glm-5.2")}
     # The fallback entry names the same slug in vendor-prefixed form: skipped, chain exhausts.

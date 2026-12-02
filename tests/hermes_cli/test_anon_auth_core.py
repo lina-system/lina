@@ -234,7 +234,7 @@ class TestTokenAcquisitionSeam:
 
 class TestModelPin:
     """The pin is a property of the selected ROUTE (welcome host), never of profile state: a paid
-    pool credential routed to the portal host keeps its model even beside a guest singleton."""
+    credential routed to the portal host keeps its model even beside a guest singleton."""
 
     def test_pin_keys_on_the_welcome_host_not_on_guest_state(self, portal):
         anon_auth.ensure_portal_identity(explicit=True)  # guest singleton exists
@@ -282,33 +282,6 @@ class TestModelSwitchCopy:
         monkeypatch.setattr(model_switch, "list_provider_models", lambda *a, **k: [], raising=False)
         result = model_switch.switch_model("gpt-5", "nous", anon_auth.GUEST_MODEL, WELCOME)
         assert not result.success
-
-
-class TestRotationNeverRewritesTheConversationModel:
-    """A credential rotation adopts an entry only if its route can serve the conversation's model.
-    The model is never changed by a swap; an ineligible entry is refused (swap returns False)."""
-
-    def _agent(self, api_mode="chat_completions", model="nous/paid-model"):
-        from types import SimpleNamespace
-        return SimpleNamespace(provider="nous", api_mode=api_mode, base_url="https://inference-api.nousresearch.com/v1",
-                               api_key="k", model=model, _client_kwargs={}, _credential_pool_entry_id="p",
-                               _reapply_route_client_config=lambda **kw: None, _replace_primary_openai_client=lambda **kw: None)
-
-    def test_paid_conversation_refuses_a_welcome_route_on_every_wire_mode(self, portal):
-        from types import SimpleNamespace
-        from agent.client_lifecycle import ClientLifecycleMixin
-        for mode, model in (("chat_completions", "nous/paid-model"),):
-            agent = self._agent(mode, model)
-            ok = ClientLifecycleMixin._swap_credential(agent, SimpleNamespace(id="g", runtime_api_key="jwt", runtime_base_url=WELCOME))
-            assert ok is False
-            assert agent.model == model and agent.api_key == "k" and agent._credential_pool_entry_id == "p"
-
-    def test_welcome_conversation_may_move_to_the_portal_host(self, portal):
-        from types import SimpleNamespace
-        from agent.client_lifecycle import ClientLifecycleMixin
-        agent = self._agent(model=anon_auth.GUEST_MODEL); agent.base_url = WELCOME
-        ok = ClientLifecycleMixin._swap_credential(agent, SimpleNamespace(id="p2", runtime_api_key="key", runtime_base_url="https://inference-api.nousresearch.com/v1"))
-        assert ok is True and agent.model == anon_auth.GUEST_MODEL
 
 
 class TestBootstrapNeverCreates:

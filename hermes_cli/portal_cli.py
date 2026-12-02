@@ -149,7 +149,7 @@ def _cmd_login(args) -> int:
     return 0
 
 
-# Default (None/"") is the one-shot onboarding (alias for `hermes auth add nous --type oauth` /
+# Default (None/"") is the one-shot onboarding (alias for `hermes auth add nous` /
 # `hermes setup --portal`). `status` kept as a back-compat alias for `info`.
 _SUBCOMMANDS = {
     None: _cmd_login,
@@ -182,7 +182,7 @@ def add_parser(subparsers) -> None:
             "Run `hermes portal` with no subcommand to log in to Nous Portal "
             "and set it up — pick a model, set Nous as your provider, and offer "
             "the Tool Gateway (the human-readable alias for `hermes auth add "
-            "nous --type oauth`, identical to `hermes setup --portal`). "
+            "nous`, identical to `hermes setup --portal`). "
             "Subcommands: login (default), info, open, tools."
         ),
     )

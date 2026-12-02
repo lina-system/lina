@@ -55,21 +55,6 @@ class TestProviderPrecedence:
         assert resolve_provider("auto") == "qwen-oauth"
 
 
-    def test_openrouter_pool_beats_stale_oauth(self, monkeypatch):
-        """An OpenRouter credential-pool entry (no env var) wins over a logged-in
-        OAuth provider — the pool rung sits above OAuth (#42130 + #29285)."""
-        _clear_provider_env(monkeypatch)
-        _login(monkeypatch, "anthropic")
-        _config(monkeypatch, {})
-
-        class _Pool:
-            def has_credentials(self):
-                return True
-
-        monkeypatch.setattr("agent.credential_pool.load_pool", lambda name: _Pool())
-        assert resolve_provider("auto") == "openrouter"
-
-
 @pytest.fixture
 def portal(monkeypatch, tmp_path):
     from tests.hermes_cli.anon_portal import install_portal

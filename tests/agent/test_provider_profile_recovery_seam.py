@@ -1,4 +1,4 @@
-"""A pure model-provider plugin participates in error classification and the 401 refresh path through its
+"""A pure model-provider plugin participates in error classification through its
 ``ProviderProfile`` hooks — no PluginManager hook lifecycle, no core provider-name table (#116408 §4)."""
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ import pytest
 import providers
 from providers.base import ProviderProfile
 
-from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_EXHAUSTED, CredentialPool, PooledCredential
 from agent.error_classifier import FailoverReason, classify_api_error
 
 
@@ -28,8 +27,7 @@ def plugin_profiles():
         return None
 
     providers.register_provider(ProviderProfile(name="example-oauth", auth_type="oauth_external",
-                                                base_url="https://example.invalid/v1", classify_api_error=classify,
-                                                refresh_credential=lambda entry: None))
+                                                base_url="https://example.invalid/v1", classify_api_error=classify))
     providers.register_provider(ProviderProfile(name="example-nohook", auth_type="oauth_external",
                                                 base_url="https://example.invalid/v1"))
     yield
@@ -46,15 +44,6 @@ def test_profile_hook_reclassifies_only_its_own_provider(plugin_profiles):
     assert classify_api_error(_error(403, "other"), provider="example-oauth", model="m").reason == FailoverReason.auth
     assert classify_api_error(exc, provider="example-nohook", model="m").reason == FailoverReason.auth
     assert classify_api_error(exc, provider="anthropic", model="m").reason == FailoverReason.auth
-
-
-def test_plugin_refresh_returning_none_benches_instead_of_phantom_success(plugin_profiles, monkeypatch):
-    entry = PooledCredential(provider="example-oauth", id="abc123", label="acme", auth_type=AUTH_TYPE_OAUTH, priority=0,
-                             source="manual:example_device", access_token="tok-1", refresh_token="rt-1", extra={})
-    pool = CredentialPool("example-oauth", [entry])
-    monkeypatch.setattr(pool, "_persist", lambda *a, **k: None)
-    assert pool._refresh_entry_impl(entry, force=True) is None
-    assert pool.entries()[0].last_status == STATUS_EXHAUSTED
 
 
 def test_profile_hook_should_fallback_is_non_retryable_by_default(monkeypatch):

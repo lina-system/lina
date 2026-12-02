@@ -138,7 +138,7 @@ async def reload_env(connection, ref, params):
 
     Single-profile owner: main's ``hermes_cli.config.reload_env()`` verbatim — the owner's
     ``os.environ`` is what its turns read, exactly as the TUI's own sidecar process was. Built agents
-    keep their credential pool until ``/new`` (main's documented behaviour).
+    keep their credentials until ``/new`` (main's documented behaviour).
 
     Multiplexed owner: ``os.environ`` is shared by every served profile and turns never read profile
     secrets from it, so it is left alone. Each turn already re-reads ``.env`` into its own scope; what

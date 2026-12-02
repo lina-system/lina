@@ -25,11 +25,7 @@ from agent.prompt_builder import STEER_DISPLAY_KIND, steer_user_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
-from agent.credential_pool import (
-    STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
-    credential_pool_matches_provider,
-)
-from agent.error_classifier import FailoverReason
+from agent.timestamps import parse_absolute_timestamp
 from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.turn_context import drop_stale_api_content
@@ -38,8 +34,6 @@ from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 
-# Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
-_MAX_AUTH_REFRESH_ATTEMPTS = 2
 _TOOL_CALL_TAG_NAMES = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls")
 # Optional XML namespace prefix: some models serialize native tool calls as <ns:function_calls>.
 _NS_PREFIX = r"(?:[\w.-]+:)?"
@@ -851,256 +845,6 @@ def strip_think_blocks(agent, content: str) -> str:
     return content
 
 
-def sync_credential_pool_entry_id(agent) -> None:
-    """Rebind ``agent._credential_pool_entry_id`` from the current pool + key. OAuth refreshes
-    can replace the token before recovery runs, so the key alone cannot attribute a failure;
-    the stable entry ID can. Cleared when no pool is bound."""
-    pool = getattr(agent, "_credential_pool", None)
-    try:
-        agent._credential_pool_entry_id = (
-            pool.entry_id_for_api_key(getattr(agent, "api_key", None)) if pool is not None else None
-        )
-    except Exception:
-        agent._credential_pool_entry_id = None
-
-
-_STATUS_TO_FAILOVER_REASON = {
-    402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
-    403: FailoverReason.auth,
-}
-_USAGE_LIMIT_REASON_TOKENS = ("usage_limit_reached", "gousagelimit")
-_USAGE_LIMIT_MESSAGE_TOKENS = ("usage limit reached", "usage limit has been reached")
-
-
-def _failed_credential_identity(agent, pool) -> tuple[Optional[str], Optional[str]]:
-    """``(api_key_hint, credential_id)`` of the key actually dispatched, not ``pool.current()``:
-    the shared pointer often points at a different healthy entry, and marking it exhausted
-    can take the whole pool offline from one 429."""
-    api_key_hint = getattr(agent, "api_key", None) or None
-    raw_id = getattr(agent, "_credential_pool_entry_id", None)
-    credential_id = raw_id if isinstance(raw_id, str) and raw_id else None
-    if not api_key_hint:
-        cur = pool.current()
-        if cur:
-            api_key_hint = getattr(cur, "runtime_api_key", None)
-            if not credential_id:
-                current_id = getattr(cur, "id", None)
-                if isinstance(current_id, str) and current_id:
-                    credential_id = current_id
-    return api_key_hint, credential_id
-
-
-def _is_entitlement_403(agent, status_code, error_context) -> bool:
-    """Entitlement 403s look like auth failures but refresh cannot fix them."""
-    if agent._is_entitlement_failure(error_context, status_code):
-        return True
-    if status_code != 403:
-        return False
-    haystack = " ".join(
-        str(error_context.get(k) or "").lower()
-        for k in ("message", "reason", "code", "error")
-        if isinstance(error_context, dict)
-    )
-    return "oauth authentication is currently not allowed for this organization" in haystack
-
-
-def _recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap):
-    if _is_entitlement_403(agent, status_code, error_context):
-        _ra().logger.info(
-            "Credential %s — entitlement-shaped 403 from %s; "
-            "skipping pool refresh (account lacks subscription, "
-            "not a transient auth failure).", status_code if status_code is not None else "auth",
-            agent.provider or "provider",
-        )
-        return False, has_retried_429
-    # Refresh the entry that supplied the failing key, not current(): refreshing a healthy entry
-    # burns its single-use refresh token for a failure it never had.
-    refresh_kwargs = {"api_key_hint": api_key_hint}
-    if credential_id:
-        refresh_kwargs["credential_id"] = credential_id
-    refreshed = pool.try_refresh_matching(**refresh_kwargs)
-    if refreshed is None:
-        # Refresh failed; rotate (the failed entry is already marked exhausted).
-        return (True, False) if rotate_and_swap(401, "auth refresh failed") else (False, has_retried_429)
-    # try_refresh_matching() reports success even when upstream keeps rejecting; cap same-entry
-    # refreshes so a single-entry pool falls through to fallback.
-    refreshed_id = getattr(refreshed, "id", None)
-    if refreshed_id is not None:
-        if getattr(agent, "_auth_pool_refresh_counts", None) is None:
-            agent._auth_pool_refresh_counts = {}
-        refresh_counts = agent._auth_pool_refresh_counts
-        refresh_key = (agent.provider, refreshed_id)
-        refresh_counts[refresh_key] = refresh_counts.get(refresh_key, 0) + 1
-        if refresh_counts[refresh_key] > _MAX_AUTH_REFRESH_ATTEMPTS:
-            _ra().logger.warning(
-                "Credential auth failure persists after %s refreshes for "
-                "pool entry %s — treating as unrecoverable and allowing "
-                "fallback to activate.", refresh_counts[refresh_key] - 1, refreshed_id,
-            )
-            return False, has_retried_429
-    _ra().logger.info("Credential auth failure — refreshed pool entry %s", getattr(refreshed, 'id', '?'))
-    if agent._swap_credential(refreshed) is False:
-        return False, has_retried_429
-    return True, has_retried_429
-
-
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap):
-    # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
-    # the local has_retried_429 resets per prompt and retries forever.
-    current_entry = None
-    if credential_id:
-        current_entry = next((e for e in pool.entries() if e.id == credential_id), None)
-    if api_key_hint:
-        current_entry = current_entry or next(
-            (e for e in pool.entries() if e.runtime_api_key == api_key_hint), None
-        )
-    if current_entry is None:
-        current_entry = pool.current()
-    current_last_status = getattr(current_entry, "last_status", None) if current_entry else None
-    if current_last_status == STATUS_EXHAUSTED:
-        _ra().logger.info(
-            "Credential already exhausted (last_status=%s) — rotating immediately instead of retrying",
-            current_last_status,
-        )
-        return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    usage_limit_reached = False
-    if error_context:
-        context_reason = str(error_context.get("reason") or "").lower()
-        context_message = str(error_context.get("message") or "").lower()
-        usage_limit_reached = any(t in context_reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(
-            t in context_message for t in _USAGE_LIMIT_MESSAGE_TOKENS
-        )
-    if not has_retried_429 and not usage_limit_reached:
-        return False, True
-    return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
-
-
-def recover_with_credential_pool(
-    agent, *, status_code: Optional[int], has_retried_429: bool,
-    classified_reason: Optional[FailoverReason] = None,
-    error_context: Optional[dict[str, Any]] = None, billing_unverified: bool = False,
-) -> tuple[bool, bool]:
-    """Attempt credential recovery via pool rotation; returns (recovered, has_retried_429).
-    Rate limits: retry once, then rotate. Billing: rotate immediately. Auth: refresh before
-    rotating. ``classified_reason`` beats raw HTTP codes (e.g. Anthropic 400 "out of extra
-    usage"); ``billing_unverified`` gives the entry a short cooldown, not the one-hour bench."""
-    pool = agent._credential_pool
-    if pool is None:
-        return False, has_retried_429
-    # The pool belongs to the PRIMARY provider: acting on fallback errors would corrupt its state
-    # and reset base_url to the primary endpoint. Empty pool provider means unscoped; empty agent
-    # provider is a mismatch (swap would leave provider="" model="").
-    # Defensive guard: if a fallback provider is active and its provider name doesn't match the pool's
-    # provider, the pool belongs to the PRIMARY provider. Mutating it based on fallback errors would corrupt
-    # the primary's credential state (see #33088) and, via _swap_credential, overwrite the agent's base_url
-    # back to the primary's endpoint — every subsequent request then goes to the wrong host and 404s (see
-    # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
-    current_provider = (getattr(agent, "provider", "") or "").strip().lower()
-    pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
-    if pool_provider and not credential_pool_matches_provider(
-        pool, current_provider, base_url=getattr(agent, "base_url", None)
-    ):
-        # Same fail-closed boundary predicate as runtime binding.
-        _ra().logger.warning(
-            "Credential pool provider mismatch: pool=%s, agent=%s — "
-            "skipping pool mutation to avoid cross-provider contamination",
-            pool_provider, current_provider,
-        )
-        return False, has_retried_429
-    api_key_hint, credential_id = _failed_credential_identity(agent, pool)
-    effective_reason = classified_reason
-    if effective_reason is None:
-        effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
-
-    def _rotate_and_swap(default_status: int, label: str) -> bool:
-        """Rotate away from the failed credential; True when a new entry was swapped in."""
-        rotate_status = status_code if status_code is not None else default_status
-        kwargs = {
-            "status_code": rotate_status,
-            "error_context": error_context,
-            "api_key_hint": api_key_hint,
-        }
-        if credential_id:
-            kwargs["credential_id"] = credential_id
-        # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
-        # need opposite cooldowns.
-        if effective_reason is not None:
-            from agent.credential_pool_model_cooldowns import pool_failure_reason
-            kwargs["failure_reason"] = pool_failure_reason(effective_reason, error_context, billing_unverified)
-        model = getattr(agent, "model", None)
-        if isinstance(model, str) and model.strip():
-            kwargs["model"] = model
-        next_entry = pool.mark_exhausted_and_rotate(**kwargs)
-        if next_entry is None:
-            return False
-        if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None)):
-            # Mixed same-provider pool (#68237): the entry serves another endpoint and _swap_credential
-            # would rebind this session to it. Treat as no recovery, like a rotation that yields nothing.
-            _ra().logger.info(
-                "Credential %s (%s) — pool entry %s serves another endpoint; not swapping",
-                rotate_status, label, getattr(next_entry, "id", "?"),
-            )
-            return False
-        _ra().logger.info(
-            "Credential %s (%s) — rotated to pool entry %s",
-            rotate_status, label, getattr(next_entry, "id", "?"),
-        )
-        swapped = agent._swap_credential(next_entry) is not False
-        benched = next((e for e in pool.entries() if e.id == credential_id), None) if credential_id else None
-        if (
-            swapped
-            and benched is not None
-            and benched.priority < getattr(next_entry, "priority", benched.priority)
-            and not getattr(agent, "_credential_pool_revert_id", None)
-            and effective_reason in (FailoverReason.rate_limit, FailoverReason.billing)
-        ):
-            # A quota bench (429/402) lifts when the window reopens, and a fresh session's
-            # select() would go straight back to this entry; arm the per-turn hook so the live
-            # session does too (#114501). Only when the benched entry OUTRANKS the one we rotated
-            # to: a session that was already on the fallback (preferred benched elsewhere) and
-            # rotates UP once the preferred window reopened must not be pulled back down when
-            # the fallback's cooldown lifts. Keep the FIRST benched entry across chained
-            # rotations — it is the preferred one. Auth benches are not windows; they stay.
-            agent._credential_pool_revert_id = credential_id
-        return swapped
-    if effective_reason == FailoverReason.upstream_rate_limit:
-        # Upstream (e.g. DeepSeek behind OpenRouter) is throttling the aggregator; the credential is
-        # healthy. Do not rotate/exhaust; let fallback switch models.
-        upstream = (error_context or {}).get("upstream_provider") if error_context else None
-        if upstream:
-            _ra().logger.info(
-                "Upstream provider %s rate-limited via aggregator — skipping "
-                "credential rotation, deferring to fallback chain", upstream,
-            )
-        else:
-            _ra().logger.info(
-                "Upstream aggregator 429 (provider unknown) — skipping "
-                "credential rotation, deferring to fallback chain"
-            )
-        return False, has_retried_429
-    if effective_reason == FailoverReason.billing:
-        # A separate pool instance may have resolved runtime credentials, leaving no ``current_id``;
-        # match the key that failed, not a different account.
-        return (True, False) if _rotate_and_swap(402, "billing") else (False, has_retried_429)
-    if effective_reason == FailoverReason.rate_limit:
-        return _recover_rate_limit(
-            pool, has_retried_429=has_retried_429, error_context=error_context,
-            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
-        )
-    if effective_reason == FailoverReason.model_entitlement:
-        # The pool benches (credential, model) only and hands back the next entry that is not
-        # benched for this model; None once every entry rejected it, so the caller falls
-        # through to the single-credential handling in _mark_entitlement_rejected_model (#71970).
-        return _rotate_and_swap(400, "model entitlement"), has_retried_429
-    if effective_reason == FailoverReason.auth:
-        return _recover_auth_failure(
-            agent, pool, status_code=status_code, has_retried_429=has_retried_429,
-            error_context=error_context, api_key_hint=api_key_hint, credential_id=credential_id,
-            rotate_and_swap=_rotate_and_swap,
-        )
-    return False, has_retried_429
-
-
 def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     """Copy the identity/transport fields of a ``_primary_runtime`` snapshot onto ``agent``
     (shared by transport recovery and turn-start restore; the caller rebuilds the client)."""
@@ -1110,8 +854,6 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent.base_url = rt["base_url"]           # setter updates _base_url_lower
     from hermes_cli.providers import is_actual_route
     agent.api_mode = "chat_completions" if is_actual_route(agent.provider, agent.base_url) else rt["api_mode"]
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
@@ -1229,107 +971,6 @@ def drop_thinking_only_and_merge_users(
     return merged
 
 
-def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base_url, matches_primary, load_primary_pool):
-    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool reports a
-    future reset; fails open on any error/None. Returns ``(blocked, prefetched_pool, prefetched)``
-    so the rebind step reuses the loaded pool (one auth.json read at most)."""
-    prefetched_pool, prefetched = None, False
-    try:
-        pool = getattr(agent, "_credential_pool", None)
-        if not matches_primary(pool):
-            prefetched_pool = pool = load_primary_pool()
-            prefetched = True
-        primary_model = str(rt.get("model") or "").strip()
-        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None)
-        if next_at is not None and next_at > time.time():
-            if not getattr(agent, "_restore_wait_logged", False):
-                agent._restore_wait_logged = True
-                logger.info(
-                    "Primary %s rate-limited until %s; staying on fallback "
-                    "%s/%s until the reset elapses", primary_provider or "?",
-                    datetime.fromtimestamp(next_at).isoformat(timespec="seconds"), agent.provider,
-                    agent.model,
-                )
-            return True, prefetched_pool, prefetched
-    except Exception:
-        logger.debug("Reset-aware restore gate failed; falling back to per-turn retry", exc_info=True)
-    return False, prefetched_pool, prefetched
-
-
-def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
-    # ``capabilities`` is the legacy key from the initial capability propagation patch.
-    raw = rt["runtime_capabilities"] if "runtime_capabilities" in rt else rt.get("capabilities")
-    if isinstance(raw, dict):
-        agent.runtime_capabilities = dict(raw)
-    elif "runtime_capabilities" in rt:
-        logger.warning("Ignoring malformed runtime capabilities snapshot")
-
-
-def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
-    """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
-    fallback attaches its own pool, which would trip the provider-mismatch guard on the next
-    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after
-    rotation; re-select the pool's best entry, keeping the snapshot key when none is usable."""
-    pool = getattr(agent, "_credential_pool", None)
-    pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
-    if pool is not None and pool_provider and not matches_primary(pool):
-        agent._credential_pool = None
-        agent._credential_pool_entry_id = None
-        try:
-            # Reuse the pool the reset-aware gate already loaded (avoids a second auth.json read).
-            agent._credential_pool = prefetched_pool if prefetched else load_primary_pool()
-        except Exception as exc:
-            logger.warning(
-                "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
-            )
-    agent._credential_pool_entry_id = None
-    pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None) if pool is not None and pool.has_available(model=primary_model or None) else None
-    if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
-        return
-    if matches_primary(entry):
-        # _swap_credential rebuilds the client and reapplies base-url-scoped headers.
-        # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
-        # carries the accumulated base_url / OAuth-detection fixes (#33163).
-        agent._swap_credential(entry)
-        logger.info(
-            "Restore re-selected pool entry %s (%s)",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    else:
-        logger.info(
-            "Restore skipped pool entry %s (%s): provider %s does not match primary provider %s",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-            str(getattr(entry, "provider", "") or "").strip().lower() or "?",
-            primary_provider or "?",
-        )
-
-
-def _revert_credential_rotation(agent) -> None:
-    """Move a live session back onto the credential a quota bench rotated it off, once the bench
-    lifts. New sessions already do this through ``select()``; without it a long-lived (gateway)
-    session keeps billing the fallback for its whole life (#114501). Credential-only: the
-    model/base_url/compressor restore stays gated on ``_fallback_activated``."""
-    revert_id = getattr(agent, "_credential_pool_revert_id", None)
-    if not revert_id:
-        return
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or getattr(agent, "_credential_pool_entry_id", None) == revert_id:
-        agent._credential_pool_revert_id = None
-        return
-    try:
-        entry = pool.reclaim(revert_id, model=getattr(agent, "model", None))
-    except Exception as exc:
-        logger.warning("Credential revert check failed: %s", exc)
-        return
-    if entry is None:
-        return  # still cooling down; check again next turn
-    if agent._swap_credential(entry) is not False:
-        logger.info(
-            "Credential %s (%s) available again — reverted pool rotation",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    agent._credential_pool_revert_id = None
 
 
 def restore_primary_runtime(agent) -> bool:
@@ -1339,7 +980,6 @@ def restore_primary_runtime(agent) -> bool:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
         agent._fallback_index = 0
-        _revert_credential_rotation(agent)
         return False
     rt = agent._primary_runtime
     primary_provider = str((rt or {}).get("provider") or "").strip().lower()
@@ -1353,24 +993,8 @@ def restore_primary_runtime(agent) -> bool:
         # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
         # that was never verified and re-fail every turn. Stay on the fallback.
         return False
-    primary_runtime_base_url = str((rt or {}).get("base_url") or "")
-
-    def _matches_primary(candidate) -> bool:
-        return credential_pool_matches_provider(candidate, primary_provider, base_url=primary_runtime_base_url)
-
-    def _load_primary_pool():
-        """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""
-        from agent.custom_entry_pool import load_runtime_pool
-        loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
-        return loaded if loaded is not None and _matches_primary(loaded) else None
     if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
         return False  # primary still in rate-limit cooldown, stay on fallback
-    blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
-        agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
-    )
-    if blocked:
-        return False
-    agent._restore_wait_logged = False
     fallback_route = getattr(agent, "_provider_fallback_route", None)
     if not (isinstance(fallback_route, (list, tuple)) and len(fallback_route) == 2):
         fallback_route = (getattr(agent, "model", ""), getattr(agent, "provider", ""))
@@ -1378,9 +1002,7 @@ def restore_primary_runtime(agent) -> bool:
     provider_fallback_active = bool(getattr(agent, "_provider_fallback_active", False))
     try:
         from agent.route_binding import reinstall_primary_runtime
-        reinstall_primary_runtime(
-            agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
-        )
+        reinstall_primary_runtime(agent, rt)
         logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
         agent._provider_fallback_active = False
         agent._provider_fallback_route = None
@@ -1945,11 +1567,9 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
     agent.request_overrides = overrides
 
 
-# Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
-    "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
-    "_credential_pool", "_credential_pool_entry_id",
+    "_config_context_length", "_reasoning_echo_flag",
 )
 _MISSING = object()
 
@@ -1972,26 +1592,21 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
-    from hermes_cli.providers import determine_api_mode, is_actual_route
-    if not api_mode:
-        api_mode = determine_api_mode(new_provider, base_url, model=new_model)
+def _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm):
+    """Resolve ``(api_mode, base_url)`` for the switch target; chat completions is the only transport."""
+    from hermes_cli.providers import is_actual_route
     if not base_url and new_norm == "openai":
         # An omitted URL means the provider's canonical direct endpoint.
         base_url = "https://api.openai.com/v1"
-    # Same-provider switches may omit base_url (e.g. credential refresh); resolve capabilities from
+    # Same-provider switches may omit base_url (e.g. credential refresh); resolve the route from
     # the endpoint the normalization below retains.
     effective_base_url = base_url
     if not effective_base_url and old_norm == new_norm:
         effective_base_url = getattr(agent, "base_url", "")
-    if is_actual_route(new_provider, effective_base_url):
-        api_mode = "chat_completions"
-        if effective_base_url:
-            from hermes_cli.auth import normalize_actual_base_url
-            base_url = normalize_actual_base_url(effective_base_url)
-    destination_capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
-    return api_mode, base_url, destination_capabilities
+    if is_actual_route(new_provider, effective_base_url) and effective_base_url:
+        from hermes_cli.auth import normalize_actual_base_url
+        base_url = normalize_actual_base_url(effective_base_url)
+    return "chat_completions", base_url
 
 
 def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm) -> None:
@@ -2031,7 +1646,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
 
 
 def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
-    """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
+    """Swap identity/transport fields, rebuild the client (rolled back by the caller on error)."""
     # Clear the per-config override so the new model's context window is re-resolved.
     agent._config_context_length = None
     agent.model = new_model
@@ -2050,31 +1665,13 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
-    # New api_mode may need a different transport.
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     if api_key:
         agent.api_key = api_key
-    # Reload the credential pool on provider change: a pool with a mismatched provider makes
-    # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
-    if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
-        # A pool bound to the old provider is worse than none: the recovery guard rejects it.
-        agent._credential_pool = None
-        agent._credential_pool_entry_id = None
-        try:
-            from agent.credential_pool import load_pool
-            agent._credential_pool = load_pool(new_provider)
-        except Exception as _pool_exc:
-            logger.warning(
-                "switch_model: credential pool reload failed for %s (%s); "
-                "continuing without pool rotation this turn", new_provider, _pool_exc,
-            )
     _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm)
-    sync_credential_pool_entry_id(agent)
 
 
-def _resolve_switch_context_length(agent, snapshot):
-    """Resolve the destination context length (LM Studio preload first); returns ``(custom_providers, effective_len)``."""
+def _resolve_switch_context_length(agent):
+    """Resolve the destination context length; returns ``(custom_providers, effective_len)``."""
     custom_providers = None
     try:
         from hermes_cli.config import (
@@ -2096,23 +1693,7 @@ def _resolve_switch_context_length(agent, snapshot):
         intent = None
     from agent.agent_init import set_config_context_length
     set_config_context_length(agent, intent)
-    runtime_len = None
-    if hasattr(agent, "_ensure_lmstudio_runtime_loaded"):
-        try:
-            runtime_len = agent._ensure_lmstudio_runtime_loaded(intent)
-        except Exception:
-            _restore_switch_snapshot(agent, snapshot)
-            raise
-    if hasattr(agent, "_lmstudio_load_was_unverified") and agent._lmstudio_load_was_unverified(runtime_len):
-        logger.warning(
-            "LM Studio model activation was rejected or completed without a "
-            "verifiable active context length during model switch; continuing "
-            "with configured context"
-        )
-    effective = intent
-    if hasattr(agent, "_effective_lmstudio_context_length"):
-        effective = agent._effective_lmstudio_context_length(intent, runtime_len)
-    return custom_providers, effective
+    return custom_providers, intent
 
 
 def _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot) -> None:
@@ -2155,7 +1736,6 @@ def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     agent._provider_fallback_active = False
     agent._provider_fallback_route = None
     agent._fallback_index = 0
-    agent._credential_pool_revert_id = None
     # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;
     # otherwise a failed turn silently re-activates the provider the user just rejected.
     fallback_chain = list(getattr(agent, "_fallback_chain", []) or [])
@@ -2190,7 +1770,7 @@ def _persist_switch_billing_route(agent) -> None:
 
 
 def switch_model(
-    agent, new_model, new_provider, api_key='', base_url='', api_mode='', capabilities=None
+    agent, new_model, new_provider, api_key='', base_url='', api_mode=''
 ):
     """Switch the model/provider in-place for a live agent (rebuild clients, caching flags,
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
@@ -2198,17 +1778,9 @@ def switch_model(
     snapshot and re-raises (callers catch)."""
     old_model = agent.model
     old_provider = agent.provider
-    # ── Reload credential pool for the new provider (issue #52727) ── Without this,
-    # ``recover_with_credential_pool`` sees a ``pool.provider != agent.provider`` mismatch and
-    # short-circuits, leaving the new provider with no rotation/recovery on 401/429 and burning the original
-    # pool's entries. Only reload when the provider actually changed (or the pool was missing) —
-    # re-selecting the same provider must not churn the pool reference. A reload failure is logged +
-    # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url, destination_capabilities = _resolve_switch_destination(
-        agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
-    )
+    api_mode, base_url = _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm)
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
@@ -2217,7 +1789,7 @@ def switch_model(
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
         raise
-    custom_providers, effective_context_length = _resolve_switch_context_length(agent, snapshot)
+    custom_providers, effective_context_length = _resolve_switch_context_length(agent)
     # Refresh the custom-provider snapshot from the config just loaded so the prompt_caching lookup
     # sees flags added to config.yaml after session start.
     if custom_providers is not None:
@@ -2240,9 +1812,6 @@ def switch_model(
         logger.debug("switch_model: could not re-resolve reasoning_config: %s", _reasoning_err)
     # Invalidate the cached system prompt so it rebuilds next turn.
     agent._cached_system_prompt = None
-    # Publish the destination capability map only after every runtime setup above has succeeded.
-    # Failed switches must leave the old map intact.
-    agent.runtime_capabilities = destination_capabilities
     # Reset the cross-turn stale-call circuit breaker; otherwise the latched streak keeps
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak
@@ -3383,7 +2952,7 @@ def _set_reset_from_vendor_headers(context: dict[str, Any], headers: Any) -> Non
             continue
         seconds = _duration_string_seconds(value)
         if seconds is None:
-            absolute = _parse_absolute_timestamp(value)
+            absolute = parse_absolute_timestamp(value)
             seconds = None if absolute is None else absolute - time.time()
         if seconds is not None and seconds > 0:
             context["reset_at"] = time.time() + seconds
@@ -3523,7 +3092,6 @@ __all__ = [
     "looks_like_intermediate_ack",
     "plan_cache_sections_for_destination",
     "prompt_caching_disabled_from_config",
-    "recover_with_credential_pool",
     "repair_message_sequence",
     "repair_tool_call",
     "restore_primary_runtime",

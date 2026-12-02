@@ -51,10 +51,6 @@ class Handler(BaseHTTPRequestHandler):
         started_ns = monotonic_ns()
         fixture = self.server
         turn = fixture.turn
-        if self.path == "/api/show":
-            # Hermes probes custom loopback endpoints for Ollama metadata.
-            self.send_error(404, "No Ollama metadata")
-            return
         try:
             if self.path != "/v1/chat/completions" or turn is None:
                 raise MeasurementError(f"unexpected model request to {self.path}")

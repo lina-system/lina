@@ -275,24 +275,8 @@ def test_empty_key_error_names_actual_provider(monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Configured-but-unusable credential: reason + cooldown, never the wizard (#113720)
+# Configured-but-unusable credential: explain, never the wizard (#113720)
 # ---------------------------------------------------------------------------
-
-
-def _bench_nous_pool(monkeypatch, **entry_fields):
-    import time
-    from agent.credential_pool import STATUS_EXHAUSTED, CredentialPool, PooledCredential
-
-    benched = PooledCredential(id="e1", provider="nous", auth_type="oauth", access_token="x",
-                               refresh_token="r", label="portal", source="manual:device_code",
-                               priority=0, last_status=STATUS_EXHAUSTED, last_status_at=time.time() - 5,
-                               **entry_fields)
-    pool = CredentialPool.__new__(CredentialPool)
-    monkeypatch.setattr(pool, "has_credentials", lambda: True, raising=False)
-    monkeypatch.setattr(pool, "has_available", lambda **kw: False, raising=False)
-    monkeypatch.setattr(pool, "next_available_at", lambda **kw: time.time() + 55, raising=False)
-    monkeypatch.setattr(pool, "entries", lambda: [benched], raising=False)
-    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pool)
 
 
 def _forbid_wizard(monkeypatch, shell):
@@ -300,35 +284,6 @@ def _forbid_wizard(monkeypatch, shell):
                         lambda: (_ for _ in ()).throw(AssertionError("wizard must not run")))
     monkeypatch.setattr(shell, "_offer_first_run_setup",
                         lambda: (_ for _ in ()).throw(AssertionError("wizard must not be offered")))
-
-
-def test_benched_credential_prints_cooldown_instead_of_wizard(monkeypatch, capsys):
-    """A profile whose only credential is cooling down is not a blank install: the interactive
-    startup gate prints the cooldown (with why and how long) as the headline, without telling the
-    user to re-authenticate, and never offers the first-run wizard."""
-    cli = _import_cli()
-    shell = _make_shell(cli, monkeypatch)
-    shell.requested_provider = "nous"
-
-    def _raise(**kwargs):
-        raise AuthError("Hermes is not logged into Nous Portal.", provider="nous",
-                        code="nous_auth_missing", relogin_required=True)
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _raise)
-    _bench_nous_pool(monkeypatch, last_error_code=429, last_error_reason="rate_limited")
-    _forbid_wizard(monkeypatch, shell)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-
-    shell._maybe_offer_first_run_setup()
-
-    out = capsys.readouterr().out
-    assert t("cli.startup.first_run_no_provider") not in out
-    headline = next(line for line in out.splitlines() if line.strip())
-    assert headline.endswith(t("cli.startup.credential_cooling_down", provider="nous",
-                         cause=t("cli.startup.cooldown_cause_rate_limit"), minutes=1))
-    assert t("cli.startup.cooldown_cause_token_refresh") not in out
-    assert "not logged into Nous Portal" in out
-    assert "re-authenticate" not in out and "hermes model" not in out
 
 
 def test_auth_json_only_login_explains_instead_of_wizard(monkeypatch, capsys, tmp_path):

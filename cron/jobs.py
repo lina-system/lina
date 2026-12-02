@@ -999,9 +999,6 @@ def _job_is_stale_error_recurring(
     """
     if job.get("last_status") != "error":
         return False
-    from cron.quota_hold import hold_active
-    if hold_active(job, now):
-        return False  # deliberately parked past a provider usage window, not wedged (#89376)
     if _job_running_in_this_process(str(job.get("id") or "")):
         return False
     # A fresh fire_claim means the job is running in ANOTHER process sharing this
@@ -2145,11 +2142,6 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
             jobs_time.prune_inherited_knobs(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)
-            # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
-            # the record from the stale-error re-arm while no longer describing where it is
-            # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
-            from cron.quota_hold import clear_state as _clear_quota_hold
-            _clear_quota_hold(updated)
         elif "timezone" in updates and updated.get("state") != "paused":
             # The instant on file was computed in the OLD zone; leaving it would make the new
             # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
@@ -2492,8 +2484,6 @@ def mark_job_run(
     execution_id: Optional[str] = None,
     model_unreachable: bool = False,
     ladder_rung: bool = False,
-    quota_hold_seconds: Optional[float] = None,
-    recover_consumed_fire: bool = False,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2510,12 +2500,6 @@ def mark_job_run(
     (Cowork-style; see cron/unreachable_retry.py). ``ladder_rung``: this run IS one of those
     re-runs (``is_retry_run``); its occurrence already counted, so ``repeat.completed`` is not
     bumped again.
-
-    ``quota_hold_seconds``: the provider said it stays closed for this long (a quota 429 with
-    ``retry after <N>s``). Recurring jobs are parked through the window instead of re-firing into
-    it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
-    consumed fire when the provider reopens; manual runs retain the natural schedule
-    (cron/quota_hold.py, #89376).
     """
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
@@ -2539,7 +2523,6 @@ def mark_job_run(
             extra_fire.settle(job, now)
         else:
             _advance_after_run(job, now, ladder_rung=ladder_rung)
-        from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 
         if not success and model_unreachable and not is_terminal_job(job):
@@ -2547,10 +2530,6 @@ def mark_job_run(
         else:
             # Any run that reached the model (either outcome) resets the re-run ladder.
             clear_state(job)
-        if not success and quota_hold_seconds and not is_terminal_job(job):
-            quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
-        else:
-            quota_hold.clear_state(job)
         save_jobs(jobs)
         return True
 
@@ -3076,14 +3055,12 @@ def _reanchor_stale_cron(d: _DueJob) -> bool:
     A direct edit of schedule.expr leaves next_run_at on the old lattice, so re-anchor first (from
     the current expr, so this converges). Some instants are off the lattice on purpose and
     authorize one fire instead: an offset-representation migration that would otherwise swallow
-    a never-fired occurrence, and the failure-path planners' parked instants (a quota recovery
-    before a sparse cron's next natural occurrence, an unreachable-model retry rung). All fall
-    through to fire ONCE (at-most-once holds: completion rewrites the instant)."""
+    a never-fired occurrence, and an unreachable-model retry rung. All fall through to fire ONCE
+    (at-most-once holds: completion rewrites the instant)."""
     stale_class = _classify_stale_cron_next_run(d.schedule, d.raw_next_run_dt, d.next_run_dt)
     if stale_class == STALE_CRON_EXPR_EDIT:
-        from cron.quota_hold import is_recovery_fire
         from cron.unreachable_retry import is_retry_fire
-        if is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run):
+        if is_retry_fire(d.job, d.next_run):
             logger.info(
                 "cron.off_lattice_fire job='%s' id=%s expr=%r at=%s",
                 d.label, d.job.get("id"), d.schedule.get("expr"), d.next_run)

@@ -53,7 +53,6 @@ def _parent():
     parent._session_db, parent._delegate_depth, parent._active_children = None, 0, []
     parent._active_children_lock = threading.Lock()
     parent._print_fn = parent.tool_progress_callback = parent.thinking_callback = None
-    parent._credential_pool = MagicMock(name="launch-pool")
     return parent
 
 
@@ -93,13 +92,12 @@ def test_child_is_built_and_converses_inside_the_target_profile_scope(two_profil
         return MagicMock(session_id="child-1")
 
     with patch("run_agent.AIAgent", side_effect=construct):
-        child = _build_child_agent(task_index=0, goal="work as coder", context=None, toolsets=None,
-                                   model=route.creds["model"], max_iterations=5, task_count=1,
-                                   parent_agent=parent, **_route_overrides(route))
+        _build_child_agent(task_index=0, goal="work as coder", context=None, toolsets=None,
+                           model=route.creds["model"], max_iterations=5, task_count=1,
+                           parent_agent=parent, **_route_overrides(route))
     assert seen["built"] == {"home": str(coder), "secret": "coder-secret", "model": "coder-model",
                              "base_url": "https://coder.invalid/v1", "api_key": "coder-key",
                              "soul": True}
-    assert child._credential_pool is not parent._credential_pool  # never the launch profile's pool
     assert _snapshot()["secret"] == "launch-secret"
 
     class _Child:
@@ -167,25 +165,6 @@ def test_profile_whose_default_is_an_alias_takes_the_alias_route(two_profiles):
     assert (route.creds["model"], route.creds["base_url"]) == ("qwen3-27b", "http://127.0.0.1:8099/v1")
 
 
-def test_named_custom_profile_child_leases_its_own_account_on_a_shared_url(two_profiles):
-    from tools.delegate_tool_routes import _route_to_task_route
-
-    _, coder = two_profiles
-    url = "https://gateway.invalid/v1"
-    _set_config(coder, model={"provider": "open-ai", "default": "coder-model"},
-                providers={"claude-ai": {"api": url, "api_key": "key-a"}, "open-ai": {"api": url, "api_key": "key-b"}})
-
-    def entry(cid, key):
-        return {"id": cid, "label": cid, "auth_type": "api_key", "priority": 0, "source": "manual",
-                "access_token": key, "base_url": url}
-    (coder / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {
-        "claude-ai": [entry("a", "pool-key-a")], "open-ai": [entry("b", "pool-key-b")]}}), encoding="utf-8")
-
-    parent = _parent()
-    child, _ = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
-    assert [e.access_token for e in child._credential_pool.entries()] == ["pool-key-b"]
-
-
 @pytest.mark.parametrize("agent_cfg, expected", [
     ({"reasoning_effort": "high", "reasoning_overrides": {"coder-model": False}}, {"enabled": False}),
     ({}, None),  # unset in the target profile: its default, never the launching parent's level
@@ -202,40 +181,24 @@ def test_profile_child_reasoning_is_the_target_profiles_resolved_setting(two_pro
     assert built["reasoning_config"] == expected
 
 
-def test_profile_child_lease_and_schema_retry_run_inside_the_target_profile(two_profiles):
-    """The startup lease (``_swap_credential`` reloads TLS/headers from config) and the output_schema retry turn
-    are child work: they run as the routed profile, like the first conversation."""
-    from types import SimpleNamespace
-
-    from tools.delegate_tool_child_run import _lease_child_credential, _validate_child_output_schema
+def test_profile_child_schema_retry_runs_inside_the_target_profile(two_profiles):
+    """The output_schema retry turn is child work: it runs as the routed profile, like the first conversation."""
+    from tools.delegate_tool_child_run import _validate_child_output_schema
 
     launch, coder = two_profiles
     seen = {}
 
-    class _Pool:
-        def acquire_lease(self, credential_id=None):
-            return "e1"
-
-        def entries(self):
-            return [SimpleNamespace(id="e1", base_url="https://coder.invalid/v1", last_status=None)]
-
     class _Child:
         base_url, session_id, _delegate_profile_home = "https://coder.invalid/v1", "child-1", coder
-        _credential_pool, _delegate_output_schema = _Pool(), {"type": "object", "required": ["ok"]}
-
-        def _swap_credential(self, entry):
-            seen["lease"] = _snapshot()
-            return True
+        _delegate_output_schema = {"type": "object", "required": ["ok"]}
 
         def run_conversation(self, user_message, **kw):
             seen["retry"] = _snapshot()
             return {"final_response": '{"ok": true}', "api_calls": 1}
 
     child = _Child()
-    _lease_child_credential(child)
     outcome = _validate_child_output_schema(child, {"final_response": "not json"}, 0, "t-1", None)
     assert outcome.valid and outcome.retries == 1
-    assert seen["lease"]["home"] == str(coder) and seen["lease"]["model"] == "coder-model"
     assert seen["retry"] == {"home": str(coder), "secret": "coder-secret", "model": "coder-model"}
     assert _snapshot() == {"home": str(launch), "secret": "launch-secret", "model": "launch-model"}
 

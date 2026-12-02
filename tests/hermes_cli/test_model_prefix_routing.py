@@ -44,12 +44,12 @@ class TestVendorPrefixRouting:
         assert detected is None
 
     def test_configured_provider_wins_over_alias_canonicalization(self, monkeypatch):
-        """A user-named ``ollama`` block must not be rewritten to ``custom``."""
+        """A user-named ``vllm`` block must not be rewritten to ``custom``."""
         monkeypatch.setattr(models, "_find_openrouter_slug", lambda _name: None)
-        monkeypatch.setattr(models, "_configured_provider_ids", lambda: {"ollama"})
-        assert models._PROVIDER_ALIASES.get("ollama") == "custom"  # precondition
-        detected = models.detect_provider_for_model("ollama/qwen3.5:4b", "anthropic")
-        assert detected == ("ollama", "qwen3.5:4b")
+        monkeypatch.setattr(models, "_configured_provider_ids", lambda: {"vllm"})
+        assert models._PROVIDER_ALIASES.get("vllm") == "custom"  # precondition
+        detected = models.detect_provider_for_model("vllm/qwen3.5:4b", "anthropic")
+        assert detected == ("vllm", "qwen3.5:4b")
 
     def test_provider_alias_prefix_canonicalized_when_configured(self, monkeypatch):
         monkeypatch.setattr(models, "_find_openrouter_slug", lambda _name: None)
