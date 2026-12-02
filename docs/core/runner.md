@@ -21,7 +21,10 @@ The core's skills folder is `<LINA home>/skills`, at any depth, one folder per s
 answer carries the files of the task's skills and of the skills those call, with one version of the whole folder. When a
 named or called skill is not there, the run ends `unjudged` with cause `skills: ...` and waits for the owner. The runner
 writes each skill as `lina-<name>` under the tool's skills folder in `work/` (`work/skills/` for a tool with none),
-excludes it from the checkout and names it in the brief. Nothing is written outside the task's folder.
+excludes it from the checkout and names it in the brief. Before it writes, the runner removes, in every tool's skills
+folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner` marker) and the checkout does not
+track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
+outside the task's folder.
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 Every 10 seconds the core rejects each `running` run whose lease ran out with cause `lost` and queues its task's next
