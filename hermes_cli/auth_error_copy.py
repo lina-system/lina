@@ -2,8 +2,7 @@
 
 One table of ``(predicate, lead sentence)`` classifies an exception into a sentence a first-time
 user can act on; the raw exception is demoted to a ``Details:`` line so nothing is lost for
-support. Callers print ``sign_in_failure_lines(...)`` / ``provider_setup_failure_lines(...)``
-line by line.
+support. Callers print ``provider_setup_failure_lines(...)`` line by line.
 """
 
 from __future__ import annotations
@@ -91,30 +90,6 @@ _Rule = tuple[Callable[[BaseException], bool], str]
 
 def _classify(exc: BaseException, rules: Sequence[_Rule], other: str) -> str:
     return next((copy for pred, copy in rules if pred(exc)), other)
-
-
-def sign_in_failure_lines(
-    exc: BaseException, *, service_host: str = "portal.nousresearch.com", retry_command: str = "hermes auth upgrade",
-) -> list:
-    """Lines to print when a device-code / browser sign-in fails for any non-timeout reason."""
-    from hermes_cli.observability.shared_metrics_setup import note_sign_in_failure
-
-    note_sign_in_failure(exc)
-    if isinstance(exc, SignInCopyError):
-        return str(exc).splitlines()
-    rules: Sequence[_Rule] = (
-        (is_cancelled, "Sign-in was cancelled. Run `{retry}` when you want to try again."),
-        (is_network_error,
-         "Could not sign in: Hermes could not reach {host}. Check your internet connection or proxy, "
-         "then run `{retry}` again."),
-    )
-    lead = _classify(
-        exc, rules,
-        "Could not sign in. Run `{retry}` to try again, or `hermes model` to pick a different provider.")
-    lines = [lead.format(host=service_host, retry=retry_command)]
-    if not is_cancelled(exc):
-        lines.append(_details_line(exc))
-    return lines
 
 
 def provider_setup_failure_lines(exc: BaseException, *, retry_command: str = "hermes model") -> list:

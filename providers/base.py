@@ -394,9 +394,7 @@ class ProviderProfile:
         ``reasoning.effort`` per model instead of ignoring or clamping
         unknown levels server-side (Ramp Router derives this from its live
         ``/v1/models`` catalog). The Responses transport consults it before
-        falling back to its built-in per-backend vocabularies; it is the
-        profile-declared analog of the OpenRouter catalog clamp on the
-        chat-completions path (``openrouter_model_reasoning_capabilities``).
+        falling back to its built-in per-backend vocabularies.
 
         Tri-state contract:
           - ``None`` — unknown/undeclared: the transport keeps its default
