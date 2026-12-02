@@ -8,7 +8,7 @@ Migration `0040_core_tool_calls.sql` adds `memory.tool_calls`.
 
 ## The tool round
 
-Each request offers the core's own tools, one section each under [The tools](#the-tools). A reply that ends with tool calls is a round. A
+Each request offers the core's own tools, one file each under [The tools](#the-tools). A reply that ends with tool calls is a round. A
 reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
 again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
 an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
@@ -29,9 +29,6 @@ assistant rows with text of complete and interrupted turns, never a tool row.
 
 ## The tools
 
-### `read_file`
+Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
 
-`read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
-with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
-(and under each of its profiles), and a device file. What it does read has secrets masked before the model sees it.
-A private key block is masked on every line it touches, whichever part of it a page holds.
+- [`read_file`](tools/read_file.md)
