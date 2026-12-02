@@ -77,7 +77,6 @@ def test_launch_yolo_revocation_survives_the_next_turn(monkeypatch):
     def _stop(**_kw):
         raise RuntimeError("stop after the yolo seam")
     runner._resolve_session_agent_runtime = _stop
-    runner._pre_agent_fallback_notice = None
     runner._get_system_prompt_for_channel = lambda *a, **k: ""
 
     def turn():

@@ -78,9 +78,6 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
     diagnostics = [
         ("warn", "Context overflow blocked; use /compress"),
         ("lifecycle", "⚠ Compression aborted: summary failed; history preserved"),
-        ("lifecycle", "↻ Switched to fallback: secondary (provider)"),
-        ("lifecycle", "Content filter terminated stream; switching to fallback..."),
-        ("lifecycle", "🔐 Authentication failed and could not be refreshed — switching to fallback provider..."),
         ("lifecycle", "ℹ️ Estimated cost of these empty attempts: ~$1.25"),
         ("lifecycle", "⏳ Your Nous account has hit its rate limit; it resets in 1m."),
         ("lifecycle", "📐 Compression could not reduce the request further — removed retained vision payloads and retrying..."),
@@ -90,12 +87,9 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
             emitter._emit_warning(text)
         else:
             emitter._emit_diagnostic_status(text)
-    emitter._pending_fallback_notice = "↻ Switched to fallback: secondary (provider)"
-    emitter._emit_pending_fallback_notice()
-    assert emitter._pending_fallback_notice is None
     emitter._emit_notice(AgentNotice("Credit access paused", level="error", key="credits.depleted"))
     turn.progress_callback("subagent.complete", status="failed", goal="research", summary="provider unavailable")
-    warning_count = len(diagnostics) + 3
+    warning_count = len(diagnostics) + 2
     assert len(adapter.sent) == (warning_count if enabled else 0)
 
     emitter._emit_status("still on it")

@@ -222,13 +222,6 @@ class TestFallbackEvictionHonorsChannelOverrides:
             _nous_model_switch=("nous/welcome", "backing/model"),
         ) is False
 
-    def test_a_fallback_onto_the_welcome_host_still_evicts(self, monkeypatch):
-        """The pin applies to the agent's primary route, not the fallback route it is on now."""
-        assert self._evicted_after_turn(
-            monkeypatch, _make_source(), "nous/welcome", provider="nous", base_url=self._WELCOME,
-            _primary_runtime={"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"},
-        ) is True
-
     @pytest.mark.parametrize("agent_model, session_provider, switch, evicted", [
         ("backing/model", "nous", ("nous/welcome", "backing/model"), False),  # the server's recorded move
         ("chan/model", "nous", None, True),  # a fallback that happens to land on the channel's model
@@ -245,25 +238,11 @@ class TestFallbackEvictionHonorsChannelOverrides:
             **({"_nous_model_switch": switch} if switch else {}),
         ) is evicted
 
-    @pytest.mark.parametrize("session_model", [None, "chan/model"], ids=["channel-model", "session-model"])
-    def test_a_provider_fallback_serving_the_configured_model_still_evicts(self, monkeypatch, session_model):
-        """Same model name, different endpoint: the model strings match, but the turn ran on a fallback."""
-        route = {"provider": "custom", "base_url": "https://primary.example/v1"}
-        assert self._evicted_after_turn(
-            monkeypatch, _make_source(), "chan/model", session_model=session_model, session_provider="custom",
-            provider="custom", base_url="https://fallback.example/v1", _primary_runtime=route,
-            _provider_fallback_active=True,
-        ) is True
-
-    @pytest.mark.parametrize("primary_provider, evicted", [
-        ("openrouter", True),  # OpenRouter primary that fell back to a native endpoint
-    ])
-    def test_the_channel_model_is_normalized_for_the_primary_provider(self, monkeypatch, primary_provider, evicted):
+    def test_the_channel_model_is_normalized_for_the_agent_provider(self, monkeypatch):
         assert self._evicted_after_turn(
             monkeypatch, _make_source(), "claude-sonnet-4-6", channel_model="anthropic/claude-sonnet-4.6",
             provider="anthropic", base_url="https://api.anthropic.com",
-            _primary_runtime={"provider": primary_provider},
-        ) is evicted
+        ) is True
 
 
 class TestOneTurnModelOverrideRestore:

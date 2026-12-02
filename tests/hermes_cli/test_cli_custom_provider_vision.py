@@ -25,7 +25,6 @@ class _RuntimeCLI(CLIAgentSetupMixin):
         self.base_url = None
         self.api_mode = "chat_completions"
         self.agent = None
-        self._fallback_model = []
         self._explicit_api_key = None
         self._explicit_base_url = None
         self.service_tier = None

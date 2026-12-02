@@ -13,7 +13,7 @@ FIELDS = {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tok
           'completion_tokens', 'total_tokens', 'reasoning_tokens', 'api_calls', 'last_prompt_tokens',
           'context_tokens', 'context_length', 'config_context_length', 'context_source', 'compression_count',
           'avg_latency_s', 'tokens_per_s', 'last_turn_tokens', 'rate_limit', 'active_subagents', 'model',
-          'provider', 'fallback_model'}
+          'provider'}
 
 
 def _agent():
@@ -36,7 +36,7 @@ def test_usage_stats_is_exactly_the_frozen_field_list():
     assert stats['input_tokens'] == 100 and stats['api_calls'] == 2 and stats['total_tokens'] == 155
     assert stats['avg_latency_s'] == 2.0 and stats['tokens_per_s'] == 10.0
     assert stats['context_length'] == 128000 and stats['compression_count'] == 1
-    assert stats['rate_limit'] is None and stats['fallback_model'] is None
+    assert stats['rate_limit'] is None
     from tui_gateway.contracts.registry import EVENTS
     EVENTS['session.usage'].payload.model_validate(stats)
 

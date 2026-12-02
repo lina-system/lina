@@ -138,7 +138,6 @@ def _make_runner(session_db=None):
     runner._session_db = session_db
     runner._reasoning_config = None
     runner._provider_routing = {}
-    runner._fallback_model = None
     runner._show_reasoning = False
     runner._draining = False
     runner._busy_input_mode = "interrupt"

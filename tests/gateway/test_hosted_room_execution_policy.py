@@ -171,10 +171,6 @@ def test_room_agent_uses_target_policy_toolsets_and_turn_limit(monkeypatch):
         "gateway.run.GatewayRunner._load_reasoning_config",
         staticmethod(lambda model="": {"enabled": True, "effort": "high"}),
     )
-    monkeypatch.setattr(
-        "gateway.run.GatewayRunner._load_fallback_model",
-        staticmethod(lambda: None),
-    )
     monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 999)
     monkeypatch.setattr(
         "hermes_cli.tools_config._get_platform_tools",

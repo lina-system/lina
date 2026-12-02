@@ -531,7 +531,7 @@ def test_a_failed_viewer_publish_is_logged_and_still_reaches_the_failure_notice(
 
 
 def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
-    """TUI-4 fallback roster: when ``_run_agent_evict_on_fallback`` evicts the parent after a successful provider fallback, ``_owner_objects`` and ``subagent_records`` keep the child visible for the owning profile DB and route without transferring control/tail ownership or leaking across independent DB or route mismatches."""
+    """TUI-4 fallback roster: when ``_run_agent_evict_on_fallback`` evicts the parent after a successful run that drifted off the configured model, ``_owner_objects`` and ``subagent_records`` keep the child visible for the owning profile DB and route without transferring control/tail ownership or leaking across independent DB or route mismatches."""
     import weakref
     from gateway.run_turn import GatewayTurnMixin
     from gateway.session_ancillary import _owner_objects, subagent_records
@@ -546,7 +546,6 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
     original._session_db = db_a
     original.gateway_session_key = 'route-a'
     original.model = 'fallback-model'
-    original._provider_fallback_active = True
 
     replacement = Parent()
     replacement.session_id = original.session_id
@@ -558,14 +557,12 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
     wrong_db_parent._session_db = db_b
     wrong_db_parent.gateway_session_key = 'route-a'
     wrong_db_parent.model = 'fallback-model'
-    wrong_db_parent._provider_fallback_active = True
 
     wrong_route_parent = Parent()
     wrong_route_parent.session_id = original.session_id
     wrong_route_parent._session_db = db_a
     wrong_route_parent.gateway_session_key = 'route-b'
     wrong_route_parent.model = 'fallback-model'
-    wrong_route_parent._provider_fallback_active = True
 
     unevicted = Parent()
     unevicted.session_id = original.session_id
@@ -584,8 +581,9 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
         evicted = []
         for route_key, parent_obj in (('route-a', original), ('route-a', wrong_db_parent), ('route-b', wrong_route_parent)):
             GatewayTurnMixin._run_agent_evict_on_fallback(
-                SimpleNamespace(_evict_cached_agent=evicted.append),
-                SimpleNamespace(session_key=route_key, agent_holder=[parent_obj], result_holder=[{'failed': False}]),
+                SimpleNamespace(_evict_cached_agent=evicted.append, _fallback_baseline_model=lambda *a, **k: 'configured-model',
+                                _is_intentional_model_switch=lambda *a: False),
+                SimpleNamespace(session_key=route_key, source=None, agent_holder=[parent_obj], result_holder=[{'failed': False}]),
             )
         assert evicted == ['route-a', 'route-a', 'route-b']
         # After a replacement parent is built, and through _owner_objects when no resident parent is cached, only the matching (db_a, route-a) fallback child is returned.

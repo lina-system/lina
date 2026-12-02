@@ -28,7 +28,6 @@ def test_credential_resolution_exit(monkeypatch, quiet, worker, kind, worker_exi
     shell.model = "fixture"
     shell.requested_provider = "nous"
     shell._explicit_api_key = shell._explicit_base_url = None
-    shell._fallback_model = []
     shell.tool_progress_mode = "off"
     shell.session_id = "fixture-session"
     shell._last_turn_result = None

@@ -55,7 +55,6 @@ def _make_runner():
     runner._reasoning_config = None
     runner._show_reasoning = False
     runner._provider_routing = {}
-    runner._fallback_model = None
     runner._service_tier = None
     runner._running_agents = {}
     runner._running_agents_ts = {}

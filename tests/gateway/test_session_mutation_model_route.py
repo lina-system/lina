@@ -161,33 +161,6 @@ async def test_a_bare_pick_on_a_named_provider_keeps_its_launch_key(home, endpoi
 
 
 @pytest.mark.asyncio
-async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
-    """While the session's own route cannot authenticate, a turn lands on its fallback; a pick still
-    switches from the session's own route, so it never commits the fallback's endpoint."""
-    _, (fallback, url) = endpoints
-    (home / 'config.yaml').write_text(json.dumps({
-        'model': {'provider': 'custom', 'default': 'original'},
-        'fallback_providers': [{'provider': 'custom', 'model': 'current', 'base_url': url, 'api_key': 'key-fallback'}],
-    }), encoding='utf-8')
-    store, runner, authority, owner = _owner(home)
-    _bind_resolver(runner)
-    try:
-        live = await _create(owner, authority, home, 'bare-with-fallback')
-        sid = next(sid for sid, value in authority.sessions.items() if value is live)
-        assert _route(runner, live) == ('current', url, 'key-fallback')
-        fallback.received.clear()
-
-        response = await _pick(owner, authority, sid, {'model': 'picked', 'provider': 'custom'})
-
-        assert response.get('error', {}).get('message') == 'model_resolution_failed', response
-        assert fallback.received == []
-        assert _route(runner, live) == ('current', url, 'key-fallback')
-    finally:
-        await owner.close()
-        store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
 async def test_a_route_that_cannot_authenticate_does_not_block_switching_away(home, endpoints):
     """#138879: resolving the route being replaced raised AuthError out of ``session.mutate``, so the
     client got ``internal error`` and could never leave a route it cannot use."""

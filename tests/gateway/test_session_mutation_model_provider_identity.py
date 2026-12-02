@@ -23,17 +23,17 @@ async def _pick(tmp_path, monkeypatch, before, after, provider):
         runner = SimpleNamespace(session_authority=authority)
         authority.runner = runner
         policy = bind_launch_key(authority, 'sid', policy, None, config_secrets=private)
-        runner._resolve_session_agent_runtime = lambda **k: _resolve_policy_agent_runtime(runner, policy, fallback=False)
+        runner._resolve_session_agent_runtime = lambda **k: _resolve_policy_agent_runtime(runner, policy)
         (tmp_path / 'config.yaml').write_text(json.dumps(after))
         prepared = {'snapshot': {'receipt': {'session_id': 'sid', 'policy': asdict(policy)}}}
         committed = await prepare_model(authority, SimpleNamespace(source=None, route='r'),
                                         {'model': 'switched', 'provider': provider}, prepared)
         new = restore_policy(committed['policy'])
         warm_cfg = new.config(authority)
-        _, warm = _resolve_policy_agent_runtime(runner, new, fallback=False)
+        _, warm = _resolve_policy_agent_runtime(runner, new)
         authority._local_config_secrets = {}  # a cold owner re-reads the profile's own paths
         cold_cfg = new.config(authority)
-        _, cold = _resolve_policy_agent_runtime(runner, new, fallback=False)
+        _, cold = _resolve_policy_agent_runtime(runner, new)
         return warm_cfg, warm, cold_cfg, cold, json.loads(new.config_json)
 
 

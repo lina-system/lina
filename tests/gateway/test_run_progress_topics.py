@@ -425,7 +425,6 @@ def _make_runner(adapter):
     runner._ephemeral_system_prompt = ""
     runner._reasoning_config = None
     runner._provider_routing = {}
-    runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
     runner._session_run_generation = {}

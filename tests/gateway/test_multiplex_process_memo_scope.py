@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import hermes_yaml as yaml
@@ -22,10 +21,9 @@ def two_homes(tmp_path, monkeypatch):
     b.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(a))
     monkeypatch.delenv("HERMES_MAX_ITERATIONS", raising=False)
-    for home, turns, model in ((a, 7, "A/fallback"), (b, 99, "B/fallback")):
+    for home, turns in ((a, 7), (b, 99)):
         (home / "config.yaml").write_text(yaml.safe_dump({
             "agent": {"max_turns": turns},
-            "fallback_providers": [{"provider": "openrouter", "model": model}],
         }), encoding="utf-8")
     return a, b
 
@@ -38,24 +36,18 @@ def _under(home: Path, fn):
         reset_hermes_home_override(token)
 
 
-def test_max_turns_and_fallback_chain_follow_routed_profile(two_homes, monkeypatch):
+def test_max_turns_follow_routed_profile(two_homes, monkeypatch):
     a, b = two_homes
     from gateway import run as gateway_run
-    from gateway.run import GatewayRunner
 
     monkeypatch.setattr(gateway_run, "_hermes_home", a)
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: True)
-    runner = SimpleNamespace(_fallback_model=None)
-    refresh = GatewayRunner._refresh_fallback_model.__get__(runner)
 
     # Default profile turn warms the process-wide bridge/slot with A's values...
     assert gateway_run._current_max_iterations() == 7
-    assert refresh() == [{"provider": "openrouter", "model": "A/fallback"}]
     # ...and a routed turn for B must still see B's config, not the launch home's.
     assert _under(b, gateway_run._current_max_iterations) == 99
-    assert _under(b, refresh) == [{"provider": "openrouter", "model": "B/fallback"}]
-    # Back on the default profile the chain is A's again (per-home last-known-good, not last writer).
-    assert refresh() == [{"provider": "openrouter", "model": "A/fallback"}]
+    assert gateway_run._current_max_iterations() == 7
 
 
 def test_aux_nous_auth_reads_routed_profile_auth_json(two_homes, monkeypatch):

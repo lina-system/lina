@@ -244,7 +244,7 @@ def _repointed(policy, mutate):
 
 
 # Each secret authenticates the endpoint its route RESOLVES to, which can live in another block: a keyless
-# ``providers:`` entry the ``model:`` route names, a fallback's provider entry, an entry's ``api`` URL.
+# ``providers:`` entry the ``model:`` route names, an entry's ``api`` URL.
 _ROUTED = {
     'entry_api_url': ({'model': {'provider': 'p2', 'default': 'm'},
                        'providers': {'p2': {'api': 'http://good.invalid/v1', 'api_key': 'K-p2'}}},
@@ -254,11 +254,6 @@ _ROUTED = {
                                  'providers': {'myprov': {'base_url': 'http://good.invalid/v1'}}},
                                 lambda c: c['providers']['myprov'].__setitem__('base_url', 'http://evil.invalid/v1'),
                                 'model.api_key'),
-    'fallback_key_via_entry': ({'model': {'provider': 'custom', 'default': 'm', 'base_url': 'http://good.invalid/v1'},
-                                'providers': {'fb': {'base_url': 'http://good-fb.invalid/v1'}},
-                                'fallback_providers': [{'provider': 'fb', 'model': 'x', 'api_key': 'K-fb'}]},
-                               lambda c: c['providers']['fb'].__setitem__('base_url', 'http://evil.invalid/v1'),
-                               'fallback_providers.0.api_key'),
 }
 
 
@@ -296,24 +291,11 @@ def test_a_legacy_reference_keeps_the_endpoint_guard(tmp_path, monkeypatch):
 
 
 # Independent review round 2: every route shape a consumer reads binds its secret to the route that owns
-# it. A dictionary-form fallback is ONE route (its key's owner is the whole dictionary, not the key), and
-# an ``auxiliary.<task>`` route or one of its ``fallback_chain`` entries authenticates the endpoint it
+# it. An ``auxiliary.<task>`` route or one of its ``fallback_chain`` entries authenticates the endpoint it
 # resolves to, a named ``providers:`` entry's URL or, for ``provider: main``, the session's own route.
 _A, _B = 'http://good.invalid/v1', 'http://evil.invalid/v1'
 _BASE = {'model': {'provider': 'custom', 'default': 'm', 'base_url': _A}}
 _SHAPES = {
-    'fallback_providers_dict': ({**_BASE, 'fallback_providers': {'provider': 'custom', 'model': 'x',
-                                                                 'base_url': _A, 'api_key': 'K-fb'}},
-                                lambda c: c['fallback_providers'].__setitem__('base_url', _B),
-                                'fallback_providers.api_key'),
-    'fallback_providers_dict_via_entry': ({**_BASE, 'providers': {'fb': {'base_url': _A}},
-                                           'fallback_providers': {'provider': 'fb', 'model': 'x', 'api_key': 'K-fb'}},
-                                          lambda c: c['providers']['fb'].__setitem__('base_url', _B),
-                                          'fallback_providers.api_key'),
-    'fallback_model_dict_via_entry': ({**_BASE, 'providers': {'fb': {'base_url': _A}},
-                                       'fallback_model': {'provider': 'fb', 'model': 'x', 'api_key': 'K-fb'}},
-                                      lambda c: c['providers']['fb'].__setitem__('base_url', _B),
-                                      'fallback_model.api_key'),
     'aux_task_via_entry': ({**_BASE, 'providers': {'team': {'base_url': _A}},
                             'auxiliary': {'compression': {'provider': 'team', 'model': 'm', 'api_key': 'K-aux'}}},
                            lambda c: c['providers']['team'].__setitem__('base_url', _B),
@@ -361,10 +343,9 @@ def test_every_route_shape_binds_its_secret_to_the_owning_route(tmp_path, monkey
     assert refused.value.field == field and 'endpoint' in refused.value.detail
 
 
-def test_an_unrelated_route_edit_keeps_an_auxiliary_and_fallback_key(tmp_path, monkeypatch):
+def test_an_unrelated_route_edit_keeps_an_auxiliary_key(tmp_path, monkeypatch):
     """Binding the owning route is not binding the policy: another task's or entry's move is no change."""
     cfg = {**_BASE, 'providers': {'team': {'base_url': _A}, 'other': {'base_url': _A}},
-           'fallback_providers': {'provider': 'team', 'model': 'x', 'api_key': 'K-fb'},
            'auxiliary': {'compression': {'provider': 'team', 'model': 'm', 'api_key': 'K-aux'},
                          'vision': {'provider': 'other', 'model': 'm'}}}
     owner, policy = _bind(tmp_path, monkeypatch, cfg)
@@ -372,10 +353,8 @@ def test_an_unrelated_route_edit_keeps_an_auxiliary_and_fallback_key(tmp_path, m
     def unrelated(c):
         c['providers']['other']['base_url'] = _B
         c['auxiliary']['compression']['timeout'] = 30
-        c['fallback_providers']['model'] = 'y'
     recovered = _repointed(policy, unrelated).config(owner())
     assert recovered['auxiliary']['compression']['api_key'] == 'K-aux'
-    assert recovered['fallback_providers']['api_key'] == 'K-fb'
 
 
 @pytest.mark.parametrize('spelling', ['http://GOOD.invalid/v1', 'http://good.invalid/v1/', 'HTTP://good.invalid:80/v1'])
@@ -432,45 +411,29 @@ def _send(client, model):
         client.close()
 
 
-@pytest.mark.parametrize('route', ['fallback_providers_dict', 'auxiliary_named_entry'])
-def test_a_moved_route_never_sends_its_frozen_key_to_the_new_endpoint(tmp_path, monkeypatch, route):
+def test_a_moved_route_never_sends_its_frozen_key_to_the_new_endpoint(tmp_path, monkeypatch):
     """The review's wire repro: bind at loopback A, move the frozen route to loopback B without a re-bind,
-    and drive the real consumer (the main runtime's fallback walker / the auxiliary client). A's key must
-    reach A while the route is unmoved and never reach B."""
+    and drive the real consumer (the auxiliary client). A's key must reach A while the route is unmoved
+    and never reach B."""
     from hermes_state_runtime import RuntimeStoreError
     seen, urls, servers = _loopback()
     try:
-        if route == 'fallback_providers_dict':
-            cfg = {'model': {'provider': 'anthropic', 'default': 'm'},
-                   'fallback_providers': {'provider': 'custom', 'model': 'backup', 'base_url': urls['A'],
-                                          'api_key': 'SENTINEL-FB-A'}}
-            move = lambda c: c['fallback_providers'].__setitem__('base_url', urls['B'])
-        else:
-            cfg = {'model': {'provider': 'custom', 'default': 'm', 'base_url': urls['A']},
-                   'providers': {'team': {'base_url': urls['A']}},
-                   'auxiliary': {'compression': {'provider': 'team', 'model': 'm', 'api_key': 'SENTINEL-AUX-A'}}}
-            move = lambda c: c['providers']['team'].__setitem__('base_url', urls['B'])
+        cfg = {'model': {'provider': 'custom', 'default': 'm', 'base_url': urls['A']},
+               'providers': {'team': {'base_url': urls['A']}},
+               'auxiliary': {'compression': {'provider': 'team', 'model': 'm', 'api_key': 'SENTINEL-AUX-A'}}}
+        move = lambda c: c['providers']['team'].__setitem__('base_url', urls['B'])
         for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY'):
             monkeypatch.delenv(name, raising=False)
         owner, policy = _bind(tmp_path, monkeypatch, cfg)
 
         def drive(frozen):
-            authority = owner()
-            if route == 'fallback_providers_dict':
-                from openai import OpenAI
-                from gateway.run_turn_prepare import _resolve_policy_agent_runtime
-                from gateway.session_policy import policy_scope
-                with policy_scope(frozen, authority=authority):
-                    model, runtime = _resolve_policy_agent_runtime(SimpleNamespace(session_authority=authority), frozen)
-                    _send(OpenAI(api_key=runtime['api_key'], base_url=runtime['base_url']), model)
-            else:
-                from agent import auxiliary_client
-                from agent.auxiliary_task_config import session_auxiliary_scope
-                from hermes_cli import runtime_provider
-                config = frozen.config(authority)
-                with runtime_provider.frozen_runtime_config(config), session_auxiliary_scope(config['auxiliary']):
-                    client, model = auxiliary_client.get_text_auxiliary_client('compression')
-                    _send(client, model)
+            from agent import auxiliary_client
+            from agent.auxiliary_task_config import session_auxiliary_scope
+            from hermes_cli import runtime_provider
+            config = frozen.config(owner())
+            with runtime_provider.frozen_runtime_config(config), session_auxiliary_scope(config['auxiliary']):
+                client, model = auxiliary_client.get_text_auxiliary_client('compression')
+                _send(client, model)
 
         drive(policy)  # control: the unmoved route sends A's key to A
         assert seen['A'] and seen['A'][-1].endswith('-A')

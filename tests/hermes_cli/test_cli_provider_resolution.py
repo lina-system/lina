@@ -404,7 +404,6 @@ def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_pa
     quota_shell.requested_provider = "nous"
     quota_shell._explicit_api_key = None
     quota_shell._explicit_base_url = None
-    quota_shell._fallback_model = []
     quota_shell.tool_progress_mode = "off"
     assert quota_shell._ensure_runtime_credentials() is False
     assert quota_shell._credentials_rate_limited is True
@@ -418,7 +417,6 @@ def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_pa
     bad_shell.requested_provider = "nous"
     bad_shell._explicit_api_key = None
     bad_shell._explicit_base_url = None
-    bad_shell._fallback_model = []
     bad_shell.tool_progress_mode = "off"
     assert bad_shell._ensure_runtime_credentials() is False
     assert bad_shell._credentials_rate_limited is False

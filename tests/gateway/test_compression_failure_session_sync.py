@@ -109,7 +109,6 @@ def _runner(session_store):
     runner._ephemeral_system_prompt = ""
     runner._reasoning_config = None
     runner._provider_routing = {}
-    runner._fallback_model = None
     runner._draining = False
     runner._get_proxy_url = lambda: None
     runner._resolve_session_agent_runtime = lambda **_kwargs: (

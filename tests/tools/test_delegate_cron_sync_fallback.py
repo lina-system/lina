@@ -68,7 +68,6 @@ def _make_real_child():
     child._use_prompt_caching = False
     child.compression_enabled = False
     child.save_trajectories = False
-    child._fallback_chain = []
     # Delegated-child identity, as _build_child_agent stamps it.
     child._delegate_depth = 1
     child._delegate_role = "leaf"

@@ -112,7 +112,6 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._confirm_owner_model_switch = lambda refusal: False
     stub._withdraw_gateway_modal = lambda method: None
     stub._current_reasoning_callback = lambda: None
-    stub._fallback_model = None
     stub._on_thinking = None
     stub.checkpoints_enabled = False
     stub.checkpoint_max_snapshots = 0

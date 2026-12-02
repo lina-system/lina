@@ -213,7 +213,6 @@ def test_override_never_runs_on_the_default_providers_endpoint(store_factory, ov
     expected_model, expected = (
         ("deepseek-v4-900k", own) if override_on_turn == "recovers" else ("openai/gpt-6-luna", nous))
     assert (model, {k: runtime[k] for k in expected}) == (expected_model, expected)
-    assert bool(runner._pre_agent_fallback_notice) is (override_on_turn == "still_unavailable")
 
 
 def test_sanitize_model_override():

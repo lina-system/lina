@@ -46,14 +46,14 @@ async def pick(tmp_path, monkeypatch, before, after, provider, *, request=None, 
         runner = SimpleNamespace(session_authority=authority)
         authority.runner = runner
         policy = bind_launch_key(authority, 'sid', policy, None, config_secrets=private)
-        runner._resolve_session_agent_runtime = lambda **k: _resolve_policy_agent_runtime(runner, policy, fallback=False)
+        runner._resolve_session_agent_runtime = lambda **k: _resolve_policy_agent_runtime(runner, policy)
         (tmp_path / 'config.yaml').write_text(json.dumps(after))
         prepared = {'snapshot': {'receipt': {'session_id': 'sid', 'policy': asdict(policy)}}}
         committed = await prepare_model(authority, SimpleNamespace(source=None, route='r'),
                                         {'model': 'switched', 'provider': provider}, prepared)
         new = restore_policy(committed['policy'])
         config = new.config(authority)
-        _, runtime = _resolve_policy_agent_runtime(runner, new, fallback=False)
+        _, runtime = _resolve_policy_agent_runtime(runner, new)
         # A real HTTP post using the runtime fields the next agent client receives.
         response = await asyncio.to_thread(httpx.post, runtime['base_url'].rstrip('/') + '/chat/completions',
                               headers={'Authorization': f"Bearer {runtime['api_key']}"},
@@ -61,7 +61,7 @@ async def pick(tmp_path, monkeypatch, before, after, provider, *, request=None, 
         assert response.status_code == 200
         # A cold owner (no in-memory secrets) recovers the same route from the profile's own paths.
         authority._local_config_secrets = {}
-        _, cold = _resolve_policy_agent_runtime(runner, new, fallback=False)
+        _, cold = _resolve_policy_agent_runtime(runner, new)
         assert (cold['base_url'], cold['api_key']) == (runtime['base_url'], runtime['api_key'])
         return config, runtime
 

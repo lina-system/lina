@@ -973,10 +973,6 @@ def _patch_api_server_runtime(monkeypatch):
         "gateway.run.GatewayRunner._load_reasoning_config",
         staticmethod(lambda model="": {}),
     )
-    monkeypatch.setattr(
-        "gateway.run.GatewayRunner._load_fallback_model",
-        staticmethod(lambda: None),
-    )
     monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 90)
     monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda *_: set())
     monkeypatch.setattr(
@@ -1295,32 +1291,6 @@ def test_confirmed_runtime_lock_accepts_resolved_provider_identity(
 
     assert runtime["provider"] == actual_provider
     assert runtime["requested"]["provider"] == "custom:my-endpoint"
-
-
-def test_confirmed_runtime_lock_disables_global_fallback_model(adapter, monkeypatch):
-    _patch_api_server_runtime(monkeypatch)
-    monkeypatch.setattr(
-        "gateway.run.GatewayRunner._load_fallback_model",
-        staticmethod(lambda: "openrouter/fallback-model"),
-    )
-    captured = {}
-
-    class FakeAgent:
-        provider = "nous"
-        model = "x-ai/grok-4.5"
-
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
-
-    adapter._create_agent(
-        session_id="locked-session",
-        route={"provider": "nous", "model": "x-ai/grok-4.5"},
-        confirmed_runtime_lock=True,
-    )
-
-    assert captured["fallback_model"] is None
 
 
 @pytest.mark.asyncio

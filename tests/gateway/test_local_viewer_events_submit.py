@@ -87,7 +87,6 @@ def _gateway_runner():
     runner._session_db = runner._prefill_messages = None
     runner._pending_model_notes = runner._pending_skills_reload_notes = {}
     runner.session_store._entries = {}
-    runner._pre_agent_fallback_notice = None
     runner._get_system_prompt_for_channel.return_value = None
     runner._resolve_session_agent_runtime.return_value = (
         "session-model", {"provider": "custom", "api_key": "k1", "base_url": "http://session"})
@@ -97,7 +96,6 @@ def _gateway_runner():
         "model": model, "runtime": {k: v for k, v in rt.items() if k != "request_overrides"}}
     runner._agent_config_signature.return_value = ("sig",)
     runner._extract_cache_busting_config.return_value = {}
-    runner._refresh_fallback_model.return_value = None
     runner._consume_pending_native_image_paths.return_value = []
     runner._consume_pending_turn_sidecar_notes.return_value = []
     for lane in ("_is_telegram_topic_lane", "_is_discord_auto_thread_lane", "_is_relay_discord_channel_lane"):
@@ -250,7 +248,7 @@ def test_a_one_turn_model_never_becomes_the_sessions_stored_model():
     from hermes_cli.model_switch import ModelSwitchResult
 
     written = []
-    db = SimpleNamespace(get_session=lambda sid: {"model": "session-model", "model_config": "{}"},
+    db = SimpleNamespace(get_session=lambda sid: {"model": "stale-model", "model_config": "{}"},
                          update_session_meta=lambda sid, config, model=None: written.append((sid, model)))
     runner = _gateway_runner()
     runner._session_db = SimpleNamespace(_db=db)

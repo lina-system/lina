@@ -1682,7 +1682,6 @@ class TestFallbackModelInheritance(unittest.TestCase):
     def test_child_gets_no_fallback_when_parent_chain_empty(self):
         """When parent._fallback_chain is empty, fallback_model is None."""
         parent = _make_mock_parent(depth=0)
-        parent._fallback_chain = []
 
         with (
             patch("run_agent.AIAgent") as MockAgent,

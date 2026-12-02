@@ -13,7 +13,7 @@ def _launch(tmp_path, config, launch_key=None, **pick):
     params = resolve_launch_route({**params, **({'api_key': launch_key} if launch_key else {})}, config)
     policy = build_policy(params, config, profile_terminal=False)
     frozen, model = policy.effective()
-    runtime, _ = route_runtime(policy, frozen, model, launch_key, fallback=False)
+    runtime = route_runtime(policy, frozen, model, launch_key)
     return frozen['model'], runtime
 
 
