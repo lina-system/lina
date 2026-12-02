@@ -34,6 +34,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, broadcast};
 use url::form_urlencoded;
 
+use crate::ask::Questions;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
@@ -57,6 +58,8 @@ pub struct Core {
     pub model: Magpie,
     /// Who may write through the app.
     pub owner: Owner,
+    /// The longest a question to the person holds a turn; then it becomes their to-do.
+    pub question_limit: Duration,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
@@ -141,7 +144,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         services: Services {
             home: core.home,
             model: core.model,
-            questions: Arc::default(),
+            questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
             servers: core.servers,
             shells: Shells::default(),

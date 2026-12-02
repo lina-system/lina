@@ -80,18 +80,53 @@ struct Shell {
 #[derive(Clone, Default)]
 pub struct Shells(Arc<Mutex<HashMap<Uuid, Shell>>>);
 
+impl Shell {
+    /// The shell of a conversation that ran no command yet.
+    fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            env: env::scrubbed(std::env::vars_os()),
+        }
+    }
+}
+
 impl Shells {
     fn map(&self) -> MutexGuard<'_, HashMap<Uuid, Shell>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Whether the conversation's next command would see `name` with a value.
+    pub(super) fn has(&self, conversation: Uuid, name: &str) -> bool {
+        let set = |env: &[(OsString, OsString)]| {
+            env.iter()
+                .any(|(key, value)| key == name && !value.is_empty())
+        };
+        match self.map().get(&conversation) {
+            Some(shell) => set(&shell.env),
+            None => set(&env::scrubbed(std::env::vars_os())),
+        }
+    }
+
+    /// Exports `name` into the conversation's shell, which starts at `start` when the conversation has none yet.
+    pub(super) fn export(&self, conversation: Uuid, start: PathBuf, name: &str, value: &str) {
+        let mut map = self.map();
+        let shell = map.entry(conversation).or_insert_with(|| Shell::new(start));
+        shell.env.retain(|(key, _)| key != name);
+        shell.env.push((name.into(), value.into()));
+    }
 }
 
-pub fn register(tools: &mut Tools, needs: &Needs) {
-    let start = needs
+/// Where a conversation's shell starts: the agent's working folder, else the home folder.
+pub(super) fn start(needs: &Needs) -> PathBuf {
+    needs
         .workdir
         .clone()
         .or_else(std::env::home_dir)
-        .unwrap_or_else(|| PathBuf::from("/"));
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    let start = start(needs);
     let scratch = needs
         .services
         .home
@@ -185,10 +220,7 @@ async fn run(
         .map()
         .get(&conversation)
         .cloned()
-        .unwrap_or_else(|| Shell {
-            cwd: start.clone(),
-            env: env::scrubbed(std::env::vars_os()),
-        });
+        .unwrap_or_else(|| Shell::new(start.clone()));
     if !shell.cwd.is_dir() {
         shell.cwd = start;
     }
