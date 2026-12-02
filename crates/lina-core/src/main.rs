@@ -10,7 +10,7 @@ use std::{env, iter};
 
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
-use lina_core::serve::Core;
+use lina_core::serve::{Core, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
@@ -21,7 +21,8 @@ const USAGE: &str = "usage: lina-core migrate
                                [--workdir <absolute path>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
-       lina-core serve --listen <addr> [--ticket-life <seconds>]";
+       lina-core serve --listen <addr> [--owner-agents <a,b>] [--owner-devices <a,b>]
+                       [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -73,11 +74,26 @@ fn required(name: &'static str) -> Result<String, Error> {
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
 struct ServeFlags<'a> {
     listen: &'a str,
+    owner: Owner,
     ticket_life: Duration,
+}
+
+/// The device names of a comma-separated list, lower-cased as whois's are.
+fn names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut listen = None;
+    let mut owner = Owner {
+        agents: Vec::new(),
+        devices: Vec::new(),
+        login: String::new(),
+        tailscale: "tailscale".to_owned(),
+    };
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
@@ -85,6 +101,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         };
         match flag {
             "--listen" => listen = Some(value),
+            "--owner-agents" => owner.agents = names(value),
+            "--owner-devices" => owner.devices = names(value),
+            "--owner-login" => value.clone_into(&mut owner.login),
+            "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 ticket_life = Duration::from_secs(seconds);
@@ -94,6 +114,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     }
     Ok(ServeFlags {
         listen: listen.ok_or(Error::Usage)?,
+        owner,
         ticket_life,
     })
 }
@@ -117,6 +138,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let core = Core {
         home,
         model,
+        owner: flags.owner,
         store,
         ticket_life: flags.ticket_life,
         token,
