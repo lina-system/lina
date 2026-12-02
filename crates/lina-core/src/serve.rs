@@ -1,5 +1,5 @@
-//! The app's talk route and events socket: the token, the one-time ticket, the handlers, the turns that wait in each
-//! conversation, and the errors in the contract's `Error` shape.
+//! The app's talk route, its stop path and its events socket: the token, the one-time ticket, the handlers, the turns
+//! that wait in each conversation, and the errors in the contract's `Error` shape.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 use uuid::Uuid;
 
@@ -40,6 +40,8 @@ const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+/// The stops a turn may fall behind while it waits; one owner sends them by hand.
+const STOPS: usize = 16;
 /// How often the due schedules fire.
 const TICK: Duration = Duration::from_secs(10);
 
@@ -55,6 +57,9 @@ struct App {
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
     waiting: Mutex<Queues>,
+    /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
+    /// it is queued, so the stop path takes no lock.
+    stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
@@ -88,10 +93,11 @@ impl Tickets {
         for byte in bytes {
             ticket.push_str(&format!("{byte:02x}"));
         }
-        self.open
-            .lock()
-            .await
-            .insert(ticket.clone(), Instant::now() + self.life);
+        let mut open = self.open.lock().await;
+        let now = Instant::now();
+        // A ticket nobody redeems would stay until restart.
+        open.retain(|_, end| now < *end);
+        open.insert(ticket.clone(), now + self.life);
         IssuedTicket {
             ticket,
             expires_in: self.life.as_secs(),
@@ -109,8 +115,8 @@ impl Tickets {
     }
 }
 
-/// A turn that waits, with the channel of its response's frames.
-type Waiting = (Turn, UnboundedSender<Frame>);
+/// A turn that waits, with the channel of its response's frames and the stops it hears.
+type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
 
 type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
@@ -176,11 +182,13 @@ pub async fn serve(
         model,
         token,
         waiting: Mutex::default(),
+        stops: broadcast::Sender::new(STOPS),
         home,
         tickets: Tickets::new(ticket_life),
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
+        .route("/api/lina/agents/{agent}/talk/stop", post(stop))
         .route("/api/lina/events/ticket", post(issue_ticket))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -280,6 +288,14 @@ async fn talk(
         .into_response())
 }
 
+/// Tells every turn of the agent, running or waiting, to stop, and answers at once: it takes no lock and makes no store
+/// call, so a stalled round, store or stream reader cannot delay it. Each turn ends itself when it hears the stop; with
+/// none, nothing changes.
+async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusCode {
+    let _ = app.stops.send(AgentId::new(agent));
+    StatusCode::NO_CONTENT
+}
+
 /// Admits a turn and queues it behind the earlier turns of its conversation, starting the conversation's task when it
 /// has none. The lock is held from before the admission to the push, so a queue's order is `seq` order.
 async fn enqueue(
@@ -287,6 +303,8 @@ async fn enqueue(
     agent: AgentId,
     words: &str,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
+    // First, so the turn hears a stop sent once its request began.
+    let stops = app.stops.subscribe();
     let mut waiting = app.waiting.lock().await;
     let turn = match turn::admit(&app.store, &agent, words)
         .await
@@ -302,17 +320,17 @@ async fn enqueue(
         session_id: turn.conversation.to_string(),
         message_id: turn.message.clone(),
     });
-    push(app, &mut waiting, turn, frames);
+    push(app, &mut waiting, (turn, frames, stops));
     Ok((receiver, envelope))
 }
 
 /// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.
-fn push(app: &Arc<App>, waiting: &mut Queues, turn: Turn, frames: UnboundedSender<Frame>) {
-    let conversation = turn.conversation;
+fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
+    let conversation = turn.0.conversation;
     match waiting.entry(conversation) {
-        Entry::Occupied(mut queue) => queue.get_mut().push_back((turn, frames)),
+        Entry::Occupied(mut queue) => queue.get_mut().push_back(turn),
         Entry::Vacant(entry) => {
-            entry.insert(VecDeque::from([(turn, frames)]));
+            entry.insert(VecDeque::from([turn]));
             tokio::spawn(work(Arc::clone(app), conversation));
         }
     }
@@ -328,7 +346,7 @@ async fn schedules(app: Arc<App>) {
         for turn in tick::tick(&app.store, SystemTime::now().into()).await {
             // A fire has no client to read its frames.
             let (frames, _) = mpsc::unbounded_channel();
-            push(&app, &mut waiting, turn, frames);
+            push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
         }
     }
 }
@@ -339,13 +357,20 @@ async fn work(app: Arc<App>, conversation: Uuid) {
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = waiting.get_mut(&conversation).and_then(VecDeque::pop_front);
-        let Some((turn, frames)) = next else {
+        let Some((turn, frames, stops)) = next else {
             waiting.remove(&conversation);
             return;
         };
         drop(waiting);
-        turn::run(&app.store, &app.model, &app.home, turn, frames).await;
+        let stop = stopped(stops, turn.agent.clone());
+        turn::run(&app.store, &app.model, &app.home, turn, frames, stop).await;
     }
+}
+
+/// Resolves when the agent is stopped, so a stop ends the running turn and, as the task reaches each, every turn that
+/// waited behind it. A turn that fell behind the stops cannot tell whether one was its own, so it ends too.
+async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
+    while stops.recv().await.is_ok_and(|stopped| stopped != agent) {}
 }
 
 async fn history(

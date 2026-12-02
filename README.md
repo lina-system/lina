@@ -24,7 +24,7 @@ LINA's engine comes from [Hermes Agent](https://github.com/NousResearch/hermes-a
 
 ## Repository
 
-- `upstream` mirrors Hermes Agent unchanged. `dev` is where LINA is developed and the default branch. `main` holds LINA releases. See [docs/forking.md](docs/forking.md).
+- `upstream` mirrors Hermes Agent unchanged. `dev` is where LINA is developed and the default branch. `main` holds LINA releases.
 - Versions follow `0.0.1-alpha.YYYYMMDD.N` during alpha. See [CHANGELOG.md](CHANGELOG.md).
 
 ## The web app
