@@ -588,17 +588,25 @@ async fn answer(
             .usage
             .as_ref()
             .and_then(|usage| usage["prompt_tokens"].as_i64());
-        if !reply.calls.is_empty() {
-            let halt = match round.take(services, turn, &mut reply, frames, open).await? {
+        let halted = !reply.calls.is_empty();
+        if halted {
+            let text = match round.take(services, turn, &mut reply, frames, open).await? {
                 Outcome::Dropped => continue,
-                Outcome::Stored => None,
+                Outcome::Stored => {
+                    said.extend(reply.messages);
+                    continue;
+                }
                 Outcome::Halted(text) => Some(text),
+                Outcome::Asked => None,
             };
             said.extend(reply.messages);
-            let Some(text) = halt else { continue };
-            // The halt's reply is the turn's final answer, streamed as one message.
+            // The halt's reply is the turn's final answer, streamed as one message; a question left to the person
+            // ends the turn with none, and its to-do is what the person sees.
             let mut messages = Vec::new();
-            for piece in [Piece::Start, Piece::Text(text)] {
+            for piece in text
+                .into_iter()
+                .flat_map(|text| [Piece::Start, Piece::Text(text)])
+            {
                 take(&mut messages, piece, &turn.agent, frames);
             }
             reply = Reply {
@@ -607,7 +615,13 @@ async fn answer(
                 usage: reply.usage,
             };
         }
-        let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
+        let last = match reply.messages.last() {
+            Some(message) => message.uid.clone(),
+            None if halted => said
+                .last()
+                .map_or_else(|| turn.message.clone(), |message| message.uid.clone()),
+            None => return Err(NO_TEXT.to_owned()),
+        };
         return match commit(&services.store, turn, &reply).await {
             Ok(true) => {
                 said.extend(reply.messages);
