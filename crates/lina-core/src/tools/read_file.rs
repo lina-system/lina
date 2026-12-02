@@ -70,7 +70,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
         }),
         budget: None,
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let (reads, workdir, home) = (reads.clone(), workdir.clone(), home.clone());
             Box::pin(async move { reads.read(&args, workdir.as_deref(), &home).await })
         }),

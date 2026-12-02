@@ -18,7 +18,6 @@ use super::{Entry, Needs, Sharing, Tools};
 use crate::redact;
 
 /// A search that runs longer is stopped and keeps what it read.
-const SEARCH_TIME: Duration = Duration::from_secs(60);
 /// A huge tree of unreadable folders would otherwise hold all of its stderr in memory.
 const STDERR_BYTES: usize = 64 * 1024;
 const ROW_CHARS: usize = 500;
@@ -28,12 +27,18 @@ const MACOS_NOTE: &str = " On macOS, broad searches above the user home automati
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "search_files",
-        entry(needs.workdir.clone(), needs.services.home.clone()),
+        // Five sixths of the round's limit, 50 of its 60 seconds: the search stops itself first and answers with the
+        // matches it has, where the round would drop them.
+        entry(
+            needs.workdir.clone(),
+            needs.services.home.clone(),
+            needs.services.tool_limit - needs.services.tool_limit / 6,
+        ),
     );
 }
 
 /// search_files in the table: it reads beside other calls, and its result is held to the default budget.
-fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
+fn entry(workdir: Option<PathBuf>, home: PathBuf, time: Duration) -> Entry {
     let scope = workdir.clone();
     let macos = if cfg!(target_os = "macos") {
         MACOS_NOTE
@@ -71,10 +76,10 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
         }),
         budget: Some(100_000),
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let (workdir, home) = (workdir.clone(), home.clone());
             Box::pin(async move {
-                search(&args, workdir.as_deref(), &home)
+                search(&args, workdir.as_deref(), &home, time)
                     .await
                     .unwrap_or_else(|refusal| refusal)
             })
@@ -253,7 +258,12 @@ impl Root {
     }
 }
 
-async fn search(args: &Value, workdir: Option<&Path>, home: &Path) -> Result<Value, Value> {
+async fn search(
+    args: &Value,
+    workdir: Option<&Path>,
+    home: &Path,
+    time: Duration,
+) -> Result<Value, Value> {
     let query = Query::parse(args)?;
     let (resolved, display) = file_policy::admit(&query.root, workdir, home)?;
     let root = Root::of(&query.root, &resolved, &display)?;
@@ -272,17 +282,12 @@ async fn search(args: &Value, workdir: Option<&Path>, home: &Path) -> Result<Val
         .args(rg_args(&query, &root.arg, &excluded, multiline))
         .current_dir(&root.dir);
     let bound = query.offset.saturating_add(query.limit).saturating_add(1);
-    let run = run(
-        command,
-        |line| parse(&query.target, line),
-        bound,
-        SEARCH_TIME,
-    )
-    .await
-    .map_err(|error| match error.kind() {
-        ErrorKind::NotFound => missing_rg(),
-        _ => json!({"error": format!("Search failed: {error}")}),
-    })?;
+    let run = run(command, |line| parse(&query.target, line), bound, time)
+        .await
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => missing_rg(),
+            _ => json!({"error": format!("Search failed: {error}")}),
+        })?;
     let mut warnings = diagnostics(&run, &root)?;
     if !protected.is_empty() {
         let names: Vec<&str> = protected.iter().map(|(name, _)| *name).collect();
@@ -661,7 +666,7 @@ fn render(
             result["total_count_is_lower_bound"] = json!(true);
             result["limit_reason"] = json!("search_timeout");
             result["_hint"] = json!(
-                "The search stopped at its 60 s limit. Narrow the path, the pattern or file_glob."
+                "The search stopped at its time limit. Narrow the path, the pattern or file_glob."
             );
         }
         End::Exited(_) => {}
