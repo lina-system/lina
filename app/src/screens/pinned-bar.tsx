@@ -15,7 +15,7 @@ function scrollerOf(element: Element): HTMLElement {
 function jumpTo(from: HTMLElement, id: string): void {
   const chat = from.closest(".agent-talk");
   if (!chat) return;
-  const card = chat.querySelector(`[data-item-id="${CSS.escape(id)}"], [data-id="${CSS.escape(id)}"]`);
+  const card = chat.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
   if (!(card instanceof HTMLElement)) return;
   const scroller = scrollerOf(card);
   const cardRect = card.getBoundingClientRect();
@@ -27,7 +27,6 @@ function jumpTo(from: HTMLElement, id: string): void {
   window.setTimeout(() => card.classList.remove("is-jumped"), MARK_MS);
 }
 
-/** The to-dos this agent waits on from the person, folded at the top of its chat (lina-app#296). */
 export function PinnedBar({ agent }: { agent: string }) {
   const { store } = useApp();
   const todos = pinnedTodos(store.record()?.todos ?? [], agent);

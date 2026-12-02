@@ -4,8 +4,6 @@ import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 
-// lina-app#296: a chat pins the to-dos that agent waits on from the person. The bar folds, a row jumps to the item, and an answered to-do leaves without a reload.
-
 const FIRST = "배포를 금요일 오후에 할지 결정 필요";
 const SECOND = "공지 문구 확인";
 const OTHER = "저장소 접근 권한 주기";

@@ -3411,7 +3411,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   padding: 16px var(--inset);
 }
 
-/* The to-dos this agent waits on, folded at the top of the chat (lina-app#296). */
 .pinned-bar {
   margin: 0 0 8px;
   border: var(--line) solid var(--separator);
@@ -3488,8 +3487,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   cursor: pointer;
 }
 
-.agent-talk [data-item-id].is-jumped,
-.agent-talk [data-id].is-jumped {
+.agent-talk [data-item-id].is-jumped {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
