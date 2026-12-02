@@ -100,6 +100,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let services = Services {
         servers: Servers::start(&run.home).await,
         home: run.home,
+        // A voice check has no forge.
+        inbox: None,
         model: run.model,
         questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
