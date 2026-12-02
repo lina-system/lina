@@ -11,6 +11,7 @@ test-tools = []
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+base64 = "0.22.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 croner = "5.0.1"
@@ -18,10 +19,12 @@ deadpool-postgres = "0.14.2"
 eventsource-stream = "0.2.3"
 futures-util = "0.3.31"
 getrandom = "0.4.3"
+p256 = { version = "0.14.0", default-features = false, features = ["arithmetic"] }
 regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10.9"
 subtle = "2.6.1"
 thiserror = "2.0.18"
 tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
