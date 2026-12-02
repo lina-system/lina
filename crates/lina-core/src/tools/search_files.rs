@@ -25,16 +25,17 @@ const ROW_CHARS: usize = 500;
 const MACOS_NOTE: &str = " On macOS, broad searches above the user home automatically skip TCC-protected folders (Desktop, Documents, Downloads, Library, Movies, Music, Pictures); target one directly when access is intentional.";
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    tools.register(
-        "search_files",
-        // Five sixths of the round's limit, 50 of its 60 seconds: the search stops itself first and answers with the
-        // matches it has, where the round would drop them.
-        entry(
-            needs.workdir.clone(),
-            needs.services.home.clone(),
-            needs.services.tool_limit - needs.services.tool_limit / 6,
-        ),
+    // Five sixths of the round's limit, 50 of its 60 seconds: the search stops itself first and answers with the
+    // matches it has, where the round would drop them.
+    let mut entry = entry(
+        needs.workdir.clone(),
+        needs.services.home.clone(),
+        needs.services.tool_limit - needs.services.tool_limit / 6,
     );
+    entry
+        .description
+        .push_str(&super::desk_inbox(needs.services));
+    tools.register("search_files", entry);
 }
 
 /// search_files in the table: it reads beside other calls, and its result is held to the default budget.

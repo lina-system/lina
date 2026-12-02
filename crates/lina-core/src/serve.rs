@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod artifacts;
+mod desk;
 mod devices;
 mod events;
 mod gate;
@@ -144,6 +145,7 @@ impl IntoResponse for Refusal {
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let vapid = push::Vapid::from_env();
+    let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
         forge: core.forge,
         lease: core.lease,
@@ -152,6 +154,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         services: Services {
             home: core.home,
             hooks: core.hooks,
+            inbox,
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
@@ -169,6 +172,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .merge(artifacts::routes())
+        .merge(desk::routes())
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())

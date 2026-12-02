@@ -1,14 +1,14 @@
 ---
-name: poteto-help
-description: Guides users through /poteto-mode and picking the skill, playbook, or principle for a task. Type /poteto-help with a question.
+name: which-skill
+description: "Say which skill, playbook, or principle fits a question about the set, and hand back a prompt. Do not start the work. Type /which-skill with a question."
 disable-model-invocation: true
 ---
 
-# Poteto help
+# Which skill
 
-Answer the person's question about pstack, hand them a prompt they can send, and link the file the answer came from. For a help question, don't start the work. The person asked how, and a pstack run spends real tokens, so let them send the prompt.
+Answer the person's question about the set, hand them a prompt they can send, and link the file the answer came from. For a help question, don't start the work. The person asked how, and a run spends real tokens, so let them send the prompt.
 
-A message that asks for work, such as "use pstack to fix this bug", is not a help question. Read [`poteto-mode`](../poteto-mode/SKILL.md), and do the work under it.
+A message that asks for work, such as "use the set to fix this bug", is not a help question. Read [`follow-playbook`](../follow-playbook/SKILL.md), and do the work under it.
 
 This file maps questions to the skills that hold the answers. Those files own the details. Read the file you route to before you quote it, and trust it when it disagrees with this map. The links here are relative links inside the set, so give the person the file's link.
 
@@ -17,10 +17,10 @@ This file maps questions to the skills that hold the answers. Those files own th
 Infer the need from the message and the conversation. A named situation, such as "which skill reviews a PR?", goes straight to its section. If the need is still unclear, ask one multiple-choice question with these options, then answer only the section they pick:
 
 - Get set up
-- Start a task with `/poteto-mode`
+- Start a task with `/follow-playbook`
 - Pick a skill for a situation
 - Fix a run that went wrong
-- Make pstack my own
+- Make the set my own
 
 Check the state that changes the answer, and mention it only when it does:
 
@@ -29,25 +29,25 @@ Check the state that changes the answer, and mention it only when it does:
 
 ## Get set up
 
-Start a real task with `/poteto-mode`, a goal, and a check that can pass or fail.
+Start a real task with `/follow-playbook`, a goal, and a check that can pass or fail.
 
 Offer to word their first prompt with them, per [`references/prompting.md`](references/prompting.md).
 
-If cost is the worry, say where the tokens go and how to spend fewer. pstack spends extra tokens on subagents and review panels. Save `/poteto-mode` for work that needs rigor.
+If cost is the worry, say where the tokens go and how to spend fewer. A run spends extra tokens on subagents and review panels. Save `/follow-playbook` for work that needs rigor.
 
-## Start a task with `/poteto-mode`
+## Start a task with `/follow-playbook`
 
-`/poteto-mode` matches the task to a playbook, copies the playbook's steps into the `checklist`, and runs the other skills as the steps need them. A good prompt states the goal and how to tell it's done. It doesn't list skills, because a hand-written sequence tends to drop or reorder steps the playbook would keep. Read [`references/prompting.md`](references/prompting.md) before you help word one.
+`/follow-playbook` matches the task to a playbook, copies the playbook's steps into the `checklist`, and runs the other skills as the steps need them. A good prompt states the goal and how to tell it's done. It doesn't list skills, because a hand-written sequence tends to drop or reorder steps the playbook would keep. Read [`references/prompting.md`](references/prompting.md) before you help word one.
 
 Mid-chat, "new task" makes the mode match a fresh playbook.
 
 ## Pick a skill
 
-The default answer is `/poteto-mode`, which runs most of the others when its steps need them. Name a skill directly when the person wants more or less of something than the playbook gives. Read the skill before you recommend it, and give one example prompt.
+The default answer is `/follow-playbook`, which runs most of the others when its steps need them. Name a skill directly when the person wants more or less of something than the playbook gives. Read the skill before you recommend it, and give one example prompt.
 
 | The person wants to | Skill |
 |---|---|
-| Do any non-trivial task with rigor | [`/poteto-mode`](../poteto-mode/SKILL.md) |
+| Do any non-trivial task with rigor | [`/follow-playbook`](../follow-playbook/SKILL.md) |
 | Check that the agent understood their goal and the problem before it starts | [`/readback`](../readback/SKILL.md) |
 | Get a prompt rewritten deeper, not bigger, before sending it: what a top professional would add, their raw material and methods, and an outside check. It returns the prompt and doesn't do the task | [`/sharpen`](../sharpen/SKILL.md) |
 | Learn the expert words for what they're building, including words borrowed from neighboring fields, with every cited source checked, and get their description rewritten with them | [`/reframe`](../reframe/SKILL.md) |
@@ -79,7 +79,7 @@ The default answer is `/poteto-mode`, which runs most of the others when its ste
 | Turn their own working habits into a personal mode skill | [`/automate-me`](../automate-me/SKILL.md) |
 | Turn what a finished task taught into skill edits | [`/reflect`](../reflect/SKILL.md) |
 | Stop agents from repeating the same mistakes in this repo | [`/correct`](../correct/SKILL.md) |
-| Find their way around pstack | `/poteto-help` |
+| Find their way around the set | `/which-skill` |
 
 If a skill directory next to this one is missing from the table, read its frontmatter and route by its description. The `principle-*` directories are covered under principles below.
 
@@ -93,7 +93,7 @@ Close calls:
 
 ## Playbooks and principles
 
-Playbooks are step lists inside `/poteto-mode`, not skills, so they have no slash command. Inside `/poteto-mode`, describing the task picks one, and these phrases name one directly:
+Playbooks are step lists inside `/follow-playbook`, not skills, so they have no slash command. Inside `/follow-playbook`, describing the task picks one, and these phrases name one directly:
 
 - "babysit this pr" or "check on pr 123" runs Babysit. It drives the PR to merge-ready and stops there. It doesn't merge unless the person asks to merge, land, or ship.
 - "land the stack" runs Shipping.
@@ -102,11 +102,11 @@ Playbooks are step lists inside `/poteto-mode`, not skills, so they have no slas
 - "full autopilot on this queue" runs Autopilot-full. "autopilot, don't merge" runs Autopilot-stack.
 - "run the eval playbook" runs Eval.
 
-The Playbooks section of [`poteto-mode`](../poteto-mode/SKILL.md) lists every playbook.
+The Playbooks section of [`follow-playbook`](../follow-playbook/SKILL.md) lists every playbook.
 
-pstack has no planning skill. For work that spans phases or stacked PRs, asking `/poteto-mode` for a plan runs the [Multi-phase plan playbook](../poteto-mode/playbooks/multi-phase-plan.md), which writes the plan and doesn't implement it. For a design question, the Prototype playbook or `/architect` settles it in code first.
+The set has no planning skill. For work that spans phases or stacked PRs, asking `/follow-playbook` for a plan runs the [Multi-phase plan playbook](../follow-playbook/playbooks/multi-phase-plan.md), which writes the plan and doesn't implement it. For a design question, the Prototype playbook or `/architect` settles it in code first.
 
-Principles are one-rule skills that `/poteto-mode` reads and cites in its replies. The person rarely invokes one. They steer with the names instead, as in "apply prove it works. show me the real output." Typing `/principle-<name>` still loads one on demand.
+Principles are one-rule skills that `/follow-playbook` reads and cites in its replies. The person rarely invokes one. They steer with the names instead, as in "apply prove it works. show me the real output." Typing `/principle-<name>` still loads one on demand.
 
 ## Fix a run that went wrong
 
@@ -114,18 +114,18 @@ Principles are one-rule skills that `/poteto-mode` reads and cites in its replie
 |---|---|
 | A question got treated as the next step of the last task | Say "new task", or say the turn doesn't need the mode. |
 | Runs cost more than expected | See the cost paragraph under Get set up. |
-| A skill didn't load on its own | They load when the person types them or when `/poteto-mode` runs them, and it doesn't run every skill. |
+| A skill didn't load on its own | They load when the person types them or when `/follow-playbook` runs them, and it doesn't run every skill. |
 | Parallel agents overwrote each other | Give each agent its own worktree. |
 | An overnight run moved but finished nothing | It needs a check that can pass or fail, not a duration. |
 | The reply claims success from a green build | Ask for the real command, flow, stored value, or profile. That's the prove-it-works principle. |
 
 For a run that drifts, [`references/prompting.md`](references/prompting.md) has one-line steers.
 
-## Make pstack my own
+## Make the set my own
 
-- [`/automate-me`](../automate-me/SKILL.md) drafts a personal mode skill from the person's own history, to use alongside `/poteto-mode`.
+- [`/automate-me`](../automate-me/SKILL.md) drafts a personal mode skill from the person's own history, to use alongside `/follow-playbook`.
 - [`/reflect`](../reflect/SKILL.md) after a session turns its lessons into skill edits the person approves.
-- `/poteto-mode write a skill for <workflow>` runs the authoring playbook. The eval playbook tests a skill change blind.
+- `/follow-playbook write a skill for <workflow>` runs the authoring playbook. The eval playbook tests a skill change blind.
 - Fix a misbehaving skill in its own PR, not inside the feature work where it went wrong.
 
 ## Reply
