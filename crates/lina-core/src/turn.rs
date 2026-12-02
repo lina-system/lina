@@ -15,6 +15,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::model::{Call, Message, Model, ModelError, Request};
@@ -312,6 +313,7 @@ pub async fn run(
     store: &Store,
     model: &impl Model,
     home: &Path,
+    questions: &Questions,
     turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
@@ -328,7 +330,7 @@ pub async fn run(
                     content: turn.content.clone(),
                 },
             );
-            answer(store, model, home, &turn, &frames, &mut open).await
+            answer(store, model, home, questions, &turn, &frames, &mut open).await
         } => Some(ended),
     };
     let failure = match ended {
@@ -371,6 +373,7 @@ async fn answer(
     store: &Store,
     model: &impl Model,
     home: &Path,
+    questions: &Questions,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<Call>,
@@ -393,7 +396,10 @@ async fn answer(
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
-            let halt = match round.take(store, turn, &mut reply, frames, open).await? {
+            let halt = match round
+                .take(store, questions, turn, &mut reply, frames, open)
+                .await?
+            {
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
