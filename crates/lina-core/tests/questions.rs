@@ -427,6 +427,7 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
         model,
         store,
         ticket_life: Duration::from_secs(30),
+        tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };
     tokio::spawn(lina_core::serve::serve(listener, core));

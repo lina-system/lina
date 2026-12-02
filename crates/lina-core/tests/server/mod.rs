@@ -38,7 +38,10 @@ impl Core {
     }
 
     /// A core started with these arguments after `serve --listen`.
-    #[allow(dead_code, reason = "only the events tests pass extra serve arguments")]
+    #[allow(
+        dead_code,
+        reason = "not every test binary passes extra serve arguments"
+    )]
     pub fn start_with_args(database: &Database, magpie: &Magpie, args: &[&str]) -> Self {
         Self::launch(database, magpie, &[], args)
     }
