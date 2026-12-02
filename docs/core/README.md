@@ -16,6 +16,8 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `GET /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk/stop` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
+- `GET /api/lina/approvals`, `POST /api/lina/approvals/{request_id}` and `POST /api/lina/clarify/{request_id}`
+  ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
 - the events socket ([events.md](events.md))
 - `POST /api/lina/runner/poll` and `POST /api/lina/runner/runs/{run}/end` of
@@ -34,6 +36,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [events.md](events.md): the events socket and the events the core appends
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
+- [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
 - [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick

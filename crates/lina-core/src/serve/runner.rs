@@ -158,9 +158,6 @@ async fn poll(
         .await
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
-    if claimed.is_some() {
-        app.store.appended();
-    }
     Ok(Json(Answer {
         run: claimed.map(Given::from),
         stop,
@@ -197,7 +194,6 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    app.store.appended();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -217,7 +213,6 @@ async fn lost(app: &App) {
     let lost = app
         .store
         .shared(async |transaction| {
-            let mut lost = false;
             for lapsed in work::runs_lapsed(transaction).await? {
                 if work::run_lost(transaction, lapsed.run).await? {
                     let next = NewRun {
@@ -226,15 +221,12 @@ async fn lost(app: &App) {
                         tool: lapsed.tool.as_deref(),
                     };
                     work::run_queue(transaction, lapsed.task, next).await?;
-                    lost = true;
                 }
             }
-            Ok(lost)
+            Ok(())
         })
         .await;
-    match lost {
-        Ok(true) => app.store.appended(),
-        Ok(false) => {}
-        Err(error) => turn::report(&error),
+    if let Err(error) = lost {
+        turn::report(&error);
     }
 }

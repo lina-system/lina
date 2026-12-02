@@ -6,6 +6,7 @@ mod events;
 mod items;
 mod local;
 mod magpie;
+mod questions;
 mod reports;
 mod runner;
 mod settings;
@@ -28,6 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 
+use crate::ask::Questions;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn;
@@ -52,6 +54,8 @@ struct App {
     model: Magpie,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
+    /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
+    questions: Questions,
     /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
     /// it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
@@ -118,6 +122,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         lease: core.lease,
         model: core.model,
         push_key: local::push::public_key(),
+        questions: Questions::default(),
         stops: broadcast::Sender::new(talk::STOPS),
         store: core.store,
         tickets: events::Tickets::new(core.ticket_life),
@@ -130,6 +135,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(items::routes())
         .merge(local::routes())
         .merge(magpie::routes())
+        .merge(questions::routes())
         .merge(reports::routes())
         .merge(settings::routes())
         .merge(talk::routes())
