@@ -1,4 +1,4 @@
-//! A stdio MCP server for tests/mcp.rs: newline-delimited JSON-RPC on stdin and stdout. Its first argument names a file
+//! A stdio MCP server for tests/talk/mcp.rs: newline-delimited JSON-RPC on stdin and stdout. Its first argument names a file
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
 //! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call) and hang (never answers).
