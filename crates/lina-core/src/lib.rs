@@ -25,5 +25,6 @@ mod subagent;
 pub mod tick;
 mod tools;
 mod turn;
+pub mod voice;
 pub mod web;
 pub mod work;
