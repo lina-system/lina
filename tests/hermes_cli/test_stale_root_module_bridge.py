@@ -40,7 +40,7 @@ def pre_handoff_purge():
             sys.modules[name] = module
 
 
-@pytest.mark.parametrize("consumer", ["hermes_cli.config", "hermes_cli.managed_scope"])
+@pytest.mark.parametrize("consumer", ["hermes_cli.managed_scope"])
 def test_fresh_hermes_cli_import_heals_stale_utils_missing_file_signature(
     monkeypatch, pre_handoff_purge, consumer
 ):

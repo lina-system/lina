@@ -11,7 +11,7 @@ import pytest
 
 from pm import paths
 from pm.package import InstallError
-from pm.plugin_inputs import Members, Selection
+from pm.plugin_inputs import Members
 from pm.runtime import runtime_python
 from tests.pm._range_server import RangeHandler, dl_server, url
 from tests.pm.test_runtime_wheelhouse import locked_wheelhouse
@@ -169,38 +169,6 @@ def _assert_worker_holds_lock(repo):
         assert not lock_fd(lock.fileno(), wait=False), "callback escaped the worker's runtime lock"
 
 
-@pytest.mark.parametrize("explicit", [True, False])
-def test_sync_discovers_profile_members_after_worker_acquires_lock(client, tmp_path, monkeypatch, isolated_python, explicit):
-    from concurrent.futures import ThreadPoolExecutor
-    import time
-    from hermes_cli.runtime_state import runtime_lock
-    from tests.pm._fixtures import worker_toolchain
-
-    sibling = tmp_path / "home/profiles/sibling/plugins/dependency"
-    sibling.mkdir(parents=True)
-    (sibling / "plugin.yaml").write_text("name: dependency\npython_dependencies: [fixture-dep==1]\n")
-    repo = _current_environment(tmp_path, monkeypatch, [sibling])
-    ready = tmp_path / "waiting-for-lock"
-    worker_toolchain(client, monkeypatch, isolated_python,
-        "from contextlib import contextmanager\nimport hermes_cli.runtime_state as state\n"
-        "original = state.runtime_lock\n@contextmanager\ndef lock(project, **kwargs):\n"
-        f"    Path({str(ready)!r}).touch()\n"
-        "    with original(project, **kwargs) as held:\n        yield held\nstate.runtime_lock = lock\n")
-    with ThreadPoolExecutor() as executor:
-        with runtime_lock(repo):
-            future = executor.submit(client.sync_venv, explicit=explicit, plugins=Selection({
-                "home": str(tmp_path / "home"), "enabled": ["plain"], "disabled": [],
-            }))
-            deadline = time.monotonic() + 15
-            while not ready.exists() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert ready.exists(), "worker never reached the install lock"
-            assert not future.done(), "worker ignored the install lock"
-            (sibling.parent.parent / "config.yaml").write_text("plugins:\n  enabled: [dependency]\n")
-        future.result(timeout=30)
-    assert client.venv_is_current()
-
-
 @pytest.mark.parametrize("current", [True, False])
 @pytest.mark.parametrize("tools_present", [False, True], ids=["cold-tools", "ready-tools"])
 def test_lazy_disabled_sync_does_not_bootstrap_tools(client, tmp_path, monkeypatch, isolated_python, current, tools_present):
@@ -237,23 +205,6 @@ def test_lazy_disabled_sync_does_not_bootstrap_tools(client, tmp_path, monkeypat
     assert len(receipts) == 1
     assert json.loads(receipts[0].read_text()) == result
     assert not paths.facts_path().exists()
-
-
-def test_invalid_selection_waits_for_failed_receipt_and_lock_release(client, tmp_path, monkeypatch):
-    import json
-    from pm.environments import install_state_dir
-    from pm.filesystem import lock_fd
-
-    repo = _current_environment(tmp_path, monkeypatch, [])
-    home = tmp_path / "home"
-    (home / "config.yaml").write_text("plugins: []\n")
-    with pytest.raises(ValueError, match="plugins must be a mapping"):
-        client.sync_venv([], explicit=True, plugins=Selection({"home": str(home), "enabled": [], "disabled": []}))
-    receipts = list((home / "logs" / "update_receipts").glob("pm_*.json"))
-    assert len(receipts) == 1
-    assert json.loads(receipts[0].read_text())["outcome"] == "failed"
-    with (install_state_dir(repo) / ".install.lock").open("a+b") as lock:
-        assert lock_fd(lock.fileno(), wait=False)
 
 
 def _node_archive(server, body=b"#!/bin/sh\nexit 0\n"):
@@ -463,30 +414,6 @@ def test_resolution_conflict_survives_worker_and_receipt(client, tmp_path, monke
         "venv", "impossible union", "change member")
     assert result["outcome"] == "failed"
     assert "engine stdout" in capfd.readouterr().err
-
-
-def test_failed_facts_write_restores_exact_config_before_reporting(client, tmp_path, monkeypatch, isolated_python):
-    from tests.pm._fixtures import worker_toolchain
-    from pm.environments import install_state_dir
-
-    repo = _current_environment(tmp_path, monkeypatch, [])
-    home = tmp_path / "home"
-    config = home / "config.yaml"
-    config.write_text("# preserve me\nplugins: {enabled: [old]}\n")
-    previous = config.read_bytes()
-    facts = (install_state_dir(repo) / "facts.json").read_bytes()
-    (repo / "uv.lock").write_text("version = 2\n")
-    worker_toolchain(client, monkeypatch, isolated_python,
-        "from pm.packages import Venv\nfrom pm.lock import Facts\n"
-        "Venv.apply = lambda *args, **kwargs: {}\n"
-        "def fail(*args, **kwargs):\n"
-        f"    assert b'new' in Path({str(config)!r}).read_bytes()\n"
-        "    raise OSError('facts disk full')\nFacts.record_state = fail\n")
-    with pytest.raises(OSError, match="facts disk full"):
-        client.sync_venv(explicit=True, plugins=Selection({"home": str(home), "enabled": ["new"], "disabled": []}))
-    assert config.read_bytes() == previous
-    assert (install_state_dir(repo) / "facts.json").read_bytes() == facts
-    assert not (install_state_dir(repo) / "publication.json").exists()
 
 
 def test_invalid_arguments_keep_the_engine_exception_type(client):

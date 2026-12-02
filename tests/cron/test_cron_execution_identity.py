@@ -45,7 +45,7 @@ def test_tool_hook_in_a_ticked_job_sees_its_execution_and_none_outside(tmp_path)
     from hermes_time import now
 
     home = tmp_path / "home"
-    plugin_dir = home / "plugins" / "cron-identity-probe"
+    plugin_dir = tmp_path / "bundled" / "cron-identity-probe"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text("name: cron-identity-probe\nversion: 0.0.1\n")
     (plugin_dir / "__init__.py").write_text(_PLUGIN)
@@ -64,7 +64,7 @@ def test_tool_hook_in_a_ticked_job_sees_its_execution_and_none_outside(tmp_path)
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("HERMES_", "_HERMES_"))
                and not k.endswith(("_API_KEY", "_TOKEN"))}
-        env.update(HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+        env.update(HERMES_HOME=str(home), HERMES_BUNDLED_PLUGINS=str(plugin_dir.parent), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
         result = subprocess.run([sys.executable, "-c", _TICK], env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

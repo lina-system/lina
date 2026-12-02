@@ -37,7 +37,7 @@ def test_bundled_profiles_match_discovery_and_leave_the_registry_alone():
     before = dict(providers._REGISTRY)
     bundled = {p.name: p for p in providers.bundled_profiles()}
     assert dict(providers._REGISTRY) == before
-    discovered = {n for n in providers._REGISTRY if providers.provider_source(n) == "bundled"}
+    discovered = {n for n in providers._REGISTRY if providers._SOURCES.get(n) == "bundled"}
     assert discovered and set(bundled) >= discovered
     for name in discovered:
         assert bundled[name].env_vars == providers._REGISTRY[name].env_vars

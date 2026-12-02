@@ -15,8 +15,8 @@ def parse_platform_toolsets_value(value: object) -> Optional[list[str]]:
 
     Older ``hermes config set`` builds stored a bare ``[...]`` argument as a plain string, so an
     explicit selection like ``'["browser", "terminal"]'`` parses as str, not list (#115866).
-    Every reader and writer of the section goes through this one parser so the runtime,
-    ``hermes doctor`` and ``hermes plugins enable`` agree on what the user configured. Any other
+    Every reader and writer of the section goes through this one parser so the runtime and
+    ``hermes doctor`` agree on what the user configured. Any other
     shape (null, scalar, unparseable string) is None: the caller decides how to report it.
     """
     if isinstance(value, list):
@@ -45,7 +45,7 @@ def _bundled_platform_names() -> frozenset:
 
 def is_known_platform_bundle(platform: object, name: str) -> bool:
     """True when ``name`` is the ``hermes-<platform>`` bundle of a platform Hermes knows: builtin, shipped
-    under ``plugins/platforms``, a platform that left core for a catalog plugin, or one a loaded plugin
+    under ``plugins/platforms``, a platform that left core, or one a loaded plugin
     registered. Installs seeded from cli-config.yaml.example carry such rows for platforms nobody set up
     (teams, google_chat, homeassistant), inert until the plugin loads. A misspelt platform key naming its
     own bundle (``telegarm: [hermes-telegarm]``) is not known, so it is still reported."""
@@ -101,10 +101,9 @@ def saved_toolset_resolver(config: dict) -> Callable[[str], bool]:
 
     @cache
     def plugin_names() -> frozenset:
-        from hermes_cli.plugins import get_plugin_toolset_keys_nowait, get_portable_mcp_server_names_nowait
+        from hermes_cli.plugins import get_plugin_toolset_keys_nowait
 
-        portable = get_portable_mcp_server_names_nowait()
-        return frozenset(get_plugin_toolset_keys_nowait() | portable | {f"mcp-{name}" for name in portable})
+        return frozenset(get_plugin_toolset_keys_nowait())
 
     return lambda name: (validate_toolset(name) or name in known
                          or name in platform_bundles() or name in plugin_names())

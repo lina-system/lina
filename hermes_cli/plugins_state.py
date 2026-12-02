@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,6 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 
 from hermes_constants import get_hermes_home
-from hermes_cli.plugins_manifest import _portable_data_namespace
 
 _PLUGIN_SETTING_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _PLUGIN_SETTING_RESERVED_ROOTS = frozenset({"model", "plugins", "security", "settings"})
@@ -66,8 +66,7 @@ def _plugin_settings_entry(config: object, plugin_id: str) -> Mapping[str, Any] 
 def save_plugin_setting(plugin_id: str, segments: tuple[str, ...], value: Any) -> None:
     """Atomically write one value under ``plugins.entries.<plugin_id>.settings``.
 
-    THE writer for plugin settings: ``PluginContext.set_config`` (the plugin itself) and the
-    Desktop/TUI ``plugins.manage settings`` action both land here so managed-install and
+    THE writer for plugin settings (``PluginContext.set_config``), so managed-install and
     administrator-managed-key refusals, the cross-process lock and the fail-closed raw read
     are enforced once. ``segments`` must already be validated by :func:`_plugin_relative_segments`.
     """
@@ -90,15 +89,12 @@ def save_plugin_setting(plugin_id: str, segments: tuple[str, ...], value: Any) -
         config_mod.save_config(partial, preserve_keys={full_path}, merge_existing=True)
 
 
-def _plugin_data_namespace(plugin_id: str, data_namespace: str) -> str:
-    """Return one Windows-safe directory component for plugin-owned data. Portable Agent Plugins already
-    receive this exact PLUGIN_DATA path; otherwise the fixed prefix avoids Windows reserved device names and
-    the digest prevents fold collisions."""
-    candidate = data_namespace or plugin_id
-    portable = data_namespace and candidate.startswith("agent-plugin-")
-    if portable and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,191}", candidate):
-        return candidate
-    return _portable_data_namespace(candidate)
+def _plugin_data_namespace(plugin_id: str) -> str:
+    """Return one Windows-safe directory component for plugin-owned data: the fixed prefix avoids Windows
+    reserved device names and the digest prevents fold collisions."""
+    slug = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "_-") else "-" for ch in plugin_id.lower())
+    digest = hashlib.sha256(plugin_id.encode("utf-8")).hexdigest()[:8]
+    return f"agent-plugin-{slug.strip('-_') or 'plugin'}-{digest}"
 
 
 @contextmanager
@@ -134,12 +130,12 @@ def _locked_plugin_state(path: Path):
 class PluginState:
     """Atomic, quota-bounded JSON key/value state owned by one plugin."""
 
-    def __init__(self, plugin_id: str, data_namespace: str = "") -> None:
-        self._data_namespace = _plugin_data_namespace(plugin_id, data_namespace)
+    def __init__(self, plugin_id: str) -> None:
+        self._data_namespace = _plugin_data_namespace(plugin_id)
 
     @property
     def data_dir(self) -> Path:
-        """Profile-scoped directory matching portable plugins' PLUGIN_DATA."""
+        """Profile-scoped ``plugin-data/<namespace>`` directory."""
         return get_hermes_home() / "plugin-data" / self._data_namespace
 
     @property

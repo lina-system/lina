@@ -46,12 +46,8 @@ def test_registry_ids_are_exactly_the_hub_router_adapters():
 def test_a_raised_install_error_is_classified_by_type_and_never_carries_its_text():
     """Invariant: no free-form string reaches failure_class; an untagged exception keeps only its type's
     class, a user path in its message never leaves."""
-    from hermes_cli.plugins_cmd import PluginOperationError
-
     leaky = "/home/alice/secret-repo: Permission denied"
     cases = [
-        ("plugin", PluginOperationError(leaky, failure_class="clone_failed"), "clone_failed"),
-        ("plugin", PluginOperationError(leaky), "other"),
         ("mcp_server", PermissionError(13, leaky), "permission"),
         ("mcp_server", ConnectionRefusedError(leaky), "network"),
         ("skill", FileNotFoundError(leaky), "filesystem_error"),
@@ -175,9 +171,7 @@ def test_failure_classifiers_never_raise_on_an_exception_whose_attribute_hooks_r
     (collection on or off), so a raising hook must not replace the user's error, and the metric row
     still records (as ``exception``) instead of being dropped."""
     from hermes_cli.mcp_config import probe_failure_class
-    from hermes_cli.plugins_cmd_install import _publish_failure_class
 
-    assert _publish_failure_class(_HostileError("x")) == "deps_failed"
     assert probe_failure_class(_HostileError("x")) == "connect_failed"
     for kind in contract.EXTENSION_KINDS:
         dims = fields.extension_install_fields(kind=kind, source="url", name=None, outcome="failed", error=_HostileError("x"))
@@ -196,24 +190,6 @@ def test_contract_rejects_contradictory_extension_install_rows():
         assert not contract.counter_dimensions_are_valid(contract.EXTENSION_INSTALL_METRIC, {**ok, **bad}), bad
     legacy = {key: ok[key] for key in ("kind", "name", "outcome", "source")}
     assert contract.counter_dimensions_are_valid(contract.EXTENSION_INSTALL_METRIC, legacy)
-
-
-def test_a_declined_dependency_consent_carries_its_class_not_its_copy(monkeypatch):
-    """The refusal reason names its closed class where it is produced, so rewording the copy cannot
-    turn a decline into ``manifest_invalid``; the user still reads the same text."""
-    from types import SimpleNamespace
-
-    from hermes_cli import plugins_cmd_install
-
-    console = SimpleNamespace(print=lambda *a, **k: None)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    consented, reason = plugins_cmd_install._consent_python_deps("p", ("dep",), console)
-    assert (consented, reason) == (False, "dependency install skipped (non-interactive)")
-    assert fields.tagged_failure_class(reason) == "non_interactive"
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    monkeypatch.setattr(plugins_cmd_install, "_ask_yes_no", lambda *a: False)
-    assert fields.tagged_failure_class(plugins_cmd_install._consent_python_deps("p", ("dep",), console)[1]) == "deps_declined"
 
 
 @pytest.mark.parametrize(("identifier", "registry"), [

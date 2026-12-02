@@ -57,38 +57,6 @@ def runtime_lock(project: Path, *, timeout: float | None = INSTALL_LOCK_TIMEOUT_
         os.close(fd)
 
 
-def _recover_plugin_publication(project: Path, row: dict, journal: Path) -> None:
-    from hermes_cli.fs_utils import rmtree_force
-
-    target, backup, metadata = (Path(row[key]) for key in ("target", "backup", "metadata"))
-    home = dependency_home_root().resolve()
-    if (not target.resolve().is_relative_to(home) or target.parent.name != "plugins"
-            or backup.parent != target.parent or not backup.name.startswith(".previous-")
-            or metadata != target.parent / ".install-metadata.json"):
-        raise ValueError("plugin publication paths escape their home")
-    committed = row.get("committed") or _digest(runtime_facts_path(project)) != row["facts_before"]
-    if committed:
-        if backup.exists():
-            rmtree_force(backup)
-    else:
-        old = base64.b64decode(row["metadata_before"], validate=True) if row["metadata_before"] is not None else None
-        current = _bytes(metadata)
-        new = base64.b64decode(row["metadata_after"], validate=True)
-        if current not in (old, new):
-            raise ValueError("plugin metadata changed after publication; preserve it for manual recovery")
-        if backup.exists():
-            if target.exists():
-                rmtree_force(target)
-            os.replace(backup, target)
-        elif not row["target_existed"] and target.exists():
-            rmtree_force(target)
-        if old is None:
-            metadata.unlink(missing_ok=True)
-        else:
-            _atomic_bytes(metadata, old)
-    journal.unlink()
-
-
 def recover_publication(project: Path) -> None:
     """Recover while holding runtime_lock, before activation or another write."""
     journal = install_state_dir(project) / "publication.json"
@@ -97,9 +65,6 @@ def recover_publication(project: Path) -> None:
         return
     try:
         row = json.loads(data)
-        if row.get("kind") == "plugin":
-            _recover_plugin_publication(project, row, journal)
-            return
         # One row may carry several configs (a plugin eviction edits every home that enables it).
         entries = row["configs"] if "configs" in row else [row]
         configs = []

@@ -268,11 +268,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/plugins_cmd.py",
-    "symbol": "_resolve_git_executable",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/profiles.py",
     "symbol": "create_wrapper_script",
     "kind": "bare_which"
@@ -334,21 +329,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/web_git.py",
-    "symbol": "_gh",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/web_routers/audio.py",
-    "symbol": "_ffmpeg_s16le_mono",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/web_routers/git.py",
-    "symbol": "_probe_gh_auth",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_constants.py",
     "symbol": "find_node_executable",
     "kind": "bare_which"
@@ -371,11 +351,6 @@
   {
     "path": "pm/shell.py",
     "symbol": "bash",
-    "kind": "bare_which"
-  },
-  {
-    "path": "pm/workspace.py",
-    "symbol": "install_node_sidecar",
     "kind": "bare_which"
   },
   {

@@ -85,10 +85,9 @@ def test_cold_gateway_serves_an_installed_pack_before_any_agent_exists(tmp_path,
     from hermes_cli import plugins as plugins_mod
 
     home = tmp_path / "home"
-    plugin = home / "plugins" / "hermes-lang-ko"
+    home.mkdir()
+    plugin = tmp_path / "bundled" / "hermes-lang-ko"
     (plugin / "locales").mkdir(parents=True)
-    empty_bundled = tmp_path / "bundled"
-    empty_bundled.mkdir()
     (plugin / "plugin.yaml").write_text(yaml.safe_dump({
         "name": "hermes-lang-ko", "version": "1.0.0", "description": "Korean pack",
         "provides_locales": [{"id": "ko", "endonym": "한국어"}]}, allow_unicode=True), encoding="utf-8")
@@ -100,7 +99,7 @@ def test_cold_gateway_serves_an_installed_pack_before_any_agent_exists(tmp_path,
     monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(server, "_hermes_home", home)
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: plugin.parent)
     i18n.reset_language_cache()
     manager = plugins_mod.get_plugin_manager()
     assert "ko" not in i18n_layers.pack_languages()  # nothing has loaded plugins in this home yet

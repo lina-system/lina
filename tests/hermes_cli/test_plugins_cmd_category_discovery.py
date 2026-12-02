@@ -82,8 +82,7 @@ class TestDiscoverAllPlugins:
 
 
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_mixed_flat_and_category(self, mock_user_dir, mock_bundled_dir, tmp_path):
+    def test_mixed_flat_and_category(self, mock_bundled_dir, tmp_path):
         from hermes_cli.plugins_cmd import _discover_all_plugins
 
         _make_plugin_dir(tmp_path, "disk-cleanup", {
@@ -95,8 +94,7 @@ class TestDiscoverAllPlugins:
         _make_category_plugin(tmp_path, "web", "exa", {
             "name": "web-exa", "version": "1.0.0"
         })
-        mock_user_dir.return_value = tmp_path
-        mock_bundled_dir.return_value = tmp_path / "nonexistent"
+        mock_bundled_dir.return_value = tmp_path
 
         entries = _discover_all_plugins()
         keys = [e[5] for e in entries]
@@ -106,8 +104,7 @@ class TestDiscoverAllPlugins:
         assert len(entries) == 3
 
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_depth_cap_at_two(self, mock_user_dir, mock_bundled_dir, tmp_path):
+    def test_depth_cap_at_two(self, mock_bundled_dir, tmp_path):
         """Plugins nested 3 levels deep should NOT be discovered."""
         from hermes_cli.plugins_cmd import _discover_all_plugins
 
@@ -122,8 +119,7 @@ class TestDiscoverAllPlugins:
         (deep / "plugin.yaml").write_text(
             yaml.safe_dump({"name": "too-deep"}), encoding="utf-8"
         )
-        mock_user_dir.return_value = tmp_path
-        mock_bundled_dir.return_value = tmp_path / "nonexistent"
+        mock_bundled_dir.return_value = tmp_path
 
         entries = _discover_all_plugins()
         keys = [e[5] for e in entries]
@@ -131,8 +127,7 @@ class TestDiscoverAllPlugins:
         assert "a/b/c" not in keys
 
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_bundled_model_providers_skipped(self, mock_user_dir, mock_bundled_dir, tmp_path):
+    def test_bundled_model_providers_skipped(self, mock_bundled_dir, tmp_path):
         """``plugins/model-providers/`` has its own provider registry loader.
 
         Bundled providers should not appear in ``hermes plugins list`` as
@@ -143,8 +138,6 @@ class TestDiscoverAllPlugins:
         from hermes_cli.plugins_cmd import _discover_all_plugins
 
         bundled = tmp_path / "bundled"
-        user = tmp_path / "user"
-        user.mkdir()
         _make_category_plugin(bundled, "model-providers", "openrouter", {
             "name": "openrouter-provider", "version": "1.0.0",
             "kind": "model-provider",
@@ -158,7 +151,6 @@ class TestDiscoverAllPlugins:
         _make_category_plugin(bundled, "observability", "langfuse", {
             "name": "langfuse", "version": "1.0.0"
         })
-        mock_user_dir.return_value = user
         mock_bundled_dir.return_value = bundled
 
         entries = _discover_all_plugins()
@@ -167,30 +159,6 @@ class TestDiscoverAllPlugins:
         assert "memory/letta" not in keys
         assert "context_engine/compressor" not in keys
         assert "observability/langfuse" in keys
-
-    @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_user_model_providers_subdir_is_still_scanned(
-        self, mock_user_dir, mock_bundled_dir, tmp_path
-    ):
-        """The model-providers skip only applies to *bundled* — a user plugin
-        at ``~/.hermes/plugins/model-providers/<x>/`` is still discovered so
-        ``hermes plugins list`` shows what the user installed."""
-        from hermes_cli.plugins_cmd import _discover_all_plugins
-
-        bundled = tmp_path / "bundled"
-        bundled.mkdir()
-        user = tmp_path / "user"
-        _make_category_plugin(user, "model-providers", "acme", {
-            "name": "acme-provider", "version": "0.1.0",
-            "kind": "model-provider",
-        })
-        mock_user_dir.return_value = user
-        mock_bundled_dir.return_value = bundled
-
-        entries = _discover_all_plugins()
-        keys = [e[5] for e in entries]
-        assert "model-providers/acme" in keys
 
 
 # ---------------------------------------------------------------------------
@@ -211,37 +179,13 @@ class TestPluginStatus:
 
 
 # ---------------------------------------------------------------------------
-# Integration: _filter_plugin_entries with category plugins
-# ---------------------------------------------------------------------------
-
-
-class TestFilterPluginEntries:
-    def test_enabled_filter_uses_key(self):
-        from hermes_cli.plugins_cmd import _filter_plugin_entries
-
-        entries = [
-            ("web-keenable", "1.0.0", "search", "user", Path("/tmp"), "web/keenable"),
-            ("disk-cleanup", "1.0.0", "cleanup", "bundled", Path("/tmp"), "disk-cleanup"),
-        ]
-        args = MagicMock()
-        args.no_bundled = False
-        args.user = False
-        args.enabled = True
-
-        result = _filter_plugin_entries(entries, args, {"web/keenable"}, set())
-        assert len(result) == 1
-        assert result[0][5] == "web/keenable"
-
-
-# ---------------------------------------------------------------------------
 # Integration: cmd_list JSON output includes category plugins
 # ---------------------------------------------------------------------------
 
 
 class TestCmdListJson:
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_json_output_includes_category_plugins(self, mock_user_dir, mock_bundled_dir, tmp_path, capsys):
+    def test_json_output_includes_category_plugins(self, mock_bundled_dir, tmp_path, capsys):
         from hermes_cli.plugins_cmd import cmd_list
 
         _make_category_plugin(tmp_path, "web", "keenable", {
@@ -250,14 +194,11 @@ class TestCmdListJson:
         _make_plugin_dir(tmp_path, "disk-cleanup", {
             "name": "disk-cleanup", "version": "2.0.0", "description": "cleanup"
         })
-        mock_user_dir.return_value = tmp_path
-        mock_bundled_dir.return_value = tmp_path / "nonexistent"
+        mock_bundled_dir.return_value = tmp_path
 
         args = MagicMock()
         args.json = True
         args.plain = False
-        args.no_bundled = False
-        args.user = False
         args.enabled = False
 
         cmd_list(args)
@@ -268,23 +209,19 @@ class TestCmdListJson:
         assert "disk-cleanup" in names
 
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_json_status_uses_key(self, mock_user_dir, mock_bundled_dir, tmp_path, capsys):
+    def test_json_status_uses_key(self, mock_bundled_dir, tmp_path, capsys):
         from hermes_cli.plugins_cmd import cmd_list
 
         _make_category_plugin(tmp_path, "web", "keenable", {
             "name": "web-keenable", "version": "1.0.0"
         })
-        mock_user_dir.return_value = tmp_path
-        mock_bundled_dir.return_value = tmp_path / "nonexistent"
+        mock_bundled_dir.return_value = tmp_path
 
         # Patch config to return web/keenable as enabled
         with patch("hermes_cli.plugins_cmd._get_enabled_set", return_value={"web/keenable"}):
             args = MagicMock()
             args.json = True
             args.plain = False
-            args.no_bundled = False
-            args.user = False
             args.enabled = False
 
             cmd_list(args)

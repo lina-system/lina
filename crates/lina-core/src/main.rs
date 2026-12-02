@@ -1,5 +1,6 @@
 mod agent;
 mod migrate;
+mod schedule_set;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use std::{env, iter};
 
 use lina_core::model::Magpie;
+use lina_core::schedule::ScheduleError;
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
@@ -16,6 +18,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>]
+       lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
+                                             [--state on|off]
        lina-core serve --listen <addr>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -39,6 +43,8 @@ enum Error {
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Schedule(#[from] ScheduleError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -91,6 +97,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
         }
+        ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
         ["serve", "--listen", address] => serve(address).await,
         _ => Err(Error::Usage),
     }

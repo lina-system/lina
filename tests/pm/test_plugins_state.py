@@ -7,12 +7,13 @@ from pathlib import Path
 
 import pytest
 
+import pm.paths
 import pm.plugins_state as pstate
 
 
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
-    """Default home + one profile, each with a config.yaml."""
+    """Default home + one profile, each with a config.yaml; plugin trees live under a temp core's ``plugins/``."""
     default_home = tmp_path / "default-home"
     profile_home = tmp_path / "profiles" / "work"
     default_home.mkdir(parents=True)
@@ -24,6 +25,7 @@ def homes(tmp_path, monkeypatch):
         hermes_constants, "get_default_hermes_root", lambda: default_home
     )
     monkeypatch.setattr(pstate, "_profiles_root", lambda: tmp_path / "profiles")
+    monkeypatch.setattr(pm.paths, "repo_root", lambda: tmp_path / "core")
     return default_home, profile_home
 
 
@@ -64,25 +66,22 @@ def test_only_live_profiles_join_the_dependency_union(homes):
     assert set(by_root) == {default_home / "plugins", profile_home / "plugins"}
 
 
-@pytest.mark.parametrize("boundary", ["profile-listing", "profile-stat", "plugin-stat", "manifest-read", "manifest-stat", "provider-stat"])
+@pytest.mark.parametrize("boundary", ["profile-listing", "profile-stat", "plugin-stat", "manifest-read", "manifest-stat"])
 def test_unreadable_profile_state_is_not_an_empty_selection(homes, monkeypatch, boundary):
     from pm.workspace import enabled_member_dirs
 
     _default_home, profile_home = homes
     _write_config(profile_home, ["keep-plug"])
-    plugin = profile_home / "plugins" / "keep-plug"
+    plugin = pm.paths.repo_root() / "plugins" / "keep-plug"
     plugin.mkdir(parents=True)
     manifest = plugin / "plugin.yaml"
     manifest.write_text("python_dependencies: [fixture-dep]\n", encoding="utf-8")
-    if boundary == "provider-stat":
-        (profile_home / "config.yaml").write_text("memory:\n  provider: keep-plug\n", encoding="utf-8")
     method, target = {
         "profile-listing": ("iterdir", profile_home.parent),
         "profile-stat": ("stat", profile_home),
         "plugin-stat": ("stat", plugin),
         "manifest-read": ("read_text", manifest),
         "manifest-stat": ("stat", manifest),
-        "provider-stat": ("stat", plugin),
     }[boundary]
     original = getattr(Path, method)
 
@@ -134,7 +133,7 @@ def test_verify_skips_bad_secondary_but_admission_refuses_it(homes, caplog):
     from pm.workspace import enabled_member_dirs, enabled_plugin_dirs
 
     default_home, profile_home = homes
-    plugin = default_home / "plugins" / "working"
+    plugin = pm.paths.repo_root() / "plugins" / "working"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: working\npython_dependencies: [requests]\n", encoding="utf-8")
     _write_config(default_home, ["working"])
@@ -156,23 +155,6 @@ def test_empty_config_is_an_explicit_empty_selection(homes, content):
     assert pstate.enabled_plugins_ordered() == {}
 
 
-@pytest.mark.parametrize("enabled, provider, exists, expected", [
-    (["z-first", "a-second"], "provider", True, ["z-first", "a-second", "provider"]),
-    (["provider"], "provider", True, ["provider"]),
-    ([], "ghost", False, []),
-])
-def test_memory_provider_joins_ordered_selection(homes, enabled, provider, exists, expected):
-    import hermes_yaml as yaml
-    home, sibling = homes
-    if exists:
-        (home / "plugins" / provider).mkdir(parents=True)
-    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled}, "memory": {"provider": provider}}))
-    _write_config(sibling, ["sibling"])
-    by_root = pstate.enabled_plugins_ordered()
-    assert by_root.get(home / "plugins", []) == expected
-    assert by_root[sibling / "plugins"] == ["sibling"]
-
-
 def test_member_discovery_uses_real_enabled_config(homes):
     from pm.workspace import enabled_member_dirs
     home, _ = homes
@@ -183,11 +165,11 @@ def test_member_discovery_uses_real_enabled_config(homes):
         "orphan/pyproject.toml": "[project]\n",
     }
     for relative, body in manifests.items():
-        path = home / "plugins" / relative
+        path = pm.paths.repo_root() / "plugins" / relative
         path.parent.mkdir(parents=True)
         path.write_text(body)
     _write_config(home, ["legacy", "modern", "plain"])
-    assert enabled_member_dirs() == [home / "plugins/legacy", home / "plugins/modern"]
+    assert enabled_member_dirs() == [pm.paths.repo_root() / "plugins/legacy", pm.paths.repo_root() / "plugins/modern"]
     _write_config(home, [])
     assert enabled_member_dirs() == []
 
@@ -195,8 +177,7 @@ def test_member_discovery_uses_real_enabled_config(homes):
 
 
 def test_read_parses_config_once_per_home(homes, monkeypatch):
-    """enabled_plugins_ordered must parse each home's config.yaml once,
-    not once for plugins.enabled and again for memory.provider."""
+    """enabled_plugins_ordered must parse each home's config.yaml once."""
     default_home, profile_home = homes
     _write_config(default_home, ["a-plug"])
     _write_config(profile_home, ["c-plug"])

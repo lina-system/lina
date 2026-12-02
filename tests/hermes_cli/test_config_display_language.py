@@ -18,11 +18,11 @@ def home(tmp_path, monkeypatch):
     home.mkdir()
     (home / ".env").touch()
     (home / "config.yaml").write_text("display:\n  language: en\n", encoding="utf-8")
-    empty_bundled = tmp_path / "bundled"
-    empty_bundled.mkdir()
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
     i18n_layers._reset_registry_for_tests()
     i18n.reset_language_cache()
     yield home
@@ -51,7 +51,7 @@ def test_unknown_language_is_refused_with_the_available_list(home, capsys):
 
 
 def test_pack_language_is_accepted_once_the_pack_is_installed(home, capsys):
-    plugin = home / "plugins" / "hermes-lang-pl"
+    plugin = home.parent / "bundled" / "hermes-lang-pl"
     (plugin / "locales").mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(yaml.safe_dump({
         "name": "hermes-lang-pl", "version": "1.0.0", "description": "Polish pack", "provides_locales": ["pl"],

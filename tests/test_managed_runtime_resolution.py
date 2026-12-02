@@ -94,10 +94,6 @@ _ALLOWED: dict[tuple[str, str], str] = {
     ("hermes_cli/source_build.py", "npm"): (
         "Same PM-composed build context as the node lookup above."
     ),
-    ("pm/workspace.py", "npm"): (
-        "Plugin workspace installs resolve npm inside the PM runner env that "
-        "pm.ensure('npm') just composed."
-    ),
     ("tools/mcp_tool_config.py", "node"): (
         "Looks up node only inside the sealed payload's own node dirs (an explicit "
         "`path=`, never the ambient PATH), to run a package bin on the packaged node."

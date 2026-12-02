@@ -6,7 +6,6 @@ or an ABC-subclass fallback."""
 from __future__ import annotations
 
 import contextlib
-import importlib.machinery
 import importlib.util
 import logging
 import sys
@@ -67,25 +66,6 @@ def bounded_load_wait():
 def _module_load_lock(module_name: str) -> threading.RLock:
     with _MODULE_LOAD_LOCKS_GUARD:
         return _MODULE_LOAD_LOCKS.setdefault(module_name, threading.RLock())
-
-
-def register_synthetic_package(name: str, search_locations: list[str]) -> None:
-    """Register an empty package shell so ``<name>.<child>`` relative imports resolve."""
-    if name in sys.modules:
-        return
-    spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
-    spec.submodule_search_locations = search_locations
-    sys.modules[name] = importlib.util.module_from_spec(spec)
-
-
-def user_plugins_dir() -> Optional[Path]:
-    """Return ``$HERMES_HOME/plugins/`` or None if unavailable."""
-    try:
-        from hermes_constants import get_hermes_home
-        d = get_hermes_home() / "plugins"
-        return d if d.is_dir() else None
-    except Exception:
-        return None
 
 
 def iter_plugin_dirs(root: Path) -> list[Path]:
@@ -156,7 +136,7 @@ def _exec(mod: Any, logger: Optional[logging.Logger] = None) -> bool:
 
 
 def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str, ...],
-                       logger: logging.Logger, synthetic_namespace: Optional[str] = None) -> Optional[Any]:
+                       logger: logging.Logger) -> Optional[Any]:
     """Import ``plugin_dir/__init__.py`` as *module_name* (reusing sys.modules when loaded).
     Order matters: parents first (relative imports need them), then siblings as ``module_name.<stem>``
     (so ``from ._x import Y`` resolves), then the module. Finally child is bound onto parent and
@@ -164,12 +144,6 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
     init_file = plugin_dir / "__init__.py"
     if not init_file.exists():
         return None
-    if synthetic_namespace:  # user code: never imported in-process under plugins.isolation: host
-        from hermes_cli.plugin_isolation import in_process_import_refusal
-        refusal = in_process_import_refusal(f"plugin {plugin_dir.name!r} (loaded as {module_name})")
-        if refusal:
-            logger.warning("%s", refusal)
-            return None
     # _new_module publishes a package shell before executing it so sibling relative
     # imports work. Serialize the complete load so another thread cannot observe
     # that half-built shell as a loaded plugin.
@@ -194,8 +168,7 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
     outermost = module_name not in _LOAD_OWNERS  # the RLock re-enters on this thread's recursive loads
     _LOAD_OWNERS.setdefault(module_name, me)
     try:
-        return _load_plugin_module_locked(module_name, plugin_dir, init_file, parents, logger,
-                                          synthetic_namespace)
+        return _load_plugin_module_locked(module_name, plugin_dir, init_file, parents, logger)
     finally:
         if outermost:
             _LOAD_OWNERS.pop(module_name, None)
@@ -204,8 +177,7 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
 
 
 def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Path,
-                               parents: tuple[str, ...], logger: logging.Logger,
-                               synthetic_namespace: Optional[str]) -> Optional[Any]:
+                               parents: tuple[str, ...], logger: logging.Logger) -> Optional[Any]:
     # A synthetic package shell has no __file__; only reuse modules loaded from disk.
     cached = sys.modules.get(module_name)
     if cached is not None and getattr(cached, "__file__", None):
@@ -214,8 +186,6 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
         parent_path = _PLUGINS_ROOT.joinpath(*parent.split(".")[1:])
         if parent not in sys.modules and (parent_path / "__init__.py").exists():
             _exec(_new_module(parent, parent_path / "__init__.py", [str(parent_path)]))
-    if synthetic_namespace:
-        register_synthetic_package(synthetic_namespace, [])
     # Reserve the name before siblings exec so their relative imports resolve.
     mod = _new_module(module_name, init_file, [str(plugin_dir)])
     if mod is None:

@@ -76,15 +76,6 @@ def _request(state, headers):
                     "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()], "app": app})
 
 
-def test_the_webapps_mcp_oauth_callback_is_built_on_its_own_public_url(monkeypatch):
-    from hermes_cli.web_routers.mcp import _mcp_oauth_callback_url
-
-    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", DASHBOARD_URL)
-    state = SimpleNamespace(listener_public_url=WEBAPP_URL)
-    request = _request(state, {"host": "webapp.example.net"})
-    assert _mcp_oauth_callback_url(request, "srv") == f"{WEBAPP_URL}/api/mcp/oauth/callback/srv"
-
-
 def test_a_browser_without_fetch_metadata_writes_from_the_webapps_public_origin(monkeypatch):
     # Without Sec-Fetch-Site the Origin is compared with this listener's own public URL.
     from hermes_cli.dashboard_auth.request_utils import cookie_origin_is_allowed
@@ -122,7 +113,6 @@ def test_hermes_webapp_opens_the_webapps_public_url_to_sign_in(own_url):
 
 def test_the_webapp_trusts_only_its_own_public_host(own_url):
     assert own_url["state"]["trusted_public_hosts"] == ["webapp.example.net"]
-    assert own_url["probe_host_status_code"] == 200
 
 
 def test_sign_in_callbacks_are_built_on_the_webapps_public_url(own_url):
@@ -157,4 +147,3 @@ def test_a_webapp_public_url_without_sign_in_leaves_native_clients_a_listener(tm
     assert report["status"]["state"] == "unavailable"
     assert "webapp.public_url" in report["status"]["reason"]
     assert "dashboard.public_url" not in report["status"]["reason"]
-

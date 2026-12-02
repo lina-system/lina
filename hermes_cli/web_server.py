@@ -1,41 +1,27 @@
-"""Hermes Agent — Web UI server: FastAPI app assembly, auth/host middleware, ``start_server``.
+"""LINA web server: FastAPI app assembly (the app client's contract), auth/host middleware, ``start_server``.
 
-Route handlers live in ``web_routers/``; their helpers live in the sibling
-``web_server_<concern>`` modules and are re-imported here so ``web_server.<name>``
-stays the single late-binding seam tests monkeypatch (``web_deps.late``).
-Usage: ``python -m hermes_cli.main web [--port 8080]``.
+Serves exactly what lina-app uses: ``/api/lina/*``, ``/api/plugins/kanban/work/*``, ``/api/desk``, the
+sign-in routes, the app build at ``/app/`` and the ``/api/ws`` TUI socket. Route handlers live in ``web_routers/``.
+Usage: ``hermes dashboard`` (``lina services start web``).
 """
 
-from contextlib import asynccontextmanager
-
 import asyncio
-from collections import deque
 import hmac
 import logging
 import os
-import re
-import secrets
-import subprocess
 import sys
 import sysconfig
-import threading
-import time
-import urllib.parse
 
-from hermes_cli.install_identity import get_install_id as _shared_get_install_id
 from hermes_cli.process_identity import is_desktop_owned_backend
-from hermes_cli.pty_session import run_reaper
-from hermes_cli import web_server_file_tickets as _file_tickets
 from hermes_cli.web_server_session_token import resolve_session_token
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional
 
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
 from hermes_cli.version_info import get_version_info
 
@@ -61,118 +47,21 @@ except ImportError:
             "Run hermes pm repair, then restart Hermes."
         )
 
-WEB_DIST = Path(os.environ["HERMES_WEB_DIST"]) if "HERMES_WEB_DIST" in os.environ else Path(__file__).parent / "web_dist"
 _log = logging.getLogger(__name__)
 
 
 from hermes_cli.web_server_lifecycle import (
     PORT_IN_USE_EXIT_CODE,
     _dashboard_forwarded_allow_ips,
-    _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
     _read_bound_port,
     _report_port_in_use,
     _start_parent_death_watchdog,
     _uvicorn_console_logging,
-    _warm_gateway_module,
     _write_dashboard_ready_file,
     _write_machine_sentinel_line,
 )
-
-
-def _gateway_owns_cron(name: str, home) -> bool:
-    """A gateway already ticks this profile's store with live adapters: its OWN process, or the
-    live default multiplexer (a served satellite has no gateway.pid of its own). Winning the
-    tick-lock race here would deliver through the standalone path (#52202, #100489, #107485)."""
-    from hermes_cli.profiles import _check_gateway_running, _served_by_running_multiplexer
-
-    return _check_gateway_running(Path(home)) or (
-        name != "default" and _served_by_running_multiplexer(name))
-
-
-def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) -> None:
-    """Tick the cron scheduler from inside the desktop dashboard backend.
-
-    The desktop spawns a ``hermes dashboard`` backend, not a gateway, so without
-    this a cron created in the app would never fire (no live adapters; delivery
-    falls back to the per-platform send path). The primary backend outlives the
-    per-profile pool (reaped after ~10 idle minutes), so it ticks EVERY local
-    profile's store like a multiplex gateway; external providers keep the
-    single-store behavior (registries are not profile-scoped). Cross-process
-    safe: the built-in tick takes the per-store ``cron/.tick.lock``.
-
-    Every local profile's store is ticked, not just this backend's own (#69377's desktop sibling): the
-    desktop pools per-profile backends and reaps them after ~10 idle minutes, so a secondary profile's
-    ticker dies with its backend and that profile's jobs silently stop firing until the user next opens it
-    ("tasks on the sleeping profile could be idle" — community report, Aug 2026).
-    """
-    from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
-    from hermes_constants import get_hermes_home, profile_name_for_home
-
-    provider = resolve_cron_scheduler()
-    own_home = Path(get_hermes_home())
-    own_name = profile_name_for_home(own_home) or "default"
-    # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
-    # gateway stops (#126822).
-    profile_gate = lambda name, home: not _gateway_owns_cron(name, home)
-
-    start_kwargs: dict = {"interval": interval}
-    if isinstance(provider, InProcessCronScheduler):
-        try:
-            from hermes_cli.profiles import profiles_to_serve
-
-            # Same served set as the multiplexer: default + every live profile under profiles/.
-            # The ticker re-enumerates this callable every cycle. Passing a
-            # startup snapshot leaves deleted profiles in the scheduler until
-            # restart, which both writes their removed stores and keeps stale
-            # profiles alive in Desktop's background work.
-            profile_homes = lambda: list(profiles_to_serve(multiplex=True))
-            initial_profile_homes = profile_homes()
-            if initial_profile_homes:
-                # Even one profile needs the per-tick gateway gate; otherwise
-                # Desktop races its dedicated gateway for the same cron store.
-                start_kwargs["profile_homes"] = profile_homes
-                start_kwargs["profile_gate"] = profile_gate
-                from hermes_logging import enable_profile_log_routing
-
-                enable_profile_log_routing(initial_profile_homes)
-                _log.info(
-                    "Desktop cron scheduler will tick %d profile(s): %s",
-                    len(initial_profile_homes),
-                    [name for name, _home in initial_profile_homes],
-                )
-        except Exception:
-            # Fail open to the single-store ticker so the active profile keeps firing.
-            _log.exception("Desktop cron: profile enumeration failed; ticking active profile only")
-        if "profile_homes" not in start_kwargs:
-            # Fail open to this backend's own store behind the same gate. A gated-out profile is
-            # neither ticked nor heartbeated, so Desktop never marks the gateway's store healthy.
-            start_kwargs["profile_homes"] = lambda: [(own_name, own_home)]
-            start_kwargs["profile_gate"] = profile_gate
-    else:
-        # External providers take no per-tick gate: defer their start until the gateway is gone.
-        def _owned() -> bool:
-            try:
-                return _gateway_owns_cron(own_name, own_home)
-            except Exception:
-                # Start the ticker rather than silently stand down.
-                _log.warning("Desktop cron: gateway-ownership probe failed; starting the ticker", exc_info=True)
-                return False
-
-        if _owned():
-            _log.info(
-                "Desktop cron scheduler waiting: live gateway owns cron on this HERMES_HOME; "
-                "the gateway ticks with live adapters (re-probing every %ds)", interval,
-            )
-            while True:
-                if stop_event.wait(interval):
-                    return
-                if not _owned():
-                    break
-
-    _log.info("Desktop cron scheduler started (provider=%s, interval=%ds)", provider.name, interval)
-    provider.start(stop_event, **start_kwargs)
 
 
 # Desktop `serve` only (start_server(start_mcp_discovery_after_bind=True)):
@@ -181,28 +70,6 @@ _DESKTOP_MCP_DISCOVERY_DELAY_S = 1.0
 
 
 from hermes_cli.web_server_app import app_lifespan
-
-
-def _app_state_default(app: FastAPI, name: str, factory):
-    """Return ``app.state.<name>``, lazily creating it for non-``with`` TestClient usages.
-
-    The lifespan normally initialises these on the running event loop (an
-    asyncio.Lock created at import time binds to whatever loop was active then).
-    """
-    try:
-        return getattr(app.state, name)
-    except AttributeError:
-        value = factory()
-        setattr(app.state, name, value)
-        return value
-
-
-def _get_chat_argv_lock(app: FastAPI) -> asyncio.Lock:
-    return _app_state_default(app, "chat_argv_lock", asyncio.Lock)
-
-
-def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
-    return _app_state_default(app, "pty_active_session_files", dict)
 
 
 app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
@@ -216,11 +83,6 @@ add_compression(app)
 # Inside every gate: auth gates run before this, JSON parsing after it.
 app.add_middleware(AuthBodyLimitMiddleware)
 
-
-# Memory-provider OAuth connect routes live in the memory layer, not here.
-from hermes_cli.memory_oauth import router as _memory_oauth_router
-
-app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
 # web_server_session_token sibling; it dies with the process and is injected
@@ -281,23 +143,6 @@ def _ssh_runtime_intact() -> bool:
     return (st.st_dev, st.st_ino) == (device, inode)
 
 
-# In-browser Chat tab (/chat, /api/pty, /api/ws): always enabled. A module
-# constant (not an inlined True) so the WS endpoints and SPA token injection
-# share one testable seam.
-_DASHBOARD_EMBEDDED_CHAT_ENABLED = True
-
-from hermes_cli.web_upload_limit import ChatFileUploadLimitMiddleware
-
-# Inside every auth/Host middleware: those checks run before body ingestion,
-# and the receive limit runs before FastAPI can spool a multipart attachment.
-app.add_middleware(ChatFileUploadLimitMiddleware)
-
-# Endpoints that do NOT require the session token; everything else under /api/
-# is gated below. Shared with the OAuth gate so the two allowlists cannot
-# drift (/api/status once 401'd under the OAuth gate, breaking the portal probe).
-from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS as _PUBLIC_API_PATHS
-
-
 def _has_valid_session_token(request: Request) -> bool:
     """True if the request carries a valid dashboard session token.
 
@@ -310,23 +155,6 @@ def _has_valid_session_token(request: Request) -> bool:
         return True
     auth = request.headers.get("authorization", "")
     return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
-
-
-# Routes that may also authenticate via ``?token=`` for Electron's remote
-# "open externally" download link. Browser pages use path-bound file tickets
-# instead (``web_server_file_tickets``), so the session token never lands in
-# their download history or a copyable media URL. The OAuth gate still requires
-# its session cookie; query credentials are only accepted by the loopback gate.
-_QUERY_TOKEN_API_PATHS: frozenset[str] = frozenset({"/api/files/download"})
-
-
-def _has_valid_query_token(request: Request, path: str) -> bool:
-    if _file_tickets.redeem(request):
-        return True
-    if path not in _QUERY_TOKEN_API_PATHS:
-        return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
 
 
 def _require_token(request: Request) -> None:
@@ -359,7 +187,6 @@ from hermes_cli.web_server_boundary import (  # re-exported: web_server.<name> s
     _LOOPBACK_HOST_VALUES,
     _dashboard_public_hosts,
     _desktop_loopback_auth_exempt,
-    _host_header_hostname,
     _is_accepted_host,
     public_hosts_engage_gate,
     public_url_hosts,
@@ -401,50 +228,6 @@ async def host_header_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# Imported here, beside the plugin gates that use it, like the other mid-module web_server_*
-# groups. Not an import cycle: web_server_dashboard reaches back into this module only inside
-# functions, so the position is not load-bearing. What is load-bearing is the middleware
-# registration order below (the HTTP gate before the auth middlewares, so it runs after them).
-from hermes_cli.web_server_dashboard import (
-    PluginApiWebSocketGate, _plugin_api_name, _plugin_api_request_refused,
-)
-from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
-
-
-@app.middleware("http")
-async def _plugin_api_runtime_gate(request: Request, call_next):
-    """Block requests to disabled plugin API routes at request time
-    (:func:`_plugin_api_request_refused`).
-
-    Registered BEFORE the auth middlewares (runs AFTER them): an unauthenticated
-    caller must get auth's 401, never this 404, or the status code becomes a
-    plugin-name oracle.
-    """
-    path = request.url.path
-    plugin_name = _plugin_api_name(request.scope)
-    # Only gate authenticated requests. Unauthenticated ones fall through so
-    # auth_middleware / the OAuth gate return 401 first and this route can't
-    # be used as a plugin-name oracle. Desktop authenticates with a native ticket.
-    if plugin_name and (
-        getattr(request.state, "token_authenticated", False)
-        or getattr(request.state, "native_http_principal", None)
-        or getattr(request.app.state, "auth_required", False)
-        or _has_valid_session_token(request)
-        or _has_valid_query_token(request, path)
-    ):
-        with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
-            if await _plugin_api_request_refused(plugin_name):
-                return JSONResponse(status_code=404, content={"detail": "Plugin not found"})
-            hosted = await forward_secondary_plugin_request(request, plugin_name)
-        if hosted is not None:
-            return hosted
-    return await call_next(request)
-
-
-# The same gate for WebSocket upgrades: ``@app.middleware("http")`` passes those through untouched.
-app.add_middleware(PluginApiWebSocketGate)
-
-
 @app.middleware("http")
 async def _dashboard_auth_gate(request: Request, call_next):
     """OAuth gate — active only when start_server flags ``auth_required``; pass-through on loopback.
@@ -457,7 +240,7 @@ async def _dashboard_auth_gate(request: Request, call_next):
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    """Require the session token on all /api/ routes except the public list.
+    """Require the session token on all /api/ routes.
 
     Skipped for requests the token-auth seam already authenticated
     (``token_authenticated``) and when the OAuth gate is active — cookie auth is
@@ -469,10 +252,7 @@ async def auth_middleware(request: Request, call_next):
         and not getattr(request.state, "native_http_principal", None)
         and not getattr(request.app.state, "auth_required", False)
         and path.startswith("/api/")
-        and path not in _PUBLIC_API_PATHS
-        and not path.startswith("/api/mcp/oauth/callback/")
         and not _has_valid_session_token(request)
-        and not _has_valid_query_token(request, path)
     ):
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
@@ -495,72 +275,6 @@ async def _token_auth_seam(request: Request, call_next):
         return await token_auth_middleware(request, call_next)
 
 
-_DASHBOARD_HEALTH_WINDOW_SECONDS = 300.0
-
-
-class DashboardHealth:
-    """Dashboard-process health: rolling unhandled-error/5xx window + periodic self-test result.
-
-    Feeds ``components`` on the PUBLIC ``/api/status``, so :meth:`snapshot`
-    exports counts and enums only — never ``last_error_type``/``last_error_path``.
-    """
-
-    def __init__(self, window_seconds: float = _DASHBOARD_HEALTH_WINDOW_SECONDS) -> None:
-        self.window_seconds = window_seconds
-        self._error_times: deque[float] = deque(maxlen=256)
-        self.last_error_type: Optional[str] = None
-        self.last_error_path: Optional[str] = None  # internal-only, never serialized
-        self.last_error_at: Optional[float] = None
-        self.selftest_status: str = "unknown"  # unknown | ok | failing
-        self.selftest_http_status: Optional[int] = None
-        self.selftest_at: Optional[float] = None
-
-    def record_error(self, exc_type: str, path: str) -> None:
-        now = time.time()
-        self._error_times.append(now)
-        self.last_error_type = exc_type
-        self.last_error_path = path
-        self.last_error_at = now
-
-    def record_selftest(self, passed: bool, http_status: Optional[int]) -> None:
-        self.selftest_status = "ok" if passed else "failing"
-        self.selftest_http_status = http_status
-        self.selftest_at = time.time()
-
-    def recent_error_count(self) -> int:
-        cutoff = time.time() - self.window_seconds
-        while self._error_times and self._error_times[0] < cutoff:
-            self._error_times.popleft()
-        return len(self._error_times)
-
-    def snapshot(self) -> dict[str, Any]:
-        """Public component payload: status enum + counts + timestamps only."""
-        errors = self.recent_error_count()
-        status = "degraded" if (errors or self.selftest_status == "failing") else "ok"
-        return {
-            "status": status,
-            "recent_unhandled_errors": errors,
-            "last_error_at": self.last_error_at,
-            "selftest": self.selftest_status,
-        }
-
-
-DASHBOARD_HEALTH = DashboardHealth()
-
-
-@app.middleware("http")
-async def _dashboard_health_middleware(request: Request, call_next):
-    """Outermost non-CORS middleware: count unhandled exceptions and 5xx; re-raises, never alters."""
-    try:
-        response = await call_next(request)
-    except Exception as exc:
-        DASHBOARD_HEALTH.record_error(type(exc).__name__, request.url.path)
-        raise
-    if response.status_code >= 500:
-        DASHBOARD_HEALTH.record_error(f"http_{response.status_code}", request.url.path)
-    return response
-
-
 # CORS: restrict to localhost origins only.  The web UI is intended to run
 # locally; binding to 0.0.0.0 with allow_origins=["*"] would let any website
 # read/modify config and secrets.
@@ -577,288 +291,20 @@ app.add_middleware(
 )
 
 
-# Authenticated-route self-test: one in-process request per minute against a
-# cheap DB-touching route, catching "liveness fine but every authed request 500s".
-_DASHBOARD_SELFTEST_INTERVAL_SECONDS = 60.0
-_DASHBOARD_SELFTEST_ROUTE = "/api/sessions?limit=1"
 
+# Router mounting. ORDER IS ROUTE-MATCHING ORDER: literal paths must land before templated siblings.
+from hermes_cli.web_routers import chat_ws as _chat_ws_routes, desk as _desk_routes, lina_models as _lina_models_routes
 
-async def _dashboard_selftest_once() -> None:
-    """Run one authenticated in-process self-test request and record it."""
-    try:
-        import httpx
-    except ImportError:
-        return  # optional dependency — leave status "unknown"
-    try:
-        # Loopback base_url so the Host-header middleware accepts the request.
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-            resp = await client.get(_DASHBOARD_SELFTEST_ROUTE, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
-        DASHBOARD_HEALTH.record_selftest(resp.status_code == 200, resp.status_code)
-    except Exception:
-        DASHBOARD_HEALTH.record_selftest(False, None)
-
-
-async def _dashboard_selftest_loop() -> None:
-    """Periodic self-test driver started from the lifespan."""
-    try:
-        import httpx
-    except ImportError:
-        _log.debug("httpx unavailable — dashboard self-test disabled")
-        return
-    while True:
-        await asyncio.sleep(_DASHBOARD_SELFTEST_INTERVAL_SECONDS)
-        # OAuth-gated binds don't honour the session token; the probe would false-alarm 401.
-        if getattr(app.state, "auth_required", False):
-            continue
-        await _dashboard_selftest_once()
-
-
-
-
-# Action registries/spawner are owned by web_server_gateway; routers and tests reach them
-# there, so this module reads them through the module too (one patch seam).
-from hermes_cli import web_server_gateway as _gateway_mod
-from hermes_cli.web_server_gateway import _ACTION_LOG_FILES, _terminate_desktop_managed_gateway
-from hermes_cli.web_server_sessions import _auto_archive_ticker_loop
-from hermes_cli.web_server_chat import PTY_REGISTRY
-from hermes_cli.web_server_dashboard import (
-    _discover_dashboard_plugins, _mount_plugin_api_routes, mount_spa,
-)
-
-
-_GATEWAY_HEALTH_URL = os.getenv("GATEWAY_HEALTH_URL")
-_GATEWAY_HEALTH_TIMEOUT_MAX = 1.0
-try:
-    _GATEWAY_HEALTH_TIMEOUT = float(os.getenv("GATEWAY_HEALTH_TIMEOUT", "1"))
-except (ValueError, TypeError):
-    _log.warning(
-        "Invalid GATEWAY_HEALTH_TIMEOUT value %r — using default 1.0s",
-        os.getenv("GATEWAY_HEALTH_TIMEOUT"),
-    )
-    _GATEWAY_HEALTH_TIMEOUT = 1.0
-if _GATEWAY_HEALTH_TIMEOUT <= 0:
-    _log.warning(
-        "Invalid non-positive GATEWAY_HEALTH_TIMEOUT value %.3fs — using default 1.0s",
-        _GATEWAY_HEALTH_TIMEOUT,
-    )
-    _GATEWAY_HEALTH_TIMEOUT = 1.0
-elif _GATEWAY_HEALTH_TIMEOUT > _GATEWAY_HEALTH_TIMEOUT_MAX:
-    _log.warning(
-        "Capping GATEWAY_HEALTH_TIMEOUT %.3fs to %.3fs for dashboard liveness probes",
-        _GATEWAY_HEALTH_TIMEOUT,
-        _GATEWAY_HEALTH_TIMEOUT_MAX,
-    )
-    _GATEWAY_HEALTH_TIMEOUT = _GATEWAY_HEALTH_TIMEOUT_MAX
-
-
-_MANAGED_FILE_MAX_BYTES = 100 * 1024 * 1024
-_FS_DATA_URL_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES
-# Multipart uploads stream to a temp file in fixed chunks and rename into
-# place: constant memory, no base64 inflation, no proxy body-size 502s (NS-501).
-_UPLOAD_CHUNK_BYTES = 1024 * 1024
-
-# Stable install identity for /api/status: one uuid4 hex per physical install,
-# persisted under the ROOT Hermes home (not the profile HERMES_HOME) so every
-# profile reports the same id and the desktop can collapse duplicate roster rows
-# for one backend. Must never change across restarts, so cached per process.
-_INSTALL_ID_CACHE: dict[str, Optional[str]] = {"root": None, "value": None}
-
-
-def get_install_id() -> Optional[str]:
-    """Process-lifetime-cached stable install id."""
-    return _shared_get_install_id(cache=_INSTALL_ID_CACHE)
-
-
-# Serializes config.yaml read-modify-write cycles for handlers on worker threads
-# (asyncio.to_thread): config.py's _CONFIG_LOCK covers each load/save call, not
-# the span between them, so two off-loop updates could drop each other's writes.
-# RLock so nested helpers that also take it can't self-deadlock.
-_CONFIG_MUTATION_LOCK = threading.RLock()
-
-# A finished ``gateway-restart`` child does not mean the gateway is back (it
-# exits once the restart is handed off), so in-flight reuse stops coalescing
-# exactly when a stale frontend re-fires every few seconds (#89034: 77 restarts,
-# state.db corrupted mid-FTS5-write). MAINTAINER DECISION: a fixed window, not
-# "until healthy" — a gateway that never returns must not leave the action
-# inert. 10s is above the ~3.5s storm spacing and below an operator's retry.
-GATEWAY_RESTART_COOLDOWN_SECONDS = 10.0
-
-# ``(monotonic spawn time, Popen, command)`` of the last restart. Deliberately
-# NOT read from ``_ACTION_PROCS``: entries there vanish when the child exits.
-_LAST_GATEWAY_RESTART: Optional[tuple[float, subprocess.Popen, tuple[str, ...]]] = None
-
-
-def _spawn_gateway_restart(profile: Optional[str] = None, *, interrupt: bool = False) -> tuple[subprocess.Popen, bool]:
-    """Spawn ``hermes gateway restart``, reusing an in-flight or recent restart.
-
-    Concurrent children race each other on the kill-and-start path, so a live
-    child is reused; requests within ``GATEWAY_RESTART_COOLDOWN_SECONDS`` for the
-    same profile coalesce onto the last spawn too (#89034). This process stops
-    nothing itself: the child decides whether the restart is even allowed
-    (``_cmd_restart``'s multiplexer guard), so the orphan reap (#77276) runs
-    there, after that guard — reaping here killed the profile's gateway and then
-    the child refused to start a replacement (#125394). Returns ``(proc, reused)``.
-    """
-    global _LAST_GATEWAY_RESTART
-
-    # ``interrupt``: ``POST /api/gateway/restart`` is the user-commanded force path that supersedes a
-    # drain (D6 of the safe-shutdown plan, 19b26244046); a config-save auto-restart is not, and its
-    # child refuses while sessions are live.
-    subcommand = _gateway_mod._gateway_subcommand(profile, "restart") + ["--interrupt"] * interrupt
-    existing = _gateway_mod._ACTION_PROCS.get("gateway-restart")
-    if existing is not None and existing.poll() is None:
-        existing_command = _gateway_mod._ACTION_COMMANDS.get("gateway-restart")
-        if existing_command is None or existing_command == tuple(subcommand):
-            return existing, True
-        raise RuntimeError("gateway restart already in progress for another profile")
-
-    recent = _LAST_GATEWAY_RESTART
-    if recent is not None:
-        spawned_at, recent_proc, recent_command = recent
-        age = time.monotonic() - spawned_at if recent_command == tuple(subcommand) else None
-        if age is not None and age < GATEWAY_RESTART_COOLDOWN_SECONDS:
-            _log.info(
-                "Coalescing gateway restart: one was started %.1fs ago "
-                "(pid %s) and the gateway may still be coming back; not "
-                "spawning another (#89034).",
-                age,
-                getattr(recent_proc, "pid", "?"),
-            )
-            return recent_proc, True
-
-    proc = _gateway_mod._spawn_hermes_action(subcommand, "gateway-restart")
-    _LAST_GATEWAY_RESTART = (time.monotonic(), proc, tuple(subcommand))
-    return proc, False
-
-
-# Collapses repeated identical ElevenLabs voice-list failures (the desktop
-# re-polls on every settings focus) to one log line; re-arms on success or a
-# changed signature.
-_voice_list_last_error: Optional[str] = None
-
-
-def _voice_list_error_logged_once(signature: Optional[str]) -> bool:
-    """True if ``signature`` is new and should be logged now; ``None`` clears the latch."""
-    global _voice_list_last_error
-    if signature is None:
-        _voice_list_last_error = None
-        return False
-    if signature == _voice_list_last_error:
-        return False
-    _voice_list_last_error = signature
-    return True
-
-
-_ACTION_LOG_FILES.setdefault("computer-use-grant", "action-computer-use-grant.log")
-
-# Cache discovered plugins per-process (refresh on explicit re-scan).
-_dashboard_plugins_cache: Optional[list] = None
-
-
-def _get_dashboard_plugins(force_rescan: bool = False) -> list:
-    """The active scope's dashboard plugins: a secondary profile's are its own (PLG-3)."""
-    global _dashboard_plugins_cache
-    from hermes_cli.web_server_plugin_profiles import profile_dashboard_plugins, secondary_profile_home
-    home = secondary_profile_home()
-    if home is not None:
-        return profile_dashboard_plugins(home, force_rescan)
-    stale = _dashboard_plugins_cache is None or force_rescan or any(
-        not Path(p["_dir"]).is_dir() for p in _dashboard_plugins_cache
-    )
-    if stale:
-        _dashboard_plugins_cache = _discover_dashboard_plugins()
-    return _dashboard_plugins_cache
-
-
-# Router mounting. ORDER IS ROUTE-MATCHING ORDER: literal paths must land before
-# templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
-from hermes_cli.web_routers import (
-    files as _files_routes,
-    git as _git_routes,
-    local_models as _local_models_routes,
-    status as _status_routes,
-    actions as _actions_routes,
-    audio as _audio_routes,
-    display as _display_routes,
-    sessions as _sessions_routes,
-    profiles as _profiles_routes,
-    memory_providers as _memory_providers_routes,
-    config_env as _config_env_routes,
-    models as _models_routes,
-    lina_models as _lina_models_routes,
-    messaging as _messaging_routes,
-    oauth as _oauth_routes,
-    cron as _cron_routes,
-    mcp as _mcp_routes,
-    ops as _ops_routes,
-    skills as _skills_routes,
-    tools as _tools_routes,
-    analytics as _analytics_routes,
-    chat_ws as _chat_ws_routes,
-    chat_workspaces as _chat_workspaces_routes,
-    dashboard_ui as _dashboard_ui_routes,
-    webapp as _webapp_routes,
-    shared_metrics as _shared_metrics_routes,
-    delegation as _delegation_routes,
-    webapp_access as _webapp_access_routes,
-    ui_preferences as _ui_preferences_routes,
-    desk as _desk_routes,
-)
-
-import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
-import hermes_cli.web_routers.uploads as _upload_routes
-from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
-
-app.include_router(_files_routes.router)
-# The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
-app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
-app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
-app.include_router(_git_routes.router)
-app.include_router(_local_models_routes.router)
-app.include_router(_status_routes.router)
-app.include_router(_actions_routes.router)
-app.include_router(_audio_routes.router)
-app.include_router(_display_routes.router)
-app.include_router(_actions_routes.status_router)
-app.include_router(_sessions_routes.list_router)
-app.include_router(_profiles_routes.sessions_router)
-app.include_router(_sessions_routes.search_router)
-app.include_router(_memory_providers_routes.router)
-app.include_router(_config_env_routes.config_router)
-app.include_router(_models_routes.router)
-app.include_router(_lina_models_routes.router)
-app.include_router(_config_env_routes.router)
-app.include_router(_messaging_routes.router)
-app.include_router(_oauth_routes.router)
-app.include_router(_sessions_routes.manage_router)
-app.include_router(_status_routes.logs_router)
-app.include_router(_cron_routes.router)
-app.include_router(_mcp_routes.router)
-app.include_router(_ops_routes.router)
-app.include_router(_skills_routes.hub_router)
-app.include_router(_profiles_routes.router)
-app.include_router(_skills_routes.router)
-app.include_router(_tools_routes.router)
-app.include_router(_analytics_routes.router)
-app.include_router(_chat_ws_routes.router)
-app.include_router(_chat_workspaces_routes.router)
-app.include_router(_dashboard_ui_routes.router)
-app.include_router(_webapp_routes.router)
-app.include_router(_shared_metrics_routes.router)
-app.include_router(_delegation_routes.router)
+app.include_router(_lina_models_routes.router)  # /api/lina/* and /api/plugins/kanban/work/*
 app.include_router(_desk_routes.router)
-app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
-app.include_router(_ui_preferences_routes.router, dependencies=[_Depends(_route_on("ui_preferences"))])
+app.include_router(_chat_ws_routes.router)  # /api/ws: the TUI JSON-RPC socket (token, ticket, internal)
 
-# Plugin API routes and the dashboard auth routes (/login, /auth/*, /api/auth/*)
-# mount before the SPA catch-all so /{full_path:path} doesn't swallow them. Auth
-# routes are always mounted — the gate middleware decides enforcement.
-_mount_plugin_api_routes()
+# The sign-in routes (/login, /auth/*, /api/auth/*) are always mounted; the gate middleware decides enforcement.
 from hermes_cli.dashboard_auth.routes import router as _dashboard_auth_router
+from hermes_cli.web_server_dashboard import mount_app
 
 app.include_router(_dashboard_auth_router)
-mount_spa(app)
+mount_app(app)
 
 
 def _no_auth_provider_message(host: str) -> str:
@@ -942,9 +388,8 @@ def _no_auth_provider_message(host: str) -> str:
                 "The 'basic' dashboard-auth plugin is in "
                 "plugins.disabled but dashboard.basic_auth is "
                 "configured.\n"
-                "Remove 'basic' from plugins.disabled (or run "
-                "`hermes plugins enable basic`), then restart the "
-                "dashboard.\n\n"
+                "Remove 'basic' from plugins.disabled, then restart "
+                "the dashboard.\n\n"
             ) + fix_hint
     except Exception:
         pass
@@ -1134,8 +579,8 @@ def _publish_host_rendezvous(host: str, port: int) -> None:
     # Desktop shell) are loopback, random-port and per-profile. Recording one as the HOST owner
     # made a later independently supervised `dashboard --host 0.0.0.0 --port N` refuse behind
     # the private child on every restart (#119824): the attach/refuse ladder reads ROLE_SERVE
-    # only. They still publish under their own role so `hermes plugins install` from a terminal
-    # can reach the backend hosting the open chats on a Desktop-only box (#119644).
+    # only. They still publish under their own role so a terminal command can reach the backend
+    # hosting the open chats on a Desktop-only box (#119644).
     from gateway import host_rendezvous as hr
 
     desktop_child = is_desktop_owned_backend()
@@ -1249,9 +694,6 @@ def _on_server_started(
 
     actual_port = _read_bound_port(server, fallback=port)
     app.state.bound_port = actual_port
-    # Published by /api/host/identity: an attaching `hermes dashboard` must never be routed to a
-    # headless backend (a URL with no UI behind it).
-    app.state.serves_spa = not headless
 
     # Positive process identity in the machine spawn ledger (+ Windows
     # kill-on-close job). Registered AFTER the bind so the entry carries the
@@ -1294,8 +736,8 @@ def _on_server_started(
     else:
         from hermes_cli.url_utils import format_url_host
 
-        print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+        print(f"  LINA app → http://{format_url_host(host)}:{actual_port}/app/")
+    _maybe_open_browser(host, actual_port, open_browser)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1411,11 +853,10 @@ def start_server(
     start_mcp_discovery_after_bind: bool = False,
     ssh_lock_path: Optional[Path] = None,
 ):
-    """Start the web UI server.
+    """Start the web server.
 
-    ``initial_profile`` is appended to the auto-opened URL as ``?profile=<name>``
-    (profile alias ``<profile> dashboard``). ``headless`` is the ``serve`` path:
-    JSON-RPC/WS backend, no UI build, no SPA mount (``HERMES_SERVE_HEADLESS``).
+    ``initial_profile`` is recorded in the spawn ledger. ``headless`` is the ``serve`` path:
+    no app mount (``HERMES_SERVE_HEADLESS``).
     ``isolated`` (``--isolated``) is recorded in the spawn ledger so attach-first
     discovery never adopts this process.
     ``ssh_session_token``/``ssh_owner_nonce`` are process-local Desktop SSH
@@ -1450,9 +891,6 @@ def start_server(
     # host_header_middleware validates Host against this (DNS rebinding,
     # GHSA-ppp5-vxwm-4cf7).
     app.state.bound_host = host
-    # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
-    # launcher's preselected profile instead of silently running in the launch scope (#73085).
-    app.state.initial_profile = str(initial_profile or "")
 
     config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token))
 

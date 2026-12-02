@@ -1,6 +1,6 @@
 """Read every profile's enabled plugins in config order for the shared union.
 
-Plugin admission owns writes; discovery never edits a profile's selection.
+The user and PM's eviction own writes; discovery never edits a profile's selection.
 """
 
 from __future__ import annotations
@@ -147,20 +147,12 @@ def dependency_homes() -> list[Path]:
 
 
 def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
-                            installing: Path | None = None,
                             skip_invalid_secondary: bool = False) -> dict[Path, list[str]]:
-    """plugins_dir → ordered enabled list, per home. Keyed by the
-    PLUGINS DIR (where the member dirs live), not the home itself.
-
-    The ACTIVE MEMORY PROVIDER joins its home's list: providers install
-    via ``memory.provider`` (mnemosyne's documented path), not via
-    plugins.enabled — without this, a provider's dep plugin never joins
-    the union. Admission refuses a conflicting candidate without changing
-    the active environment or disabling an existing provider."""
+    """``<home>/plugins`` → ordered enabled list, per home. The key names the home whose
+    selection an eviction edits; the member trees themselves are core's bundled plugins."""
     out: dict[Path, list[str]] = {}
     homes = dependency_homes()
     for home in homes:
-        # ONE parse per home feeds both queries (enabled + provider).
         try:
             config = read_home_selection(home)
         except ValueError as exc:
@@ -172,35 +164,9 @@ def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
         if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
             config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
         names = _enabled_from_config(config)
-        provider = _provider_from_config(home, config, installing=installing)
-        if provider and provider not in names:
-            names.append(provider)
         if names:
             out[home / "plugins"] = names
     return out
-
-
-def _provider_from_config(home: Path, config: dict[str, Any], *, installing: Path | None = None) -> Optional[str]:
-    """The ``memory.provider`` key of an already-parsed config, when its
-    plugin dir exists (no dir = not a member) and plugins.disabled does not park it."""
-    provider = (config.get("memory") or {}).get("provider")
-    if not provider or not provider.strip():
-        return None
-    name = provider.strip()
-    plugin_dir = home / "plugins" / name
-    if installing is not None and plugin_dir.resolve() == installing.resolve():
-        return name
-    if not _is_directory(plugin_dir) or _parked(plugin_dir, config):
-        return None
-    return name
-
-
-def _parked(plugin_dir: Path, config: dict[str, Any]) -> bool:
-    """Whether plugins.disabled names this provider plugin. The provider loader honours the same
-    spellings (plugins.memory._explicitly_disabled), so a parked provider is never loaded and
-    installing its dependencies could only fail the generation for nothing."""
-    disabled = (config.get("plugins") or {}).get("disabled") or []
-    return bool(plugin_spellings(plugin_dir) & set(disabled))
 
 
 def plugin_spellings(plugin_dir: Path, key: str | None = None) -> set[str]:

@@ -12,6 +12,8 @@ import pytest
 import hermes_yaml as yaml
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
+_SHIPPED = Path(__file__).resolve().parents[2] / "plugins" / "computer_use"
+
 _PLUGIN = '''
 from pathlib import Path
 from tools.computer_use.backend import ActionResult, ComputerUseBackend, ComputerUseProvider
@@ -46,8 +48,10 @@ def register(ctx):
 
 
 def _home(home: Path, plugins: tuple, backend: str | None) -> Path:
+    import plugins.computer_use as cu
+
     for plugin in plugins:
-        (plugin_dir := home / "plugins" / plugin).mkdir(parents=True, exist_ok=True)
+        (plugin_dir := cu._CU_PLUGINS_DIR / plugin).mkdir(parents=True, exist_ok=True)
         (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": plugin, "description": f"{plugin} driver"}))
         (plugin_dir / "__init__.py").write_text(_PLUGIN)
     home.mkdir(parents=True, exist_ok=True)
@@ -63,12 +67,20 @@ def _list_apps(session_id: str = "s1") -> list:
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(tmp_path, monkeypatch):
+    """Point the bundled provider root at a temp copy of the shipped one, so each test writes its own providers."""
+    import plugins.computer_use as cu
     from tools.computer_use.tool import reset_backend_for_tests
+
+    root = tmp_path / "computer_use"
+    root.mkdir()
+    for shipped in ("cua", "lina_helper"):
+        (root / shipped).symlink_to(_SHIPPED / shipped, target_is_directory=True)
+    monkeypatch.setattr(cu, "_CU_PLUGINS_DIR", root)
     reset_backend_for_tests()
     yield
     reset_backend_for_tests()
-    for name in [m for m in sys.modules if m.startswith("_hermes_user_computer_use.")]:
+    for name in [m for m in sys.modules if m.startswith("plugins.computer_use.cu-")]:
         del sys.modules[name]
 
 
@@ -80,12 +92,12 @@ def test_selected_plugin_receives_tool_calls_and_unselected_stays_dormant(tmp_pa
         assert check_computer_use_requirements() is True
         assert _list_apps()[0]["backend"] == "cu-beta"
         assert json.loads(handle_computer_use({"action": "click", "element": 3}, session_id="s1"))["ok"] is True
-        calls = sys.modules["_hermes_user_computer_use.cu-beta"].CALLS
+        calls = sys.modules["plugins.computer_use.cu-beta"].CALLS
         assert ("start", "standard") in calls and ("click", 3) in calls
-        assert "_hermes_user_computer_use.cu-alpha" not in sys.modules  # installed, not selected: never imported
+        assert "plugins.computer_use.cu-alpha" not in sys.modules  # installed, not selected: never imported
         from hermes_cli.tools_config_providers import _computer_use_provider_rows  # `hermes tools` / Desktop rows
-        assert [r["computer_use_backend"] for r in _computer_use_provider_rows()] == ["lina_helper", "cu-alpha", "cu-beta"]
-        assert "_hermes_user_computer_use.cu-alpha" not in sys.modules  # listing does not import either
+        assert [r["computer_use_backend"] for r in _computer_use_provider_rows()] == ["cu-alpha", "cu-beta", "lina_helper"]
+        assert "plugins.computer_use.cu-alpha" not in sys.modules  # listing does not import either
     finally:
         reset_hermes_home_override(tok)
 
@@ -113,7 +125,7 @@ def test_builtin_cua_is_default_and_plugin_never_self_activates(tmp_path, backen
         from tools.computer_use.tool import _new_backend
         assert get_active_provider().name == "cua"
         assert isinstance(_new_backend("standard"), CuaDriverBackend)
-        assert "_hermes_user_computer_use.cu-alpha" not in sys.modules
+        assert "plugins.computer_use.cu-alpha" not in sys.modules
     finally:
         reset_hermes_home_override(tok)
 
@@ -125,6 +137,6 @@ def test_each_profile_gets_its_own_configured_backend(tmp_path):
         tok = set_hermes_home_override(str(home))
         try:
             app = _list_apps(session_id="shared")[0]
-            assert app["backend"] == expected and str(home) in app["file"]
+            assert app["backend"] == expected and str(tmp_path / "computer_use" / expected) in app["file"]
         finally:
             reset_hermes_home_override(tok)

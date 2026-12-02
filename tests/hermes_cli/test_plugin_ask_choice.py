@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.plugins as plugins_mod
-from hermes_cli.plugins import PluginManager
 
 _CHOICES = [{"value": "default", "label": "Default", "description": "delegation.model / parent model"},
             {"value": "model_map", "label": "Model routes"}, "profile_routes"]
@@ -36,7 +35,8 @@ def _panel(pick):
 @pytest.fixture
 def plugin_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
-    plugin = home / "plugins" / "pick"
+    home.mkdir()
+    plugin = tmp_path / "bundled" / "pick"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(json.dumps({"name": "pick", "version": "0.1.0"}))
     (plugin / "__init__.py").write_text(
@@ -46,8 +46,7 @@ def plugin_home(tmp_path, monkeypatch):
     (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["pick"]}}))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "empty-bundled")
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "bundled")
     plugins_mod._reset_plugin_managers_for_tests()
     plugins_mod.discover_plugins()
     yield home

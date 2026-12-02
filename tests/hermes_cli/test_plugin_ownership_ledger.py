@@ -11,8 +11,8 @@ from types import MethodType
 import hermes_yaml as yaml
 
 
-def _write_plugin(hermes_home: Path) -> None:
-    plugin_dir = hermes_home / "plugins" / "ledger_probe"
+def _write_plugin(bundled: Path, hermes_home: Path) -> None:
+    plugin_dir = bundled / "ledger_probe"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(
         yaml.safe_dump(
@@ -75,40 +75,50 @@ def _write_plugin(hermes_home: Path) -> None:
         "    )\n"
         "    ctx.on_unload(lambda: UNLOADED.append('ledger_probe'))\n"
     )
+    hermes_home.mkdir(parents=True)
     (hermes_home / "config.yaml").write_text(
         yaml.safe_dump({"plugins": {"enabled": ["ledger_probe"]}})
     )
 
 
-def _write_profile_probe(hermes_home: Path, marker: str) -> None:
-    plugin_dir = hermes_home / "plugins" / "profile_probe"
+def _write_profile_probe(bundled: Path) -> None:
+    """One bundled plugin whose registrations carry the loading profile's ``marker`` setting."""
+    plugin_dir = bundled / "profile_probe"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(
         yaml.safe_dump(
             {
                 "name": "profile_probe",
                 "version": "0.1.0",
-                "description": f"profile probe {marker}",
+                "description": "profile probe",
             }
         )
     )
     (plugin_dir / "__init__.py").write_text(
         "def register(ctx):\n"
+        "    marker = ctx.get_config('marker')\n"
         "    ctx.register_tool(\n"
         "        name='shared_profile_tool',\n"
         "        toolset='profile_probe',\n"
         "        schema={'name': 'shared_profile_tool', 'parameters': {'type': 'object', 'properties': {}}},\n"
-        f"        handler=lambda args, **kwargs: {marker!r},\n"
+        "        handler=lambda args, **kwargs: marker,\n"
         "    )\n"
         "    ctx.register_platform(\n"
         "        name='shared_profile_platform',\n"
-        f"        label={marker!r},\n"
-        f"        adapter_factory=lambda config: {marker!r},\n"
+        "        label=marker,\n"
+        "        adapter_factory=lambda config: marker,\n"
         "        check_fn=lambda: True,\n"
         "    )\n"
     )
+
+
+def _enable_profile_probe(hermes_home: Path, marker: str) -> None:
+    hermes_home.mkdir(parents=True)
     (hermes_home / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"enabled": ["profile_probe"]}})
+        yaml.safe_dump({"plugins": {
+            "enabled": ["profile_probe"],
+            "entries": {"profile_probe": {"settings": {"marker": marker}}},
+        }})
     )
 
 
@@ -123,14 +133,13 @@ def test_load_force_reload_and_unload_remove_every_manager_registration(
     from tools.registry import registry
 
     hermes_home = tmp_path / "hermes"
-    _write_plugin(hermes_home)
+    _write_plugin(tmp_path / "bundled", hermes_home)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(
         plugins_mod,
         "get_bundled_plugins_dir",
-        lambda: tmp_path / "empty-bundled",
+        lambda: tmp_path / "bundled",
     )
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
 
     manager = PluginManager()
     manager.discover_and_load()
@@ -1171,19 +1180,18 @@ def test_same_name_tool_and_platform_are_isolated_by_hermes_home(
     import hermes_cli.plugins as plugins_mod
     from gateway.platform_registry import platform_registry
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from hermes_cli.plugins import PluginManager
     from tools.registry import registry
 
     home_a = tmp_path / "profile-a"
     home_b = tmp_path / "profile-b"
-    _write_profile_probe(home_a, "profile-a")
-    _write_profile_probe(home_b, "profile-b")
+    _write_profile_probe(tmp_path / "bundled")
+    _enable_profile_probe(home_a, "profile-a")
+    _enable_profile_probe(home_b, "profile-b")
     monkeypatch.setattr(
         plugins_mod,
         "get_bundled_plugins_dir",
-        lambda: tmp_path / "empty-bundled",
+        lambda: tmp_path / "bundled",
     )
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
 
     def load_profile(home: Path):
         token = set_hermes_home_override(home)
@@ -1238,14 +1246,14 @@ def test_manager_discovery_uses_its_home_not_the_ambient_profile(
 
     home_a = tmp_path / "retained-a"
     home_b = tmp_path / "ambient-b"
-    _write_profile_probe(home_a, "retained-a")
-    _write_profile_probe(home_b, "ambient-b")
+    _write_profile_probe(tmp_path / "bundled")
+    _enable_profile_probe(home_a, "retained-a")
+    _enable_profile_probe(home_b, "ambient-b")
     monkeypatch.setattr(
         plugins_mod,
         "get_bundled_plugins_dir",
-        lambda: tmp_path / "empty-bundled",
+        lambda: tmp_path / "bundled",
     )
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
 
     manager_a = PluginManager(scope_key=str(home_a.resolve()))
     ambient = set_hermes_home_override(home_b)
@@ -1278,14 +1286,14 @@ def test_same_slug_profiles_allocate_distinct_modules_concurrently(
 
     home_a = tmp_path / "concurrent-a"
     home_b = tmp_path / "concurrent-b"
-    _write_profile_probe(home_a, "concurrent-a")
-    _write_profile_probe(home_b, "concurrent-b")
+    _write_profile_probe(tmp_path / "bundled")
+    _enable_profile_probe(home_a, "concurrent-a")
+    _enable_profile_probe(home_b, "concurrent-b")
     monkeypatch.setattr(
         plugins_mod,
         "get_bundled_plugins_dir",
-        lambda: tmp_path / "empty-bundled",
+        lambda: tmp_path / "bundled",
     )
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
     managers = [
         PluginManager(scope_key=str(home_a.resolve())),
         PluginManager(scope_key=str(home_b.resolve())),

@@ -13,7 +13,6 @@ import json
 import re
 import sqlite3
 import sys
-import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -180,39 +179,6 @@ def test_two_profiles_and_two_agents_keep_their_own_turns(tmp_path, monkeypatch)
     assert _stored(home_b, "a-1") == [] and _stored(home_b, "a-2") == []
 
 
-@pytest.mark.parametrize("allow_removed", [False, True], ids=["catalog-copy", "installed-past-kill-list"])
-@pytest.mark.parametrize("copy_name", ["hermes-lcm-x", "hermes-lcm"])
-def test_user_dir_copy_does_not_load_next_to_the_bundled_engine(tmp_path, monkeypatch, copy_name, allow_removed):
-    home = _home(tmp_path / ".hermes", f"plugins:\n  enabled: [{copy_name}]\n")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "no-bundled-plugins"))
-    copy = home / "plugins" / copy_name
-    copy.mkdir(parents=True)
-    (copy / "plugin.yaml").write_text(f"name: {copy_name}\nversion: 0.29.1\n", encoding="utf-8")
-    (copy / "__init__.py").write_text(textwrap.dedent(f"""\
-        from pathlib import Path
-
-        def register(ctx):
-            Path({str(copy / "registered")!r}).write_text("loaded", encoding="utf-8")
-            ctx.register_hook("post_llm_call", lambda **kwargs: None)
-    """), encoding="utf-8")
-    if allow_removed:  # `hermes plugins install --allow-removed` exempts a copy from the catalog kill list
-        (home / "plugins" / ".install-metadata.json").write_text(json.dumps({copy_name: {
-            "source": "https://github.com/electricsheephq/lcm-x", "allow_removed": True}}), encoding="utf-8")
-
-    from hermes_cli.plugins import discover_plugins, get_plugin_manager
-
-    discover_plugins(force=True)
-    agent = _agent("sess-copy")
-    _turn(agent, "hello", "hi")
-
-    loaded = get_plugin_manager()._plugins[copy_name]
-    assert not loaded.enabled and "plugins/context_engine/lcm-x" in (loaded.error or "")
-    assert not (copy / "registered").exists()
-    assert _hook_counts() == dict.fromkeys(LCM_HOOKS, 1)
-    assert _stored(home, "sess-copy") == [("user", "hello"), ("assistant", "hi")]
-
-
 def _plugin_surface():
     from hermes_cli.plugins import get_plugin_manager
 
@@ -222,7 +188,7 @@ def _plugin_surface():
 
 
 def test_forced_plugin_discovery_keeps_the_engine_hooks_of_a_cached_agent(home, tmp_path, monkeypatch):
-    """A plugin install/enable in a running gateway runs ``discover_plugins(force=True)``, whose unload-all
+    """A forced re-discovery (``discover_plugins(force=True)``) in a running process unloads everything, which
     disposed the engine's group; a cached agent never reruns the engine loader."""
     from hermes_cli.plugins import discover_plugins
 
@@ -242,22 +208,13 @@ def test_forced_plugin_discovery_keeps_the_engine_hooks_of_a_cached_agent(home, 
     assert _plugin_surface() == one_set
 
 
-@pytest.mark.parametrize("enabled", ["hermes-lcm-x", "hermes-lcm", None], ids=["copy-x", "copy-legacy", "no-plugins"])
-def test_legacy_engine_name_lcm_runs_the_bundled_engine(tmp_path, monkeypatch, enabled):
+def test_legacy_engine_name_lcm_runs_the_bundled_engine(tmp_path, monkeypatch):
     """``context.engine: lcm`` (the pre-rename name) is how homes moving to LINA are configured (lina#41)."""
-    extra = f"plugins:\n  enabled: [{enabled}]\n" if enabled else ""
     home = tmp_path / ".hermes"
     home.mkdir()
-    (home / "config.yaml").write_text("context:\n  engine: lcm\n" + extra, encoding="utf-8")
+    (home / "config.yaml").write_text("context:\n  engine: lcm\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "no-bundled-plugins"))
-    if enabled:
-        copy = home / "plugins" / enabled
-        copy.mkdir(parents=True)
-        (copy / "plugin.yaml").write_text(f"name: {enabled}\nversion: 0.29.1\n", encoding="utf-8")
-        (copy / "__init__.py").write_text(
-            f"from pathlib import Path\n\ndef register(ctx):\n"
-            f"    Path({str(copy / 'registered')!r}).write_text('loaded', encoding='utf-8')\n", encoding="utf-8")
 
     from hermes_cli.plugins import discover_plugins
 
@@ -267,14 +224,6 @@ def test_legacy_engine_name_lcm_runs_the_bundled_engine(tmp_path, monkeypatch, e
     assert agent.context_compressor.identity_migration["legacy_engine_alias_active"] is True
     _turn(agent, "legacy config asks", "bundled engine answers")
     assert _stored(home, "sess-legacy") == [("user", "legacy config asks"), ("assistant", "bundled engine answers")]
-    if enabled:
-        assert not (home / "plugins" / enabled / "registered").exists()
-
-
-def _probe_cli():
-    from hermes_cli.plugins_cmd_toggle import _discover_context_engines
-
-    return [name for name, _ in _discover_context_engines()]
 
 
 def _probe_engines():
@@ -283,7 +232,7 @@ def _probe_engines():
     return [name for name, _, available in discover_context_engines() if available]
 
 
-PROBES = pytest.mark.parametrize("probe", [_probe_engines, _probe_cli], ids=["discover", "cli-dashboard"])
+PROBES = pytest.mark.parametrize("probe", [_probe_engines], ids=["discover"])
 NO_SURFACE = {**dict.fromkeys(LCM_HOOKS, 0), "skill": False, "prompt_section": False}
 
 
@@ -299,7 +248,7 @@ def compressor_home(tmp_path, monkeypatch):
 
 @PROBES
 def test_listing_engines_registers_nothing_of_lcm_x(compressor_home, probe):
-    """The CLI picker and the dashboard Plugins Hub list engines; only the selected engine registers."""
+    """Listing engines registers nothing; only the selected engine registers."""
     assert "lcm-x" in probe()
     assert _plugin_surface() == NO_SURFACE
 
@@ -370,7 +319,7 @@ def no_bundled_plugins(tmp_path, monkeypatch):
 
 
 def test_forced_discovery_after_switching_to_compressor_restores_nothing_of_lcm_x(home, no_bundled_plugins):
-    """A running gateway that used LCM-X, then selects ``compressor``: a plugin install/enable reruns discovery."""
+    """A running gateway that used LCM-X, then selects ``compressor``: a forced re-discovery runs."""
     from hermes_cli.plugins import discover_plugins
 
     _agent("sess-before-switch")

@@ -16,7 +16,7 @@ from agent.onboarding_session import carry_onboarding_toolset, onboarding_prelud
 from agent.onboarding_text import GREETING
 from tui_gateway import server, server_requests
 
-FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac", plugins=("blender",))
+FACTS = Facts(os="macos", arch="arm64", machine_kind="Mac")
 
 
 @pytest.fixture

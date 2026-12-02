@@ -44,7 +44,7 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import get_hermes_home, get_process_hermes_home
-from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
+from utils import atomic_replace, fast_safe_load, file_cache_version, mkstemp_beside
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
@@ -83,7 +83,7 @@ _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Env var names that influence how the next subprocess executes — never writable through
 # ``save_env_value``: dynamic loader (LD_*/DYLD_*: attacker code loads before main()),
 # interpreter init (PYTHON*, NODE_*: Hermes restarts through them), PATH (fix tool lookup
-# with absolute paths instead), git rewrites (fire on every plugin install/update),
+# with absolute paths instead), git rewrites (fire on every git call Hermes makes),
 # implicitly-invoked commands (BROWSER/EDITOR/VISUAL/PAGER = RCE on next $EDITOR), SHELL,
 # and Hermes runtime-location / security-policy flags (config.yaml is the supported surface).
 #
@@ -928,7 +928,7 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "mcp_servers",       # MCP server definitions written by setup/tools flows
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
-    "plugins",           # plugin enable/disable lists (hermes_cli/plugins_cmd.py)
+    "plugins",           # bundled plugin enable/disable lists
     "smart_model_routing",   # written by the setup wizard
     "platform_toolsets",     # written by the setup wizard
     "known_plugin_toolsets", # hermes_cli/tools_config.py toolset-save flow
@@ -3699,7 +3699,7 @@ def config_command(args):
 
 # ---- OPTIONAL_ENV_VARS: platform plugin entries at import; provider entries on first read ----
 
-PlatformManifestSource = Literal["all", "bundled", "user"]
+PlatformManifestSource = Literal["all", "bundled"]
 
 
 def _is_plugin_dir_name(name: str) -> bool:
@@ -3708,96 +3708,68 @@ def _is_plugin_dir_name(name: str) -> bool:
     return not (name.startswith("__") and name.endswith("__"))
 
 
-def _platform_manifest_paths(home: Optional[Path] = None, source: PlatformManifestSource = "all"):
-    """Yield ``(dir_name, manifest_path, require_kind, stat)`` for every platform plugin manifest.
-    ``source`` is ``"bundled"`` (shipped ``plugins/platforms/*``), ``"user"`` (``<home>/plugins/
-    platforms/*`` plus flat ``<home>/plugins/*`` installs, which must declare ``kind: platform``,
-    #46600) or ``"all"``. ``home`` defaults to the bound Hermes home. A directory that cannot be
-    listed or searched yields ``(name, None, require_kind, error)``: a plugin there can't load
-    either, so callers skip it. One ``scandir`` per root and one ``stat`` per candidate, because
-    the child-env scrub stamps these on every spawn."""
-    roots = []
-    if source in ("all", "bundled"):
-        roots.append((get_project_root() / "plugins" / "platforms", False))
-    if source in ("all", "user"):
-        user_plugins = (home if home is not None else get_hermes_home()) / "plugins"
-        roots += [(user_plugins / "platforms", False), (user_plugins, True)]
-    for root, require_kind in roots:
+def _platform_manifest_paths(source: PlatformManifestSource = "all"):
+    """Yield ``(dir_name, manifest_path, require_kind, stat)`` for every shipped platform plugin
+    manifest (``plugins/platforms/*``); ``"all"`` and ``"bundled"`` both name that one root, and
+    ``require_kind`` is always False there. A directory that cannot be listed or searched yields
+    ``(name, None, False, error)``: a plugin there can't load either, so callers skip it."""
+    root = get_project_root() / "plugins" / "platforms"
+    try:
+        with os.scandir(root) as it:
+            entries = [e for e in it if _is_plugin_dir_name(e.name)]
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        yield str(root), None, False, exc
+        return
+    for entry in entries:
         try:
-            with os.scandir(root) as it:
-                entries = [e for e in it if _is_plugin_dir_name(e.name)]
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as exc:
-            yield str(root), None, require_kind, exc
-            continue
-        for entry in entries:
-            try:
-                if not entry.is_dir():
-                    continue
-            except OSError:
+            if not entry.is_dir():
                 continue
-            for file_name in ("plugin.yaml", "plugin.yml"):
-                path = Path(entry.path) / file_name
-                try:
-                    st = os.stat(path)
-                except PermissionError as exc:  # the dir itself is not searchable
-                    yield entry.name, None, require_kind, exc
-                    break
-                except OSError:  # missing, a symlink loop: discovery's exists() is False too
-                    continue
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                yield entry.name, path, require_kind, st
+        except OSError:
+            continue
+        for file_name in ("plugin.yaml", "plugin.yml"):
+            path = Path(entry.path) / file_name
+            try:
+                st = os.stat(path)
+            except PermissionError as exc:  # the dir itself is not searchable
+                yield entry.name, None, False, exc
                 break
+            except OSError:  # missing, a symlink loop: discovery's exists() is False too
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            yield entry.name, path, False, st
+            break
 
 
-def platform_manifest_stamp(home: Optional[Path] = None) -> tuple:
-    """Change-detection key over every user platform plugin manifest of ``home`` (path plus
-    :func:`utils.file_signature`): it changes when one is added, removed, replaced or edited in
-    place, so a cache keyed on it never serves a stale declaration."""
-    return tuple((name, str(path), file_signature(st) if path is not None else type(st).__name__)
-                 for name, path, _kind, st in _platform_manifest_paths(home, "user"))
-
-
-def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformManifestSource = "all", *,
-                               strict: bool = False, skipped: list | None = None):
+def _platform_plugin_manifests(source: PlatformManifestSource = "all", *, strict: bool = False):
     """Yield ``(dir_name, manifest_dict)`` for every platform plugin manifest (see
     :func:`_platform_manifest_paths`). ``strict`` raises when a manifest cannot be read instead of
-    skipping it: the child-env scrub must not lose a declared secret to an I/O error. Only a
-    manifest known to be a platform's counts (the bundled and ``plugins/platforms/`` dirs); a
-    flat ``plugins/*`` manifest proves it is one only by its content, so an unreadable one is
-    skipped with a warning, as is an unsearchable plugin directory. A manifest that does not
-    parse declares nothing (its adapter cannot load either) and is skipped. Every skip is appended
-    to ``skipped``, so a caller can tell a complete scan from a partial one. A safe worker reads
-    no plugin manifest at all."""
+    skipping it: the child-env scrub must not lose a declared secret to an I/O error. An
+    unsearchable plugin directory is skipped with a warning. A manifest that does not parse
+    declares nothing (its adapter cannot load either) and is skipped. A safe worker reads no
+    plugin manifest at all."""
     from agent.safe_worker_policy import safe_worker_enabled
 
     if safe_worker_enabled():
         return
-    for dir_name, manifest_path, require_kind, st in _platform_manifest_paths(home, source):
+    for dir_name, manifest_path, _require_kind, st in _platform_manifest_paths(source):
         if manifest_path is None:
             logger.warning("Skipping unreadable plugin directory %s: %s", dir_name, st)
-            if skipped is not None:
-                skipped.append(dir_name)
             continue
         try:
             with open(manifest_path, "r", encoding="utf-8-sig") as f:
                 manifest = fast_safe_load(f) or {}
         except OSError as exc:
-            if strict and not require_kind:
+            if strict:
                 raise
             logger.warning("Skipping unreadable plugin manifest %s: %s", manifest_path, exc)
-            if skipped is not None:
-                skipped.append(str(manifest_path))
             continue
         except Exception:
-            if skipped is not None:
-                skipped.append(str(manifest_path))
             continue
-        if not isinstance(manifest, dict) or (require_kind and manifest.get("kind") != "platform"):
-            continue
-        yield dir_name, manifest
+        if isinstance(manifest, dict):
+            yield dir_name, manifest
 
 
 # Env-name suffixes that make a platform variable a secret unless its declaration says otherwise.
@@ -3829,28 +3801,18 @@ def _manifest_secret_envs(manifests, core: Optional[frozenset[str]] = None) -> f
     return frozenset(names - {n.upper() for n in (core if core is not None else core_declared_env_names())})
 
 
-def platform_manifest_secret_envs(home: Optional[Path] = None, source: PlatformManifestSource = "user", *,
+def platform_manifest_secret_envs(source: PlatformManifestSource = "bundled", *,
                                   strict: bool = False) -> frozenset[str]:
-    """Secret env names declared by one source's platform plugin manifests: ``"user"`` reads only
-    ``home``'s user-installed plugins, which belong to that profile alone; ``"bundled"`` returns
-    the set read once at import (re-read strictly if that read hit an I/O error)."""
-    if source == "bundled" and BUNDLED_PLATFORM_SECRET_ENVS is not None:  # minus provider names, known only now
+    """Secret env names declared by the shipped platform plugin manifests: the set read once at
+    import (re-read strictly if that read hit an I/O error)."""
+    if BUNDLED_PLATFORM_SECRET_ENVS is not None:  # minus provider names, known only now
         return frozenset(BUNDLED_PLATFORM_SECRET_ENVS - {n.upper() for n in core_declared_env_names()})
-    return _manifest_secret_envs(_platform_plugin_manifests(home, source, strict=strict))
-
-
-def platform_manifest_secret_scan(home: Optional[Path] = None) -> tuple[frozenset[str], bool]:
-    """``home``'s user-installed platform plugin secrets, strictly read, and whether the scan was
-    complete: False when a plugin dir or flat manifest could not be read or parsed, so the caller
-    keeps the denials it already knew instead of releasing them on a failed discovery."""
-    skipped: list = []
-    names = _manifest_secret_envs(_platform_plugin_manifests(home, "user", strict=True, skipped=skipped))
-    return names, not skipped
+    return _manifest_secret_envs(_platform_plugin_manifests(source, strict=strict))
 
 
 def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
-    """Populate OPTIONAL_ENV_VARS from platform plugin manifests (bundled AND user-installed) so
-    bundled and third-party platforms are configurable in the ``hermes config`` /
+    """Populate OPTIONAL_ENV_VARS from the shipped platform plugin manifests so bundled
+    platforms are configurable in the ``hermes config`` /
     Desktop Gateway form without the core knowing they exist. Failures are swallowed so a
     malformed plugin.yaml can't break CLI import. Returns the bundled manifests' secret names, or
     None when a bundled manifest could not be read (the policy then re-reads strictly).
@@ -3861,9 +3823,9 @@ def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
     except OSError:
         bundled = None
     manifests = list(bundled or [])
-    for source in ("bundled", "user") if bundled is None else ("user",):
+    if bundled is None:
         try:
-            manifests += list(_platform_plugin_manifests(source=source))
+            manifests += list(_platform_plugin_manifests(source="bundled"))
         except Exception:
             pass
     for dir_name, manifest in manifests:

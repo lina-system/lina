@@ -637,8 +637,8 @@ class TestPostLoginLandingPrefix:
         )
         assert r2.status_code == 302, r2.text
         location = r2.headers["location"]
-        assert location == "/", (
-            f"direct deploy should redirect to /, got {location!r}"
+        assert location == "/app/", (
+            f"direct deploy should redirect to /app/, got {location!r}"
         )
 
 

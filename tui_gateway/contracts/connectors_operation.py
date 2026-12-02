@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from hermes_cli.plugin_install_phase import InstallPhase
+from tools.connectors.contract import InstallPhase
 
 from .base import Params, Payload, Result, WireEnum
 from .common import ConnectorOwner, ProfileParams
@@ -23,8 +23,7 @@ from .registry import event, method
 class ConnectionTargetKind(WireEnum):
     connector = "connector"
     mcp = "mcp"
-    # ``manage_catalog`` rows: a catalog plugin (may bring MCP tools and/or skills) or a skill.
-    plugin = "plugin"
+    # ``manage_catalog`` rows: a hub skill.
     skill = "skill"
 
 
@@ -82,28 +81,6 @@ class CatalogTier(WireEnum):
     community = "community"
 
 
-class CatalogAppState(WireEnum):
-    """The desktop app a catalog plugin drives, from its ``hermes_platform`` declaration."""
-
-    present = "present"
-    missing_app = "missing_app"
-    app_not_running = "app_not_running"
-    unknown = "unknown"
-
-
-class CatalogScanStatus(WireEnum):
-    passed = "passed"
-    warnings = "warnings"
-    failed = "failed"
-
-
-class CatalogScan(Payload):
-    """The catalog's security scan of the pinned commit; read-only on the card."""
-
-    status: CatalogScanStatus
-    summary: str
-
-
 class CatalogApproved(Payload):
     """The non-secret Advanced choices the user approved on a catalog row; a Try again after the
     operation settled repeats them."""
@@ -111,13 +88,6 @@ class CatalogApproved(Payload):
     force: bool
     enable: bool
     ref: str | None = None
-
-
-class CatalogServerError(Payload):
-    """An MCP server an installed plugin brought that did not connect, with the raw reason."""
-
-    name: str
-    error: str
 
 
 class ConnectionOperationTarget(Payload):
@@ -143,29 +113,18 @@ class ConnectionOperationTarget(Payload):
     required_env: list[ConnectionTargetEnvField] | None = None
     tools: list[str] | None = None
     hint: str | None = None
-    # Catalog rows (kind ``plugin`` / ``skill``) only; field set agreed in CATALOG-ROW-CONTRACT.md.
+    # Catalog rows (kind ``skill``) only; field set agreed in CATALOG-ROW-CONTRACT.md.
     display: str | None = None
     description: str | None = None
     tier: CatalogTier | None = None
     platforms: list[str] | None = None
-    repo: str | None = None
-    sha: str | None = None
-    subdir: str | None = None
-    scan: CatalogScan | None = None
-    # The Hermes version range the plugin needs; its env vars ride in ``required_env``.
-    requires_hermes: str | None = None
-    has_desktop_half: bool | None = None
     # The profile the row installs into; absent when the chat's home is no named profile.
     target_profile: str | None = None
-    app_state: CatalogAppState | None = None
     # On an installed skill row: the qualified skill name the model can now load.
     skill: str | None = None
     phase: InstallPhase | None = None
     approved: CatalogApproved | None = None
     # Facts on an installed row, drawn by the card (``detail`` words them for the model).
-    enabled: bool | None = None
-    missing_env: list[str] | None = None
-    server_errors: list[CatalogServerError] | None = None
     already_installed: bool | None = None
 
 

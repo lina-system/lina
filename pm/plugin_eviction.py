@@ -8,7 +8,7 @@ enables it, the reason reaches the operator and the receipt, and the update cont
 with the rest. Only a core that cannot build on its own still fails. The edit is recorded
 in the home's config. A resolver or build verdict carries a fingerprint of what was tried
 (core's dependency inputs plus the plugin's) and is retried once either side changed; a fetch
-failure is retried by the next update. A plugin that fits again gets the edit undone; a user who re-enables, disables or removes it takes the decision back.
+failure is retried by the next update. A plugin that fits again gets the edit undone; a user who re-enables or disables it takes the decision back.
 Retries are tried only on top of the enabled plugins that build, so a recorded plugin can never
 cost an enabled one its place.
 
@@ -151,10 +151,8 @@ def _prune_record(plugins) -> None:
 
 
 def recorded_evictions() -> dict[Entry, dict]:
-    """Plugins an earlier update disabled that their home still has disabled, with their record.
-    A provider-only record (never in plugins.enabled) is retried only while memory.provider still
-    names it, so a rejoin never installs a provider the user has since switched away from."""
-    from pm.plugins_state import dependency_homes, plugin_spellings, read_home_selection
+    """Plugins an earlier update disabled that their home still has disabled, with their record."""
+    from pm.plugins_state import dependency_homes, read_home_selection
     from pm.workspace import selected_plugin_dir
 
     entries: dict[Entry, dict] = {}
@@ -164,17 +162,16 @@ def recorded_evictions() -> dict[Entry, dict]:
         except ValueError:
             continue  # sync_evicting already reports an unreadable profile
         plugins = selection.get("plugins") or {}
-        provider = str((selection.get("memory") or {}).get("provider") or "").strip()
         record, disabled = plugins.get(RECORD), plugins.get("disabled") or []
         for name in record if isinstance(record, dict) else ():
             if not isinstance(name, str) or name not in disabled:
                 continue
             try:
-                plugin_dir = selected_plugin_dir(home / "plugins", name)
+                plugin_dir = selected_plugin_dir(name)
             except InstallError:
                 continue  # a hand-edited key that names no plugin tree
             earlier = record[name] if isinstance(record[name], dict) else {}
-            if plugin_dir is not None and (earlier.get("enabled") or provider in plugin_spellings(plugin_dir, name)):
+            if plugin_dir is not None and earlier.get("enabled"):
                 entries[(home / "plugins", name, plugin_dir)] = earlier
     return entries
 
@@ -403,7 +400,7 @@ def _outcome_notices(entries: list[Entry], recorded: dict[Entry, dict], reasons:
         key = plugin_dir.resolve()
         if key in reasons:
             notices.append(f"Disabled plugin '{name}' in {plugins_dir.parent}: {reasons[key]}; {_RETRY} and turns it "
-                           f"back on once it fits, or run `hermes plugins enable {name}` sooner")
+                           f"back on once it fits, or remove it from plugins.disabled sooner")
         elif key in waiting:
             notices.append(f"Left plugin '{name}' in {plugins_dir.parent} out of this update: {waiting[key]}; "
                            "it stays enabled and rejoins once Hermes reports a version it accepts")

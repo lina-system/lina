@@ -3,24 +3,22 @@
 On a LAN or own-URL Webapp a browser signs in with the dashboard's sign-in (a password, or an OAuth
 provider) and keeps that login in cookies. Each login on the Webapp is bound to the gateway's browser
 credential, so ``hermes webapp --sign-out``, which replaces that credential, ends every one of them:
-the login's requests get 401 and the sign-in view, the sockets and host terminals it opened close with
-4401, tickets it minted open nothing, and its cookies replayed from anywhere get nothing. The provider
+the login's requests get 401 and the sign-in view, the event sockets it opened close with 4401,
+tickets it minted open nothing, and its cookies replayed from anywhere get nothing. The provider
 tokens those cookies hold work only as those cookies: the Webapp's listener refuses them as a bearer
-token, on the refresh route and as a socket's ``?token=``, before and after sign-out and across a
-restart. Signing in again works, and a native app's own sign-in on the same listener (and the sockets
-it opens) stays signed in. The standalone dashboard has no
-browser credential and keeps its logins as on main.
+token and on the refresh route, before and after sign-out and across a restart. Signing in again
+works, and a native app's own sign-in on the same listener stays signed in. The standalone dashboard
+has no browser credential and keeps its logins as on main.
 """
 import json
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from tests.hermes_cli.test_web_host_terminal_persistence import metadata
-from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
-from tests.hermes_cli.test_webapp_socket_tickets import _TOKEN, serve_webapp
+from tests.hermes_cli.test_webapp_sign_out_sockets import _TOKEN, serve_webapp
 
 WEBAPP = "http://hermes.lan:9120"
 USER, PASSWORD = "owner", "throwaway-test-password"
@@ -107,9 +105,8 @@ def test_signing_out_ends_every_login_behind_the_gate(gated, sign_out, sign_in):
     assert browser.get("/api/auth/me").status_code == 200
     sign_out()
     _signed_out(browser.get("/api/auth/me"))
-    _signed_out(browser.post("/api/webapp/socket-ticket?socket=host-terminal"))
     _signed_out(browser.post("/api/auth/ws-ticket"))
-    page = browser.get("/", follow_redirects=False)
+    page = browser.get("/app/", follow_redirects=False)
     assert page.status_code == 302 and page.headers["location"].startswith("/login")
 
 
@@ -130,7 +127,6 @@ def test_signing_in_again_after_sign_out_works(gated, sign_out):
     _signed_out(browser.get("/api/auth/me"))
     _sign_in_with_password(browser)
     assert browser.get("/api/auth/me").status_code == 200
-    assert browser.post("/api/webapp/socket-ticket?socket=host-terminal").status_code == 200
 
 
 def test_a_credential_replaced_while_the_gateway_was_down_signs_logins_out(gated, monkeypatch):
@@ -142,42 +138,44 @@ def test_a_credential_replaced_while_the_gateway_was_down_signs_logins_out(gated
     _signed_out(browser.get("/api/auth/me"))
 
 
-def test_signing_out_closes_the_sockets_and_host_terminal_a_login_opened(gated, sign_out):
+def _close_code(ws, seconds=5.0):
+    """The code the server closed *ws* with, or None while it stays open."""
+    async def receive():
+        with anyio.move_on_after(seconds):
+            return await ws._send_rx.receive()
+        return None
+    while (message := ws.portal.call(receive)) is not None:
+        if message["type"] == "websocket.close":
+            return message["code"]
+    return None
+
+
+def test_signing_out_closes_the_event_sockets_a_login_opened(gated, sign_out):
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
 
     browser = gated.browser()
     _sign_in_with_password(browser)
-    terminal = browser.post("/api/webapp/socket-ticket?socket=host-terminal").json()["ticket"]
     events = browser.post("/api/auth/ws-ticket").json()["ticket"]
     other = mint_ticket(user_id="someone-else", provider="stub")
-    with TestClient(gated.host, base_url=WEBAPP) as shells, \
-            shells.websocket_connect(f"ws://hermes.lan:9120/api/host-terminal?ticket={terminal}") as shell, \
-            browser.websocket_connect(f"ws://hermes.lan:9120/api/events?channel=tab-1&ticket={events}") as stream, \
-            browser.websocket_connect(f"ws://hermes.lan:9120/api/events?channel=kept&ticket={other}") as kept:
-        metadata(shell)
-        assert _close_code(shell, 0.2) is None and _close_code(stream, 0.2) is None
+    with browser.websocket_connect(f"ws://hermes.lan:9120/api/lina/events?ticket={events}") as stream, \
+            browser.websocket_connect(f"ws://hermes.lan:9120/api/lina/events?ticket={other}") as kept:
+        assert _close_code(stream, 0.2) is None
         result = sign_out()
-        assert _close_code(shell) == 4401
         assert _close_code(stream) == 4401
         assert _close_code(kept, 0.5) is None
-    assert result["connections_closed"] == 2
+    assert result["connections_closed"] == 1
     assert result["sign_in_gate"] is True
 
 
 def test_tickets_a_login_minted_before_sign_out_open_nothing_after(gated, sign_out):
     browser = gated.browser()
     _sign_in_with_password(browser)
-    terminal = browser.post("/api/webapp/socket-ticket?socket=host-terminal").json()["ticket"]
     events = browser.post("/api/auth/ws-ticket").json()["ticket"]
     sign_out()
-    with TestClient(gated.host, base_url=WEBAPP) as shells:
-        for client, url in ((shells, f"ws://hermes.lan:9120/api/host-terminal?ticket={terminal}"),
-                            (browser, f"ws://hermes.lan:9120/api/events?channel=tab-1&ticket={events}")):
-            with pytest.raises(WebSocketDisconnect) as closed:
-                with client.websocket_connect(url) as ws:
-                    ws.receive_text()
-            assert closed.value.code == 4401
-    assert gated.shells == []
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with browser.websocket_connect(f"ws://hermes.lan:9120/api/lina/events?ticket={events}") as ws:
+            ws.receive_text()
+    assert closed.value.code == 1008  # /api/lina/events' refusal of a credential it does not accept
 
 
 def test_the_standalone_dashboard_keeps_its_logins_as_on_main(gated, monkeypatch):
@@ -323,7 +321,6 @@ def _refused_alone(gated, access, refresh):
     refresh route."""
     stolen = gated.browser()
     _refused(stolen.get("/api/auth/me", headers=_bearer(access)))
-    _refused(stolen.post("/api/webapp/socket-ticket?socket=host-terminal", headers=_bearer(access)))
     _refused(stolen.post("/api/auth/ws-ticket", headers=_bearer(access)))
     _refused(_renew(gated, refresh))
 
@@ -405,7 +402,6 @@ def test_a_login_after_sign_out_works(gated, sign_out, clock):
     clock()
     _sign_in_with_password(browser)
     assert browser.get("/api/auth/me").status_code == 200
-    assert browser.post("/api/webapp/socket-ticket?socket=host-terminal").status_code == 200
 
 
 def _native_app_sign_in(gated):
@@ -502,7 +498,6 @@ def test_off_the_webapp_any_provider_token_works_on_its_own_as_on_main(gated, mo
     _sign_in_with_password(browser)
     access, refresh = _tokens(browser)
     assert gated.browser().get("/api/auth/me", headers=_bearer(access)).status_code == 200
-    assert _socket_close_code(gated.browser(), "/api/events?channel=tab-1", access) is None
     assert _renew(gated, refresh).status_code == 200
 
 
@@ -518,10 +513,8 @@ def _gateway_socket_with(gated, access):
         return closed.code
 
 
-# Sockets on the Webapp's listener that take a provider token as ``?token=`` (the host terminal takes
-# only its own ticket); ``/api/console`` runs the same gate as ``/api/pty``.
-TOKEN_SOCKETS = ("/api/ws", "/api/events?channel=tab-1", "/api/pub?channel=tab-1", "/api/pty",
-                 "/api/audio/speak-stream", "/api/audio/transcribe-stream")
+# Sockets on the Webapp's listener that take a provider token as ``?token=``.
+TOKEN_SOCKETS = ("/api/ws",)
 
 
 def _socket_close_code(client, path, token):
@@ -558,17 +551,6 @@ def test_a_logins_access_token_opens_none_of_the_token_sockets(gated, sign_out, 
     assert _socket_close_code(gated.browser(), path, access) == 4401
     sign_out()
     assert _socket_close_code(gated.browser(), path, access) == 4401
-
-
-def test_a_native_apps_token_opens_a_socket_that_stays_open_across_sign_out(gated, sign_out):
-    """A token the listener gave a native app's sign-in opens a socket as ``?token=``; signing the
-    browsers out leaves that socket open and the token working."""
-    access, _refresh = _native_app_sign_in(gated)
-    with gated.browser().websocket_connect(f"ws://hermes.lan:9120/api/events?channel=desk&token={access}") as events:
-        assert _close_code(events, 0.2) is None
-        assert sign_out()["connections_closed"] == 0
-        assert _close_code(events, 0.5) is None
-    assert _socket_close_code(gated.browser(), "/api/events?channel=desk", access) is None
 
 
 @pytest.mark.platforms("posix")

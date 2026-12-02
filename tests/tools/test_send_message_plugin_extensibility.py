@@ -207,7 +207,10 @@ def test_force_reload_unregisters_profile_owned_platform(plugin_platform, monkey
 def test_fresh_process_real_plugin_fixture_covers_host_send_and_cron(tmp_path):
     """A standalone directory plugin is visible to host-driven send paths."""
     home = tmp_path / "home"
-    plugin = home / "plugins" / "fmsg-fixture"
+    home.mkdir()
+    bundled = tmp_path / "bundled"
+    # A bundled platform defers its import; its directory basename is the platform name the registry looks up.
+    plugin = bundled / "fmsg"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(
         "name: fmsg-fixture\nversion: 0.1.0\ndescription: fixture\nkind: platform\n"
@@ -250,6 +253,7 @@ print(json.dumps({"host_send": host_send, "cron": cron,
     env = dict(os.environ)
     env.update({
         "HERMES_HOME": str(home),
+        "HERMES_BUNDLED_PLUGINS": str(bundled),
         "HERMES_KANBAN_TASK": "fixture",
         "PYTHONPATH": os.getcwd(),
     })

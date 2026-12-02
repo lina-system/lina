@@ -5,12 +5,9 @@ they install; the dashboard looks a hub hit up by its id and, for ClawHub, its c
 ClawHub records ``@owner/slug`` in the lock, a catalog card installs ``clawhub/<slug>``,
 and the hermes-index / hub search list the bare slug."""
 
-import asyncio
 
-from hermes_cli.web_routers.skills import search_skills_hub
 from hermes_cli.web_server_profiles import _installed_hub_identifiers
 from tools.skills_hub import HubLockFile
-from tools.skills_hub_models import SkillMeta
 
 
 def _lock(*rows):
@@ -67,20 +64,3 @@ def test_a_malformed_clawhub_row_does_not_hide_the_other_installs():
                   "install_path": "arxiv"}}})
 
     assert _installed_hub_identifiers()["official/research/arxiv"]["name"] == "arxiv"
-
-
-def test_hub_search_returns_the_card_id_a_clawhub_hit_is_found_under(monkeypatch):
-    # Index-backed results carry ClawHub's bare slug. The map answers to clawhub/<slug>,
-    # which the dashboard derives from the hit's source (web/src/lib/skill-hub-installed.ts).
-    hit = SkillMeta(name="Agent Git Oracle", description="", source="clawhub",
-                    identifier="agent-git-oracle", trust_level="community")
-    monkeypatch.setattr("tools.skills_hub_search.create_source_router", list)
-    monkeypatch.setattr("tools.skills_hub_search.parallel_search_sources",
-                        lambda sources, **kw: ([hit], {"clawhub": 1}, []))
-    _lock(("clawhub", "@tmstudio667-commits/agent-git-oracle", "agent-git-oracle"))
-
-    body = asyncio.run(search_skills_hub(q="agent git oracle"))
-
-    assert [(r["source"], r["identifier"]) for r in body["results"]] == [("clawhub", "agent-git-oracle")]
-    assert body["installed"]["clawhub/agent-git-oracle"]["name"] == "agent-git-oracle"
-    assert "agent-git-oracle" not in body["installed"]

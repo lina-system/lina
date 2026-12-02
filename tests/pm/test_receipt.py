@@ -226,10 +226,10 @@ def test_copied_context_finalize_does_not_finish_parent(homed):
 
 def test_recorded_values_are_not_mutable_through_the_input():
     receipt.begin("sync")
-    checks = [{"plugin": "a", "result": {"compatible": True}}]
-    receipt.record_plugin_checks(checks)
-    checks[0]["result"]["compatible"] = False
-    assert receipt.snapshot()["plugin_checks"][0]["result"]["compatible"] is True
+    extras = ["web"]
+    receipt.record_feature_list(extras)
+    extras.append("acp")
+    assert receipt.snapshot()["feature_list"] == ["web"]
 
 
 def test_snapshot_returns_a_copy():

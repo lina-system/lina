@@ -256,29 +256,6 @@ def test_background_mcp_discovery_propagates_profile_secret_scope(monkeypatch):
     assert seen == [expected_scope]
 
 
-def test_portable_only_mcp_configuration_opens_startup_gate(monkeypatch):
-    monkeypatch.setitem(
-        sys.modules,
-        "hermes_cli.config",
-        types.SimpleNamespace(read_raw_config=dict),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "hermes_cli.agent_plugins",
-        types.SimpleNamespace(
-            has_enabled_agent_plugin_mcp=lambda _config: True,
-        ),
-    )
-
-    assert mcp_startup._has_configured_mcp_servers() is True
-
-
-
-
-
-
-
-
 def _retry_logger():
     return types.SimpleNamespace(
         debug=lambda *_a, **_k: None,

@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
-import hermes_cli.web_server_chat as _web_server_chat
+import hermes_cli.web_server_ws_auth as _ws_auth
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
 import plugins.dashboard_auth.session_token as session_token_plugin
@@ -116,18 +116,18 @@ class TestRestBearerLeg:
 
 class TestWsUpgradeLeg:
     def test_provisioned_token_is_accepted(self, gated_token_app, token):
-        reason, credential = _web_server_chat._ws_auth_reason(
+        reason, credential = _ws_auth._ws_auth_reason(
             _fake_ws(query={"token": token}))
         assert reason is None
         assert credential == "token"
 
     def test_foreign_token_is_rejected(self, gated_token_app, token):
-        reason, _ = _web_server_chat._ws_auth_reason(
+        reason, _ = _ws_auth._ws_auth_reason(
             _fake_ws(query={"token": secrets.token_urlsafe(32)}))
         assert reason == "token_invalid"
 
     def test_no_credential_is_rejected(self, gated_token_app):
-        reason, credential = _web_server_chat._ws_auth_reason(_fake_ws(query={}))
+        reason, credential = _ws_auth._ws_auth_reason(_fake_ws(query={}))
         assert reason == "no_credential"
         assert credential == "none"
 
@@ -188,17 +188,3 @@ class TestNativeAuthorize:
         assert r.status_code == 404
 
 
-class TestStatusAdvertisement:
-    def _flows(self, client):
-        return client.get("/api/status").json()["auth_flows"]
-
-    def test_token_only_deployment_does_not_advertise_native_pkce(self, gated_token_app):
-        """Desktop picks the native browser flow off native_pkce; a token-only gate has no
-        browser sign-in, so advertising it would send the desktop down a dead end."""
-        flows = self._flows(gated_token_app)
-        assert "cookie" in flows
-        assert "native_pkce" not in flows
-
-    def test_native_pkce_returns_with_an_interactive_provider(self, gated_token_app):
-        register_provider(_password_provider())
-        assert "native_pkce" in self._flows(gated_token_app)
