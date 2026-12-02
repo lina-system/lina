@@ -8,12 +8,12 @@ info:
   version: 0.1.0
   description: >
     The core pushes to the owner's subscribed devices for one thing: a question to the person (`ask`), which is an
-    open wait of the work record. Nothing else pushes. There are no quiet hours: a message goes out when the wait opens
+    open to-do of the work record. Nothing else pushes. There are no quiet hours: a message goes out when the to-do opens
     or changes; the device's Focus and Do Not Disturb decide when to stay silent. Every message is encrypted per
     RFC 8291 (aes128gcm) and signed with the core's VAPID key (RFC 8292); the service worker receives one PushMessage
-    as JSON. One notification per wait: its tag is `wait:<item id>`, a changed wait is sent again under the same tag
-    (replace it), and when the wait is answered a `close` message names the tag to close. A device that subscribes is
-    not sent what is already open, only what changes from then on. Nothing marks a notice read: a wait is open or
+    as JSON. One notification per to-do: its tag is `todo:<item id>`, a changed to-do is sent again under the same tag
+    (replace it), and when the to-do is answered a `close` message names the tag to close. A device that subscribes is
+    not sent what is already open, only what changes from then on. Nothing marks a notice read: a to-do is open or
     answered.
 servers:
   - url: /api/lina
@@ -214,25 +214,25 @@ components:
           enum: [show]
         tag:
           type: string
-          description: The notification tag, `wait:<item id>`.
+          description: The notification tag, `todo:<item id>`.
         kind:
           type: string
           enum: [ask, reply, blocked, question]
           description: The core sends only `ask`. The other three are the Python relay's, until it goes.
         target:
           type: string
-          description: The item id of the wait, to open.
+          description: The item id of the to-do, to open.
         at:
           type: integer
-          description: Seconds since the epoch of the wait's last change, the item's `since`.
+          description: Seconds since the epoch of the to-do's last change, the item's `since`.
         title:
           type: string
           maxLength: 300
-          description: The wait's title, as every view names the item.
+          description: The to-do's title, as every view names the item.
         body:
           type: string
           maxLength: 300
-          description: The keeping agent's name, then ` · ` and the goal's title when the wait has a goal.
+          description: The keeping agent's name, then ` · ` and the goal's title when the to-do has a goal.
     CloseMessage:
       type: object
       additionalProperties: false

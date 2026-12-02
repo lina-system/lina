@@ -188,7 +188,7 @@ function NoChat() {
   const failed = store.version > 0 && store.unread();
   return (
     <p class="empty" data-testid="no-chat">
-      {none ? W.pickAgent : failed ? "" : W.loading}
+      {none || failed ? "" : W.loading}
     </p>
   );
 }
@@ -368,7 +368,7 @@ export function pushHref(model: Model, request: OpenRequest): string {
 /**
  * A window opened from a notification carries the tag in `?open=`, because the worker may have restarted before this
  * page loaded. Drop it, so a reload does not carry it again, and answer the item or card it names: the tag is
- * `blocked:<id>` or the core's `wait:<id>`, else `<kind>:<id>:<n>` for the other kinds. The default build then starts where a chat is chosen, not on
+ * `blocked:<id>` or the core's `todo:<id>`, else `<kind>:<id>:<n>` for the other kinds. The default build then starts where a chat is chosen, not on
  * the screen the worker's address names.
  */
 function takeOpened(): string {
@@ -379,7 +379,7 @@ function takeOpened(): string {
   if (!WORK_ONLY) url.hash = href({ name: "talks" });
   window.history.replaceState(WORK_ONLY ? window.history.state : null, "", `${url.pathname}${url.search}${url.hash}`);
   const [kind, ...rest] = tag.split(":");
-  return (kind === "blocked" || kind === "wait" ? rest : rest.slice(0, -1)).join(":");
+  return (kind === "blocked" || kind === "todo" ? rest : rest.slice(0, -1)).join(":");
 }
 
 /** Which install the app is open on, in the operator's words; `test` has its own tint. No label, no element. */

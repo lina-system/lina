@@ -220,7 +220,7 @@ function AnsweredDecision({ detail, headLine = null, sent = null }: { detail: It
   if (!detail.decision) return null;
   return (
     <Box title={[detail.decision.kind === "ask" ? W.ask : W.act, W.answer].join(SEP)} testid="decision-answered">
-      {headLine ? null : <p class="box-text">{plainText(detail.decision.text)}</p>}
+      {headLine || !detail.decision.text ? null : <p class="box-text">{plainText(detail.decision.text)}</p>}
       {answer ? <p class="box-text">{plainText(answer.text)}</p> : null}
       <span class="sub">{[agentName(model, detail.agent), W.answered, answer?.at ? ago(now - answer.at) : null].filter(Boolean).join(SEP)}</span>
     </Box>
@@ -669,8 +669,7 @@ const RUN_WORD: Readonly<Record<string, string>> = {
   queued: STATE_WORD.planned,
   running: STATE_WORD.in_progress,
   checking: STATE_WORD.in_progress,
-  reviewing: STATE_WORD.in_progress,
-  unjudged: W.outcome.ended,
+  unverified: W.outcome.ended,
   proven: W.outcome.ended,
   accepted: W.outcome.accepted,
   rejected: W.outcome.rejected,
@@ -720,7 +719,7 @@ export function CardScreen({ id }: { id: string }) {
   const everyQuestion = (store.record()?.inbox.questions ?? []).filter((question) => question.cardId === id);
   const questions = everyQuestion.filter((question) => !answering(`question:${id}:${question.commentId}`));
   const item = store.get("item", id);
-  const wait = item?.kind === "wait" ? item.wait : null;
+  const wait = item?.kind === "todo" ? item.todo : null;
   // The goal (project) the card serves, in its head; a goal title that would show raw text is left out.
   const goal = store.record()?.goals.goals.find((candidate) => candidate.workCards.some((card) => card.id === id));
   const goalLine = (goal && !foldReason(goal.title) ? goal.title : null) ?? led?.goal ?? null;

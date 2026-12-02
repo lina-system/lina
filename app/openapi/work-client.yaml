@@ -1,6 +1,6 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
-# task and a wait on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports and GET /reports/{id}, and
+# task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -10,10 +10,10 @@ info:
   title: LINA work API
   version: 0.1.0
   description: >
-    The work view as data. A goal, a task and a wait on the person are each one Item, and every view is a filter over
+    The work view as data. A goal, a task and a to-do on the person are each one Item, and every view is a filter over
     the one list. Each item read needs the token in X-Hermes-Session-Token, answers an ETag, and answers 304 when it
     comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
-    seconds. The person adds an item with POST /work/items and answers a wait with POST /work/items/{id}/answer, and
+    seconds. The person adds an item with POST /work/items and answers a to-do with POST /work/items/{id}/answer, and
     every change they make is one event on the events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
@@ -31,13 +31,13 @@ paths:
         - name: on_person
           in: query
           required: false
-          description: "`true`: only the open waits, the person's to-dos."
+          description: "`true`: only the person's open to-dos."
           schema:
             type: boolean
         - name: agent
           in: query
           required: false
-          description: Only the items this agent holds (its doer, else its owner); none the person holds.
+          description: Only the items this agent holds (its doer, else its agent); none the person holds.
           schema:
             type: string
         - name: conversation
@@ -94,10 +94,10 @@ paths:
                 $ref: "#/components/schemas/Error"
     post:
       operationId: addItem
-      summary: Add an item of the person's own, a wait that an agent keeps.
+      summary: Add an item of the person's own, a to-do that an agent keeps.
       description: >
-        Opens a wait with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store
-        wakes every events socket with one `work` event of kind `wait`.
+        Opens a to-do with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store
+        wakes every events socket with one `work` event of kind `todo`.
       requestBody:
         required: true
         content:
@@ -175,13 +175,13 @@ paths:
   /work/items/{id}/answer:
     post:
       operationId: answerItem
-      summary: The person answers an open wait.
+      summary: The person answers an open to-do.
       description: >
-        The body holds exactly one of `option`, `text` and `rest`. An option ends the wait with that option, which the
-        wait must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest`
-        ends this wait and every other open wait of the same goal that has a recommendation, each with its own
-        recommendation; a wait without one stays open. The core writes `answered_by` as `person`. It answers the
-        items it changed, the wait in the path first, and each change is one `work` event.
+        The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the
+        to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest`
+        ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own
+        recommendation; a to-do without one stays open. The core writes `answered_by` as `person`. It answers the
+        items it changed, the to-do in the path first, and each change is one `work` event.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -199,8 +199,8 @@ paths:
                 $ref: "#/components/schemas/Items"
         "400":
           description: >
-            `invalid_answer`: the body is not one of the three. `not_an_option`: the wait offers no such option.
-            `no_recommendation`: `rest` on a wait with no recommendation.
+            `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option.
+            `no_recommendation`: `rest` on a to-do with no recommendation.
           content:
             application/json:
               schema:
@@ -212,13 +212,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: "`unknown_item`: the id is not a uuid, or no goal, task or wait has it."
+          description: "`unknown_item`: the id is not a uuid, or no goal, task or to-do has it."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: "`not_open`: the item is a goal, a task or a wait that has ended."
+          description: "`not_open`: the item is a goal, a task or a to-do that has ended."
           content:
             application/json:
               schema:
@@ -301,6 +301,53 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: "`unknown_report`: no report has this id, or it has no such version."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /runs/{run}/artifacts/{name}:
+    servers:
+      - url: /api/lina
+    get:
+      operationId: getRunArtifact
+      summary: The bytes of one file a run uploaded; the one read path of a run's files.
+      description: >
+        `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in
+        `artifacts`; a report of the run lists those names.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_artifact`: the run uploaded no file of this name."
           content:
             application/json:
               schema:
@@ -1244,22 +1291,22 @@ components:
               enum: [as_recommended]
     Item:
       description: >
-        One row of the work record: a goal, a task or a wait on the person. The person holds it while `on_person` is
-        true; else its doer, and with no doer its owner. Only the part its `kind` names is present.
+        One row of the work record: a goal, a task or a to-do on the person. The person holds it while `on_person` is
+        true; else its doer, and with no doer its agent. Only the part its `kind` names is present.
       oneOf:
         - $ref: "#/components/schemas/GoalItem"
         - $ref: "#/components/schemas/TaskItem"
-        - $ref: "#/components/schemas/WaitItem"
+        - $ref: "#/components/schemas/TodoItem"
       discriminator:
         propertyName: kind
         mapping:
           goal: "#/components/schemas/GoalItem"
           task: "#/components/schemas/TaskItem"
-          wait: "#/components/schemas/WaitItem"
+          todo: "#/components/schemas/TodoItem"
     GoalItem:
       type: object
       additionalProperties: false
-      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
+      required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id,
                  conversation_id, due, goal]
       properties:
         id:
@@ -1287,31 +1334,31 @@ components:
         line:
           type: string
           description: The one sentence the agent wrote for this state; empty until it writes one.
-        owner:
+        agent:
           type: string
-          description: The agent the person asked; for a wait, the agent that keeps it.
+          description: The agent the person asked; for a to-do, the agent that keeps it.
         doer:
           type: string
           nullable: true
           description: The agent a task was handed to, or null.
         on_person:
           type: boolean
-          description: True while the next move is the person's, which is an open wait.
+          description: True while the next move is the person's, which is an open to-do.
         goal_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal of a task or a wait, or null.
+          description: The goal of a task or a to-do, or null.
         task_id:
           type: string
           format: uuid
           nullable: true
-          description: The task of a wait, or null.
+          description: The task of a to-do, or null.
         conversation_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal's conversation; null for a wait with no goal.
+          description: The goal's conversation; null for a to-do with no goal.
         due:
           type: string
           format: date
@@ -1333,7 +1380,7 @@ components:
     TaskItem:
       type: object
       additionalProperties: false
-      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
+      required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id,
                  conversation_id, due, task]
       properties:
         id:
@@ -1361,31 +1408,31 @@ components:
         line:
           type: string
           description: The one sentence the agent wrote for this state; empty until it writes one.
-        owner:
+        agent:
           type: string
-          description: The agent the person asked; for a wait, the agent that keeps it.
+          description: The agent the person asked; for a to-do, the agent that keeps it.
         doer:
           type: string
           nullable: true
           description: The agent a task was handed to, or null.
         on_person:
           type: boolean
-          description: True while the next move is the person's, which is an open wait.
+          description: True while the next move is the person's, which is an open to-do.
         goal_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal of a task or a wait, or null.
+          description: The goal of a task or a to-do, or null.
         task_id:
           type: string
           format: uuid
           nullable: true
-          description: The task of a wait, or null.
+          description: The task of a to-do, or null.
         conversation_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal's conversation; null for a wait with no goal.
+          description: The goal's conversation; null for a to-do with no goal.
         due:
           type: string
           format: date
@@ -1412,11 +1459,11 @@ components:
               description: Every run of the task, first attempt first; the history behind the card.
               items:
                 $ref: "#/components/schemas/Run"
-    WaitItem:
+    TodoItem:
       type: object
       additionalProperties: false
-      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
-                 conversation_id, due, wait]
+      required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id,
+                 conversation_id, due, todo]
       properties:
         id:
           type: string
@@ -1424,7 +1471,7 @@ components:
           description: The row's id.
         kind:
           type: string
-          enum: [wait]
+          enum: [todo]
         title:
           type: string
           description: What is asked or needed, one sentence.
@@ -1443,37 +1490,37 @@ components:
         line:
           type: string
           description: The one sentence the agent wrote for this state; empty until it writes one.
-        owner:
+        agent:
           type: string
-          description: The agent the person asked; for a wait, the agent that keeps it.
+          description: The agent the person asked; for a to-do, the agent that keeps it.
         doer:
           type: string
           nullable: true
           description: The agent a task was handed to, or null.
         on_person:
           type: boolean
-          description: True while the next move is the person's, which is an open wait.
+          description: True while the next move is the person's, which is an open to-do.
         goal_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal of a task or a wait, or null.
+          description: The goal of a task or a to-do, or null.
         task_id:
           type: string
           format: uuid
           nullable: true
-          description: The task of a wait, or null.
+          description: The task of a to-do, or null.
         conversation_id:
           type: string
           format: uuid
           nullable: true
-          description: The goal's conversation; null for a wait with no goal.
+          description: The goal's conversation; null for a to-do with no goal.
         due:
           type: string
           format: date
           nullable: true
           description: A date (YYYY-MM-DD), or null.
-        wait:
+        todo:
           type: object
           additionalProperties: false
           required: [options, recommend, reason, material, awaited, answer, answered_by]
@@ -1514,7 +1561,7 @@ components:
           type: integer
         state:
           type: string
-          enum: [queued, running, checking, reviewing, unjudged, proven, accepted, rejected, cancelled]
+          enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]
           description: The run row's state.
         cause:
           type: string

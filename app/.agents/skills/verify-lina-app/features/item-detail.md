@@ -21,7 +21,7 @@ A to-do opens in the one detail frame: its check box, done condition, state and 
 - Times read `방금` under a minute, `n분 전` under an hour, `n시간 전` from 60 minutes and `n일 전` from a day: a reply 55 minutes old reads `<author> · 55분 전`, one 80 minutes old `<author> · 1시간 전`.
 - A resolved thread folds to one line `해결됨 · <first words>`; choosing it opens the thread.
 - A comment that does not stand whole by the one rule (card-detail.md: the hub's fold markers `(…)`, a ref, a cut-off end) with no reply shows no sentence of its own: each run of them is one grey row `접힌 댓글 N건` (`접힌 댓글` for one), never one row each (lina-app#161), the card's own word (lina-app#241), and the row is a button that opens the comments it holds as written, each with its time and author's name. The same state word said in a row is one comment with `×n`, as on a card (`진행 중 ×2`).
-- At the bottom of `댓글`: a one-line field `댓글 달기` and `보내기`. While `보내기` cannot send, one grey line under it says why: `글 입력 대기` while the field is empty, `보내는 중` while a comment is on its way; the line is gone once it can send. Every answer field (a decision's, a stopped card's) follows the same rule.
+- At the bottom of `댓글`: a one-line field `댓글 달기` and `보내기`. An empty field dims `보내기` with no line; while a comment is on its way one grey line under it reads `보내는 중`, gone once it can send. Every answer field (a decision's, a stopped card's) follows the same rule.
 - 보내기: on screen the comment shows at once under the thread with `<agent>에게 보냄 · 방금` and the field empties; in the record (`POST /api/lina/work/items/<id>/comments`) a new open comment by the owner. When the agent's reply reaches the record, the next refresh shows it under the comment with its result word and the pending line goes.
 - A refused comment comes back into the field, the core's reason shows as one red line under it, and the thread is as it was.
 
@@ -48,7 +48,7 @@ Preconditions:
 - **Open a to-do.** On `결제 화면 개편`, choose `카드 입력 폼 다듬기`. Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive item-detail`.
 - **Read it.** The check box `카드 입력 폼 다듬기 완료로 표시` is not `aria-disabled`; boxes `완료 조건`, `실행`, `댓글`, `대화`; the run line reads `카드 입력 폼 다듬기 · 진행 중`; 2 comments and 2 replies; the open reply reads `<author> · 1시간 전`, the one in the resolved thread `<author> · 55분 전 · 반영함`.
 - **Resolved thread.** One `해결됨 · …` line, closed.
-- **Button.** `보내기` is grey with `글 입력 대기` under it while the field is empty, and accent with no line once it has text; on a phone it is at least 44 px tall.
+- **Button.** `보내기` is grey with no line under it while the field is empty, and accent once it has text; on a phone it is at least 44 px tall.
 - **Comment.** Type `휴대폰 가로 화면도 봐 주세요` into `댓글 달기` and choose `보내기`. At once `<agent>에게 보냄 · 방금` shows and the field is empty; the synthetic record holds the owner's comment. Within 25 s the reply line `<agent> · 방금 · 반영함` shows and the pending line is gone.
 - **Entry through 수신함 (its own path, a fresh load).** On `#/inbox` choose `배포를 금요일 오후에 할지 결정 필요` (its small line `릴리스 노트 정리 › 배포 순서 정하기`). The address is `#/items/T2`, the title the row's small line `릴리스 노트 정리 › 배포 순서 정하기` with the row's sentence under it (lina-app#157), the state line `결정 대기 · n일 전`, and its decision box holds the agent's name, no state word, with the place to answer it; the sentence is on the page once and no box is headed `결정 필요` (lina-app#161).
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/item-detail/item-detail-1280.{png,aria.yml,json}` and `item-detail-390.{png,aria.yml,json}`.

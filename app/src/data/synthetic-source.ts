@@ -1,4 +1,4 @@
-import { SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type WaitItem } from "../api/client";
+import { SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -498,29 +498,29 @@ export class SyntheticSource implements Source {
    */
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
-    if (!row || row.kind !== "wait") return fail(404, `no wait ${id}`);
+    if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
     if (!row.on_person) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((key) => key in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
     const at = Math.floor(nowSeconds());
-    const closing: [WaitItem, string][] = [];
+    const closing: [TodoItem, string][] = [];
     if ("option" in body) {
-      if (!row.wait.options.includes(body.option)) return fail(400, `${body.option} is not one of the options`);
+      if (!row.todo.options.includes(body.option)) return fail(400, `${body.option} is not one of the options`);
       closing.push([row, body.option]);
     } else if ("text" in body) {
       const text = body.text.trim();
       if (!text) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((each): each is WaitItem => each.kind === "wait" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && each.wait.recommend !== "");
+      const open = this.scene.rows.filter((each): each is TodoItem => each.kind === "todo" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && each.todo.recommend !== "");
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
-      closing.push(...open.map((each): [WaitItem, string] => [each, each.wait.recommend]));
+      closing.push(...open.map((each): [TodoItem, string] => [each, each.todo.recommend]));
     }
     for (const [wait, answer] of closing) {
       wait.state = "done";
       wait.on_person = false;
       wait.since = at;
-      wait.wait.answer = answer;
-      wait.wait.answered_by = "person";
+      wait.todo.answer = answer;
+      wait.todo.answered_by = "person";
     }
     this.changed(...closing.map(([wait]) => work("answered", wait.id)));
     return { ok: true, data: structuredClone(itemsBody(this.scene.rows)) };
@@ -535,22 +535,22 @@ export class SyntheticSource implements Source {
     if (!this.scene.agents.agents.some((agent) => agent.id === body.agent)) return fail(404, `no agent ${body.agent}`);
     const numbers = this.scene.rows.flatMap((row) => (/^T\d+$/.test(row.id) ? [Number(row.id.slice(1))] : []));
     const id = `T${Math.max(0, ...numbers) + 1}`;
-    const row: WaitItem = {
+    const row: TodoItem = {
       id,
-      kind: "wait",
+      kind: "todo",
       title: text,
       state: "waiting",
       detail: [],
       since: Math.floor(nowSeconds()),
       line: "",
-      owner: body.agent,
+      agent: body.agent,
       doer: null,
       on_person: true,
       goal_id: null,
       task_id: null,
       conversation_id: null,
       due: body.due ?? null,
-      wait: { options: [], recommend: "", reason: "", material: "", awaited: "person", answer: null, answered_by: null },
+      todo: { options: [], recommend: "", reason: "", material: "", awaited: "person", answer: null, answered_by: null },
     };
     this.scene.rows.push(row);
     this.changed(work("created", id));
@@ -570,7 +570,7 @@ export class SyntheticSource implements Source {
     if (!message) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
     if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
     if (this.talkRefusal) return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
-    const agent = row.doer ?? row.owner;
+    const agent = row.doer ?? row.agent;
     const ahead = talkLanesOf(this.scene).get(agent);
     if (ahead) return { ok: true, events: this.followTalk(row, agent, message, ahead, body.after_this, signal) };
     const lane = openTalkLane(this.scene, agent);

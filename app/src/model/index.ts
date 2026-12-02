@@ -623,7 +623,7 @@ export function buildModel(input: ModelInput, now: number): Model {
   }));
   const names = new Map<string, string>(agents.map((agent) => [agent.id, agent.name]));
   const waitingSince = new Map<string, number>();
-  for (const todo of input.record?.todos ?? []) waitingSince.set(todo.owner, Math.min(todo.since, waitingSince.get(todo.owner) ?? todo.since));
+  for (const todo of input.record?.todos ?? []) waitingSince.set(todo.agent, Math.min(todo.since, waitingSince.get(todo.agent) ?? todo.since));
   if (items?.owner) names.set(items.owner.id, items.owner.name);
   const itemMap = new Map<string, ItemSummary>((items?.items ?? []).map((item) => [item.id, item]));
 

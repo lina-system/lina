@@ -13,8 +13,8 @@ const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["it
 async function serveCore(page: Page): Promise<void> {
   const source = new SyntheticSource();
   const rows = source.scene.rows;
-  const first = rows.find((row) => row.kind === "goal" && row.owner === "ag-1")!;
-  const mine = rows.filter((row) => row.kind === "goal" && row.owner === "ag-1").length;
+  const first = rows.find((row) => row.kind === "goal" && row.agent === "ag-1")!;
+  const mine = rows.filter((row) => row.kind === "goal" && row.agent === "ag-1").length;
   for (let index = 0; index < GOAL_ROWS - mine; index += 1) {
     const words = ["검토 목록 정리", "배포 순서 맞추기", "문서 사이트 첫 화면 손보기", "알림 문구 다듬기와 설정 화면의 남은 항목 옮기기"];
     rows.push({ ...first, id: `GX${index + 1}`, conversation_id: `conv-GX${index + 1}`, title: `${words[index % words.length]} ${index + 1}단계`, state: index % 3 ? "running" : "waiting", due: null });

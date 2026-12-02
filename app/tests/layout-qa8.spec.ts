@@ -33,7 +33,7 @@ async function serveCore(page: Page): Promise<void> {
   const checks = { ...scene.checks, checks: [{ name: "runner-sync", ok: false, line: RUNNER_SYNC, at, staleAfter: 172800, stale: false, state: "failing" as const, file: "runner-sync.json" }, ...scene.checks.checks] };
   const source = new SyntheticSource({ scene: { ...scene, checks } });
   const rows = source.scene.rows;
-  const first = rows.find((row) => row.kind === "goal" && row.owner === "ag-1")!;
+  const first = rows.find((row) => row.kind === "goal" && row.agent === "ag-1")!;
   for (let index = 0; index < 6; index += 1) rows.push({ ...first, id: `GX${index + 1}`, title: `문서 사이트 첫 화면 손보기 ${index + 1}단계`, due: null });
   const bodies = new Map<string, unknown>();
   for (const [name, id] of LIST_ROUTES) {
