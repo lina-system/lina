@@ -1,5 +1,6 @@
 # Web Push to the owner's devices (lina#244). Served by hermes_cli/web_routers/lina_push.py behind the dashboard auth
-# gate (session token), like the other client routes; the sender is hermes_cli/lina_push_watch.py.
+# gate (session token), like the other client routes; the sender is hermes_cli/lina_push_watch.py. `lina-core serve`
+# (crates/lina-core) serves GET /push/key behind the token check of /api/lina; the writes of lina#1107 are not served yet.
 # tests/hermes_cli/test_lina_push_api.py validates every served body against these schemas, and
 # tests/hermes_cli/test_lina_push_watch.py every decrypted push message against PushMessage, so a shape change here and
 # in the code land together.
@@ -34,6 +35,12 @@ paths:
                 $ref: "#/components/schemas/PushKey"
         "304":
           description: Not changed since the given ETag.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
   /push/subscriptions:
     post:
       operationId: savePushSubscription
@@ -229,7 +236,21 @@ components:
           type: string
     Error:
       type: object
+      description: Served by the Python relay until it goes; the core answers CoreError.
       required: [detail]
       properties:
         detail:
           type: string
+    CoreError:
+      type: object
+      description: Every refusal of the core, on every path of this file (build 5 contract design, open point 8).
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

@@ -220,7 +220,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (first_machine, first_token) = machine(&store, "first").await;
     let (second_machine, second_token) = machine(&store, "second").await;
     let magpie = Magpie::start(Vec::new());
-    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let base = format!("{}/runner", core.agents.strip_suffix("/agents").unwrap());
     let client = reqwest::Client::new();
     let runner = |token: &str| Runner {
@@ -405,7 +405,7 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     let (_, task, first) = queued_task(&store, code, RESUMED).await;
     let (_, first_token) = machine(&store, "first").await;
     let (_, second_token) = machine(&store, "second").await;
-    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let bin = lina_runner::stand_in(&scratch.0);
     let start = |folder: &str, token: &str| {
         lina_runner::Runner::start(
@@ -464,7 +464,7 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let on_main = TaskKind::Code { repo, base: None };
     let (_, failing_task, failing_run) = queued_task(&store, on_main, failing).await;
     let (_, token) = machine(&store, "only").await;
-    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let bin = lina_runner::stand_in(&scratch.0);
     let folder = scratch.0.join("machine");
     let _runner = lina_runner::Runner::start(&folder, &core, &token, 2, &bin, &[]);
@@ -544,7 +544,7 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     let scratch = Scratch::new("stop");
     let (_, timed_token) = machine(&store, "timed").await;
     let (_, stopped_token) = machine(&store, "stopped").await;
-    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let bin = lina_runner::stand_in(&scratch.0);
     let other = || TaskKind::Other { doer: None };
 
@@ -602,7 +602,7 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
     };
     let (goal, task, run_id) = queued_task(&store, code, STALLED_PUSH).await;
     let (_, token) = machine(&store, "stalled").await;
-    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let bin = lina_runner::stand_in(&scratch.0);
     let _runner = lina_runner::Runner::start(
         &scratch.0.join("machine"),

@@ -1,20 +1,18 @@
 //! The runner protocol (docs/api/runner.yaml): a work machine polls for a run, which renews the leases of the runs it
 //! holds, and reports each run's end under its claim. It authenticates by its machine token, not the app token. And
-//! the lost-machine rule, which the tick applies to a run whose lease ran out.
+//! the lost-machine rule, which its own tick applies to a run whose lease ran out.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use uuid::Uuid;
 
-use super::App;
-use crate::store::StoreError;
+use super::{App, Refusal};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
 
@@ -93,48 +91,31 @@ struct Report {
     head: Option<String>,
 }
 
-enum Refusal {
-    Unauthorized,
-    /// The claim does not hold the run: it was cancelled, lost or ended.
-    Stale,
-    Store,
+/// How often the lapsed leases are looked for.
+const TICK: Duration = Duration::from_secs(10);
+
+fn unauthorized() -> Refusal {
+    Refusal::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "the machine token is missing or wrong",
+    )
 }
 
-impl Refusal {
-    fn store(error: StoreError) -> Self {
-        turn::report(&error);
-        Self::Store
-    }
+/// The claim does not hold the run: it was cancelled, lost or ended.
+fn stale_claim() -> Refusal {
+    Refusal::new(
+        StatusCode::CONFLICT,
+        "stale_claim",
+        "the claim does not hold the run",
+    )
 }
 
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        let (status, code, message) = match self {
-            Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "the machine token is missing or wrong",
-            ),
-            Self::Stale => (
-                StatusCode::CONFLICT,
-                "stale_claim",
-                "the claim does not hold the run",
-            ),
-            Self::Store => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                turn::STORE_FAILED,
-            ),
-        };
-        let body = json!({"error": {"code": code, "message": message}});
-        (status, Json(body)).into_response()
-    }
-}
-
+/// Under `/api/lina/runner`, outside the app's token check.
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/api/lina/runner/poll", post(poll))
-        .route("/api/lina/runner/runs/{run}/end", post(end))
+        .route("/poll", post(poll))
+        .route("/runs/{run}/end", post(end))
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
@@ -142,7 +123,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(Refusal::Unauthorized)
+        .ok_or_else(unauthorized)
 }
 
 async fn poll(
@@ -175,7 +156,7 @@ async fn poll(
         })
         .await
         .map_err(Refusal::store)?
-        .ok_or(Refusal::Unauthorized)?;
+        .ok_or_else(unauthorized)?;
     if claimed.is_some() {
         app.store.appended();
     }
@@ -211,17 +192,26 @@ async fn end(
         })
         .await
         .map_err(Refusal::store)?
-        .ok_or(Refusal::Unauthorized)?;
+        .ok_or_else(unauthorized)?;
     if !ended {
-        return Err(Refusal::Stale);
+        return Err(stale_claim());
     }
     app.store.appended();
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Applies the lost-machine rule every TICK, the first at once.
+pub(super) async fn leases(app: Arc<App>) {
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        lost(&app).await;
+    }
+}
+
 /// The lost-machine rule: a running run whose lease ran out is rejected with cause lost, and its task's next attempt
 /// is queued for any machine with the same brief, in one commit.
-pub(super) async fn lost(app: &App) {
+async fn lost(app: &App) {
     let lost = app
         .store
         .shared(async |transaction| {
