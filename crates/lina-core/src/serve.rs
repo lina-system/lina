@@ -2,6 +2,11 @@
 //! that wait in each conversation, and the errors in the contract's `Error` shape.
 
 mod items;
+mod local;
+mod magpie;
+mod reports;
+mod settings;
+mod view;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -64,6 +69,8 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// The public key of the VAPID key in the environment when the core started; None when push is off.
+    push_key: Option<String>,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
     tickets: Tickets,
 }
@@ -128,7 +135,14 @@ enum Refusal {
     TooLong,
     UnknownAgent(AgentId),
     InvalidFilter,
+    InvalidRange,
     UnknownItem,
+    InvalidVersion,
+    UnknownReport,
+    InvalidLimit,
+    UnknownRevision,
+    InvalidRoute,
+    UnknownAvatar,
     Store,
 }
 
@@ -167,10 +181,45 @@ impl IntoResponse for Refusal {
                 "invalid_filter",
                 "conversation must be a uuid and limit a whole number above 0".to_owned(),
             ),
+            Self::InvalidRange => (
+                StatusCode::BAD_REQUEST,
+                "invalid_range",
+                "range must be today, 7d or 30d".to_owned(),
+            ),
             Self::UnknownItem => (
                 StatusCode::NOT_FOUND,
                 "unknown_item",
                 "no goal, task or wait has this id".to_owned(),
+            ),
+            Self::InvalidVersion => (
+                StatusCode::BAD_REQUEST,
+                "invalid_version",
+                "version must be a whole number from 1".to_owned(),
+            ),
+            Self::UnknownReport => (
+                StatusCode::NOT_FOUND,
+                "unknown_report",
+                "no report or version has this id".to_owned(),
+            ),
+            Self::InvalidLimit => (
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "limit must be a whole number from 1 to 500".to_owned(),
+            ),
+            Self::UnknownRevision => (
+                StatusCode::NOT_FOUND,
+                "unknown_revision",
+                "no settings revision has this number".to_owned(),
+            ),
+            Self::InvalidRoute => (
+                StatusCode::BAD_REQUEST,
+                "invalid_route",
+                r#"the body is {"labels": [text], "size": "S"|"M"|"L"|null}"#.to_owned(),
+            ),
+            Self::UnknownAvatar => (
+                StatusCode::NOT_FOUND,
+                "unknown_avatar",
+                "no picture for this agent".to_owned(),
             ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -198,6 +247,7 @@ pub async fn serve(
         waiting: Mutex::default(),
         stops: broadcast::Sender::new(STOPS),
         home,
+        push_key: local::push::public_key(),
         tickets: Tickets::new(ticket_life),
     });
     // One layer over the whole prefix, so a route added later cannot miss the token check.
@@ -205,8 +255,22 @@ pub async fn serve(
         .route("/agents", get(items::agents))
         .route("/agents/{agent}/talk", post(talk).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/agents/{agent}/avatar", get(local::avatar))
+        .route("/devices", get(local::devices))
+        .route("/status/checks", get(local::status_checks))
+        .route("/push/key", get(local::push_key))
         .route("/work/items", get(items::list))
         .route("/work/items/{id}", get(items::one))
+        .route("/reports", get(reports::list))
+        .route("/reports/{id}", get(reports::one))
+        .route("/work/settings", get(settings::current))
+        .route("/work/settings/history", get(settings::history))
+        .route("/work/settings/history/{rev}", get(settings::one))
+        .route("/work/settings/route", post(settings::route))
+        .route("/models/state", get(magpie::models_state))
+        .route("/quota", get(magpie::quota))
+        .route("/usage", get(magpie::usage))
+        .route("/work/settings/models", get(magpie::models))
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
