@@ -50,10 +50,10 @@ so. The default is `off`.
 
 | Event | When it fires | What its reply can do |
 | --- | --- | --- |
-| `pre_llm_call` | once a turn, after the turn starts and before its tools are offered and its first model request | veto the turn, or add context |
+| `pre_llm_call` | once a turn, after the turn starts and before its tools are offered and its first model request | veto the turn, or tell the model context in a row every later request carries |
 | `pre_tool_call` | for each call of a round that would run, before its question to the person; not for a call the core answered itself (a call id the conversation already has, or arguments that stay invalid), and for no call once a message waits to steer the turn ([talk.md](talk.md#a-message-while-a-turn-runs)) | block the call, or change its arguments |
 | `post_tool_call` | for each call that started, after the round's calls ran and before the results are stored, with its result; a call a steer kept from starting fires none | nothing |
-| `pre_verify` | when a reply with text and no calls would end a turn that edited files, at most 3 times a turn | keep the turn going |
+| `pre_verify` | when a reply with text and no calls would end a turn that edited files, at most 3 times a turn | keep the turn going with a row every later request carries |
 | `post_llm_call` | once for each turn that completed, a vetoed one too, after its `done` frame and the end of its stream | nothing |
 
 The calls of a round fire their tool events together; the hooks of one call run in order. A turn edited a file when a
@@ -98,13 +98,15 @@ A hook may print one JSON object on stdout; empty stdout says nothing.
 - `pre_llm_call`: a block in either dialect vetoes the turn. No model request is made, and the message is the turn's
   final answer, streamed as one message and stored as the reply of a halted round is; messages waiting to steer it
   stay for the next turn. Otherwise `{"context": "..."}` with text adds context: the contexts of the event's hooks,
-  joined by a blank line, follow a blank line after the text of the turn's opening message (its text part, when it has
-  images) in every request of that turn. The context is never stored, so the stored rows and every request of a later
-  turn stay as they were.
+  joined by a blank line, are stored before the turn's first request as a user row of the turn, under the first line
+  `[LINA hook]` and a blank line. Every later request of the conversation carries the row as stored, so a message
+  already sent never changes and the prompt cache holds; the opening message stays as the person sent it, and the
+  history does not show the row.
 - `pre_verify`: `action` or `decision` equal to `continue` or `block`, in any case, with a non-empty `message` or
   `reason` keeps the turn going. One transaction stores the reply and a user row of the turn that holds the trimmed
-  message under the first line `[LINA hook]`, and the turn makes its next request. Every hook of the event runs; the
-  first such reply in list order wins. The history shows the row as it shows a steer's.
+  message under the first line `[LINA hook]` and a blank line, and the turn makes its next request. Every hook of the
+  event runs; the first such reply in list order wins. As the context row, every later request carries it and the
+  history does not show it.
 - `post_tool_call` and `post_llm_call`: the reply is not read.
 
 ## Failures

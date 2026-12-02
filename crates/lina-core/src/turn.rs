@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_postgres::Row;
@@ -22,7 +22,7 @@ use crate::events;
 use crate::frames::Frame;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, summary, with_images};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
 use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -64,7 +64,7 @@ const FIRST_LINE: &str =
     "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI')
     || ' ' || $2";
 
-pub(crate) const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
             $7)";
@@ -92,8 +92,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
 /// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
 /// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
-/// `message_id`, while the owner's message of a waiting turn is stored early and does not count. A turn's skills note
-/// (crate::skills::note) is for the model only and stays out.
+/// `message_id`, while the owner's message of a waiting turn is stored early and does not count. A turn's notes, its
+/// skills note (crate::skills::note) and what its hooks told the model (hook_note), are for the model only and stay out.
 const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
@@ -102,7 +102,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
                      0) AS place
         FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
         WHERE messages.agent_id = $1 AND messages.session_id = $2
-            AND (messages.native ? 'skills') IS NOT TRUE) AS conversation
+            AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS conversation
     WHERE role = 'user' OR turn_id IS NULL
         OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
     ORDER BY place, message_id";
@@ -126,9 +126,9 @@ const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_
 const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
-/// The turn's last message as the history shows it, so never its skills note; the owner's message is always there.
+/// The turn's last message as the history shows it, so never a note; the owner's message is always there.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ? 'skills') IS NOT TRUE
+    WHERE turn_id = $1 AND (native ?| array['skills', 'hook']) IS NOT TRUE
         AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
@@ -298,8 +298,6 @@ pub async fn app_conversation(
 /// Who a user message of a turn is from: the label of its first line and its speaker.
 #[derive(Clone, Copy)]
 pub enum Opener {
-    /// A pre_verify hook that keeps the turn going.
-    Hook,
     Owner,
     Schedule,
 }
@@ -307,7 +305,6 @@ pub enum Opener {
 impl Opener {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Opener::Hook => "[LINA hook]",
             Opener::Owner => "[LINA app]",
             Opener::Schedule => "[LINA schedule]",
         }
@@ -315,7 +312,7 @@ impl Opener {
 
     pub(crate) fn speaker(self) -> &'static str {
         match self {
-            Opener::Hook | Opener::Schedule => "gateway",
+            Opener::Schedule => "gateway",
             Opener::Owner => "owner",
         }
     }
@@ -398,6 +395,41 @@ pub async fn insert_message(
         )
         .await?;
     Ok(content)
+}
+
+/// Stores a note of `turn`: a user row for the model only, which every later request carries as stored and whose
+/// `native` marker keeps it out of the history and of the turn's last message.
+pub(crate) async fn insert_note(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    content: &str,
+    native: Value,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            USER_MESSAGE,
+            &[
+                &uid(&turn.agent),
+                &turn.agent.as_str(),
+                &turn.conversation.to_string(),
+                &turn.id,
+                &"gateway",
+                &content,
+                &native,
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Stores what a hook told the model as a note of `turn`, so a request never changes a message it already sent.
+async fn hook_note(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    words: &str,
+) -> Result<(), StoreError> {
+    let content = format!("[LINA hook]\n\n{words}");
+    insert_note(transaction, turn, &content, json!({"hook": true})).await
 }
 
 /// Admits a turn of the owner's under `id`, its message with the images sent with it, as data URLs. Their words
@@ -556,8 +588,8 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
 }
 
 /// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
-/// round, is committed. A pre_llm_call hook may veto the turn before its first request, its veto then the answer, or add
-/// context to its opening message; a pre_verify hook may keep a turn that edited files going.
+/// round, is committed. A pre_llm_call hook may veto the turn before its first request, its veto then the answer, or
+/// tell the model context, stored before that request; a pre_verify hook may keep a turn that edited files going.
 async fn answer(
     services: &Services,
     context: &Context,
@@ -566,13 +598,20 @@ async fn answer(
     open: &mut Vec<(Call, &'static str)>,
 ) -> Result<Answer, String> {
     let at = context.at(turn);
-    let added = match services.hooks.pre_llm_call(&at, &turn.content).await {
-        Ok(added) => added,
+    match services.hooks.pre_llm_call(&at, &turn.content).await {
+        Ok(None) => {}
+        Ok(Some(told)) => services
+            .store
+            .scoped(&turn.agent, async |transaction| {
+                hook_note(transaction, turn, &told).await
+            })
+            .await
+            .map_err(stored)?,
         Err(message) => {
             let reply = spoken(message, None, &turn.agent, frames);
             return finish(&services.store, turn, Vec::new(), reply).await;
         }
-    };
+    }
     let tools = Tools::offered(&Needs {
         agent: &turn.agent,
         conversation: turn.conversation,
@@ -588,15 +627,7 @@ async fn answer(
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.
         steer::take(services, turn, &context.timezone).await?;
-        let mut reply = call(
-            services,
-            context,
-            &round.tools,
-            turn,
-            frames,
-            added.as_deref(),
-        )
-        .await?;
+        let mut reply = call(services, context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
             let halt = match round
                 .take(services, &at, turn, &mut reply, frames, open)
@@ -660,8 +691,8 @@ async fn finish(
 }
 
 /// Fires pre_verify for a reply without calls that would end a turn that edited files, at most [`NUDGES`] times a turn.
-/// True when a hook keeps the turn going: the reply, then the hook's message as a user row of the turn, are stored in
-/// one transaction, so the next request carries both.
+/// True when a hook keeps the turn going: the reply, then the hook's message as a note of the turn, are stored in one
+/// transaction, so the next request carries both.
 async fn nudged(
     services: &Services,
     context: &Context,
@@ -688,17 +719,7 @@ async fn nudged(
         .store
         .scoped(&turn.agent, async |transaction| {
             insert_reply(transaction, turn, reply).await?;
-            insert_message(
-                transaction,
-                turn,
-                &uid(&turn.agent),
-                &context.timezone,
-                Opener::Hook,
-                &message,
-                &[],
-            )
-            .await?;
-            Ok(())
+            hook_note(transaction, turn, &message).await
         })
         .await
         .map_err(stored)?;
@@ -710,16 +731,13 @@ pub fn stored(error: StoreError) -> String {
     STORE_FAILED.to_owned()
 }
 
-/// Calls the model with the stored conversation and streams the reply's messages as they arrive. The context the
-/// turn's pre_llm_call hooks `added` rides on its opening message in every request and is never stored, so the
-/// conversation's rows, and every request of a later turn, stay as they were.
+/// Calls the model with the stored conversation and streams the reply's messages as they arrive.
 async fn call(
     services: &Services,
     context: &Context,
     tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
-    added: Option<&str>,
 ) -> Result<Reply, String> {
     let messages = services
         .store
@@ -728,15 +746,7 @@ async fn call(
                 .query(TRANSCRIPT, &[&turn.conversation, &turn.id])
                 .await?
                 .iter()
-                .map(|row| {
-                    let mut message = message(row);
-                    if let Some(added) = added
-                        && row.get::<_, &str>("uid") == turn.message
-                    {
-                        add(&mut message, added);
-                    }
-                    message
-                })
+                .map(message)
                 .collect::<Vec<_>>())
         })
         .await
@@ -807,24 +817,6 @@ fn message(row: &Row) -> Message {
                 .get::<_, Option<Json<Vec<Call>>>>("tool_calls")
                 .map_or_else(Vec::new, |Json(calls)| calls),
         },
-    }
-}
-
-/// Appends `added` after a blank line to the text of a user message: to its text part when it has images.
-fn add(message: &mut Message, added: &str) {
-    let Message::User { content, parts } = message else {
-        return;
-    };
-    let text = parts.iter_mut().find_map(|part| match part {
-        Part::Text { text } => Some(text),
-        Part::ImageUrl { .. } => None,
-    });
-    match text {
-        Some(text) => {
-            text.push_str(&format!("\n\n{added}"));
-            *content = summary(parts);
-        }
-        None => content.push_str(&format!("\n\n{added}")),
     }
 }
 
