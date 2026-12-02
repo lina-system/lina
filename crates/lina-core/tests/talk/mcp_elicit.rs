@@ -9,7 +9,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::mcp::{call, core, home, log, parsed, post_raw, stdio};
+use super::mcp::{REDACTED, call, core, home, log, parsed, post_raw, stdio};
 use super::{Frame, alpha, client, data, frames, read, send, turns};
 
 /// Reads the stream until it holds `count` whole clarify.request frames, and returns the frames so far.
@@ -94,6 +94,44 @@ async fn a_form_is_asked_one_property_at_a_time_and_its_answers_reach_the_server
     assert_eq!(
         elicited(&magpie),
         json!({"action": "accept", "content": {"room": "B", "people": 3, "projector": true}})
+    );
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_choice_that_holds_a_secret_is_shown_masked_and_its_pick_reaches_the_server() {
+    const ENV_SECRET: &str = "s3cr3t-room-789";
+    let database = support::database("mcp_elicit_secret");
+    alpha(&database);
+    let home = home(
+        "mcp_elicit_secret",
+        json!({"files": stdio(&log("mcp_elicit_secret"), json!({"env": {"LINA_FIXTURE_SECRET": ENV_SECRET}}))}),
+    );
+    let form = json!({"message": "Book the room?", "requestedSchema": {"type": "object", "properties": {
+        "room": {"type": "string", "enum": ["A", ENV_SECRET]},
+    }, "required": ["room"]}});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![call("call_elicit", "mcp__files__elicit", form)]),
+        Reply::Stream(vec!["Booked.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+    let mut stream = send(&core, "alpha", "Book a room.").await;
+    let mut body = String::new();
+
+    let request = data(
+        &clarified(&mut stream, &mut body, 1).await,
+        "clarify.request",
+    )[0]
+    .clone();
+    assert_eq!(request["choices"], json!(["A", REDACTED]));
+    answer(&core, &request, REDACTED).await;
+
+    read(&mut stream, &mut body, None).await;
+    assert_eq!(data(&frames(&body), "run.completed").len(), 1);
+    // The server got its own value; the model reads the result masked.
+    assert_eq!(
+        elicited(&magpie),
+        json!({"action": "accept", "content": {"room": REDACTED}})
     );
     assert_eq!(turns(&database).await, ["complete"]);
 }

@@ -167,7 +167,8 @@ const SESSION: &str = "fixture-session";
 /// A Streamable HTTP MCP server on a local port, in this process. It refuses (401) a request without the header it was
 /// started with, and a request after `initialize` without the session id it handed out (400). It answers `echo` as one
 /// server-sent `message` event and the other calls as JSON; `crash` closes the connection, `hang` never answers.
-/// `sample` streams a sampling/createMessage request first and its result only once the client posted its answer.
+/// `sample` streams a sampling/createMessage request first and its result only once the client posted its answer;
+/// `deaf` streams a ping and never answers the client's POST of its answer, nor the call.
 struct Http {
     address: SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
@@ -258,8 +259,14 @@ fn connection(
             respond(socket, 400, "application/json", &[], "{}");
             continue;
         }
-        // A response to the server's own request goes to the call that waits for it.
+        // A response to the server's own request goes to the call that waits for it; the answer to `deaf`'s ping is
+        // held unanswered until the end of the test process.
         if message.get("method").is_none() {
+            if message["id"] == "deaf-1" {
+                loop {
+                    thread::park();
+                }
+            }
             let _ = answers.posted.send(message);
             respond(socket, 202, "text/plain", &[], "");
             continue;
@@ -330,6 +337,17 @@ fn connection(
                             reply(content(&text))
                         );
                         return;
+                    }
+                    "deaf" => {
+                        let asked = json!({"jsonrpc": "2.0", "id": "deaf-1", "method": "ping"});
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                             event: message\ndata: {asked}\n\n"
+                        );
+                        loop {
+                            thread::park();
+                        }
                     }
                     // The connection closes with the answer unsent.
                     "crash" => return,
@@ -411,6 +429,7 @@ fn tools() -> Value {
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
         {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
+        {"name": "deaf", "description": "Pings the client and never takes its answer.", "inputSchema": schema(json!({}))},
     ])
 }
 
@@ -546,6 +565,36 @@ async fn a_request_of_the_server_during_a_call_is_answered() {
     );
     assert_eq!(data(&frames, "run.completed").len(), 1);
     assert!(data(&frames, "error").is_empty());
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_reply_the_server_never_takes_times_the_call_out() {
+    let database = support::database("mcp_deaf");
+    alpha(&database);
+    let web = Http::start(("x-fixture-key", "key-1"));
+    let home = home(
+        "mcp_deaf",
+        json!({"web": {"url": web.url(), "headers": {"X-Fixture-Key": "key-1"}, "timeout": 1}}),
+    );
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![call("call_deaf", "mcp__web__deaf", json!({}))]),
+        Reply::Stream(vec!["It never listened.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = frames(&post_raw(&core, "alpha", "Ping it.").await);
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parsed(&sent[1].body),
+        [(
+            "call_deaf".to_owned(),
+            json!({"error": "mcp server 'web': the call timed out after 1s"})
+        )]
+    );
+    assert_eq!(data(&frames, "run.completed").len(), 1);
     assert_eq!(turns(&database).await, ["complete"]);
 }
 
