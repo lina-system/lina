@@ -126,7 +126,7 @@ paths:
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
             `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
-            waited has no `run.started`.
+            waited, or while its references were still being fetched, has no `run.started`.
           content:
             text/event-stream:
               schema:
@@ -196,7 +196,9 @@ paths:
       summary: Stop the agent's turns in the owner's app window. The core only.
       description: >
         Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as
-        interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays:
+        interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message
+        opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and
+        `done`. What a stopped turn had stored stays:
         the owner's message, and each tool call with its result. The text of a reply that was still streaming is not
         stored. A tool that was running is ended; a call that may have had an effect is stored with an
         `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests.
@@ -205,8 +207,9 @@ paths:
       responses:
         "204":
           description: >
-            The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing.
-            It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+            The stop was taken, whether or not a turn was running. With none running, none waiting, and no message
+            still fetching a reference, it changes nothing. It does not wait for the turn to end. The turn's own
+            stream says so with `run.cancelled`.
         "401":
           description: The session token is missing or wrong (`unauthorized`).
           content:
