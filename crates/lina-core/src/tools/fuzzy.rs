@@ -972,6 +972,33 @@ fn unicode_edit_plan(old: &str, new: &str) -> UnicodePlan {
     }
 }
 
+fn append_whole_form_or_replacement(
+    out: &mut String,
+    region: &[char],
+    orig_to_norm: &[usize],
+    replacement: &[char],
+    op: &Opcode,
+) {
+    let mut norm_at = op.i1;
+    let mut new_at = op.j1;
+    while norm_at < op.i2 {
+        let orig_idx = orig_to_norm.partition_point(|&pos| pos <= norm_at) - 1;
+        let form_start = orig_to_norm[orig_idx];
+        let form_end = orig_to_norm[orig_idx + 1];
+        if form_start == norm_at && form_end <= op.i2 {
+            out.push(region[orig_idx]);
+            new_at += form_end - form_start;
+            norm_at = form_end;
+        } else {
+            let overlap_end = form_end.min(op.i2);
+            let take = overlap_end - norm_at;
+            out.extend(&replacement[new_at..new_at + take]);
+            new_at += take;
+            norm_at = overlap_end;
+        }
+    }
+}
+
 /// Applies only the old -> new edits onto `region`'s original text, so a unicode_normalized match doesn't flatten the
 /// file's em-dashes and smart quotes.
 fn preserve_unicode_in_replacement(region: &str, new: String, plan: &UnicodePlan) -> String {
@@ -984,10 +1011,7 @@ fn preserve_unicode_in_replacement(region: &str, new: String, plan: &UnicodePlan
     for op in &plan.opcodes {
         match op.tag {
             Tag::Equal => {
-                // The original char owning norm index i1, even one inside a multi-char expansion (em-dash -> '--').
-                let orig_start = orig_to_norm.partition_point(|&pos| pos <= op.i1) - 1;
-                let orig_end = norm_end_to_orig(&orig_to_norm, orig_start, op.i2);
-                out.push_str(&slice(&region, orig_start, orig_end));
+                append_whole_form_or_replacement(&mut out, &region, &orig_to_norm, &plan.new, op)
             }
             Tag::Replace | Tag::Insert => out.extend(&plan.new[op.j1..op.j2]),
             Tag::Delete => {}
@@ -1428,15 +1452,52 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_boundary_inside_an_expansion_snaps_to_the_expansion() {
-        let done = replace("value = x\u{2014}y\n", "value = x--y", "value = x-@-y");
+    fn a_split_em_dash_is_replaced() {
+        let done = replace("a\u{2014}b\n", "a--b", "a-X-b");
         assert_eq!(done.strategy, "unicode_normalized");
-        assert_eq!(done.content, "value = x\u{2014}@\u{2014}y\n");
+        assert_eq!(done.content, "a-X-b\n");
 
-        // The same boundary class for a 3-char expansion (ellipsis -> '...').
+        let done = replace("value = x\u{2014}y\n", "value = x--y", "value = x-@-y");
+        assert_eq!(done.content, "value = x-@-y\n");
+    }
+
+    #[test]
+    fn a_split_ellipsis_is_replaced() {
         let done = replace("a\u{2026}b\n", "a...b", "a..X.b");
         assert_eq!(done.strategy, "unicode_normalized");
-        assert_eq!(done.content, "a\u{2026}X\u{2026}b\n");
+        assert_eq!(done.content, "a..X.b\n");
+    }
+
+    #[test]
+    fn an_unchanged_em_dash_stays_in_the_file() {
+        let done = replace("a\u{2014}b\n", "a--b", "a--c");
+        assert_eq!(done.content, "a\u{2014}c\n");
+    }
+
+    #[test]
+    fn an_edit_of_another_folded_character_uses_the_replacement() {
+        let singles = [
+            ('\u{201c}', "\""),
+            ('\u{201d}', "\""),
+            ('\u{2018}', "'"),
+            ('\u{2019}', "'"),
+            ('\u{2013}', "-"),
+            ('\u{2212}', "-"),
+            ('\u{00a0}', " "),
+            ('\u{202f}', " "),
+            ('\u{205f}', " "),
+            ('\u{3000}', " "),
+        ];
+        for (ch, expansion) in singles {
+            let content = format!("a{ch}b\n");
+            let done = replace(&content, &format!("a{expansion}b"), "aXb");
+            assert_eq!(done.content, "aXb\n", "U+{:04X}", ch as u32);
+        }
+        for ch in '\u{2000}'..='\u{200a}' {
+            let content = format!("a{ch}b\n");
+            let done = replace(&content, "a b", "aXb");
+            assert_eq!(done.content, "aXb\n", "U+{:04X}", ch as u32);
+        }
     }
 
     #[test]

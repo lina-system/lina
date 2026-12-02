@@ -4,7 +4,7 @@ Migration `0040_core_tool_calls.sql` adds `memory.tool_calls`.
 
 | Table | What it holds |
 | --- | --- |
-| `memory.tool_calls` | one tool call of a round, by conversation and call id, with its turn and state: `staged`, `done` or `unknown`. Its result is the call's tool row in `memory.messages` |
+| `memory.tool_calls` | one tool call of a round, by conversation and call id, with its turn, its tool name, whether it may have an effect (`writes`, migration `0064`) and its state: `staged`, `done` or `unknown`. Its result is the call's tool row in `memory.messages` |
 
 ## The tool round
 
@@ -55,6 +55,7 @@ Each tool has its own file under `tools/`. A new tool adds its file and one line
 - [`clarify`](tools/clarify.md)
 - [`patch`](tools/patch.md)
 - [`read_file`](tools/read_file.md)
+- [`report`](tools/report.md)
 - [`search_files`](tools/search_files.md)
 - [`terminal`](tools/terminal.md)
 - [`write_file`](tools/write_file.md)

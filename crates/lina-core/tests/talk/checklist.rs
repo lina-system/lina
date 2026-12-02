@@ -21,16 +21,6 @@ fn write(id: &str) -> Reply {
     Reply::Said(Vec::new(), vec![call(id, "checklist", &arguments)])
 }
 
-/// One item, as a write sends it.
-fn one(content: &str) -> Value {
-    json!([{"id": "1", "content": content, "status": "pending"}])
-}
-
-fn write_of(id: &str, list: &Value) -> Reply {
-    let arguments = json!({"items": list}).to_string();
-    Reply::Said(Vec::new(), vec![call(id, "checklist", &arguments)])
-}
-
 fn read(id: &str) -> Reply {
     Reply::Said(Vec::new(), vec![call(id, "checklist", "{}")])
 }
@@ -116,51 +106,51 @@ async fn a_checklist_is_written_then_read_then_answered() {
     );
 }
 
+fn stored_items(messages: &[(String, String, Option<i32>, Option<String>)], call: &str) -> Value {
+    let (_, content, ..) = messages
+        .iter()
+        .find(|(.., id)| id.as_deref() == Some(call))
+        .unwrap_or_else(|| panic!("no stored result of {call}"));
+    serde_json::from_str::<Value>(content).unwrap()["items"].clone()
+}
+
 #[tokio::test]
-async fn a_checklist_survives_a_restart_and_stays_in_its_conversation() {
+async fn a_checklist_written_in_one_turn_is_empty_on_the_next() {
+    let database = support::database("talk_checklist_next_turn");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        write("call_write"),
+        answer(),
+        read("call_read"),
+        answer(),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "Plan the change.").await;
+    post(&core, "alpha", "What is left?").await;
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(items(&sent[3].body, "call_read"), json!([]));
+    let (_, messages) = stored(&database).await;
+    assert_eq!(stored_items(&messages, "call_write"), three());
+}
+
+#[tokio::test]
+async fn a_restart_does_not_bring_a_checklist_back() {
     let database = support::database("talk_checklist_restart");
     alpha(&database);
-    database.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     let magpie = Magpie::start(vec![write("call_write"), answer()]);
     let core = Core::start(&database, &magpie);
     post(&core, "alpha", "Plan the change.").await;
     drop(core);
 
-    let magpie = Magpie::start(vec![
-        read("call_read"),
-        answer(),
-        read("call_beta"),
-        answer(),
-    ]);
+    let magpie = Magpie::start(vec![read("call_read"), answer()]);
     let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "What is left?").await;
-    post(&core, "beta", "What is left?").await;
-
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 4);
-    assert_eq!(items(&sent[1].body, "call_read"), three());
-    assert_eq!(items(&sent[3].body, "call_beta"), json!([]));
-}
-
-#[tokio::test]
-async fn a_replayed_call_id_does_not_roll_the_checklist_back() {
-    let database = support::database("talk_checklist_replay");
-    alpha(&database);
-    let (a, b) = (one("List A."), one("List B."));
-    // The third reply repeats the id of the first write, which the conversation already ran.
-    let magpie = Magpie::start(vec![
-        write_of("call_a", &a),
-        write_of("call_b", &b),
-        write_of("call_a", &a),
-        answer(),
-        read("call_read"),
-        answer(),
-    ]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Plan the change.").await;
     post(&core, "alpha", "What is left?").await;
 
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 6);
-    assert_eq!(items(&sent[5].body, "call_read"), b);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(items(&sent[1].body, "call_read"), json!([]));
+    let (_, messages) = stored(&database).await;
+    assert_eq!(stored_items(&messages, "call_write"), three());
 }
