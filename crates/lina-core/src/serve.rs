@@ -35,6 +35,9 @@ use crate::model::Magpie;
 use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
+
+/// Ends every running terminal command with its group; `main` calls it as the core shuts down.
+pub use crate::tools::end_terminals;
 use crate::turn::{self, Services};
 
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so

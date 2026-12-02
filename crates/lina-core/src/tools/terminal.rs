@@ -8,7 +8,7 @@ mod group;
 mod output;
 mod sandbox;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -52,6 +52,21 @@ const PREVIEW: usize = 120;
 
 /// What the model reads when a write outside the scratch folder was refused, or is put to the person.
 const HAND_OFF: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
+
+/// The process group of every command that runs, or whose group the call still ends. Process-wide, as the groups are
+/// this process's children whichever core state started them.
+static GROUPS: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
+
+/// Ends the group of every command that runs, each with the grace and kill of a stop, together. It blocks; the core
+/// calls it as it shuts down.
+pub fn end_terminals() {
+    let groups: Vec<Pid> = lock(&GROUPS).iter().copied().collect();
+    thread::scope(|scope| {
+        for group in groups {
+            scope.spawn(move || group::end_group(group));
+        }
+    });
+}
 
 /// Where a conversation's shell stands between two commands.
 #[derive(Clone)]
@@ -194,10 +209,16 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let sandboxed = ruleset.is_some();
-    if let Some(ruleset) = ruleset {
-        // SAFETY: restrict makes two syscalls and allocates nothing, so it is safe between fork and exec.
-        unsafe { bash.pre_exec(move || ruleset.restrict()) };
-    }
+    let core = std::process::id();
+    // SAFETY: both make a few syscalls and allocate nothing, so they are safe between fork and exec.
+    unsafe {
+        bash.pre_exec(move || {
+            group::die_with(core)?;
+            ruleset
+                .as_ref()
+                .map_or(Ok(()), |ruleset| ruleset.restrict())
+        })
+    };
     let child = bash.spawn();
     let child = match child {
         Ok(child) => child,
@@ -249,9 +270,14 @@ impl Drop for Running {
         // Without a thread the group is left running; nothing else here could end it.
         let _ = thread::Builder::new()
             .name("terminal-end".into())
-            .spawn(move || match shell {
-                Some(shell) => group::end(shell),
-                None => group.into_iter().for_each(group::end_group),
+            .spawn(move || {
+                match shell {
+                    Some(shell) => group::end(shell),
+                    None => group.into_iter().for_each(group::end_group),
+                }
+                if let Some(group) = group {
+                    lock(&GROUPS).remove(&group);
+                }
             });
     }
 }
@@ -269,6 +295,9 @@ async fn follow(
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
+    if let Some(group) = group {
+        lock(&GROUPS).insert(group);
+    }
     let mut running = Running {
         shell: Some(child),
         group,
@@ -307,7 +336,11 @@ async fn follow(
     // What the command left in its group ends with the call. Awaited, so the result comes once it ended; dropped
     // meanwhile, the blocking task still runs to its end.
     if let Some(group) = running.group.take() {
-        let _ = tokio::task::spawn_blocking(move || group::end_group(group)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            group::end_group(group);
+            lock(&GROUPS).remove(&group);
+        })
+        .await;
     }
     Ok((status, state))
 }

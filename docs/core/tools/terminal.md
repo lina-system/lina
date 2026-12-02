@@ -24,6 +24,10 @@ goal session, a goal session to a worker. A command that finishes ends with its 
 the background gets SIGTERM, and SIGKILL when the group has not emptied after one second. The result comes once the
 group ended.
 
+The core's shutdown (SIGTERM or SIGINT) ends the group of every command still running the same way before the core
+exits. On Linux the shell also asks before it starts to be killed when the core dies, so a core that crashes leaves no
+shell behind; what the shell started by then is not covered by that request.
+
 The shell writes only to the conversation's scratch folder, `scratch/<conversation>` in the LINA home, which is also
 its `TMPDIR`. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
 starts and hold for everything it runs. It reads and runs as before, it may write to `/dev/null`, and any other write

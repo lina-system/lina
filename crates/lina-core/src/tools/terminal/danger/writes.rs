@@ -5,7 +5,7 @@
 //! model's mistakes, not a security boundary.
 
 use super::scan::{command_starts, read_word, skip_space, strip_word_syntax};
-use super::words::{is_assignment, redirection_len};
+use super::words::{command_words, redirection_len};
 
 /// Commands that write to every path argument.
 const WRITERS: &[&str] = &[
@@ -59,13 +59,18 @@ const SUBCOMMANDS: &[(&[&str], &[&str])] = &[
 /// Whether any command in `text` redirects output, or runs a writer, builder or installer, outside
 /// `scratch`.
 pub(super) fn leaves(text: &str, scratch: &str) -> bool {
+    let runs: Vec<usize> = command_words(text)
+        .into_iter()
+        .map(|(start, _)| start)
+        .collect();
     command_starts(text)
         .into_iter()
-        .any(|start| command_leaves(text, start, scratch))
+        .any(|start| command_leaves(text, start, &runs, scratch))
 }
 
-/// One command: its output redirections as the walk meets them, then its words as a whole.
-fn command_leaves(text: &str, start: usize, scratch: &str) -> bool {
+/// One command: its output redirections as the walk meets them, then what it runs. `runs` are the starts of the words
+/// that run, past wrappers such as `env`, `exec` or `timeout 30`, so the last of them in the command is what it runs.
+fn command_leaves(text: &str, start: usize, runs: &[usize], scratch: &str) -> bool {
     let mut words = Vec::new();
     let mut pos = start;
     while pos < text.len() {
@@ -84,9 +89,16 @@ fn command_leaves(text: &str, start: usize, scratch: &str) -> bool {
             break;
         }
         pos = word_end;
-        words.push(strip_word_syntax(&text[word_start..word_end]));
+        words.push((word_start, strip_word_syntax(&text[word_start..word_end])));
     }
-    words_leave(&words, scratch)
+    let Some(run) = words.iter().rposition(|(at, _)| runs.contains(at)) else {
+        return false;
+    };
+    let args: Vec<&str> = words[run + 1..]
+        .iter()
+        .map(|(_, word)| word.as_str())
+        .collect();
+    words_leave(basename(&words[run].1), &args, scratch)
 }
 
 /// The length and bare operator (`>`, `>>`, `>&`, `<<`, ...) of a redirection at the start of `text`,
@@ -112,21 +124,8 @@ fn writes(op: &str, target: &str) -> bool {
     }
 }
 
-/// The command's words, past `NAME=value` assignments and `sudo`, against the tables.
-fn words_leave(words: &[String], scratch: &str) -> bool {
-    let mut words = words
-        .iter()
-        .map(String::as_str)
-        .skip_while(|w| is_assignment(w));
-    let Some(first) = words.next() else {
-        return false;
-    };
-    let (name, args): (&str, Vec<&str>) = if basename(first) == "sudo" {
-        let mut rest = words.skip_while(|w| w.starts_with('-'));
-        (rest.next().map_or("", basename), rest.collect())
-    } else {
-        (basename(first), words.collect())
-    };
+/// What a command runs, `name` with `args`, against the tables.
+fn words_leave(name: &str, args: &[&str], scratch: &str) -> bool {
     if BUILDERS.contains(&name) {
         return true;
     }
@@ -134,15 +133,15 @@ fn words_leave(words: &[String], scratch: &str) -> bool {
         return args
             .iter()
             .any(|a| a.starts_with("-i") || *a == "--in-place")
-            && any_outside(&args, scratch);
+            && any_outside(args, scratch);
     }
     if WRITERS.contains(&name) {
-        return any_outside(&args, scratch);
+        return any_outside(args, scratch);
     }
     SUBCOMMANDS
         .iter()
         .find(|(names, _)| names.contains(&name))
-        .is_some_and(|(_, subcommands)| subcommand(&args).is_some_and(|s| subcommands.contains(&s)))
+        .is_some_and(|(_, subcommands)| subcommand(args).is_some_and(|s| subcommands.contains(&s)))
 }
 
 fn basename(word: &str) -> &str {
