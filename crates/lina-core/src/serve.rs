@@ -1,6 +1,6 @@
 //! What the core serves the app under `/api/lina`: the talk route and its stop path, the work view's reads, the report
-//! read and the events socket, behind one token check; the turns that wait in each conversation, and the errors in
-//! the contract's `Error` shape.
+//! read and the events socket, behind one token check that the socket also passes with a one-time ticket; the turns
+//! that wait in each conversation, and the errors in the contract's `Error` shape.
 
 mod items;
 
@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
@@ -66,6 +66,57 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
+    tickets: Tickets,
+}
+
+/// 32 random bytes, hex-encoded, each kept with the instant it stops working.
+struct Tickets {
+    life: Duration,
+    open: Mutex<HashMap<String, Instant>>,
+}
+
+#[derive(Serialize)]
+struct IssuedTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
+impl Tickets {
+    fn new(life: Duration) -> Self {
+        Self {
+            life,
+            open: Mutex::default(),
+        }
+    }
+
+    async fn issue(&self) -> IssuedTicket {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("the system random source");
+        let mut ticket = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            ticket.push_str(&format!("{byte:02x}"));
+        }
+        let mut open = self.open.lock().await;
+        let now = Instant::now();
+        // A ticket nobody redeems would stay until restart.
+        open.retain(|_, end| now < *end);
+        open.insert(ticket.clone(), now + self.life);
+        IssuedTicket {
+            ticket,
+            expires_in: self.life.as_secs(),
+        }
+    }
+
+    async fn redeem(&self, ticket: Option<&str>) -> bool {
+        let Some(ticket) = ticket else {
+            return false;
+        };
+        matches!(
+            self.open.lock().await.remove(ticket),
+            Some(end) if Instant::now() < end
+        )
+    }
 }
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
@@ -146,6 +197,7 @@ pub async fn serve(
     model: Magpie,
     token: String,
     home: PathBuf,
+    ticket_life: Duration,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
@@ -154,6 +206,7 @@ pub async fn serve(
         waiting: Mutex::default(),
         stops: broadcast::Sender::new(STOPS),
         home,
+        tickets: Tickets::new(ticket_life),
     });
     // One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
@@ -163,6 +216,7 @@ pub async fn serve(
         .route("/work/items", get(items::list))
         .route("/work/items/{id}", get(items::one))
         .route("/reports/{id}", get(report))
+        .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -194,20 +248,22 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-/// A browser cannot set a header on a WebSocket, so the socket alone also takes the token as `?token=`, until its
-/// ticket (lina#1366). The nest has stripped `/api/lina` from the path this sees. It runs before the upgrade, so a
-/// request without the token is answered 401 whether or not it asks for one.
+/// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
+/// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
+/// credential. This runs before the upgrade, so a request with neither the header nor a live ticket is answered 401.
 async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    let socket_token = (request.uri().path() == "/events")
-        .then(|| query(request.uri(), "token"))
+    let ticket = (request.uri().path() == "/events")
+        .then(|| query(request.uri(), "ticket"))
         .flatten();
-    if holds_token(&app, header_token(&request))
-        || holds_token(&app, socket_token.as_deref().map(str::as_bytes))
-    {
+    if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::Unauthorized.into_response()
     }
+}
+
+async fn issue_ticket(State(app): State<Arc<App>>) -> Json<IssuedTicket> {
+    Json(app.tickets.issue().await)
 }
 
 async fn talk(
