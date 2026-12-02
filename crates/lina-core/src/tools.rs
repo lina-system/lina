@@ -19,11 +19,13 @@ use std::time::Duration;
 
 use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 pub use terminal::Shells;
 
 use crate::ask::Question;
+use crate::frames::Frame;
 use crate::turn::{Services, Turn};
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
@@ -77,7 +79,10 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
     pub conversation: Uuid,
+    /// The turn's frames, where an MCP call asks the person a server's questions.
+    pub frames: &'a UnboundedSender<Frame>,
     pub services: &'a Services,
     pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
@@ -87,7 +92,8 @@ pub struct Needs<'a> {
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
     home: PathBuf,
-    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it.
+    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it;
+    /// the wait for a form an MCP server sends during its call is.
     limit: Duration,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,
@@ -105,7 +111,7 @@ impl Tools {
 
     /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
     /// name order.
-    pub fn offered(needs: &Needs) -> Self {
+    pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         checklist::register(&mut tools, needs);
         clarify::register(&mut tools);
@@ -115,7 +121,7 @@ impl Tools {
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
-        needs.services.servers.register(&mut tools);
+        needs.services.servers.register(&mut tools, needs).await;
         tools
     }
 

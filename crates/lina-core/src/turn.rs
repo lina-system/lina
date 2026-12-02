@@ -6,6 +6,7 @@
 use std::error::Error as _;
 use std::iter;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -116,7 +117,7 @@ pub struct Services {
     pub home: PathBuf,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
-    pub questions: Questions,
+    pub questions: Arc<Questions>,
     /// The MCP servers started before the core listened; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
@@ -434,12 +435,15 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(Tools::offered(&Needs {
+    let tools = Tools::offered(&Needs {
         conversation: turn.conversation,
+        frames,
         services,
         turn,
         workdir: context.workdir.clone(),
-    }));
+    })
+    .await;
+    let mut round = Round::new(tools);
     let mut said = Vec::new();
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.
