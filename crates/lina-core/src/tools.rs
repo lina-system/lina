@@ -16,7 +16,7 @@ mod report;
 mod routine_set;
 mod search;
 mod search_files;
-mod terminal;
+pub(crate) mod terminal;
 mod v4a;
 mod write_file;
 mod write_policy;

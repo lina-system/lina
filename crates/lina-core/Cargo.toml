@@ -35,6 +35,7 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve
 sha2 = "0.10.9"
 # The digest generation of p256 and hkdf, whose SHA-256 Web Push derives its keys with; `sha2` above is the older one.
 sha2-0-11 = { package = "sha2", version = "0.11.2" }
+shlex = "2.0.1"
 subtle = "2.6.1"
 thiserror = "2.0.18"
 # One feature to a line, in name order: two changes that each add one do not meet on the same line.

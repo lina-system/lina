@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
 
+use lina_core::hooks::Hooks;
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
@@ -26,8 +27,8 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]
-                       [--tool-limit <seconds>] [--web-seed on|off]";
+                       [--owner-login <login>] [--safe-mode on|off] [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -87,6 +88,8 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     owner: Owner,
+    /// Whether the core runs no shell hook and sends no webhook.
+    safe_mode: bool,
     ticket_life: Duration,
     tool_limit: Duration,
     /// Whether a home without an mcp.json is given the default web servers.
@@ -101,6 +104,15 @@ fn names(list: &str) -> Vec<String> {
         .collect()
 }
 
+/// The value of an `on|off` flag.
+fn switch(value: &str) -> Result<bool, Error> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(Error::Usage),
+    }
+}
+
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
@@ -110,6 +122,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         login: String::new(),
         tailscale: "tailscale".to_owned(),
     };
+    let mut safe_mode = false;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     let mut web_seed = true;
@@ -130,6 +143,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
             "--owner-login" => value.clone_into(&mut owner.login),
+            "--safe-mode" => safe_mode = switch(value)?,
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -139,13 +153,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 tool_limit = Duration::from_secs(seconds);
             }
-            "--web-seed" => {
-                web_seed = match value {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(Error::Usage),
-                };
-            }
+            "--web-seed" => web_seed = switch(value)?,
             _ => return Err(Error::Usage),
         }
     }
@@ -153,6 +161,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
+        safe_mode,
         ticket_life,
         tool_limit,
         web_seed,
@@ -187,6 +196,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         lina_core::web::seed(&home)?;
     }
     let servers = Servers::start(&home).await;
+    let hooks = Hooks::read(&home, flags.safe_mode);
     let listener = TcpListener::bind(flags.listen).await?;
     // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
     // action, which would leave the commands of the terminal running.
@@ -195,6 +205,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
+        hooks,
         lease: flags.lease,
         model,
         owner: flags.owner,

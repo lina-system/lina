@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
+use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
 use crate::point::Pointer;
@@ -138,6 +139,8 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub struct Services {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// The shell hooks of the home, run around each tool call.
+    pub hooks: Hooks,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
