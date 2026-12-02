@@ -1,5 +1,6 @@
-"""Reports for the client API (lina#263, schema ``docs/api/work-client.yaml``): ``GET /api/lina/reports/{id}``,
-``GET /api/lina/reports?card=&goal=`` and the report's page, ``GET /reports/{id}/page``, plain HTML for a
+"""Reports for the client API (lina#263, schema ``docs/api/work-client.yaml``, plus the ``card``, ``goal`` and
+``page`` the running app still reads): ``GET /api/lina/reports/{id}``, ``GET /api/lina/reports?card=&goal=`` and
+the report's page, ``GET /reports/{id}/page``, plain HTML for a
 browser opening the link a chat message carries. The page is outside ``/api`` on purpose: the dashboard's auth gate
 answers a signed-out ``/api`` request with JSON, which a page without script cannot follow, and sends any other path
 to the sign-in with the page kept as the return address. Mounted through ``lina_models.router`` like ``lina_board``, so
@@ -41,7 +42,8 @@ def _page_admitted(request: Request) -> bool:
 
 def summary_json(report) -> dict:
     return {"id": report.report_id, "title": report.title, "summary": report.summary, "agent": report.agent,
-            "card": report.card, "goal": report.goal, "private": report.private, "version": report.version,
+            "card": report.card, "goal": report.goal, "item_id": report.goal, "private": report.private,
+            "version": report.version,
             "createdAt": report.created_at, "updatedAt": report.updated_at, "page": report.page_path()}
 
 

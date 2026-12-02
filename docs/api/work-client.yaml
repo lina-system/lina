@@ -165,8 +165,11 @@ paths:
         "404":
           description: No such card.
   # Reports (lina#263): served by hermes_cli/web_routers/lina_reports.py under /api/lina, behind the same dashboard
-  # auth gate. tests/hermes_cli/test_lina_reports_api.py validates served JSON against these schemas. An update is
-  # announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent).
+  # auth gate. That relay still answers `card`, `goal` and `page` beside the fields below, and
+  # tests/hermes_cli/test_lina_reports_api.py validates the rest of its JSON against these schemas. The Rust core
+  # (`lina-core serve`) serves GET /reports/{id} with the newest body (lina#1364), validated by
+  # crates/lina-core/tests/talk.rs. An update is announced on GET /api/lina/events as source `reports`
+  # (docs/api/board-client.yaml ChangeEvent).
   /reports:
     servers:
       - url: /api/lina
@@ -218,9 +221,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/Report"
         "404":
-          description: No such report or version, or a private report and the request is not the owner's session.
+          description: >
+            No such report or version, or a private report and the request is not the owner's session. The core
+            answers `unknown_report` as `{error: {code, message}}`.
+        "500":
+          description: >
+            The core only. The store cannot be read (`store_error`), as `{error: {code, message}}`.
         "503":
-          description: The store cannot be read.
+          description: The relay only. The store cannot be read.
   /reports/{id}/page:
     servers:
       - url: /
@@ -910,9 +918,10 @@ components:
       type: object
       additionalProperties: false
       description: >
-        One report without its body. The app's report card (lina-app#50) shows `title`, `summary`, `agent`,
-        `updatedAt` and `version`, and opens `page` or GET /reports/{id}.
-      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page]
+        One report without its body. A chat message points at it by its `ref` (`docs/api/talk-client.yaml`
+        MessageRef). The app's report card (lina-app#50) shows `title`, `summary`, `agent`, `updatedAt` and
+        `version`, and opens GET /reports/{id}.
+      required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -925,12 +934,10 @@ components:
         agent:
           type: string
           description: The agent that wrote it.
-        card:
+        item_id:
           type: string
           nullable: true
-        goal:
-          type: string
-          nullable: true
+          description: The item of the work view the report belongs to, or null.
         private:
           type: boolean
           description: Written from the owner's private material; served only to the owner's session.
@@ -941,9 +948,6 @@ components:
           type: integer
         updatedAt:
           type: integer
-        page:
-          type: string
-          description: The page's path on this server (GET /reports/{id}/page).
     ReportList:
       type: object
       additionalProperties: false
@@ -972,8 +976,8 @@ components:
       description: >
         A report: the ReportSummary fields, the body of `shownVersion` (markdown; `title` and `summary` are that
         version's too) and every version's number, time and line.
-      required: [id, title, summary, agent, card, goal, private, version, createdAt, updatedAt, page, body,
-                 shownVersion, versions]
+      required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt, body, shownVersion,
+                 versions]
       properties:
         id:
           type: string
@@ -983,10 +987,7 @@ components:
           type: string
         agent:
           type: string
-        card:
-          type: string
-          nullable: true
-        goal:
+        item_id:
           type: string
           nullable: true
         private:
@@ -997,8 +998,6 @@ components:
           type: integer
         updatedAt:
           type: integer
-        page:
-          type: string
         body:
           type: string
         shownVersion:
@@ -1007,15 +1006,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReportVersion"
-    ReportReference:
-      type: string
-      pattern: "^\\[\\[report:rep_[0-9a-f]{12}\\|[^|\\s]+\\|.+\\]\\]$"
-      description: >
-        A chat message's reference to a report: a line of its own, `[[report:<id>|<page address>|<summary>]]`,
-        that the `report` tool returns (gateway/report_reference.py). Fields: `id` the report's id, `page` the page
-        address (the dashboard's public URL and /reports/{id}/page), `summary` its one line. A client with
-        report cards shows a card for the line and reads GET /reports/{id}; a platform without cards (Telegram)
-        sends the summary line and the page link instead. The report's body is never in the message.
     AnswerResult:
       type: object
       additionalProperties: false
