@@ -376,14 +376,19 @@ impl Server {
     }
 }
 
-/// What the model reads of a tools/call result: the text parts joined, an error when the server says so.
+/// What the model reads of a tools/call result: the text of its text parts and embedded resources joined, an error when
+/// the server says so.
 fn outcome_of(result: &Value) -> Value {
     let text = result["content"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
+        .filter_map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str(),
+            // An embedded resource's text is the tool's answer as much as a text part is.
+            Some("resource") => part["resource"]["text"].as_str(),
+            _ => None,
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if result["isError"].as_bool() == Some(true) {
@@ -445,6 +450,20 @@ mod tests {
         assert_eq!(first, "mcp__s__get_item");
         assert_ne!(second, first);
         assert!(second.starts_with("mcp__s__get_item_") && second.len() <= MAX_NAME);
+    }
+
+    #[test]
+    fn the_text_of_an_embedded_resource_is_read_like_a_text_part() {
+        let result = json!({"content": [
+            {"type": "text", "text": "summary"},
+            {"type": "resource", "resource": {"uri": "mem://report", "text": "report contents"}},
+            {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+        ]});
+
+        assert_eq!(
+            outcome_of(&result),
+            json!({"result": "summary\nreport contents"})
+        );
     }
 
     #[test]
