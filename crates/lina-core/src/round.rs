@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::ask::{Question, Questions};
+use crate::ask::{Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
 use crate::model::Call;
 use crate::store::{StoreError, Transaction};
@@ -43,6 +43,9 @@ const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result wa
 const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
 
 const REJECTED: &str = r#"{"error":"The person rejected this call in the app, so it did not run. Do not retry it, and do not reach the same outcome another way."}"#;
+
+const SAID: &str = "The person answered the approval request in words instead of approving or rejecting it, so the \
+                    call did not run. Act on what they said.";
 
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
@@ -161,10 +164,15 @@ impl Round {
             }
         }
 
+        let steered = || services.steers.waits(turn.conversation);
         // Asked while `open` is empty: nothing runs while a question waits, so a stop there stores no outcome_unknown row.
-        let mut replies = self
-            .ask(&services.questions, turn, frames, &mut calls)
-            .await;
+        // No call runs once the person steered, so none asks.
+        let mut replies = if steered() {
+            vec![None; calls.len()]
+        } else {
+            self.ask(&services.questions, turn, frames, &mut calls)
+                .await
+        };
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
@@ -183,7 +191,7 @@ impl Round {
             .collect();
         let results = self
             .tools
-            .run(&named, |index, progress| {
+            .run(&named, steered, |index, progress| {
                 let (call, arguments, _) = &calls[runs[index]];
                 let call = ToolCall {
                     call_id: call.id.clone(),
@@ -255,8 +263,8 @@ impl Round {
     }
 
     /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
-    /// rejected call gets the refusal as its answer and never runs; the answer to a Clarify question comes back at its
-    /// call's index, for the call's body.
+    /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
+    /// words; the answer to a Clarify question comes back at its call's index, for the call's body.
     async fn ask(
         &self,
         questions: &Questions,
@@ -273,17 +281,23 @@ impl Round {
             replies.push(match question {
                 None => None,
                 Some(Question::Approval { target, summary }) => {
-                    let approved = questions
+                    match questions
                         .approval(turn, &call.name, arguments, &target, &summary, frames)
-                        .await;
-                    if !approved {
-                        *answer = Some(REJECTED.to_owned());
+                        .await
+                    {
+                        Verdict::Approved => {}
+                        Verdict::Rejected => *answer = Some(REJECTED.to_owned()),
+                        Verdict::Said(text) => {
+                            *answer = Some(json!({"error": SAID, "said": text}).to_string());
+                        }
                     }
                     None
                 }
-                Some(Question::Clarify { question, choices }) => {
-                    Some(questions.clarify(question, choices, frames).await)
-                }
+                Some(Question::Clarify { question, choices }) => Some(
+                    questions
+                        .clarify(turn.conversation, question, choices, frames)
+                        .await,
+                ),
             });
         }
         replies
