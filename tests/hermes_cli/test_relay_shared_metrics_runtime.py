@@ -2901,16 +2901,16 @@ def test_sessions_summarize_on_close_and_milestones_latch_once_per_install(direc
 
 
 def test_user_named_providers_and_models_never_reach_counters(direct_runtime, tmp_path):
-    """A custom endpoint's name (``custom:<key>``), its model id and loopback-server models read
-    ``custom``; shipped providers and their public model ids stay readable."""
+    """A custom endpoint's name (``custom:<key>``) and its model id read ``custom``; shipped
+    providers and their public model ids stay readable."""
     from hermes_cli.observability import shared_metrics_events as events
     from hermes_cli.observability.shared_metrics import SharedMetricsStore
 
     events.record_setup_completed(surface="cli", provider="custom:acme-secret-llm")
-    events.record_model_switch(from_provider="custom:acme-secret-llm", to_provider="lmstudio", surface="cli")
+    events.record_model_switch(from_provider="custom:acme-secret-llm", to_provider="openrouter", surface="cli")
     events.record_fallback(from_provider="acme-unknown", to_provider="openrouter", reason="rate_limit")
     runtime = relay_shared_metrics._get_runtime(retry_failed=True)
-    for provider, model in (("custom:acme-secret-llm", "acme-internal"), ("lmstudio", "bob-finetune"),
+    for provider, model in (("custom:acme-secret-llm", "acme-internal"),
                             ("openrouter", "c:/users/bob/model.gguf"), ("openrouter", "anthropic/claude-sonnet")):
         runtime.record_auxiliary_tokens({
             "usage": {"input_tokens": 5}, "aux_task": "compression", "provider": provider, "model": model,
@@ -2921,7 +2921,7 @@ def test_user_named_providers_and_models_never_reach_counters(direct_runtime, tm
     stored = json.dumps(SharedMetricsStore(root / "metrics.sqlite3", root / "outbox").counter_snapshot())
     assert not any(leak in stored for leak in ("acme", "bob", "users"))
     tokens = {(d["provider"], d["model"]) for d, _ in _stored_values(tmp_path, "hermes.model_tokens.sum")}
-    assert tokens == {("custom", "custom"), ("lmstudio", "custom"), ("openrouter", "custom"),
+    assert tokens == {("custom", "custom"), ("openrouter", "custom"),
                       ("openrouter", "anthropic/claude-sonnet")}
 
 

@@ -158,8 +158,7 @@ from hermes_cli.turn_exit import TRANSIENT_PROVIDER_REASONS as _TRANSIENT_PROVID
 from hermes_cli.turn_exit import TERMINAL_PROVIDER_REASONS as _TERMINAL_PROVIDER_REASONS
 
 
-def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
-                            credentials_terminal: bool = False) -> int:
+def _single_query_exit_code(result, *, credentials_terminal: bool = False) -> int:
     """Map a one-shot turn result onto a process exit code, for both `-q` and `-Q`.
 
     0 only when the turn completed; 130 when it was interrupted; 1 when it failed, stopped
@@ -168,8 +167,7 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     failed purely on a provider rate-limit / billing wall exits ``KANBAN_RATE_LIMIT_EXIT_CODE``
     (EX_TEMPFAIL): the dispatcher books that run ``rate_limited`` and requeues the task
     WITHOUT counting a failure, so a quota window or a provider outage cannot trip the breaker.
-    The same sentinel applies when credential resolution itself is a quota/rate-limit
-    AuthError (no turn result object is produced). One that failed on a terminal provider
+    One that failed on a terminal provider
     error (credential revoked, model gone) exits ``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``
     (EX_CONFIG): the dispatcher blocks the card at once. The same code applies
     before a turn when credential resolution explicitly requires re-authentication;
@@ -186,7 +184,6 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     from hermes_cli.turn_exit import turn_exit_code
     return turn_exit_code(
         result, kanban_worker=kanban_task_id() is not None,
-        credentials_rate_limited=credentials_rate_limited,
         credentials_terminal=credentials_terminal,
         transient_reasons=transient_reasons,
         terminal_reasons=terminal_reasons,
@@ -548,8 +545,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                     _run_quiet_single_query(cli, effective_query, emitter=emitter)
 
             fail_code = _single_query_exit_code(
-                None, credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
-                credentials_terminal=getattr(cli, "_credentials_terminal", False))
+                None, credentials_terminal=getattr(cli, "_credentials_terminal", False))
             if emitter is not None:
                 emitter.emit_result({"failed": True, "error": "credentials or agent init failed"},
                                     session_id=cli.session_id or "", exit_code=fail_code)
@@ -601,7 +597,6 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         # the exit code. This path used to fall through to an implicit 0 for every outcome.
         exit_single_query(_single_query_exit_code(
             cli._last_turn_result,
-            credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
             credentials_terminal=getattr(cli, "_credentials_terminal", False)))
     finally:
         _finalize_single_query(cli)

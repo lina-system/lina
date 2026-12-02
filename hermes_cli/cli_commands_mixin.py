@@ -1991,12 +1991,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         from cli import CLI_CONFIG, _parse_reasoning_config
         from agent.reasoning_effort import effort_display_label
         raw = _command_arg(cmd)
-        _route = (getattr(self, "provider", None), getattr(self, "model", None),
-                  getattr(getattr(self, "agent", None), "api_mode", None))
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
-                     if rc.get("enabled") is False else effort_display_label(rc.get("effort", "medium"), *_route))
+                     if rc.get("enabled") is False else effort_display_label(rc.get("effort", "medium")))
             display_state = _t("reasoning.display_on") if self.show_reasoning else _t("reasoning.display_off")
             full_state = (_t("reasoning.full_state_full") if getattr(self, "reasoning_full", False)
                           else _t("reasoning.full_state_clamped"))
@@ -2031,7 +2029,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             if not isinstance(CLI_CONFIG.get("agent"), dict):
                 CLI_CONFIG["agent"] = {}
             CLI_CONFIG["agent"]["reasoning_effort"] = arg
-        _cp(_accent_line(_t("reasoning.effort_set", effort=effort_display_label(arg, *_route),
+        _cp(_accent_line(_t("reasoning.effort_set", effort=effort_display_label(arg),
                             scope=_scope_outcome(explicit_global, saved))))
 
     def _handle_busy_command(self, cmd: str):

@@ -1,80 +1,14 @@
-"""Credential-pool auth subcommands."""
+"""``hermes auth`` subcommands: sign in, status, logout, plugin refresh, free-tier upgrade."""
 
 from __future__ import annotations
-from hermes_cli.cli_output import line_input
 
-import math
-import sys
-import time
-from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Callable
-import uuid
+from typing import Callable
 
-from agent.credential_pool import (
-    AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
-    STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
-    STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential,
-    _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
-    load_pool)
-from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_plugin_providers import (
-    canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
-from hermes_constants import OPENROUTER_BASE_URL
-from hermes_cli.secret_prompt import masked_secret_prompt
-
-
-# Providers that support OAuth login in addition to API keys.
-_OAUTH_CAPABLE_PROVIDERS = {"nous", "qwen-oauth", "openrouter"}
-# ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
-# ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
-_OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
-
-
-def _get_custom_provider_entries() -> list[dict]:
-    """Return configured provider entries with legacy and canonical pool IDs."""
-    try:
-        from hermes_cli.config import get_compatible_custom_providers, load_config
-        config = load_config()
-    except Exception:
-        return []
-    result: list[dict] = []
-    for entry in get_compatible_custom_providers(config):
-        name = entry.get("name") if isinstance(entry, dict) else None
-        if isinstance(name, str) and name.strip():
-            result.append({
-                **entry, "name": name.strip(),
-                "pool_key": f"{CUSTOM_POOL_PREFIX}{_normalize_custom_pool_name(name)}",
-                "provider_key": str(entry.get("provider_key", "") or "").strip()})
-    return result
-
-
-def _configured_provider_entry(provider: str) -> dict | None:
-    """Resolve a canonical ``providers.<key>`` entry."""
-    normalized = (provider or "").strip().lower()
-    if not normalized or normalized.startswith(CUSTOM_POOL_PREFIX):
-        return None
-    return next((e for e in _get_custom_provider_entries() if e["provider_key"].lower() == normalized), None)
-
-
-def _resolve_custom_provider_input(raw: str) -> str | None:
-    """Resolve legacy names and keyed providers to their credential-pool ID."""
-    normalized = (raw or "").strip().lower().replace(" ", "-")
-    if not normalized:
-        return None
-    if normalized.startswith(CUSTOM_POOL_PREFIX):
-        return normalized
-    for entry in _get_custom_provider_entries():
-        # ``providers:`` entries already have a durable runtime slug; keep credentials under it
-        # instead of leaking the legacy ``custom:`` identity into auth.json and discovery.
-        provider_key = entry["provider_key"].lower()
-        if provider_key and provider_key == normalized:
-            return provider_key
-        if _normalize_custom_pool_name(entry["name"]) == normalized:
-            return provider_key or entry["pool_key"]
-    return None
+    canonical_registry_rows, dispatch_plugin_auth, plugin_missing_auth_handler_error)
 
 
 _PROVIDER_ALIASES = {"or": "openrouter", "open-router": "openrouter"}
@@ -82,158 +16,26 @@ _PROVIDER_ALIASES = {"or": "openrouter", "open-router": "openrouter"}
 
 def _normalize_provider(provider: str) -> str:
     normalized = (provider or "").strip().lower()
-    return (_PROVIDER_ALIASES.get(normalized) or _resolve_custom_provider_input(normalized)
-            or auth_mod._plugin_aliases().get(normalized) or normalized)
-
-
-def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
-    """Move a keyed provider's old ``custom:`` pool into its runtime slug."""
-    with auth_mod._auth_store_lock():
-        auth_store = auth_mod._load_auth_store()
-        credential_pool = auth_store.get("credential_pool")
-        if not isinstance(credential_pool, dict):
-            return
-        legacy_entries = credential_pool.get(legacy_key)
-        if not isinstance(legacy_entries, list) or not legacy_entries:
-            return
-        current_entries = credential_pool.get(provider)
-        merged = list(current_entries) if isinstance(current_entries, list) else []
-        known_ids = {e.get("id") for e in merged if isinstance(e, dict) and e.get("id")}
-        for entry in legacy_entries:
-            entry_id = entry.get("id") if isinstance(entry, dict) else None
-            if not entry_id or entry_id not in known_ids:
-                merged.append(entry)
-                if entry_id:
-                    known_ids.add(entry_id)
-        credential_pool[provider] = merged
-        del credential_pool[legacy_key]
-        auth_mod._save_auth_store(auth_store)
-    try:
-        from hermes_cli.models import clear_provider_models_cache
-        clear_provider_models_cache(legacy_key)
-    except Exception:
-        pass
-
-
-def _provider_base_url(provider: str) -> str:
-    if provider == "openrouter":
-        return OPENROUTER_BASE_URL
-    if provider.startswith(CUSTOM_POOL_PREFIX):
-        from agent.credential_pool import _get_custom_provider_config
-        return str((_get_custom_provider_config(provider) or {}).get("base_url") or "").strip()
-    configured = _configured_provider_entry(provider)
-    if configured is not None:
-        return str(configured.get("base_url") or "").strip()
-    pconfig = PROVIDER_REGISTRY.get(provider)
-    return pconfig.inference_base_url if pconfig else ""
-
-
-def _is_known_provider(provider: str, configured_provider: dict | None) -> bool:
-    return (provider in PROVIDER_REGISTRY or provider == "openrouter"
-            or provider.startswith(CUSTOM_POOL_PREFIX) or configured_provider is not None)
+    return _PROVIDER_ALIASES.get(normalized) or auth_mod._plugin_aliases().get(normalized) or normalized
 
 
 def _unknown_provider_exit(provider: str) -> SystemExit:
-    """Did-you-mean over the known provider ids plus the two commands that list/pick them."""
+    """Did-you-mean over the known provider ids plus the command that picks them."""
     import difflib
-    known = sorted({pid for pid, _ in canonical_registry_rows()} | {"openrouter"}
-                   | {entry["name"] for entry in _get_custom_provider_entries()})
+    known = sorted({pid for pid, _ in canonical_registry_rows()} | {"openrouter"})
     from hermes_cli.left_core_migration import provider_install_hint
     if moved := provider_install_hint(provider):
         return SystemExit(f"Unknown provider '{provider}'. {moved}")
     close = difflib.get_close_matches(provider, known, n=3, cutoff=0.5)
     hint = f" Did you mean {', '.join(close)}?" if close else ""
-    return SystemExit(
-        f"Unknown provider '{provider}'.{hint} Run `hermes auth` to see the provider list, or "
-        "`hermes model` to pick one interactively.")
+    return SystemExit(f"Unknown provider '{provider}'.{hint} Run `hermes model` to pick one interactively.")
 
 
-def _display_source(source: str) -> str:
-    return source.split(":", 1)[1] if source.startswith("manual:") else source
-
-
-# (label, show_retry_window, http codes, reason substrings, message substrings) — first match wins.
-_EXHAUSTED_CLASSES = (
-    ("rate-limited", True, {429},
-     ("rate_limit", "usage_limit", "quota", "exhausted"),
-     ("rate limit", "usage limit", "quota", "too many requests")),
-    ("auth failed", False, {401, 403},
-     ("invalid_token", "invalid_grant", "unauthorized", "forbidden", "auth"),
-     ("unauthorized", "forbidden", "expired", "revoked", "invalid token", "authentication")))
-
-
-def _classify_exhausted_status(entry) -> tuple[str, bool]:
-    code = getattr(entry, "last_error_code", None)
-    reason = str(getattr(entry, "last_error_reason", "") or "").strip().lower()
-    message = str(getattr(entry, "last_error_message", "") or "").strip().lower()
-    for label, retry_window, codes, reason_tokens, message_tokens in _EXHAUSTED_CLASSES:
-        if (code in codes or any(t in reason for t in reason_tokens)
-                or any(t in message for t in message_tokens)):
-            return label, retry_window
-    return "exhausted", True
-
-
-def _format_exhausted_status(entry) -> str:
-    if entry.last_status != STATUS_EXHAUSTED:
-        return ""
-    label, show_retry_window = _classify_exhausted_status(entry)
-    reason = getattr(entry, "last_error_reason", None)
-    reason_text = f" {reason}" if isinstance(reason, str) and reason.strip() else ""
-    code = f" ({entry.last_error_code})" if entry.last_error_code else ""
-    head = f" {label}{reason_text}{code}"
-    if not show_retry_window:
-        return f"{head} (re-auth may be required)"
-    exhausted_until = _exhausted_until(entry)
-    if exhausted_until is None:
-        return head
-    remaining = max(0, math.ceil(exhausted_until - time.time()))
-    if remaining <= 0:
-        return f"{head} (ready to retry)"
-    minutes, seconds = divmod(remaining, 60)
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    parts = [(days, "d"), (hours, "h"), (minutes, "m"), (seconds, "s")]
-    first = next(i for i, (value, _) in enumerate(parts) if value or i == 3)
-    wait = " ".join(f"{value}{unit}" for value, unit in parts[first:first + 2])
-    return f"{head} ({wait} left)"
-
-
-def _qwen_oauth_login(args) -> dict:
+def _qwen_oauth_login(args) -> None:
     from hermes_cli.auth_qwen import _mark_qwen_oauth_active
 
-    creds = auth_mod.resolve_qwen_runtime_credentials(refresh_if_expiring=False)
-    _mark_qwen_oauth_active(creds)
-    return creds
-
-
-@dataclass(frozen=True)
-class _OAuthAddSpec:
-    """Per-provider parameters for the generic ``hermes auth add <provider> --type oauth`` path."""
-
-    login: Callable[[Any], dict]
-    token: Callable[[dict], str]
-    source: str
-    fields: Callable[[dict, str], dict]
-    # OpenRouter's PKCE exchange mints a plain API key (no refresh pair), so its pool entry is an
-    # ``api_key`` row that happens to come from a browser login.
-    auth_type: str = AUTH_TYPE_OAUTH
-
-
-_OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
-    "qwen-oauth": _OAuthAddSpec(
-        login=_qwen_oauth_login,
-        token=lambda creds: creds["api_key"],
-        source=f"{SOURCE_MANUAL}:qwen_cli",
-        fields=lambda creds, provider: {"base_url": creds.get("base_url")}),
-    "openrouter": _OAuthAddSpec(
-        login=lambda args: auth_mod._openrouter_pkce_login(
-            open_browser=not getattr(args, "no_browser", False),
-            timeout_seconds=float(getattr(args, "timeout", None) or 300.0)),
-        token=lambda creds: creds["api_key"],
-        source=f"{SOURCE_MANUAL}:openrouter_pkce",
-        fields=lambda creds, provider: {"base_url": _provider_base_url(provider)},
-        auth_type=AUTH_TYPE_API_KEY),
-}
+    _mark_qwen_oauth_active(auth_mod.resolve_qwen_runtime_credentials(refresh_if_expiring=False))
+    print("Signed in to qwen-oauth with the Qwen CLI login.")
 
 
 def _ask(prompt: str, reader: Callable[[str], str] | None = None) -> str | None:
@@ -244,28 +46,22 @@ def _ask(prompt: str, reader: Callable[[str], str] | None = None) -> str | None:
         return None
 
 
-def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
-    """``hermes auth add nous --type oauth``: shared-credential import, else device-code login."""
-    custom_label = (getattr(args, "label", None) or "").strip() or None
+def _nous_oauth_login(args) -> None:
+    """``hermes auth add nous``: shared-credential import, else device-code login."""
     timeout = getattr(args, "timeout", None) or 15.0
 
-    def _persist(creds: dict, what: str) -> PooledCredential:
-        # `--label` is embedded into providers.nous so label_from_token doesn't overwrite it on every
-        # subsequent load_pool("nous").
+    def _persist(creds: dict, what: str) -> None:
         from hermes_cli.anon_auth import settle_after_upgrade
         from hermes_cli.guest_handoff import drain, result_lines
-        entry = auth_mod.persist_nous_credentials(creds, label=custom_label)
+        auth_mod.persist_nous_credentials(creds)
         handoff = drain()  # a replaced free tier hands its apps over once the save lands
         settle_after_upgrade(creds)  # a config left on the free tier's route moves to the account
-        shown_label = entry.label if entry is not None else label_from_token(
-            creds.get("access_token", ""), f"{provider}-oauth-1")
-        print(f'{what} {provider} OAuth {"device-code " if what == "Saved" else ""}credentials: "{shown_label}"')
+        print(f'{what} nous OAuth {"device-code " if what == "Saved" else ""}credentials.')
         for line in (line for view in handoff for line in result_lines(view)):
             print(f"  {line}")
-        return entry
 
     # Auto-import: a shared Nous credential at <hermes-root>/shared/nous_auth.json
-    # (written by any previous login) makes `hermes --profile <name> auth add nous --type oauth`
+    # (written by any previous login) makes `hermes --profile <name> auth add nous`
     # a one-tap operation for multi-profile users.
     from hermes_cli.anon_auth import is_guest_state
 
@@ -281,7 +77,8 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
             print("Rehydrating Nous session from shared credentials...")
             rehydrated = auth_mod._try_import_shared_nous_state(timeout_seconds=timeout)
             if rehydrated is not None:
-                return _persist(rehydrated, "Imported")
+                _persist(rehydrated, "Imported")
+                return
             # Expired refresh_token, portal down, etc. — fall through to device-code.
             print("Could not refresh shared credentials — falling back to device-code login.")
 
@@ -291,288 +88,47 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
         client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
         open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
         insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
-    return _persist(creds, "Saved")
+    _persist(creds, "Saved")
 
 
-def _unsuppress_provider_sources(provider: str) -> None:
-    """Clear ALL suppressions for this provider — re-adding a credential is a strong signal the
-    user wants auth re-enabled. Covers env:* (shell-exported vars), provider CLI tokens, claude_code,
-    qwen-cli, device_code, etc. — one consistent re-engagement pattern."""
-    try:
-        suppressed = auth_mod._load_auth_store().get("suppressed_sources", {})
-        for src in list(suppressed.get(provider, []) or []):
-            auth_mod.unsuppress_credential_source(provider, src)
-    except Exception:
-        pass
-
-
-def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
-    token = ((getattr(args, "api_key", None) or "").strip()
-             or masked_secret_prompt("Paste your API key: ").strip())
-    if not token:
-        raise SystemExit("No API key provided.")
-    default_label = f"api-key-{len(pool.entries()) + 1}"
-    label = (getattr(args, "label", None) or "").strip()
-    if not label and sys.stdin.isatty():
-        label = line_input(f"Label (optional, default: {default_label}): ").strip()
-    label = label or default_label
-    entry = PooledCredential(
-        provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_API_KEY,
-        priority=0, source=SOURCE_MANUAL, access_token=token, base_url=_provider_base_url(provider))
-    entry = pool.add_entry(entry)
-    print(f'Added {provider} credential #{len(pool.entries())}: "{label}"')
-    return entry
+_SIGN_IN_FLOWS: dict[str, Callable[..., None]] = {"nous": _nous_oauth_login, "qwen-oauth": _qwen_oauth_login}
 
 
 def auth_add_command(args) -> None:
+    """``hermes auth add <provider>``: sign in to an OAuth provider (one credential per provider).
+
+    API keys live in ``.env``: ``hermes model`` or ``hermes setup`` saves them."""
     provider = _normalize_provider(getattr(args, "provider", ""))
     if dispatch_plugin_auth("add", args, provider):
         return
-    configured_provider = _configured_provider_entry(provider)
-    if not _is_known_provider(provider, configured_provider):
+    if provider not in PROVIDER_REGISTRY and provider != "openrouter":
         raise _unknown_provider_exit(provider)
     if (error := plugin_missing_auth_handler_error(provider, "add")) is not None:
         raise error
-    if configured_provider is not None:
-        _migrate_legacy_custom_pool_key(provider, configured_provider["pool_key"])
-
-    is_custom = provider.startswith(CUSTOM_POOL_PREFIX)
-    requested_type = str(getattr(args, "auth_type", "") or "").strip().lower()
-    if requested_type == "api-key":
-        requested_type = AUTH_TYPE_API_KEY
-    elif not requested_type:
-        oauth_default = provider in _OAUTH_DEFAULT_PROVIDERS and not is_custom
-        requested_type = AUTH_TYPE_OAUTH if oauth_default else AUTH_TYPE_API_KEY
-
-    pool = load_pool(provider)
-    if not is_custom:
-        _unsuppress_provider_sources(provider)
-
-    wanted_priority = getattr(args, "priority", None)
+    flow = _SIGN_IN_FLOWS.get(provider)
+    if flow is None:
+        raise SystemExit(
+            f"`hermes auth add {provider}` signs in to OAuth providers only. Save the {provider} API key "
+            "with `hermes model` (or put it in .env).")
     try:
-        entry = _add_credential(args, provider, pool, requested_type)
+        flow(args)
     except auth_mod.AuthError as exc:
         # A denied / mismatched / timed-out OAuth login is a user-facing outcome, not a crash.
         raise SystemExit(f"Login failed: {auth_mod.format_auth_error(exc)}") from exc
-    except CredentialNotSavedError as exc:
-        raise SystemExit(str(exc)) from exc
-    if wanted_priority is not None:
-        placed_pool = load_pool(provider)
-        moved = placed_pool.move_entry(entry.id, int(wanted_priority))
-        _report_priority(provider, placed_pool, moved, int(wanted_priority), "Placed", "at")
 
 
-def _add_credential(args, provider: str, pool, requested_type: str) -> PooledCredential:
-    if requested_type == AUTH_TYPE_API_KEY:
-        return _add_api_key_credential(args, provider, pool)
-    if provider == "nous":
-        return _add_nous_oauth_credential(args, provider)
-
-    spec = _OAUTH_ADD_SPECS.get(provider)
-    if spec is None:
-        raise SystemExit(f"`hermes auth add {provider}` is not implemented for auth type {requested_type} yet.")
-
-    creds = spec.login(args)
-    token = spec.token(creds)
-    label = (getattr(args, "label", None) or "").strip() or label_from_token(
-        token, f"{provider}-oauth-{len(pool.entries()) + 1}")
-    # Every account gets a distinct, self-contained pool entry instead of routing through a
-    # singleton save path (which collapsed every added account into the latest login).
-    # ``manual:*`` entries refresh from their own token pair, so they need no singleton shadow.
-    entry = PooledCredential(
-        provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=spec.auth_type, priority=0,
-        source=spec.source,
-        access_token=token, **spec.fields(creds, provider))
-    entry = pool.add_entry(entry)
-    print(f'Added {provider} OAuth credential #{len(pool.entries())}: "{entry.label}"')
-    return entry
-
-
-def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep: str) -> None:
-    """Print the effective priority and say why it differs from the request, if it does."""
-    print(f'{verb} {provider} credential "{moved.label}" {prep} priority {moved.priority} '
-          f"(#{moved.priority + 1} in `hermes auth list {provider}`)")
-    size = len(pool.entries())
-    if moved.priority != requested:
-        reason = f"the pool has {size} credentials, so it was clamped"
-        print(f"note: requested priority {requested}; effective priority is {moved.priority} "
-              f"because {reason}.", file=sys.stderr)
-    strategy = get_pool_strategy(provider)
-    if strategy != STRATEGY_FILL_FIRST:
-        print(f"note: {provider} uses the {strategy} strategy; priority only orders "
-              f"fill_first selection.", file=sys.stderr)
-
-
-def auth_priority_command(args) -> None:
-    """`hermes auth priority <provider> <target> <priority>`: reorder one pooled credential."""
+def auth_refresh_command(args) -> None:
+    """``hermes auth refresh <plugin>:<id>``: renew a plugin-declared OAuth grant."""
     provider = _normalize_provider(getattr(args, "provider", ""))
-    pool = load_pool(provider)
-    index, matched, error = pool.resolve_target(getattr(args, "target", None))
-    if matched is None or index is None:
-        raise SystemExit(f"{error} Provider: {provider}.")
-    requested = int(args.priority)
-    moved = pool.move_entry(matched.id, requested)
-    if moved is None:
-        raise SystemExit(f'No credential matching "{getattr(args, "target", None)}" for provider {provider}.')
-    _report_priority(provider, pool, moved, requested, "Set", "to")
+    if dispatch_plugin_auth("refresh", args, provider):
+        return
+    raise SystemExit(f"{provider} renews its sign-in on use; `hermes auth refresh` applies to plugin sign-ins.")
 
 
 def _free_tier_lines() -> tuple[str, str]:
     """The two-line free-tier rendering shared by every auth display surface (R-USR-1)."""
     from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
     return f"{FREE_TIER_LABEL} · {GUEST_MODEL}", UPGRADE_HINT
-
-
-def _is_free_tier_entry(entry) -> bool:
-    from hermes_cli.anon_auth import is_guest_state
-    return is_guest_state(getattr(entry, "extra", None))
-
-
-def auth_list_command(args) -> None:
-    provider_filter = _normalize_provider(getattr(args, "provider", "") or "")
-    if provider_filter:
-        providers = [provider_filter]
-    else:
-        credential_pool = auth_mod._load_auth_store().get("credential_pool")
-        providers = sorted({
-            *(pid for pid, _ in canonical_registry_rows()), "openrouter", *list_custom_pool_providers(),
-            *(e["provider_key"] for e in _get_custom_provider_entries() if e["provider_key"]),
-            *(credential_pool.keys() if isinstance(credential_pool, dict) else ())})
-    for provider in providers:
-        pool = load_pool(provider)
-        entries = pool.entries()
-        if not entries:
-            continue
-        current = pool.peek()
-        if provider == "nous" and all(_is_free_tier_entry(e) for e in entries):
-            # The free tier is not a credential the user added; never list it as one.
-            label, hint = _free_tier_lines()
-            print(f"{provider}: {label}")
-            print(f"  {hint}")
-            print()
-            continue
-        print(f"{provider} ({len(entries)} credentials):")
-        for idx, entry in enumerate(entries, start=1):
-            marker = "← " if current is not None and entry.id == current.id else "  "
-            status = _format_exhausted_status(entry)
-            source = _display_source(entry.source)
-            row = (
-                f"  #{idx}  {entry.label:<20} {entry.auth_type:<7} "
-                f"id={entry.id} priority={entry.priority} {source}{status} {marker}"
-            )
-            print(row.rstrip())
-        print()
-
-
-    _print_oauth_heal_notices()
-
-
-def _print_oauth_heal_notices() -> None:
-    """Tell the user when load_pool() just consolidated a forked OAuth grant."""
-    for note in auth_mod.consume_oauth_heal_notices():
-        print(f"note: {note}")
-
-
-def auth_remove_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", ""))
-    target = getattr(args, "target", None)
-    target = getattr(args, "index", None) if target is None else target
-    pool = load_pool(provider)
-    index, matched, error = pool.resolve_target(target)
-    if matched is None or index is None:
-        raise SystemExit(f"{error} Provider: {provider}.")
-    removed = pool.remove_index(index)
-    if removed is None:
-        raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
-    print(f"Removed {provider} credential #{index} ({removed.label})")
-
-    # Every credential source Hermes reads from (env vars, external OAuth files, auth.json blocks,
-    # custom config) has a RemovalStep in agent.credential_sources; it does the source-specific
-    # cleanup while suppression + user-facing output are centralised here.
-    from agent.credential_sources import find_removal_step
-    step = find_removal_step(provider, removed.source)
-    if step is None:  # unregistered source, e.g. "manual": nothing external to clean up
-        return
-    result = step.remove_fn(provider, removed)
-    for line in result.cleaned:
-        print(line)
-    if result.suppress:
-        auth_mod.suppress_credential_source(provider, removed.source)
-    for line in result.hints:
-        print(line)
-
-
-def auth_reset_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", ""))
-    target = getattr(args, "target", None)
-    pool = load_pool(provider)
-    if target is None or not str(target).strip():
-        count = pool.reset_statuses()
-        print(f"Reset status on {count} {provider} credentials")
-        return
-    index, matched, error = pool.resolve_target(target)
-    if matched is None or index is None:
-        raise SystemExit(f"{error} Provider: {provider}.")
-    cleared = pool.reset_status(matched.id)
-    if cleared is None:
-        raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
-    print(f"Reset status on {provider} credential #{index} ({cleared.label})")
-
-
-def auth_refresh_command(args) -> None:
-    """`hermes auth refresh <provider> [target]`: force one pooled OAuth entry to refresh.
-
-    A successful refresh rotates the stored tokens and clears the entry's local
-    exhaustion block, returning it to rotation before its persisted
-    ``last_error_reset_at`` elapses. It proves the grant is alive, not that the
-    provider's quota is back: if the account is still capped, the next request
-    429s and benches it again. Failure leaves the pool's own verdict in place.
-    """
-    provider = _normalize_provider(getattr(args, "provider", ""))
-    if dispatch_plugin_auth("refresh", args, provider):
-        return
-    target = getattr(args, "target", None)
-    pool = load_pool(provider)
-    entries = pool.entries()
-    if not entries:
-        raise SystemExit(f"No {provider} credentials in the pool.")
-    if target is None or not str(target).strip():
-        if len(entries) != 1:
-            raise SystemExit(
-                f"{provider} has {len(entries)} credentials; pass an index, entry id, or exact "
-                f"label (see `hermes auth list {provider}`).")
-        index, matched = 1, entries[0]
-    else:
-        index, matched, error = pool.resolve_target(target)
-        if matched is None or index is None:
-            raise SystemExit(f"{error} Provider: {provider}.")
-    if (not is_refreshable_oauth_provider(provider) or matched.auth_type != AUTH_TYPE_OAUTH
-            or not matched.refresh_token):
-        raise SystemExit(
-            f"{provider} credential #{index} ({matched.label}) is not a refreshable OAuth "
-            f"credential.")
-    # Nous's resolver is singleton-bound, not an independent-account refresher.
-    if provider == "nous" and matched.source != "device_code":
-        raise SystemExit(
-            f"nous credential #{index} ({matched.label}) is not a refreshable OAuth "
-            "credential: only the device_code singleton supports refresh. "
-            "Reauthenticate with `hermes auth add nous --type oauth`.")
-    refreshed = pool.try_refresh_matching(credential_id=matched.id)
-    if refreshed is None:
-        after = next((e for e in pool.entries() if e.id == matched.id), None)
-        label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
-        state = ("it was removed from the pool" if after is None
-                 else "the saved session is no longer valid")
-        raise SystemExit(
-            f"Could not renew the {label} sign-in for credential #{index} ({matched.label}); {state}. "
-            f"Sign in again with `hermes auth add {provider} --type oauth`.")
-    status = refreshed.last_status or "ok"
-    if status == "ok":
-        print(f"Refreshed {provider} credential #{index} ({refreshed.label}); status: ok")
-    else:
-        # A peer already rotated this grant and the pool adopted it without clearing status.
-        print(f"Adopted current tokens for {provider} credential #{index} ({refreshed.label}); "
-              f"status still: {status}")
 
 
 def _moved_auth_hint(action: str, provider: str) -> str:
@@ -589,10 +145,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if provider in auth_mod.SINGLE_USE_REFRESH_POOL_PROVIDERS:
-        load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
-    _print_oauth_heal_notices()
     if status.get("free_tier"):
         # Free tier: not an account login, so no account fields; point at the upgrade path.
         label, hint = _free_tier_lines()
@@ -626,121 +179,6 @@ def auth_logout_command(args) -> None:
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
 
 
-def _interactive_auth() -> None:
-    """Interactive credential pool management when `hermes auth` is called bare."""
-    print("Credential Pool Status")
-    print("=" * 50)
-    auth_list_command(SimpleNamespace(provider=None))
-    print()
-
-    choices = [
-        "Add a credential", "Remove a credential", "Reset cooldowns for a provider",
-        "Set rotation strategy for a provider", "Exit"]
-    print("What would you like to do?")
-    for i, choice in enumerate(choices, 1):
-        print(f"  {i}. {choice}")
-    raw = _ask("\nChoice: ")
-    handler = {"1": _interactive_add, "2": _interactive_remove, "3": _interactive_reset,
-               "4": _interactive_strategy}.get(raw)
-    if handler is not None:
-        handler()
-
-
-def _pick_provider(prompt: str = "Provider") -> str:
-    """Prompt for a provider name with auto-complete hints."""
-    from providers import unlisted_provider_names
-    known = sorted(({pid for pid, _ in canonical_registry_rows()} - unlisted_provider_names()) | {"openrouter"})
-    custom_display = [entry["name"] for entry in _get_custom_provider_entries()]
-    print(f"\nKnown providers: {', '.join(known)}")
-    if custom_display:
-        print(f"Custom endpoints: {', '.join(custom_display)}")
-    raw = _ask(f"{prompt}: ", line_input)
-    if raw is None:
-        raise SystemExit()
-    return _normalize_provider(raw)
-
-
-def _interactive_add() -> None:
-    provider = _pick_provider("Provider to add credential for")
-    if dispatch_plugin_auth("add", SimpleNamespace(provider=provider), provider):
-        return
-    configured_provider = _configured_provider_entry(provider)
-    if not _is_known_provider(provider, configured_provider):
-        raise _unknown_provider_exit(provider)
-    if (error := plugin_missing_auth_handler_error(provider, "add")) is not None:
-        raise error
-
-    auth_type = "api_key"
-    if provider in _OAUTH_CAPABLE_PROVIDERS:
-        print(f"\n{provider} supports both API keys and OAuth login.")
-        print("  1. API key (paste a key from the provider dashboard)")
-        print("  2. OAuth login (authenticate via browser)")
-        type_choice = _ask("Type [1/2]: ")
-        if type_choice is None:
-            return
-        if type_choice == "2":
-            auth_type = "oauth"
-    label = _ask("Label / account name (optional): ", line_input)
-    if label is None:
-        return
-    auth_add_command(SimpleNamespace(
-        provider=provider, auth_type=auth_type, label=label or None, api_key=None,
-        portal_url=None, inference_url=None, client_id=None, scope=None,
-        no_browser=False, timeout=None, insecure=False, ca_bundle=None))
-
-
-def _interactive_remove() -> None:
-    provider = _pick_provider("Provider to remove credential from")
-    pool = load_pool(provider)
-    if not pool.has_credentials():
-        print(f"No credentials for {provider}.")
-        return
-    for i, e in enumerate(pool.entries(), 1):
-        print(f"  #{i}  {e.label:25s} {e.auth_type:10s} {e.source}{_format_exhausted_status(e)} [id:{e.id}]")
-    raw = _ask("Remove #, id, or label (blank to cancel): ", line_input)
-    if raw:
-        auth_remove_command(SimpleNamespace(provider=provider, target=raw))
-
-
-def _interactive_reset() -> None:
-    auth_reset_command(SimpleNamespace(provider=_pick_provider("Provider to reset cooldowns for")))
-
-
-_STRATEGY_DESCRIPTIONS = {
-    STRATEGY_FILL_FIRST: "Use first key until exhausted, then next",
-    STRATEGY_ROUND_ROBIN: "Cycle through keys evenly",
-    STRATEGY_LEAST_USED: "Always pick the least-used key",
-    STRATEGY_RANDOM: "Random selection"}
-
-
-def _interactive_strategy() -> None:
-    provider = _pick_provider("Provider to set strategy for")
-    current = get_pool_strategy(provider)
-    strategies = list(_STRATEGY_DESCRIPTIONS)
-
-    print(f"\nCurrent strategy for {provider}: {current}")
-    print()
-    for i, s in enumerate(strategies, 1):
-        print(f"  {i}. {s:15s} — {_STRATEGY_DESCRIPTIONS[s]}{' ←' if s == current else ''}")
-    raw = _ask("\nStrategy [1-4]: ")
-    if not raw:
-        return
-    try:
-        strategy = strategies[int(raw) - 1]
-    except (ValueError, IndexError):
-        print("Invalid choice.")
-        return
-    from hermes_cli.config import load_config, save_config
-    cfg = load_config()
-    pool_strategies = cfg.get("credential_pool_strategies")
-    if not isinstance(pool_strategies, dict):
-        pool_strategies = {}
-    pool_strategies[provider] = strategy
-    cfg["credential_pool_strategies"] = pool_strategies
-    save_config(cfg)
-    print(f"Set {provider} strategy to: {strategy}")
-
-
 def auth_upgrade_command(args) -> None:
     """``hermes auth upgrade``: sign the free tier into a Nous account, keeping its connectors."""
     from hermes_cli.anon_auth import upgrade_guest
@@ -750,14 +188,9 @@ def auth_upgrade_command(args) -> None:
 
 
 _AUTH_ACTIONS = {
-    "add": auth_add_command, "list": auth_list_command, "remove": auth_remove_command,
-    "reset": auth_reset_command, "priority": auth_priority_command, "refresh": auth_refresh_command, "status": auth_status_command,
+    "add": auth_add_command, "refresh": auth_refresh_command, "status": auth_status_command,
     "logout": auth_logout_command, "upgrade": auth_upgrade_command}
 
 
 def auth_command(args) -> None:
-    handler = _AUTH_ACTIONS.get(getattr(args, "auth_action", ""))
-    if handler is not None:
-        handler(args)
-    else:
-        _interactive_auth()  # no subcommand
+    _AUTH_ACTIONS[args.auth_action](args)

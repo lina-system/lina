@@ -1654,7 +1654,6 @@ _LOCAL_FAILURE_CLASSES = {"interpreter_shutdown": "shutdown", "session_busy": "s
 _EXIT_REASON_FAILURE_CLASSES = (
     ("empty_response", "empty_response"), ("all_retries_exhausted", "empty_response"),
     ("context_compression", "context_compression"), ("compaction_", "context_compression"),
-    ("ollama_runtime_context", "context_compression"),
     ("local_processing_error", "local_error"), ("repeated_outer_errors", "repeated_errors"),
     ("error_near_max_iterations", "repeated_errors"), ("session_persistence", "persistence"),
     ("redirect_restart_limit", "restart_limit"), ("rebuilt_restart_limit", "restart_limit"),

@@ -188,17 +188,6 @@ class TestFallbackChainAdvancement:
             assert mock_rpc.call_args.kwargs["explicit_api_key"] == "env-secret"
 
 
-# ── Pool-rotation vs fallback gating (#11314) ────────────────────────────
-
-
-def _pool(n_entries: int, has_available: bool = True):
-    """Make a minimal credential-pool stand-in for rotation-room checks."""
-    pool = MagicMock()
-    pool.entries.return_value = [MagicMock() for _ in range(n_entries)]
-    pool.has_available.return_value = has_available
-    return pool
-
-
 # ── Skip-self dedup (#22548) ───────────────────────────────────────────────
 
 

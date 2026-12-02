@@ -1,8 +1,8 @@
 """A ``providers:`` entry keyed like a built-in sends its own ``key_env``, never the built-in's key.
 
-The entry's durable pool slug equals the built-in's pool id, and ``load_pool`` seeds that pool
-from the built-in's env vars (``env:DEEPSEEK_API_KEY``). The named-custom rung consulted the pool
-before ``key_env``, so every turn to the custom endpoint carried the built-in provider's secret.
+The entry's key equals the built-in's provider id, and the named-custom rung once read the
+built-in's env-sourced credential (``DEEPSEEK_API_KEY``) before ``key_env``, so every turn to the
+custom endpoint carried the built-in provider's secret.
 """
 
 from __future__ import annotations
@@ -15,16 +15,15 @@ import pytest
 ENDPOINT = "http://127.0.0.1:18080/v1"
 ENTRY_KEY = "entry-key-A-0123456789"
 BUILTIN_KEY = "builtin-key-B-0123456789"
-MANUAL_KEY = "manual-pool-key-0123456789"
 
-# (entry key == built-in pool id, the built-in's api-key env var): one OpenAI-shaped built-in and
+# (entry key == built-in provider id, the built-in's api-key env var): one OpenAI-shaped built-in and
 # one that is not.
 SHADOWED_BUILTINS = [
     ("deepseek", "DEEPSEEK_API_KEY"),
 ]
 
 
-def _home(tmp_path, monkeypatch, name, builtin_env, *, entry_extra=None, pool=None):
+def _home(tmp_path, monkeypatch, name, builtin_env, *, entry_extra=None):
     hermes_home = tmp_path / ".hermes"
     hermes_home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -33,7 +32,7 @@ def _home(tmp_path, monkeypatch, name, builtin_env, *, entry_extra=None, pool=No
     config = {"model": {"default": "m", "provider": f"custom:{name}"}, "providers": {name: entry}}
     (hermes_home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     (hermes_home / "auth.json").write_text(
-        json.dumps({"version": 1, "providers": {}, "credential_pool": pool or {}}), encoding="utf-8")
+        json.dumps({"version": 1, "providers": {}}), encoding="utf-8")
     monkeypatch.setenv(builtin_env, BUILTIN_KEY)
     monkeypatch.setenv("ENTRY_KEY_VAR", ENTRY_KEY)
     return hermes_home
@@ -70,7 +69,7 @@ def test_shadowing_entry_frozen_policy_sends_its_key_env(tmp_path, monkeypatch, 
 def test_shadowing_entry_auxiliary_client_never_borrows_builtin_key(tmp_path, monkeypatch, name, builtin_env,
                                                                     entry_key_set):
     """Aux reads key_env first; with key_env declared but unset it must not fall back to the
-    built-in's env-seeded pool row (the placeholder + warning is the documented outcome)."""
+    built-in's env key (the placeholder + warning is the documented outcome)."""
     _home(tmp_path, monkeypatch, name, builtin_env)
     if not entry_key_set:
         monkeypatch.delenv("ENTRY_KEY_VAR")
@@ -99,33 +98,12 @@ def test_shadowing_entry_inline_api_key_beats_builtin_env(tmp_path, monkeypatch)
     assert rp.resolve_runtime_provider(requested="custom:deepseek")["api_key"] == ENTRY_KEY
 
 
-def test_shadowing_entry_manual_pool_row_still_wins(tmp_path, monkeypatch):
-    """``hermes auth add deepseek`` rows are the operator's credential for the slug and keep
-    their precedence over key_env, exactly like a non-shadowing keyed entry."""
-    manual = {"id": "m1", "label": "manual", "auth_type": "api_key", "priority": 0, "source": "manual",
-              "access_token": MANUAL_KEY}
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", pool={"deepseek": [manual]})
-    from hermes_cli import runtime_provider as rp
-
-    for _ in range(3):
-        resolved = rp.resolve_runtime_provider(requested="custom:deepseek")
-        assert resolved["api_key"] == MANUAL_KEY
-        pool = resolved["credential_pool"]
-        # The rotation pool must not reach the built-in's env-seeded row either.
-        assert {e.access_token for e in pool.entries()} == {MANUAL_KEY}
-    # The built-in's own pool keeps its env-seeded row on disk.
-    from agent.credential_pool import load_pool
-
-    assert BUILTIN_KEY in {e.access_token for e in load_pool("deepseek").entries()}
-
-
 def test_entry_without_key_env_keeps_existing_resolution(tmp_path, monkeypatch):
-    """No key_env / api_key / key_cmd: resolution is unchanged by this fix (pool first, then
-    host-gated env, then the keyless placeholder)."""
+    """No key_env / api_key / key_cmd: host-gated env, then the keyless placeholder."""
     _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", entry_extra={})
     from hermes_cli import runtime_provider as rp
 
-    assert rp.resolve_runtime_provider(requested="custom:deepseek")["api_key"] == BUILTIN_KEY
+    assert rp.resolve_runtime_provider(requested="custom:deepseek")["api_key"] == "no-key-required"
 
 
 def test_non_shadowing_entry_sends_its_key_env(tmp_path, monkeypatch):
@@ -136,7 +114,7 @@ def test_non_shadowing_entry_sends_its_key_env(tmp_path, monkeypatch):
     assert (resolved["base_url"], resolved["api_key"]) == (ENDPOINT, ENTRY_KEY)
 
 
-# ── every later pool acquisition keeps the entry's ownership ───────────────────────────────────
+# ── every later credential read keeps the entry's ownership ───────────────────────────────────
 
 BUILTIN_HOST = "https://api.deepseek.com/v1"
 
@@ -178,7 +156,7 @@ def test_url_matched_entry_without_declared_credential_keeps_existing_resolution
     from hermes_cli import runtime_provider as rp
 
     resolved = rp.resolve_runtime_provider(requested="custom", explicit_base_url=ENDPOINT)
-    assert resolved["api_key"] == BUILTIN_KEY
+    assert resolved["api_key"] == "no-key-required"
 
 
 @pytest.mark.parametrize("requested", ["custom:deepseek", "custom"])
@@ -196,32 +174,16 @@ def test_declared_key_env_unset_never_falls_back_to_the_builtin_host_key(tmp_pat
     assert "no-key-required" in warning
 
 
-def test_entry_owns_pool_rows_seeded_from_its_own_key_env(tmp_path, monkeypatch):
-    """Ownership is by provenance: an ``env:<the entry's key_env>`` row (#125447 seeds those into the
-    slug pool) is the entry's own and keeps its rotation state; the built-in's env row is not."""
-    row = {"id": "e1", "label": "ENTRY_KEY_VAR", "auth_type": "api_key", "priority": 0,
-           "source": "env:ENTRY_KEY_VAR", "access_token": ENTRY_KEY, "base_url": ENDPOINT}
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", pool={"deepseek": [row]})
-    from hermes_cli import runtime_provider as rp
-
-    resolved = rp.resolve_runtime_provider(requested="custom:deepseek")
-    assert resolved["api_key"] == ENTRY_KEY
-    pool = resolved.get("credential_pool")
-    assert pool is not None and [e.source for e in pool.entries()] == ["env:ENTRY_KEY_VAR"]
-
-
 def _restorable_agent(primary: dict):
-    """An agent on a cross-provider fallback (OpenRouter pool attached) whose snapshot is ``primary``."""
+    """An agent on a cross-provider fallback (OpenRouter) whose snapshot is ``primary``."""
     from unittest.mock import MagicMock
 
-    from agent.credential_pool import CredentialPool
     from run_agent import AIAgent
 
     agent = AIAgent.__new__(AIAgent)
     agent.model, agent.provider, agent.base_url = "fallback-model", "openrouter", "https://openrouter.ai/api/v1"
     agent.api_mode, agent.api_key = "chat_completions", "fallback-key-0123456789"
     agent._client_kwargs = {"api_key": agent.api_key, "base_url": agent.base_url}
-    agent._credential_pool = CredentialPool("openrouter", [])
     agent._fallback_activated, agent._fallback_index, agent._rate_limited_until = True, 1, 0
     agent._use_prompt_caching = False
     agent.context_compressor = MagicMock()
@@ -249,38 +211,6 @@ def test_restoring_the_primary_after_fallback_keeps_the_entry_endpoint_and_key(t
                                "base_url": ENDPOINT, "api_key": ENTRY_KEY})
     assert agent._restore_primary_runtime() is True
     assert (agent.api_key, agent.base_url) == (ENTRY_KEY, ENDPOINT)
-    assert agent._credential_pool is None
-
-
-def test_restoring_a_builtin_primary_still_reselects_its_own_pool(tmp_path, monkeypatch):
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
-    agent = _restorable_agent({"provider": "deepseek", "requested_provider": "deepseek",
-                               "base_url": BUILTIN_HOST, "api_key": "stale-snapshot-key-0123"})
-    assert agent._restore_primary_runtime() is True
-    assert agent.api_key == BUILTIN_KEY
-
-
-def test_delegated_child_never_leases_the_builtin_account(tmp_path, monkeypatch):
-    """Entry on DeepSeek's own endpoint with a separately declared account key."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-
-    home = _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
-    _edit_config(home, entry={"api": BUILTIN_HOST})
-    from hermes_cli import runtime_provider as rp
-    from tools.delegate_tool_child_run import _lease_child_credential
-    from tools.delegate_tool_config import _resolve_child_credential_pool
-
-    resolved = rp.resolve_runtime_provider(requested="custom:deepseek")
-    assert resolved["api_key"] == ENTRY_KEY
-    parent = SimpleNamespace(provider="custom", requested_provider="custom:deepseek", base_url=BUILTIN_HOST,
-                             _credential_pool=resolved.get("credential_pool"))
-    child = SimpleNamespace(base_url=BUILTIN_HOST, _swap_credential=MagicMock(),
-                            _credential_pool=_resolve_child_credential_pool("custom", parent, BUILTIN_HOST, "custom:deepseek"))
-    pool, lease_id = _lease_child_credential(child)
-    if lease_id is not None:
-        pool.release_lease(lease_id)
-    assert [c.args[0].runtime_api_key for c in child._swap_credential.call_args_list] == []
 
 
 @pytest.mark.parametrize("name,builtin_env", SHADOWED_BUILTINS)
@@ -293,33 +223,14 @@ def test_explicit_builtin_pick_keeps_its_env_key(tmp_path, monkeypatch, name, bu
     assert resolved["base_url"] != ENDPOINT
 
 
-def test_persisting_the_entry_view_keeps_the_builtin_rows_and_writes_no_secret(tmp_path, monkeypatch):
-    manual = {"id": "m1", "label": "manual", "auth_type": "api_key", "priority": 0, "source": "manual",
-              "access_token": MANUAL_KEY}
-    home = _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", pool={"deepseek": [manual]})
-    from agent.credential_pool import load_pool
-    from hermes_cli import runtime_provider as rp
-
-    load_pool("deepseek")
-    before = {r["id"] for r in json.loads((home / "auth.json").read_text())["credential_pool"]["deepseek"]}
-    rp.resolve_runtime_provider(requested="custom:deepseek")["credential_pool"]._persist()
-    text = (home / "auth.json").read_text()
-    after = json.loads(text)["credential_pool"]["deepseek"]
-    assert {r["id"] for r in after} == before
-    assert any(r["source"] == "env:DEEPSEEK_API_KEY" for r in after)
-    assert BUILTIN_KEY not in text and ENTRY_KEY not in text
-
-
 # ── review round 2 ──────────────────────────────────────────────────────────────────────────────
 
 SIBLING_KEY = "sibling-key-C-0123456789"
 
 
 def _two_entries_on_one_url(tmp_path, monkeypatch):
-    """``alpha`` (with a ``hermes auth add alpha`` row) and ``beta`` share ENDPOINT; beta is the primary."""
-    home = _home(tmp_path, monkeypatch, "alpha", "ALPHA_KEY_VAR", entry_extra={"key_env": "ALPHA_KEY_VAR"},
-                 pool={"alpha": [{"id": "m1", "label": "manual", "auth_type": "api_key", "priority": 0,
-                                  "source": "manual", "access_token": MANUAL_KEY}]})
+    """``alpha`` and ``beta`` share ENDPOINT; beta is the primary."""
+    home = _home(tmp_path, monkeypatch, "alpha", "ALPHA_KEY_VAR", entry_extra={"key_env": "ALPHA_KEY_VAR"})
     cfg = yaml.safe_load((home / "config.yaml").read_text())
     cfg["providers"]["beta"] = {**cfg["providers"]["alpha"], "name": "beta", "key_env": "ENTRY_KEY_VAR"}
     cfg["model"]["provider"] = "custom:beta"
@@ -330,24 +241,14 @@ def _two_entries_on_one_url(tmp_path, monkeypatch):
 
 def test_restoring_a_named_entry_never_resumes_on_a_sibling_sharing_its_url(tmp_path, monkeypatch):
     _two_entries_on_one_url(tmp_path, monkeypatch)
-    from agent.custom_entry_pool import load_runtime_pool
     from hermes_cli import runtime_provider as rp
 
-    pool = load_runtime_pool("custom", ENDPOINT, "custom:beta")
-    assert pool is None or not {e.access_token for e in pool.entries()} & {MANUAL_KEY, SIBLING_KEY}
     initial = rp.resolve_runtime_provider(requested="custom:beta")
     assert initial["api_key"] == ENTRY_KEY
     agent = _restorable_agent({"provider": initial["provider"], "requested_provider": "custom:beta",
                                "base_url": ENDPOINT, "api_key": ENTRY_KEY})
     assert agent._restore_primary_runtime() is True
     assert (agent.api_key, agent.base_url) == (ENTRY_KEY, ENDPOINT)
-
-
-def test_a_genuinely_bare_custom_snapshot_still_takes_the_first_entry_on_its_url(tmp_path, monkeypatch):
-    _two_entries_on_one_url(tmp_path, monkeypatch)
-    from agent.custom_entry_pool import load_runtime_pool
-
-    assert MANUAL_KEY in {e.access_token for e in load_runtime_pool("custom", ENDPOINT).entries()}
 
 
 def _pin_title_generation(home, provider):
@@ -357,8 +258,8 @@ def _pin_title_generation(home, provider):
 
 
 def test_aux_task_pinned_to_the_entry_sends_its_key_env(tmp_path, monkeypatch):
-    """``auxiliary.title_generation.provider: custom:deepseek`` through ``call_llm``: the pool peek
-    read the built-in's whole ``deepseek`` pool and its env row beat the entry's key_env."""
+    """``auxiliary.title_generation.provider: custom:deepseek`` through ``call_llm``: the built-in's
+    env key once beat the entry's key_env."""
     from unittest.mock import MagicMock, patch
 
     home = _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
@@ -384,25 +285,6 @@ def test_aux_task_pinned_to_the_builtin_keeps_its_env_key(tmp_path, monkeypatch)
     with patch("agent.auxiliary_client.OpenAI") as mock_openai:
         ac._get_cached_client("deepseek", "m")
     assert mock_openai.call_args.kwargs["api_key"] == BUILTIN_KEY
-
-
-def test_aux_auth_failure_on_the_entry_never_rotates_the_builtin_pool(tmp_path, monkeypatch):
-    """A 401 from the entry's endpoint says nothing about the built-in's env-seeded row (the
-    ladder's pool-recovery rung, from the pinned ``custom:<name>`` route to the rotation)."""
-    from types import SimpleNamespace
-
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
-    from agent import auxiliary_client as ac
-    from agent.credential_pool import load_pool
-
-    load_pool("deepseek")
-    pool_provider = ac._recoverable_pool_provider("custom:deepseek", SimpleNamespace(base_url=ENDPOINT, api_key=ENTRY_KEY))
-    assert pool_provider
-    err = type("AuthError", (Exception,), {"status_code": 401})("Error code: 401")
-    assert ac._recover_provider_pool(pool_provider, err, failed_api_key=ENTRY_KEY) is False
-    assert ac._recover_provider_pool(pool_provider, err) is False
-    builtin = [e for e in load_pool("deepseek").entries() if e.source == "env:DEEPSEEK_API_KEY"]
-    assert builtin and all(e.last_status != "exhausted" for e in builtin)
 
 
 def test_bare_route_skips_an_unusable_inline_key_for_the_declared_key_env(tmp_path, monkeypatch):
@@ -473,7 +355,7 @@ def _drop_declaration(home, key):
 @pytest.mark.parametrize("builder", SNAPSHOT_BUILDERS)
 def test_restore_keeps_the_frozen_owner_after_its_endpoint_moves(tmp_path, monkeypatch, builder):
     """beta's live endpoint moves off the shared URL: the named lookup misses, and the URL-only
-    fallback used to hand the session alpha's ``hermes auth add`` key."""
+    fallback used to hand the session alpha's key."""
     home = _two_entries_on_one_url(tmp_path, monkeypatch)
     from hermes_cli import runtime_provider as rp
 
@@ -523,20 +405,3 @@ def test_a_snapshot_without_recorded_ownership_keeps_its_own_credential(tmp_path
         _drop_declaration(home, "key_env")
     assert agent._restore_primary_runtime() is True
     assert (agent.api_key, agent.base_url) == (ENTRY_KEY, ENDPOINT)
-
-
-@pytest.mark.parametrize("builder", SNAPSHOT_BUILDERS)
-def test_restore_still_reselects_the_owners_own_pool_row(tmp_path, monkeypatch, builder):
-    """Recorded ownership scopes the pool, it doesn't drop it: the entry's ``hermes auth add`` row
-    replaces a stale snapshot key on restore, and the built-in's row stays out."""
-    manual = {"id": "m1", "label": "manual", "auth_type": "api_key", "priority": 0, "source": "manual",
-              "access_token": MANUAL_KEY}
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", pool={"deepseek": [manual]})
-    from hermes_cli import runtime_provider as rp
-
-    initial = rp.resolve_runtime_provider(requested="custom:deepseek")
-    agent = _snapshotted_agent(builder, initial, "custom:deepseek", api_key="stale-snapshot-key-0123")
-    agent._swap_credential = lambda entry: setattr(agent, "api_key", entry.runtime_api_key)
-    assert agent._restore_primary_runtime() is True
-    assert agent.api_key == MANUAL_KEY
-    assert {e.access_token for e in agent._credential_pool.entries()} == {MANUAL_KEY}

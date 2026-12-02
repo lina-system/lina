@@ -26,12 +26,12 @@ logger = logging.getLogger(__name__)
 # ``tools.delegate_tool.<name>`` is re-imported here. Mutable flag globals live only in their owning module.
 from tools.delegate_tool_child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
-    _lease_child_credential, _merge_late_steer, _register_child, _start_heartbeat, _validate_child_output_schema,
+    _merge_late_steer, _register_child, _start_heartbeat, _validate_child_output_schema,
 )
 from tools.delegate_tool_config import (
     _DEFAULT_MAX_CONCURRENT_CHILDREN, _get_child_timeout, _get_max_async_children, _get_max_concurrent_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled, _get_subagent_approval_callback, _get_worktree_isolation,
-    _inherit_parent_capabilities, _load_config, _merge_request_overrides, _resolve_child_credential_pool,
+    _inherit_parent_capabilities, _load_config, _merge_request_overrides,
     _resolve_child_runtime, _resolve_delegation_credentials,
     _subagent_auto_approve, _subagent_auto_deny,
 )
@@ -229,7 +229,7 @@ def _build_child_agent(
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
-    see ``_ChildRun.await_child``) the child inside that profile's scope; it never shares the parent's pool."""
+    see ``_ChildRun.await_child``) the child inside that profile's scope."""
     import uuid as _uuid
     from run_agent import AIAgent
     from agent.delegation_context import delegated_child_context
@@ -308,12 +308,6 @@ def _build_child_agent(
                         from hermes_state_registry import release_or_close
                         release_or_close(child_session_db)
                 raise
-        # Shared pool lets children rotate credentials on rate limits. A profile child loads ITS profile's pool
-        # (inside the scope) and never shares the launching parent's.
-        child_pool = _resolve_child_credential_pool(
-            rt["provider"], None if profile_home is not None else parent_agent, rt["base_url"],
-            effective_requested_provider=rt.get("requested_provider"),
-        )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
@@ -336,11 +330,8 @@ def _build_child_agent(
     if parent_sid and getattr(child, "_session_init_model_config", None) is not None:
         child._session_init_model_config["_delegate_from"] = parent_sid
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
-    if child_pool is not None:
-        child._credential_pool = child_pool
-
     _attach_child(parent_agent, child)  # interrupt propagation
-    # spawn_requested now — the child may queue for seconds when the pool is
+    # spawn_requested now — the child may queue for seconds when the executor is
     # saturated — then the subagent_start lifecycle hook.
     _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal)
     with _quiet("subagent_start hook invocation failed", exc_info=True):
@@ -371,7 +362,6 @@ def _run_single_child(
     * ``"completed"``       — normal finish. See #97655.
     """
     child_progress_cb = getattr(child, "tool_progress_callback", None)
-    child_pool, leased_cred_id = _lease_child_credential(child)
     # Heartbeat keeps the parent's _last_activity_ts moving so the gateway inactivity timeout doesn't fire while the
     # child works; once the child looks stale (see _HEARTBEAT_STALE_CYCLES_*) it also ends await_child's wait.
     heartbeat = _start_heartbeat(child, parent_agent, task_index)
@@ -416,7 +406,7 @@ def _run_single_child(
             preview=str(exc), summary=str(exc), status="failed",
         )
     finally:
-        run.cleanup(heartbeat=heartbeat, child_pool=child_pool, leased_cred_id=leased_cred_id, close_deferred=_child_close_deferred)
+        run.cleanup(heartbeat=heartbeat, close_deferred=_child_close_deferred)
 
 
 def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) -> dict[str, Any]:

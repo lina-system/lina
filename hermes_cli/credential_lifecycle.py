@@ -1,9 +1,8 @@
 """Unified provider-credential lifecycle across every store Hermes reads.
 
-Deleting a key from ``.env`` alone leaves the stale ``credential_pool`` entry (and the
-``provider_models_cache.json`` row) behind, so the provider keeps appearing in the model picker
-even across restarts (the pool loader is additive-only). Every surface that saves or removes a
-provider credential should route through :func:`save_provider_env_credential` /
+Deleting a key from ``.env`` alone leaves the ``provider_models_cache.json`` row behind, so the
+provider keeps appearing in the model picker. Every surface that saves or removes a provider
+credential should route through :func:`save_provider_env_credential` /
 :func:`remove_provider_env_credential` so all stores stay consistent.
 """
 
@@ -46,38 +45,6 @@ def _for_each_provider(providers: list[str], import_path: str, *args: Any) -> No
             fn(provider, *args)
     except Exception:
         pass
-
-
-def _prune_env_pool_entries(env_var: str) -> list[str]:
-    """Drop ``credential_pool`` entries seeded from ``env:<env_var>``; return providers pruned.
-
-    Spans ALL providers (shared vars like GITHUB_TOKEN seed several). Entries with any other
-    source (OAuth, device-code, manual, borrowed-CLI) are preserved verbatim.
-    """
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
-
-    source = f"env:{env_var}"
-    pruned: list[str] = []
-    with _auth_store_lock():
-        auth_store = _load_auth_store()
-        pool = auth_store.get("credential_pool")
-        if not isinstance(pool, dict):
-            return pruned
-        for provider in list(pool.keys()):
-            entries = pool[provider]
-            if not isinstance(entries, list):
-                continue
-            kept = [e for e in entries if not (isinstance(e, dict) and e.get("source") == source)]
-            if len(kept) == len(entries):
-                continue
-            pruned.append(provider)
-            if kept:
-                pool[provider] = kept
-            else:
-                del pool[provider]
-        if pruned:
-            _save_auth_store(auth_store)
-    return pruned
 
 
 def _scrub_config_yaml_mirrors(old_value: str, new_value: str | None) -> list[str]:
@@ -146,38 +113,27 @@ def purge_env_credential_references(
     env_var: str, *, clear_models_cache: bool = True) -> dict[str, Any]:
     """Remove non-.env references to an env-var credential.
 
-    Prunes env-seeded pool entries and (optionally) the affected ``provider_models_cache.json`` rows
+    Suppresses the env source and (optionally) drops the affected ``provider_models_cache.json`` rows
     so the model picker stops advertising a provider whose key is gone.
 
     See #59761.
     """
-    pruned = _prune_env_pool_entries(env_var)
-    providers = sorted(set(pruned) | set(_providers_for_env_var(env_var)))
-    # Make the removal sticky the same way `hermes auth remove` does: a lingering shell export (or
-    # another live process's os.environ) would otherwise re-seed the pool entry on the next
-    # load_pool(). The save path lifts the suppression on an explicit re-add.
+    providers = sorted(_providers_for_env_var(env_var))
+    # Make the removal sticky: a lingering shell export (or another live process's os.environ)
+    # would otherwise keep serving the key. The save path lifts the suppression on an explicit re-add.
     _for_each_provider(providers, "hermes_cli.auth.suppress_credential_source", f"env:{env_var}")
     if clear_models_cache and providers:
         # Best-effort — a cache failure must not block the credential removal itself.
         _for_each_provider(providers, "hermes_cli.models.clear_provider_models_cache")
-    return {"pool_pruned": pruned, "providers": providers}
+    return {"providers": providers}
 
 
 def save_provider_env_credential(env_var: str, value: str) -> dict[str, Any]:
     """Save/update a credential in ``.env`` and reconcile every mirror.
 
     config.yaml mirrors of the PREVIOUS value are updated so a stale higher-precedence copy cannot
-    shadow the rotation, and ``load_pool()`` runs now so the env-seeded ``credential_pool`` entry
-    lands in ``auth.json`` (a ``.env``-only write left env-backed providers 401'ing).
-
-    Suppressed ``env:<VAR>`` pool sources are re-enabled so a deliberate re-add through the UI behaves like
-    ``hermes auth add``. See #62269.
-    The save also forces an immediate ``load_pool()`` for every provider registered against this env var so
-    the env-seeded ``credential_pool`` entry is materialized to ``auth.json`` right now — the live runtime
-    reads from the pool, and before #96058 the Desktop "Save" action only touched ``.env`` while
-    ``auth.json``'s mtime stayed unchanged, so an OpenCode Go (or any other env-backed provider) request
-    kept 401'ing until the user ran ``hermes auth add <provider> --type api-key`` separately. This makes the
-    Desktop save's effect on disk match what ``hermes auth add`` does.
+    shadow the rotation. A suppressed ``env:<VAR>`` source is re-enabled: a deliberate re-add through
+    the UI lifts an earlier removal. See #62269.
     """
     from hermes_cli.config import load_env, require_env_writable, save_env_value
 
@@ -195,19 +151,15 @@ def save_provider_env_credential(env_var: str, value: str) -> dict[str, Any]:
     providers = _providers_for_env_var(env_var)
     _for_each_provider(providers, "hermes_cli.auth.unsuppress_credential_source", f"env:{env_var}")
 
-    # ``load_pool`` is idempotent and additive-only for env sources, so re-running is safe even when
-    # the pool already had this entry. Best-effort: never masks the successful .env write above.
-    _for_each_provider(providers, "agent.credential_pool.load_pool")
-
     return {"ok": True, "key": env_var, "config_updates": config_updates}
 
 
 def remove_provider_env_credential(env_var: str) -> dict[str, Any]:
-    """Remove a credential from EVERY store: ``.env`` (and process env), env-seeded
-    ``credential_pool`` entries, model-cache rows, config.yaml mirrors of the same value."""
+    """Remove a credential from EVERY store: ``.env`` (and process env), model-cache rows, config.yaml
+    mirrors of the same value."""
     from hermes_cli.config import load_env, remove_env_value, require_env_writable
 
-    # Before the pool prune and mirror scrub: a refused remove must not strip the other stores.
+    # Before the mirror scrub: a refused remove must not strip the other stores.
     require_env_writable(env_var, "remove")
     old_value = load_env().get(env_var)
     removed_from_env = remove_env_value(env_var)
@@ -218,7 +170,6 @@ def remove_provider_env_credential(env_var: str) -> dict[str, Any]:
         "ok": True,
         "key": env_var,
         "removed": removed_from_env,
-        "pool_pruned": refs["pool_pruned"],
         "providers": refs["providers"],
         "config_scrubbed": config_scrubbed,
-        "found": bool(removed_from_env or refs["pool_pruned"] or config_scrubbed)}
+        "found": bool(removed_from_env or config_scrubbed)}

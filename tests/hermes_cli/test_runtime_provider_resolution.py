@@ -1,11 +1,11 @@
 import base64
 import json
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli import runtime_provider as rp
+from hermes_constants import OPENROUTER_BASE_URL
 
 
 def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
@@ -15,7 +15,6 @@ def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
         "_get_model_config",
         lambda: {"provider": "deepseek", "default": "deepseek-v4-pro"},
     )
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
     monkeypatch.setattr(
         "hermes_cli.auth.resolve_api_key_provider_credentials",
         lambda _provider: {
@@ -30,25 +29,6 @@ def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
         rp.resolve_runtime_provider()
 
 
-def test_noauth_lmstudio_still_resolves(monkeypatch):
-    """The fail-closed key guard preserves LM Studio's no-auth contract."""
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
-    monkeypatch.setattr(
-        "hermes_cli.auth.resolve_api_key_provider_credentials",
-        lambda _provider: {
-            "provider": "lmstudio",
-            "api_key": "lmstudio-noauth",
-            "base_url": "http://localhost:1234/v1",
-            "source": "default",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_key"]
-
-
 def _fake_invoke_jwt(ttl_seconds=3600):
     header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
     payload = base64.urlsafe_b64encode(
@@ -60,159 +40,6 @@ def _fake_invoke_jwt(ttl_seconds=3600):
         ).encode()
     ).decode().rstrip("=")
     return f"{header}.{payload}.sig"
-
-
-def test_resolve_runtime_provider_uses_credential_pool(monkeypatch):
-    class _Entry:
-        access_token = "pool-token"
-        source = "manual"
-        base_url = "https://api.x.ai/v1"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "xai")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
-
-    resolved = rp.resolve_runtime_provider(requested="xai")
-
-    assert resolved["provider"] == "xai"
-    assert resolved["api_key"] == "pool-token"
-    assert resolved["credential_pool"] is not None
-    assert resolved["source"] == "manual"
-
-
-def _xai_pool(url):
-    class _Entry:
-        access_token = "pool-token"
-        source = "env:XAI_API_KEY"
-        base_url = url
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
-    return _Pool()
-
-
-def test_xai_pool_honors_model_base_url_when_row_is_registry_host(monkeypatch):
-    """#121347: an env-seeded xAI row keeps https://api.x.ai/v1. model.base_url is the
-    relay override, same as the other API-key providers, and must not be shadowed."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "xai")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _xai_pool("https://api.x.ai/v1"))
-    monkeypatch.delenv("XAI_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {
-        "provider": "xai", "default": "grok-4", "base_url": "http://127.0.0.1:8765/v1/"})
-
-    resolved = rp.resolve_runtime_provider(requested="xai")
-
-    assert resolved["provider"] == "xai"
-    assert resolved["api_key"] == "pool-token"
-    assert resolved["base_url"] == "http://127.0.0.1:8765/v1"
-    assert resolved["api_mode"] == "chat_completions"
-
-
-def test_xai_pool_keeps_explicit_credential_endpoint(monkeypatch):
-    """A pool row that is not the registry host is an explicit endpoint and wins over model.base_url."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "xai")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _xai_pool("https://relay.example/v1"))
-    monkeypatch.delenv("XAI_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {
-        "provider": "xai", "default": "grok-4", "base_url": "http://127.0.0.1:8765/v1"})
-
-    resolved = rp.resolve_runtime_provider(requested="xai")
-
-    assert resolved["base_url"] == "https://relay.example/v1"
-    assert resolved["api_mode"] == "chat_completions"
-
-
-def test_xai_pool_ignores_another_providers_base_url(monkeypatch):
-    """A stale model.base_url saved for a different provider must not receive the xAI key."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "xai")
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _xai_pool("https://api.x.ai/v1"))
-    monkeypatch.delenv("XAI_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {
-        "provider": "deepseek", "default": "deepseek-v4-pro", "base_url": "http://127.0.0.1:8765/v1"})
-
-    resolved = rp.resolve_runtime_provider(requested="xai")
-
-    assert resolved["base_url"] == "https://api.x.ai/v1"
-
-
-class TestCustomProviderPoolLoopbackNoKeyExemption:
-    """Regression for issue #86864: legacy custom_providers configs often
-    used short/placeholder api_keys ('123', 'm') for local no-auth
-    services like Ollama -- fine for the endpoint itself, but
-    has_usable_secret's 4-char floor now rejects them with a misleading
-    "No usable credentials found" error and no migration path. Every
-    OTHER resolution path in this file already substitutes
-    "no-key-required" for a loopback endpoint with no usable secret; the
-    credential-pool path was the one gap.
-    """
-
-    @staticmethod
-    def _pool_with(api_key: str):
-        entry = SimpleNamespace(runtime_api_key=api_key, access_token="")
-
-        class _Pool:
-            def has_credentials(self):
-                return True
-
-            def select(self, **_kwargs):
-                return entry
-
-        return _Pool()
-
-    def test_short_placeholder_key_exempted_for_loopback_endpoint(self, monkeypatch):
-        """The exact reported repro: a 3-char legacy placeholder key
-        ('123') for a local Ollama endpoint must resolve to the same
-        "no-key-required" placeholder every other local no-auth path uses,
-        not the raw unusable value."""
-        monkeypatch.setattr(rp, "custom_provider_pool_key_candidates", lambda base_url, provider_name=None: ["custom:local-ollama"])
-        monkeypatch.setattr(rp, "load_pool", lambda pool_key: self._pool_with("123"))
-
-        result = rp._try_resolve_from_custom_pool("http://localhost:11434/v1", "custom", None)
-
-        assert result is not None
-        assert result["api_key"] == "no-key-required"
-
-    def test_single_char_placeholder_key_also_exempted(self, monkeypatch):
-        monkeypatch.setattr(rp, "custom_provider_pool_key_candidates", lambda base_url, provider_name=None: ["custom:local"])
-        monkeypatch.setattr(rp, "load_pool", lambda pool_key: self._pool_with("m"))
-
-        result = rp._try_resolve_from_custom_pool("http://127.0.0.1:11434/v1", "custom", None)
-
-        assert result["api_key"] == "no-key-required"
-
-    def test_short_key_not_exempted_for_non_loopback_endpoint(self, monkeypatch):
-        """Sanity: the exemption is scoped to loopback hosts only -- a
-        remote endpoint with a genuinely-too-short key must NOT get a
-        free pass. The short value passes through unchanged, so the
-        downstream has_usable_secret() gate still catches it."""
-        monkeypatch.setattr(rp, "custom_provider_pool_key_candidates", lambda base_url, provider_name=None: ["custom:remote"])
-        monkeypatch.setattr(rp, "load_pool", lambda pool_key: self._pool_with("xy"))
-
-        result = rp._try_resolve_from_custom_pool("https://api.remote-vendor.example/v1", "custom", None)
-
-        assert result["api_key"] == "xy"
-
-    def test_usable_loopback_key_passes_through_unchanged(self, monkeypatch):
-        """Sanity: a genuinely usable key for a loopback endpoint (a real
-        API key happens to be configured for a local proxy, say) must not
-        be silently overwritten."""
-        monkeypatch.setattr(rp, "custom_provider_pool_key_candidates", lambda base_url, provider_name=None: ["custom:local"])
-        monkeypatch.setattr(rp, "load_pool", lambda pool_key: self._pool_with("sk-genuinely-long-real-key-12345"))
-
-        result = rp._try_resolve_from_custom_pool("http://localhost:11434/v1", "custom", None)
-
-        assert result["api_key"] == "sk-genuinely-long-real-key-12345"
 
 
 def test_qwen_oauth_auto_fallthrough_on_auth_failure(monkeypatch):
@@ -248,127 +75,12 @@ def test_resolve_runtime_provider_ai_gateway(monkeypatch):
     assert resolved["requested_provider"] == "ai-gateway"
 
 
-def test_resolve_runtime_provider_lmstudio_uses_token_when_present(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "default": "publisher/model-a",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-    monkeypatch.setattr(
-        rp,
-        "resolve_api_key_provider_credentials",
-        lambda provider: {
-            "provider": "lmstudio",
-            "api_key": "lm-token",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "source": "LM_API_KEY",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_key"] == "lm-token"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["base_url"] == "http://127.0.0.1:1234/v1"
-
-
-def test_resolve_runtime_provider_lmstudio_honors_saved_base_url(monkeypatch):
-    """Pre-existing configs with `provider: lmstudio` + custom base_url must keep working.
-
-    Before this PR, `lmstudio` aliased to `custom`, so a user with a remote
-    LM Studio (e.g. lab box) could write `provider: "lmstudio"` plus
-    `base_url: "http://192.168.1.10:1234/v1"` and the custom path honored it.
-    Now that `lmstudio` is first-class with `inference_base_url=127.0.0.1`,
-    the saved `base_url` from `model_cfg` must still win — otherwise this
-    PR is a silent breaking change for those users.
-    """
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://192.168.1.10:1234/v1",
-            "default": "qwen/qwen3-coder-30b",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-    # Don't mock resolve_api_key_provider_credentials — exercise the real
-    # function so we test the end-to-end precedence between model_cfg and
-    # the pconfig default.
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_mode"] == "chat_completions"
-    # The saved base_url must NOT be shadowed by the 127.0.0.1 default.
-    assert resolved["base_url"] == "http://192.168.1.10:1234/v1"
-    # No-auth LM Studio: missing LM_API_KEY substitutes the placeholder.
-    assert resolved["api_key"] == "dummy-lm-api-key"
-
-
-def test_resolve_runtime_provider_lmstudio_saved_base_url_wins_over_env(monkeypatch):
-    """Saved model.base_url takes precedence over LM_BASE_URL env var.
-
-    This matches the established contract for all api_key providers: the
-    explicit config value (model.base_url) wins over the env-derived
-    default.  Users who saved a remote LM Studio URL must not have it
-    silently overridden by a stale shell variable.
-    """
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-    monkeypatch.setenv("LM_BASE_URL", "http://override.local:9999/v1")
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://192.168.1.10:1234/v1",
-            "default": "qwen/qwen3-coder-30b",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_mode"] == "chat_completions"
-    # Saved config base_url wins over env var (standard contract).
-    assert resolved["base_url"] == "http://192.168.1.10:1234/v1"
-    assert resolved["api_key"] == "dummy-lm-api-key"
-
-
-def test_resolve_runtime_provider_ai_gateway_explicit_override_skips_pool(monkeypatch):
-    def _unexpected_pool(provider):
-        raise AssertionError(f"load_pool should not be called for {provider}")
-
+def test_resolve_runtime_provider_ai_gateway_explicit_override(monkeypatch):
     def _unexpected_provider_resolution(provider):
         raise AssertionError(f"resolve_api_key_provider_credentials should not be called for {provider}")
 
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "ai-gateway")
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(rp, "load_pool", _unexpected_pool)
     monkeypatch.setattr(
         rp,
         "resolve_api_key_provider_credentials",
@@ -386,7 +98,6 @@ def test_resolve_runtime_provider_ai_gateway_explicit_override_skips_pool(monkey
     assert resolved["api_key"] == "ai-gateway-explicit-token"
     assert resolved["base_url"] == "https://proxy.example.com/v1"
     assert resolved["source"] == "explicit"
-    assert resolved.get("credential_pool") is None
 
 
 def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
@@ -452,52 +163,9 @@ def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
     assert resolved["source"] == "explicit", case_name
 
 
-def test_resolve_runtime_provider_auto_uses_openrouter_pool(monkeypatch):
-    class _Entry:
-        access_token = "pool-key"
-        source = "manual"
-        base_url = "https://openrouter.ai/api/v1"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
+def test_resolve_runtime_provider_openrouter_explicit_api_key_wins(monkeypatch):
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    resolved = rp.resolve_runtime_provider(requested="auto")
-
-    assert resolved["provider"] == "openrouter"
-    assert resolved["api_key"] == "pool-key"
-    assert resolved["base_url"] == "https://openrouter.ai/api/v1"
-    assert resolved["source"] == "manual"
-    assert resolved.get("credential_pool") is not None
-
-
-def test_resolve_runtime_provider_openrouter_explicit_api_key_skips_pool(monkeypatch):
-    class _Entry:
-        access_token = "pool-key"
-        source = "manual"
-        base_url = "https://openrouter.ai/api/v1"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(rp, "load_pool", lambda provider: _Pool())
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -510,9 +178,8 @@ def test_resolve_runtime_provider_openrouter_explicit_api_key_skips_pool(monkeyp
 
     assert resolved["provider"] == "openrouter"
     assert resolved["api_key"] == "explicit-key"
-    assert resolved["base_url"] == rp.OPENROUTER_BASE_URL
+    assert resolved["base_url"] == OPENROUTER_BASE_URL
     assert resolved["source"] == "explicit"
-    assert resolved.get("credential_pool") is None
 
 
 def test_resolve_runtime_provider_openrouter_ignores_foreign_config_base_url(monkeypatch):
@@ -533,7 +200,7 @@ def test_resolve_runtime_provider_openrouter_ignores_foreign_config_base_url(mon
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 
     assert resolved["provider"] == "openrouter"
-    assert resolved["base_url"] == rp.OPENROUTER_BASE_URL
+    assert resolved["base_url"] == OPENROUTER_BASE_URL
 
 
 def test_resolve_runtime_provider_auto_uses_custom_config_base_url(monkeypatch):
@@ -632,20 +299,15 @@ def test_openai_key_bound_to_another_host_never_reaches_openrouter(monkeypatch, 
     assert resolved["api_key"] == expected_key
 
 
-def test_openrouter_env_file_key_survives_exhausted_pool(monkeypatch):
-    """A key living only in ~/.hermes/.env must survive an exhausted pool entry.
+def test_openrouter_env_file_key_resolves(monkeypatch):
+    """A key living only in ~/.hermes/.env resolves.
 
-    Regression test for #117667: with the pool's OPENROUTER_API_KEY entry benched
-    (select() -> None), the terminal resolver read os.environ only, so the documented
+    Regression test for #117667: the terminal resolver read os.environ only, so the documented
     .env location was skipped and `hermes chat --provider openrouter` failed with
     "No API key found" until the key was exported in the shell.
     """
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(
-        rp, "load_pool",
-        lambda _provider: SimpleNamespace(has_credentials=lambda: True, select=lambda **_kw: None),
-    )
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -664,17 +326,12 @@ def test_openrouter_raw_op_ref_in_dotenv_loses_to_resolved_env(monkeypatch):
     """A raw op:// reference in .env must lose to the resolved os.environ value on the
     terminal resolver path.
 
-    Mirrors test_credential_pool_prefers_resolved_env_over_raw_op_ref: a 1Password
+    Mirrors test_dotenv_read_prefers_resolved_env_over_raw_op_ref: a 1Password
     user keeps ``OPENROUTER_API_KEY=op://Vault/Item/field`` in .env while the resolved
-    key is exported into os.environ at startup. With the pool entry exhausted
-    (select() -> None), the fallback must send the resolved key, not the op:// URL
-    (which the provider would reject with 401)."""
+    key is exported into os.environ at startup. The resolver must send the resolved key,
+    not the op:// URL (which the provider would reject with 401)."""
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(
-        rp, "load_pool",
-        lambda _provider: SimpleNamespace(has_credentials=lambda: True, select=lambda **_kw: None),
-    )
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -697,10 +354,6 @@ def test_openai_env_file_key_used_as_fallback_without_openrouter_key(monkeypatch
     in ~/.hermes/.env still resolves the rung-8 fallback."""
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setattr(
-        rp, "load_pool",
-        lambda _provider: SimpleNamespace(has_credentials=lambda: True, select=lambda **_kw: None),
-    )
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     oa_env_name = "OPENAI_" + "API_KEY"
@@ -933,9 +586,9 @@ def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypa
     assert error.value.provider == "custom"
     assert error.value.code == "missing_api_key"
 
-    with pytest.raises(rp.AuthError, match="provider 'ollama' has no endpoint") as alias_error:
-        rp.resolve_runtime_provider(requested="ollama")
-    assert alias_error.value.provider == "ollama"
+    with pytest.raises(rp.AuthError, match="provider 'vllm' has no endpoint") as alias_error:
+        rp.resolve_runtime_provider(requested="vllm")
+    assert alias_error.value.provider == "vllm"
     assert alias_error.value.code == "missing_base_url"
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-usable-key")
@@ -944,7 +597,7 @@ def test_bare_custom_without_credentials_for_remote_endpoint_fails_fast(monkeypa
     assert resolved["api_key"] == "sk-or-v1-usable-key"
 
 
-@pytest.mark.parametrize("alias", ("ollama", "vllm"))
+@pytest.mark.parametrize("alias", ("vllm",))
 def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, alias):
     """#113703: a local alias with no endpoint configured anywhere must raise a typed AuthError
     naming the alias instead of walking the ladder to the OpenRouter fallback with a cloud key.
@@ -954,7 +607,6 @@ def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, 
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-cloud-key")
     monkeypatch.setattr(rp, "load_config", lambda: {"model": {"provider": alias}})
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
 
     with pytest.raises(rp.AuthError, match=rf"provider '{alias}' has no endpoint.*providers\.{alias}\.base_url") as error:
         rp.resolve_runtime_provider(requested=alias)
@@ -970,20 +622,19 @@ def test_local_alias_without_any_endpoint_never_reaches_openrouter(monkeypatch, 
 
 @pytest.mark.parametrize("configured", ("providers", "model", "explicit"))
 def test_local_alias_with_an_endpoint_anywhere_still_resolves_to_it(monkeypatch, configured):
-    """#113703 control: every place an ollama endpoint can be configured keeps resolving to that
+    """#113703 control: every place a vllm endpoint can be configured keeps resolving to that
     URL with the local placeholder key — the guard keys on the absence of an endpoint, not on the
     alias name (the name-keyed version broke ``/model <direct-alias>``; see a9fabe43c4)."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-cloud-key")
-    url = "http://192.168.1.5:11434/v1"
+    url = "http://192.168.1.5:8000/v1"
     config = {
-        "providers": {"providers": {"ollama": {"base_url": url}}},
-        "model": {"model": {"provider": "ollama", "base_url": url}},
-        "explicit": {"model": {"provider": "ollama"}},
+        "providers": {"providers": {"vllm": {"base_url": url}}},
+        "model": {"model": {"provider": "vllm", "base_url": url}},
+        "explicit": {"model": {"provider": "vllm"}},
     }[configured]
     monkeypatch.setattr(rp, "load_config", lambda: config)
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
 
-    resolved = rp.resolve_runtime_provider(requested="ollama", explicit_base_url=url if configured == "explicit" else None)
+    resolved = rp.resolve_runtime_provider(requested="vllm", explicit_base_url=url if configured == "explicit" else None)
 
     assert (resolved["provider"], resolved["base_url"], resolved["api_key"]) == ("custom", url, "no-key-required")
 
@@ -1149,7 +800,6 @@ def test_explicit_openrouter_honors_config_base_url_mirror(monkeypatch):
             "base_url": "https://openrouter-mirror.example.com/api/v1",
         },
     )
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -1162,22 +812,9 @@ def test_explicit_openrouter_honors_config_base_url_mirror(monkeypatch):
     assert resolved["api_key"] == "router-key"
 
 
-def test_explicit_openrouter_config_mirror_bypasses_pool(monkeypatch):
-    """A config.yaml mirror under provider='openrouter' is a custom endpoint: the
-    OpenRouter credential pool must be skipped rather than silently routing the
-    request to openrouter.ai with a pooled key (#10622)."""
-    class _Entry:
-        access_token = "pool-key"
-        source = "manual"
-        base_url = "https://openrouter.ai/api/v1"
-
-    class _Pool:
-        def has_credentials(self):
-            return True
-
-        def select(self, **_kwargs):
-            return _Entry()
-
+def test_explicit_openrouter_config_mirror_is_a_custom_endpoint(monkeypatch):
+    """A config.yaml mirror under provider='openrouter' is a custom endpoint, not a reason
+    to silently route the request to openrouter.ai (#10622)."""
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(
         rp,
@@ -1187,7 +824,6 @@ def test_explicit_openrouter_config_mirror_bypasses_pool(monkeypatch):
             "base_url": "https://openrouter-mirror.example.com/api/v1",
         },
     )
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: _Pool())
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -1197,16 +833,9 @@ def test_explicit_openrouter_config_mirror_bypasses_pool(monkeypatch):
 
     assert resolved["base_url"] == "https://openrouter-mirror.example.com/api/v1"
     assert resolved["api_key"] == "router-key"
-    assert resolved.get("credential_pool") is None
-
-    # The canonical URL that `hermes setup` persists is NOT a mirror: the pool must still serve it.
-    monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"})
-    canonical = rp.resolve_runtime_provider(requested="openrouter")
-    assert canonical["api_key"] == "pool-key" and canonical.get("credential_pool") is not None
 
     # An unrelated CUSTOM_BASE_URL outranks the mirror and must not receive the OpenRouter key.
     monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "openrouter", "base_url": "https://openrouter-mirror.example.com/api/v1"})
-    monkeypatch.setattr(rp, "load_pool", lambda _provider: SimpleNamespace(has_credentials=lambda: False))
     monkeypatch.setenv("CUSTOM_BASE_URL", "http://localhost:11434/v1")
     custom = rp.resolve_runtime_provider(requested="openrouter")
     assert custom["base_url"] == "http://localhost:11434/v1" and custom["api_key"] != "router-key"
@@ -1296,10 +925,6 @@ def test_auto_detected_nous_auth_failure_falls_through_to_openrouter(monkeypatch
 
     # resolve_provider returns "nous" (stale active_provider in auth.json)
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "nous")
-    # load_pool returns empty pool so we hit the direct credential resolution
-    monkeypatch.setattr(rp, "load_pool", lambda p: type("P", (), {
-        "has_credentials": lambda self: False,
-    })())
     # Nous credential resolution fails with revoked token
     monkeypatch.setattr(
         rp, "resolve_nous_runtime_credentials",
@@ -1347,8 +972,6 @@ class TestOllamaUrlSubstringLeak:
         monkeypatch.setattr(rp, "_get_model_config", lambda: self._make_cfg(
             "http://127.0.0.1:9000/ollama.com/v1"
         ))
-        monkeypatch.setattr(rp, "load_pool", lambda provider: None)
-        monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: None)
 
         resolved = rp.resolve_runtime_provider(requested="custom")
 
@@ -1368,8 +991,6 @@ class TestOllamaUrlSubstringLeak:
         monkeypatch.setattr(rp, "_get_model_config", lambda: self._make_cfg(
             "http://ollama.com.attacker.test:9000/v1"
         ))
-        monkeypatch.setattr(rp, "load_pool", lambda provider: None)
-        monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: None)
 
         resolved = rp.resolve_runtime_provider(requested="custom")
 
@@ -1386,8 +1007,6 @@ class TestOllamaUrlSubstringLeak:
         monkeypatch.setattr(rp, "_get_model_config", lambda: self._make_cfg(
             "https://ollama.com/v1"
         ))
-        monkeypatch.setattr(rp, "load_pool", lambda provider: None)
-        monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: None)
 
         resolved = rp.resolve_runtime_provider(requested="custom")
 
@@ -1455,14 +1074,6 @@ class TestProviderEntryApiKeyEnvAlias:
 # =============================================================================
 # Tencent TokenHub — API-key provider runtime resolution
 # =============================================================================
-
-
-# ----------------------------------------------------------------------
-# GitHub #27132 — provider aliases (ollama/vllm/llamacpp/llama-cpp) must
-# follow the same base_url trust + routing rules as bare `provider: custom`.
-# Without this, a YAML `provider: ollama` with a LAN/WireGuard `base_url`
-# silently falls through to OpenRouter (HTTP 401).
-# ----------------------------------------------------------------------
 
 
 def test_openai_key_only_sent_to_openai_host(monkeypatch):
@@ -1643,46 +1254,6 @@ def test_auto_provider_lookalike_cloud_host_does_not_bypass_to_cloud(monkeypatch
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_named_custom_runtime_pool_result_includes_extra_headers(monkeypatch):
-    """extra_headers must survive the credential-pool path too."""
-    pool_return_value = {
-        "provider": "custom",
-        "api_mode": "chat_completions",
-        "base_url": "https://lmstudio.example.com/v1",
-        "api_key": "pooled-key",
-        "source": "pool:lmstudio-pool",
-        "credential_pool": "fake-pool",
-    }
-    monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: pool_return_value)
-    monkeypatch.setattr(
-        rp,
-        "_get_named_custom_provider",
-        lambda p: {
-            "name": "lmstudio",
-            "base_url": "https://lmstudio.example.com/v1",
-            "api_key": "not-used-when-pooled",
-            "extra_headers": {
-                "CF-Access-Client-Id": "xxx.access",
-                "CF-Access-Client-Secret": "yyy",
-            },
-        },
-    )
-
-    # Exercise the public resolver: it is responsible for preserving the
-    # original named identity after the pool path canonicalizes to "custom".
-    resolved = rp.resolve_runtime_provider(requested="custom:lmstudio")
-
-    assert resolved is not None
-    assert resolved["extra_headers"] == {
-        "CF-Access-Client-Id": "xxx.access",
-        "CF-Access-Client-Secret": "yyy",
-    }
-    assert resolved["api_key"] == "pooled-key"
-    assert resolved["source"] == "pool:lmstudio-pool"
-    assert resolved["provider"] == "custom"
-    assert resolved["requested_provider"] == "custom:lmstudio"
-
-
 def test_custom_provider_explicit_target_model_wins(monkeypatch):
     """An explicit target_model must not be silently replaced by the custom
     provider's configured default model (regression: auxiliary slots such as
@@ -1725,47 +1296,18 @@ def test_custom_provider_without_target_model_keeps_default(monkeypatch):
     assert resolved["model"] == "default-model"
 
 
-def test_custom_provider_pool_target_model_wins(monkeypatch):
-    """Pooled-credentials path also honors target_model over the default."""
-    monkeypatch.setattr(
-        rp,
-        "_try_resolve_from_custom_pool",
-        lambda *a, **k: {
-            "provider": "custom",
-            "api_key": "pooled-key",
-            "base_url": "http://127.0.0.1:10100/v1",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "_get_named_custom_provider",
-        lambda p: {
-            "name": "myproxy",
-            "base_url": "http://127.0.0.1:10100/v1",
-            "api_key": "no-key-required",
-            "model": "default-model",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="myproxy", target_model="myproxy/gemini-flash")
-
-    assert resolved is not None
-    assert resolved["model"] == "myproxy/gemini-flash"
-
-
 @pytest.mark.parametrize("name", ["opencode-free", "free", "opencode_free"])
-def test_removed_keyless_free_provider_points_at_its_replacements(name):
+def test_removed_keyless_free_provider_points_at_magpie(name):
     """The keyless OpenCode free tier is gone (the relay 403s anonymous traffic), so a persisted
-    ``model.provider`` — or ``--provider`` — still naming it must fail with the removal hint
-    naming both surviving OpenCode providers, not a bare "Unknown provider"."""
+    ``model.provider`` — or ``--provider`` — still naming it must fail with the removal line
+    naming magpie, not a bare "Unknown provider"."""
     from hermes_cli.auth import AuthError, resolve_provider
 
     with pytest.raises(AuthError) as excinfo:
         resolve_provider(name)
 
     assert excinfo.value.code == "invalid_provider"
-    message = str(excinfo.value)
-    assert "opencode-zen" in message and "opencode-go" in message
+    assert "was removed: LINA reaches models only through magpie" in str(excinfo.value)
 
 
 def test_bare_custom_resolves_model_key_env_for_configured_base_url(monkeypatch):

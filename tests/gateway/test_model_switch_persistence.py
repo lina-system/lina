@@ -330,7 +330,6 @@ class TestOneTurnNeverPersisted:
                 api_key="sk-test",
                 base_url="https://openrouter.ai/api/v1",
                 api_mode="chat_completions",
-                runtime_capabilities={"proxy_feature": True},
                 provider_label="OpenRouter",
             ),
         )
@@ -376,9 +375,6 @@ class TestOneTurnNeverPersisted:
         assert result is not None and "gpt-5.5" in result
         # In-memory override installed for the next turn + restore queued...
         assert runner._session_model_overrides[sk]["model"] == "gpt-5.5"
-        assert runner._session_model_overrides[sk]["capabilities"] == {
-            "proxy_feature": True
-        }
         assert sk in runner._pending_one_turn_model_restores
         # ...but NEVER written through to the persistent session store.
         runner.async_session_store.set_model_override.assert_not_awaited()

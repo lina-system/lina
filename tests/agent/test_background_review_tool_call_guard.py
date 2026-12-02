@@ -40,7 +40,6 @@ def _fake_parent(client, *, runtime=None) -> SimpleNamespace:
         enabled_toolsets=None,
         disabled_toolsets=None,
         reasoning_config=None,
-        _credential_pool=None,
         _current_main_runtime=lambda: runtime or {
             "api_key": "k",
             "base_url": "acp://agent",
@@ -104,7 +103,6 @@ def test_an_incapable_provider_still_reviews_when_the_review_is_routed_away():
         "api_key": "k",
         "base_url": None,
         "api_mode": "chat_completions",
-        "credential_pool": None,
         "request_overrides": {},
         "max_tokens": None,
         "routed": True,

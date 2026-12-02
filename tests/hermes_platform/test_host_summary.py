@@ -6,7 +6,7 @@ import pytest
 
 from hermes_platform.host import facts, summary
 
-# The display name NVIDIA ships for the RTX Spark SoC (tests/hermes_cli/test_local_n1x_pci_identity.py).
+# The display name NVIDIA ships for the RTX Spark SoC.
 _N1X = "NVIDIA RTX Spark N1X"
 
 

@@ -72,7 +72,7 @@ def current_provider_owns_vendor(model_name: str, current_provider: str) -> bool
 
 def provider_has_credentials(provider: str) -> bool:
     """Whether *provider* can be switched to without the user typing a key: env/.env key, auth
-    store login, or a usable credential-pool entry. ``custom``/``custom:*`` targets only come out
+    store login. ``custom``/``custom:*`` targets only come out
     of the ladder when the user declared them in config, so they count as authenticated."""
     from hermes_cli.auth import get_auth_status, has_usable_secret
     from hermes_cli.config import get_env_value_prefer_dotenv
@@ -86,11 +86,6 @@ def provider_has_credentials(provider: str) -> bool:
         if pid == "openrouter" and has_usable_secret(get_env_value_prefer_dotenv("OPENROUTER_API_KEY")):
             return True
         status = get_auth_status(pid) or {}
-        if status.get("logged_in") or status.get("configured"):
-            return True
-        from agent.credential_pool import load_pool
-
-        pool = load_pool(pid)
-        return bool(pool.has_credentials() and pool.has_available())
+        return bool(status.get("logged_in") or status.get("configured"))
     except Exception:
         return False

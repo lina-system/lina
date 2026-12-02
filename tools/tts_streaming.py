@@ -30,7 +30,7 @@ _STREAM_SENTENCE_BYTE_CAP = 16 * 1024 * 1024
 
 
 def _resolve_key(env_var: str, provider_id: str) -> str:
-    """Provider secret lookup (config > env/.env > credential pool); seam over ``tts_tool._resolve_provider_key``.
+    """Provider secret lookup (config > env/.env); seam over ``tts_tool._resolve_provider_key``.
     ALL streaming-provider key lookups go through here — never bare ``get_env_value``."""
     try:
         from tools.tts_tool import _resolve_provider_key

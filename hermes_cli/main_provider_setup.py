@@ -25,7 +25,7 @@ _GENERIC_API_KEY_PROVIDERS = frozenset({
     "gemini", "deepseek", "xai", "zai", "kimi-coding-cn",
     "minimax", "minimax-cn", "kilocode", "opencode-zen", "opencode-go",
     "alibaba", "huggingface", "xiaomi", "arcee", "gmi",
-    "nvidia", "ollama-cloud", "tencent-tokenhub", "lmstudio"})
+    "nvidia", "ollama-cloud", "tencent-tokenhub"})
 
 
 def _short_url(url: str) -> str:
@@ -696,32 +696,21 @@ def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[st
     return list(VALID_REASONING_EFFORTS)
 
 
-def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_source: str = "") -> tuple:
+def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "") -> tuple:
     """API-key entry for ``hermes setup`` / ``hermes model``: first-time entry, or [K]eep / [R]eplace /
     [C]lear when a key exists (a malformed paste is recoverable without editing ``.env``).
     Returns ``(resolved_key, abort)``; ``abort=True`` means the caller must ``return`` at once."""
-    from hermes_cli.auth import LMSTUDIO_NOAUTH_PLACEHOLDER
     from hermes_cli.config import save_env_value
     key_env = pconfig.api_key_env_vars[0] if pconfig.api_key_env_vars else ""
 
-    def _prompt_new_key(*, allow_lmstudio_default: bool) -> str:
-        lmstudio_default = provider_id == "lmstudio" and allow_lmstudio_default
-        if lmstudio_default:
-            prompt = f"{key_env} (Enter for no-auth default {LMSTUDIO_NOAUTH_PLACEHOLDER!r}): "
-        else:
-            prompt = f"{key_env} (or Enter to cancel): "
-        entered = _ask(prompt, secret=True, cancel_msg="")
-        if entered is None:
-            return ""
-        if not entered and lmstudio_default:
-            return LMSTUDIO_NOAUTH_PLACEHOLDER
-        return entered
+    def _prompt_new_key() -> str:
+        return _ask(f"{key_env} (or Enter to cancel): ", secret=True, cancel_msg="") or ""
 
     if not existing_key:
         print(f"No {pconfig.name} API key configured.")
         if not key_env:
             return "", True
-        new_key = _prompt_new_key(allow_lmstudio_default=True)
+        new_key = _prompt_new_key()
         if not new_key:
             print("Cancelled.")
             return "", True
@@ -737,19 +726,18 @@ def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_
         # Nothing we can rewrite; just acknowledge and move on.
         print()
         return existing_key, False
-    pool_backed = existing_source.startswith("credential_pool:")
-    menu = "  [K]eep / [R]eplace (default K): " if pool_backed else "  [K]eep / [R]eplace / [C]lear (default K): "
+    menu = "  [K]eep / [R]eplace / [C]lear (default K): "
     choice = _ask(menu, raw=True, cancel_msg="", on_cancel="k").lower()
 
     if choice.startswith("r"):
-        new_key = _prompt_new_key(allow_lmstudio_default=False)
+        new_key = _prompt_new_key()
         if not new_key:
             _say("  No change.", "")
             return existing_key, False
         save_env_value(key_env, new_key)
         _say("  API key updated.", "")
         return new_key, False
-    if choice.startswith("c") and not pool_backed:
+    if choice.startswith("c"):
         save_env_value(key_env, "")
         print(f"  API key cleared.  Re-run `hermes setup` to configure {pconfig.name} again.")
         return "", True
@@ -899,11 +887,6 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
         _add(key, f"{provider_info['name']} ({_short_url(provider_info['base_url'])}){model_hint}", [],
              bool(active) and key == active)
 
-    from hermes_cli.model_setup_flows_local import local_models_available
-    from hermes_cli.providers import LLAMACPP_ALIASES
-    if not _cli_excluded & set(LLAMACPP_ALIASES) and local_models_available():
-        _add("llamacpp", "Local models (run open models on this machine — no account or API key)", [],
-             active == "llamacpp")
     ordered.append(("custom", "Custom endpoint (enter URL manually)", []))
     if isinstance(config.get("custom_providers"), list) and config.get("custom_providers"):
         ordered.append(("remove-custom", "Remove a saved custom provider", []))

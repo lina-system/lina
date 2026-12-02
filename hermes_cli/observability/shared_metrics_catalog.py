@@ -114,8 +114,8 @@ def user_named_model_providers() -> frozenset[str]:
 
 @functools.cache
 def custom_provider_aliases() -> frozenset[str]:
-    """Provider ids Hermes routes through the generic ``custom`` provider (``ollama``, ``vllm``,
-    ``llamacpp``...): shipped names, but the server and its model ids are the user's own."""
+    """Provider ids Hermes routes through the generic ``custom`` provider (``vllm``, ``local``):
+    shipped names, but the server and its model ids are the user's own."""
     from hermes_cli import auth, models, providers
 
     tables = (providers.ALIASES, getattr(auth, "_PROVIDER_ALIASES", {}), getattr(models, "_PROVIDER_ALIASES", {}))

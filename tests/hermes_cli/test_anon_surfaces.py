@@ -1,7 +1,7 @@
 """Nous free tier on the read-only display surfaces and the keepalive.
 
 Contract (R-USR-1): wherever a free-tier identity renders (``hermes auth status nous``,
-``hermes auth list``, ``hermes status``, ``hermes portal info``) the user sees the free-tier label
+``hermes status``, ``hermes portal info``) the user sees the free-tier label
 plus the upgrade hint, and never the internal identity vocabulary. A real account keeps its normal
 rendering. The keepalive has nothing to keep alive for the free tier and must not start a thread.
 """
@@ -90,8 +90,6 @@ def _render_all(capsys) -> dict[str, str]:
     out: dict[str, str] = {}
     auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
     out["auth status"] = capsys.readouterr().out
-    auth_commands.auth_list_command(SimpleNamespace(provider="nous"))
-    out["auth list"] = capsys.readouterr().out
     ctx = SimpleNamespace(config={}, nous_logged_in=False, nous_inference_present=False, nous_account_info=None)
     status_auth._render_auth_providers(ctx)
     out["hermes status"] = capsys.readouterr().out
@@ -124,7 +122,6 @@ def test_real_account_keeps_account_rendering(isolated_store, capsys):
         assert "free tier" not in text.lower(), f"{surface} mislabelled a real account:\n{text}"
         assert anon_auth.UPGRADE_HINT not in text, surface
     assert "logged in" in rendered["auth status"]
-    assert "credentials" in rendered["auth list"]
     info = nous_account.get_nous_portal_account_info()
     assert not info.is_anonymous_tier
     assert nous_account.format_nous_portal_entitlement_message(info) is None  # paid_access claim entitles

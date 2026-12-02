@@ -423,7 +423,6 @@ class TestMaybeAutoTitle:
         [
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {}, True),
             ({"provider": "custom:gptoss-local", "base_url": "http://127.0.0.1:8080/v1"}, {}, True),
-            ({"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}, {}, True),
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"base_url": "http://127.0.0.1:8080/v1/"}, True),
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"provider": "openrouter"}, False),
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"base_url": "http://10.0.0.2:8080/v1"}, False),
@@ -464,11 +463,7 @@ class TestMaybeAutoTitle:
             ("custom:gptoss-local", {"provider": "gptoss-local", "base_url": "http://10.0.0.2:8080/v1"}, False),
             ("custom:gptoss-local", {"provider": "openrouter"}, False),
             ("custom:gptoss-local", {"provider": "nous"}, False),
-            ("custom", {"provider": "ollama"}, True),  # alias of custom
             ("custom", {"provider": "vllm"}, True),  # normalises to `local`: the same local server
-            ("lmstudio", {"provider": "lm-studio"}, True),
-            ("lmstudio", {"provider": "lmstudio", "base_url": "http://10.0.0.2:1234/v1"}, False),
-            ("lmstudio", {"provider": "openrouter"}, False),
         ],
     )
     def test_title_pin_naming_the_same_self_hosted_route_still_waits_for_the_turn(self, main_provider, title_cfg, deferred):

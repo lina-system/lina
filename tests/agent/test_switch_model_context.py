@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hermes_cli.models_local import LMStudioLoadResult
 from run_agent import AIAgent
 from hermes_cli.route_identity import normalize_route_base_url
 from agent.context_compressor import ContextCompressor
@@ -214,69 +213,3 @@ def test_direct_start_preserves_context_for_normalized_default_model_alias():
 
     assert agent.context_compressor.config_context_length == 272_000
     assert agent.context_compressor.context_length == 272_000
-
-
-def test_lmstudio_switch_uses_destination_context_and_verified_runtime(monkeypatch):
-    agent = _make_agent_with_compressor(config_context_length=32_768)
-    calls = []
-
-    def fake_load_config():
-        return {}
-
-    def fake_compatible(_cfg):
-        return [{"name": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}]
-
-    def fake_provider_context(*, model, base_url, custom_providers):
-        assert model == "lmstudio/new-model"
-        assert base_url == "http://127.0.0.1:1234/v1"
-        return 120_000
-
-    def fake_lmstudio_load(self, config_context_length=None):
-        calls.append(config_context_length)
-        return LMStudioLoadResult(100_000)
-
-    monkeypatch.setattr("hermes_cli.config.load_config", fake_load_config)
-
-    monkeypatch.setattr("hermes_cli.config.load_config_readonly", fake_load_config)
-    monkeypatch.setattr("hermes_cli.config.get_compatible_custom_providers", fake_compatible)
-    monkeypatch.setattr("hermes_cli.config.get_custom_provider_context_length", fake_provider_context)
-    monkeypatch.setattr(AIAgent, "_ensure_lmstudio_runtime_loaded", fake_lmstudio_load)
-
-    with patch("agent.model_metadata.get_model_context_length", return_value=100_000) as mock_ctx_len:
-        agent.switch_model(
-            "lmstudio/new-model",
-            "lmstudio",
-            api_key="",
-            base_url="http://127.0.0.1:1234/v1",
-        )
-
-    assert calls == [120_000]
-    call_kwargs = mock_ctx_len.call_args.kwargs
-    assert call_kwargs.get("config_context_length") == 100_000
-    assert agent._config_context_length == 120_000
-    assert agent.context_compressor.context_length == 100_000
-
-
-def test_later_lmstudio_failure_restores_primary_runtime(monkeypatch):
-    agent = _make_agent_with_compressor(config_context_length=32_768)
-    original_client = agent.client
-
-    monkeypatch.setattr(
-        AIAgent,
-        "_ensure_lmstudio_runtime_loaded",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("simulated LM Studio failure")
-        ),
-    )
-
-    with pytest.raises(RuntimeError, match="simulated LM Studio failure"):
-        agent.switch_model(
-            "new-model",
-            "openrouter",
-            api_key="sk-new",
-            base_url="https://openrouter.ai/api/v1",
-        )
-
-    assert agent.model == "primary-model"
-    assert agent.provider == "openrouter"
-    assert agent.client is original_client

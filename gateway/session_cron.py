@@ -153,9 +153,9 @@ def _create(authority, actor, params):
 CRON_SESSION_READ_ONLY_SURFACE = {'layer': 'gateway', 'code': 'cron_session_read_only', 'retryable': False}
 
 # Run-side verdicts run_job stamps on the job dict for the firing scheduler's bookkeeping tail
-# (cron/quota_hold.py parks past a closed usage window; cron/unreachable_retry.py re-runs a
-# never-reached model). They cross the authority boundary inside the cron result.
-RUN_JOB_FLAGS = ('_model_unreachable', '_quota_hold_seconds')
+# (cron/unreachable_retry.py re-runs a never-reached model). They cross the authority boundary
+# inside the cron result.
+RUN_JOB_FLAGS = ('_model_unreachable',)
 
 
 async def operation(authority, name, params, actor=None):
@@ -305,7 +305,7 @@ async def execute(authority, ref, row, policy):
             stop = _CombinedCancelEvent(CancelRequest(execution_id), cancel)
             result = await asyncio.to_thread(_run_identified, run_job, job, execution_id,
                                              extra_prompt=data['extra_prompt'], cancel_event=stop)
-        # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
+        # run_job stamps run-side verdicts on ITS job copy (unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.
         flags = {key: job[key] for key in RUN_JOB_FLAGS if key in job}
         authority.pending_results[row['admission_id']] = {

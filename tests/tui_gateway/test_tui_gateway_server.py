@@ -4605,7 +4605,6 @@ def test_make_agent_passes_configured_fallback_chain(monkeypatch):
             "base_url": "https://api.openai.com/v1",
             "api_key": "token",
             "api_mode": "chat_completions",
-            "credential_pool": None,
         },
     )
     monkeypatch.setattr("run_agent.AIAgent", fake_agent)
@@ -17971,7 +17970,6 @@ def _setup_make_agent_mocks(monkeypatch, cfg):
             "api_mode": None,
             "command": None,
             "args": None,
-            "credential_pool": None,
         },
     )
     monkeypatch.setattr(server, "_load_tool_progress_mode", lambda: "off")
@@ -18016,7 +18014,6 @@ def test_make_agent_uses_session_runtime_overrides(monkeypatch):
             "api_mode": None,
             "command": None,
             "args": None,
-            "credential_pool": None,
         }
 
     monkeypatch.setattr(

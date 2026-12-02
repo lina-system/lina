@@ -829,23 +829,21 @@ def test_review_model_auxiliary_curator_partial_override_falls_back(curator_env)
 
 
 
-def test_review_fork_forwards_runtime_pool_and_overrides(curator_env, monkeypatch):
-    """Curator must pass credential_pool + request_overrides from resolve_runtime_provider."""
+def test_review_fork_forwards_runtime_overrides(curator_env, monkeypatch):
+    """Curator must pass request_overrides from resolve_runtime_provider."""
     curator = curator_env["curator"]
     import importlib
     importlib.reload(curator)
 
-    fake_pool = object()
     fake_overrides = {"extra_body": {"store": False}}
     captured = {}
 
     def _fake_resolve_runtime_provider(**kwargs):
         return {
             "provider": "custom",
-            "api_key": "pool-token",
+            "api_key": "token",
             "base_url": "https://hyper.charm.land/v1",
             "api_mode": "chat_completions",
-            "credential_pool": fake_pool,
             "request_overrides": fake_overrides,
         }
 
@@ -880,7 +878,6 @@ def test_review_fork_forwards_runtime_pool_and_overrides(curator_env, monkeypatc
     meta = curator._run_llm_review("review prompt")
 
     assert meta.get("error") is None, meta.get("error")
-    assert captured["kwargs"]["credential_pool"] is fake_pool
     assert captured["kwargs"]["request_overrides"] == fake_overrides
 
 

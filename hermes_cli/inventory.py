@@ -102,24 +102,6 @@ def build_models_payload(
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
     )
 
-    # Managed local runtime: staged GGUFs are selectable like any provider's models, but
-    # list_authenticated_providers can't know about them (no credential — reachability is the
-    # credential), so inject the row here where every picker surface inherits it.
-    local_row = _local_runtime_row(ctx)
-    if local_row is not None:
-        rows = _without_slug(rows, "llamacpp") + [local_row]
-        # A live session on the managed server reports provider "custom" (raw base_url label), which
-        # would materialize a duplicate "Custom endpoint" row with the same staged models stealing the
-        # checkmark. The Local row owns the managed server's identity — drop such custom rows.
-        if local_row.get("is_current"):
-            staged = set(local_row["models"])
-
-            def _is_managed_custom(row: dict) -> bool:
-                models = {str(m) for m in (row.get("models") or [])}
-                return _slug(row) == "custom" and bool(models) and models <= staged
-
-            rows = [r for r in rows if not _is_managed_custom(r)]
-
     moa_row = _moa_provider_row(ctx.current_provider)
     if moa_row is not None:
         rows = [moa_row] + _without_slug(rows, "moa")
@@ -128,12 +110,8 @@ def build_models_payload(
         rows = _filter_explicit_provider_rows(rows, ctx)
         # If the current provider lost its credential, list_authenticated_providers() omits it; keep
         # that one row so the UI shows the saved selection + a re-auth affordance instead of appearing
-        # to jump providers. Exception: a "custom" current on the managed local server is already
-        # represented by the Local row — the skeleton would resurrect the duplicate removed above.
-        _local_owns_current = bool(local_row and local_row.get("is_current")
-                                   and (ctx.current_provider or "").lower() == "custom")
-        if not _local_owns_current:
-            rows = list(rows) + _append_unconfigured_rows(rows, ctx, current_only=True)
+        # to jump providers.
+        rows = list(rows) + _append_unconfigured_rows(rows, ctx, current_only=True)
 
     # A local proxy serving a model also in an aggregator's catalog would show under both, and picking
     # the aggregator row silently breaks the call — aggregators only list models no specific provider has.
@@ -235,11 +213,8 @@ def build_model_options_payload(
     only and stale/missing ones warm in the background, so a degraded provider (hanging endpoint,
     failed auth probe) delays neither the other providers' rows nor the response (#114215).
 
-    ``for_picker=True`` keeps providers whose credential pool is entirely rate-limited visible:
-    these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
-    mid-session even though another model under the same provider may still work (same contract
-    as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
+    ``fast_custom_probe=False`` keeps the live probe of the current custom endpoint on its full 5s
+    discovery budget."""
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -248,7 +223,6 @@ def build_model_options_payload(
         refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
         non_blocking_catalogs=not refresh,
     )
-    _apply_limits(payload["providers"])
     _apply_usage(payload["providers"])
     if not refresh:
         _prewarm_pricing_async(payload["providers"], current_provider=ctx.current_provider,
@@ -256,208 +230,33 @@ def build_model_options_payload(
     return payload
 
 
-def _apply_limits(rows: list[dict]) -> None:
-    """Attach ``limit`` to rows whose credential pool is rate-limited, so a picker can say why and until
-    when instead of the row just looking broken. Only providers with a persisted pool are read (no
-    seeding), and a pool that fails to load says nothing rather than failing the whole catalog."""
-    import logging
-    from datetime import datetime, timezone
-
-    from agent.credential_pool import load_pool
-    from hermes_cli.auth import read_credential_pool
-
-    def iso(epoch: float) -> str:
-        return datetime.fromtimestamp(epoch, UTC).isoformat()
-
-    pooled = {slug for slug, entries in read_credential_pool().items() if entries}
-    for row in rows:
-        slug = str(row.get("slug") or "")
-        # Window plans say their limits in plan_usage (gauges + limit line); a credential cooldown chip
-        # beside them would show a second, unrelated reset time.
-        if slug not in pooled or row.get("is_user_defined") or row.get("plan_usage"):
-            continue
-        try:
-            state = load_pool(slug).limit_state(row.get("models") or [])
-        except Exception:  # an unreadable pool must not fail the whole catalog
-            logging.getLogger(__name__).debug("Pool limit read failed for %s", slug, exc_info=True)
-            continue
-        if state is None:
-            continue
-        if state["scope"] == "account":
-            row["limit"] = {"scope": "account", "resets_at": iso(state["resets_at"])}
-        else:
-            row["limit"] = {"scope": "models", "models": {m: iso(at) for m, at in state["models"].items()}}
-
-
 def _apply_usage(rows: list[dict]) -> None:
     """Attach ``usage`` (subscription windows: % spent + reset) to signed-in rows that can report it,
     from the cache only, and ask for a background refresh, so the picker never waits on a usage API
-    and a chip can warn before the wall instead of at it.
-
-    Single-account providers keep the legacy gauge (``usage.windows``). A provider with a
-    MULTI-ENTRY credential pool reports ``usage.accounts`` instead — one row per account, each with
-    its own windows/state/resets_at — because one account's quota says nothing about its siblings;
-    a provider-wide percentage there would be a fabricated average. A snapshot older than the
-    staleness bound renders ``unknown``/``unavailable``, never a confident stale gauge. Nothing here
-    mutates the pool or disables routing: telemetry never benches a credential."""
+    and a chip can warn before the wall instead of at it. A snapshot older than the staleness bound
+    is not shown."""
     from agent.account_usage_cache import (
-        cached_account_usage, has_account_usage, refresh_account_usage_async,
-        refresh_account_usage_entries_async, snapshot_is_stale,
+        cached_account_usage, has_account_usage, refresh_account_usage_async, snapshot_is_stale,
     )
-    from hermes_cli.auth import read_credential_pool
 
-    def _wire_windows(snapshot) -> list[dict]:
-        return [
+    wanted: list[str] = []
+    for row in rows:
+        slug = str(row.get("slug") or "")
+        if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
+            continue
+        if not has_account_usage(slug):
+            continue
+        wanted.append(slug)
+        snapshot = cached_account_usage(slug)
+        windows = [
             {"label": w.label, "used_percent": float(w.used_percent),
              "resets_at": w.reset_at.isoformat() if w.reset_at else None,
              "scope": w.scope}
             for w in (snapshot.windows if snapshot else ()) if w.used_percent is not None
         ]
-
-    def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
-        """A quota-exhausted account recovers at the LATEST of its exhausted account-scoped
-        windows (all of them must reopen before the account is whole again); a live
-        credential-wide cooldown wins when later. Model-scoped windows never reset an account.
-        Unknown stays None — the frontend renders its own advisory (e.g. the earliest sibling)."""
-        resets: list[str] = []
-        if live_cooldown_until:
-            resets.append(_iso_from_epoch(live_cooldown_until))
-        for window in (snapshot.windows if snapshot else ()):
-            if window.scope != "account" or window.used_percent is None or window.reset_at is None:
-                continue
-            if float(window.used_percent) >= _EXHAUSTED_WINDOW_PERCENT:
-                resets.append(window.reset_at.isoformat())
-        return max(resets) if resets else None
-
-    wanted: list[str] = []
-    entry_requests: list[dict] = []
-    pooled_sizes = {slug: len(entries) for slug, entries in read_credential_pool().items() if entries}
-    for row in rows:
-        slug = str(row.get("slug") or "")
-        if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
-            continue
-        supports_usage = has_account_usage(slug)
-        # A single-entry pool (or no pool) is the single-account case: the legacy gauge stays
-        # (chip contract unchanged). Only a genuinely multi-entry pool gets per-account rows —
-        # there, a provider-wide percentage would be a fabricated average across logins.
-        if pooled_sizes.get(slug, 0) < 2:
-            if not supports_usage:
-                continue
-            wanted.append(slug)
-            snapshot = cached_account_usage(slug)
-            windows = _wire_windows(snapshot)
-            if windows and not snapshot_is_stale(snapshot):
-                row["usage"] = {"windows": windows}
-            continue
-        if supports_usage:
-            wanted.append(slug)
-        accounts = _pool_usage_accounts(slug, _wire_windows, _account_resets_at, entry_requests)
-        if accounts is not None:
-            row["usage"] = {"accounts": accounts}
+        if windows and not snapshot_is_stale(snapshot):
+            row["usage"] = {"windows": windows}
     refresh_account_usage_async(wanted)
-    refresh_account_usage_entries_async(entry_requests)
-
-
-# A window this spent counts as exhausted when computing an account's recovery time.
-_EXHAUSTED_WINDOW_PERCENT = 100.0
-
-
-def _iso_from_epoch(epoch: float) -> str:
-    from datetime import datetime, timezone
-
-    return datetime.fromtimestamp(float(epoch), UTC).isoformat()
-
-
-def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
-                         entry_requests: list[dict]) -> Optional[list[dict]]:
-    """Per-account usage rows for one pooled provider, or None when the pool cannot be read.
-
-    Read-only: entries are inspected via ``load_pool(slug)`` properties (no select/rotate/refresh).
-    Dedupe is scoped to provider+host+trusted decoded account id where supported (several
-    credentials of one provider account are ONE account), else per-credential token identity — never
-    a provider-wide singleton. Providers without a usage fetcher still get one metadata row per
-    account with state unknown/limited/unavailable, so the chip can count honestly without bogus
-    fetches. DEAD auth rows stay visible as ``unavailable`` (never a quota row). No secrets, raw
-    payloads or base URLs ride the wire."""
-    import logging
-    import time
-
-    from agent.account_usage_cache import _identity_id_for, cached_account_usage, has_account_usage, snapshot_is_stale
-    from agent.credential_pool import STATUS_DEAD, _exhausted_until, load_pool
-
-    try:
-        pool = load_pool(slug)
-        entries = list(pool.entries())
-    except Exception:  # an unreadable pool must not fail the whole catalog
-        logging.getLogger(__name__).debug("Pool usage read failed for %s", slug, exc_info=True)
-        return None
-    if not entries:
-        return None
-    live = [e for e in entries if e.last_status != STATUS_DEAD]
-    sole = len(live) <= 1
-    supports_usage = has_account_usage(slug)
-    now = time.time()
-    accounts: list[dict] = []
-    seen: dict[tuple[str, str, str], dict] = {}
-    for entry in entries:
-        identity_id = _identity_id_for(slug, entry)
-        host = _pool_entry_host(slug, entry)
-        dedupe_key = (slug, host, identity_id)
-        is_dead = entry.last_status == STATUS_DEAD
-        snapshot = (cached_account_usage(slug, identity_id=identity_id)
-                    if supports_usage and not is_dead else None)
-        stale = snapshot_is_stale(snapshot)
-        windows = wire_windows(snapshot) if not stale else []
-        # 'limited' only when a live credential-wide cooldown benches this account or its
-        # account-scoped quota windows are exhausted — telemetry alone never benches anything.
-        cooldown_until = None if is_dead else _exhausted_until(entry, sole_credential=sole)
-        live_cooldown = cooldown_until if cooldown_until and cooldown_until > now else None
-        quota_exhausted = bool(windows) and any(
-            w.get("scope") == "account" and w.get("used_percent") is not None
-            and float(w["used_percent"]) >= _EXHAUSTED_WINDOW_PERCENT for w in windows)
-        if is_dead:
-            state = "unavailable"
-        elif live_cooldown is not None or quota_exhausted:
-            state = "limited"
-        elif snapshot is None or stale or not windows:
-            # No numeric live windows (failed/empty fetch, stale snapshot, non-supporting
-            # provider): unknown — including a "ready-looking" account with nothing to show.
-            state = "unknown"
-        else:
-            state = "ready"
-        account_row = {
-            "id": identity_id, "label": str(entry.label or ""), "windows": windows,
-            "state": state, "resets_at": account_resets_at(snapshot, live_cooldown),
-        }
-        if dedupe_key in seen:
-            # Same account under a second credential: keep the row that says more (state rank
-            # limited > ready > unknown > unavailable), but never duplicate the account.
-            existing = seen[dedupe_key]
-            rank = {"limited": 3, "ready": 2, "unknown": 1, "unavailable": 0}
-            if rank.get(account_row["state"], 0) > rank.get(existing["state"], 0):
-                accounts[accounts.index(existing)] = account_row
-                seen[dedupe_key] = account_row
-            continue
-        seen[dedupe_key] = account_row
-        accounts.append(account_row)
-        if supports_usage and not is_dead:
-            entry_requests.append({
-                "provider": slug, "identity_id": identity_id,
-                "base_url": _pool_entry_route_base_url(slug, entry), "api_key": entry.runtime_api_key,
-            })
-    return accounts or None
-
-
-def _pool_entry_host(slug: str, entry) -> str:
-    """Normalized route host of one entry, for account dedupe scoping. Never serialized."""
-    from agent.credential_pool import _norm_url
-
-    return _norm_url(getattr(entry, "runtime_base_url", None))
-
-
-def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
-    """The base URL a usage fetch for *entry* must target (its own route, never a sibling's)."""
-    return getattr(entry, "runtime_base_url", None) or None
 
 
 # ─── Public: auxiliary-task pickers ─────────────────────────────────────
@@ -468,15 +267,13 @@ def build_aux_picker_rows(
     max_models: int | None = None,
 ) -> list[dict]:
     """Provider rows for any auxiliary-task picker (vision, compression, …). Honours
-    ``excluded_providers``; exhausted-pool providers stay visible (``for_picker``); only the active
-    custom endpoint is probed. ``moa`` is excluded: auxiliary_client unwraps it to its aggregator
+    ``excluded_providers``; only the active custom endpoint is probed. ``moa`` is excluded: auxiliary_client unwraps it to its aggregator
     anyway, so offering it would be a choice silently rewritten.
 
     Aux pickers kept re-deriving their own kwargs and each one silently dropped a different slice of the
-    user's configuration. Two independent contributor PRs landed against the same two call sites for exactly
-    this: 52642 (user ``providers:`` / ``custom_providers:`` entries never appeared) and #66624 (providers
-    with an exhausted credential pool were hidden). Both were per-site kwarg patches, so the next aux picker
-    would have reintroduced the same gap. Routing through one function makes the correct behaviour the
+    user's configuration. Contributor PRs landed against the same call sites for exactly this, e.g. 52642
+    (user ``providers:`` / ``custom_providers:`` entries never appeared), each a per-site kwarg patch, so the
+    next aux picker would have reintroduced the same gap. Routing through one function makes the correct behaviour the
     default that a new caller cannot forget:
     """
     ctx = load_picker_context().with_overrides(
@@ -953,37 +750,6 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                 row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
                 # Window plans: the picker shows the usage word, not per-token prices.
                 row.pop("pricing", None)
-
-
-def _local_runtime_row(ctx: ConfigContext) -> dict | None:
-    """The ``llamacpp`` row from staged GGUFs (``None`` when none) — downloaded models must be selectable
-    before the server runs (selection starts it via the runtime_provider seam). The row's id comes from
-    the provider registry's own definition, never a local literal: a row the resolver can't resolve is
-    the bug this row's offline-first contract depends on not having."""
-    try:
-        from hermes_cli.local_runtime.bootstrap import staged_model_ids
-        from hermes_cli.providers import LLAMACPP_ALIASES, LLAMACPP_PROVIDER_ID
-
-        staged = staged_model_ids()
-        if not staged:
-            return None
-        current = (ctx.current_provider or "").strip().lower() in LLAMACPP_ALIASES
-        if not current:
-            # A LIVE session on the managed server reports provider "custom" with the managed base_url;
-            # match on the endpoint so the session being chatted in still shows a selection.
-            try:
-                from hermes_cli.local_runtime.endpoint import _state_endpoint
-
-                managed = _state_endpoint()
-                current = bool(managed and (ctx.current_base_url or "").strip().rstrip("/")
-                               == managed["base_url"].rstrip("/"))
-            except Exception:
-                current = False
-        # Bare "Local" user-facing (engine name is an implementation detail); authenticated = reachability.
-        return _row(LLAMACPP_PROVIDER_ID, "Local", current, models=staged, total_models=len(staged),
-                    source="local-runtime", authenticated=True, auth_type="local", warning=None)
-    except Exception:
-        return None
 
 
 def _prewarm_pricing_async(

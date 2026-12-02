@@ -45,7 +45,7 @@ Three views read the record; `lina_app` can select from each:
 Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
 and waits gain `line`, the one sentence an agent writes for an item's state; goals and waits gain a `due` date; waits
 gain `options`, the answers they offer, and the check `waits_recommend_is_an_option` refuses a `recommend` outside a
-non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `lina-core serve`'s reads:
+non-empty `options`. Two views serve `lina-core serve`'s reads:
 
 - `work.items` gives one row for each goal, task and wait: its kind, title, state, detail, `since`, line, owner,
   doer, `on_person` (an open wait), its goal, task and conversation, and `due`. A goal's state is its
@@ -55,3 +55,15 @@ non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `li
 - `work.agents` gives the id, name (the display name, else the id), specialty and reviewer flag of each agent with a
   model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
   role that ran migrate, as `memory.recover_turns()` does, and shows those four facts only.
+
+The work view's writes (lina#1367) go through the same functions. `wait_open` takes a wait's `options` and `due`.
+`wait_revise` changes a wait's question, options and recommendation in place and leaves it open, so its id stays.
+`line_set` writes the `line` of a goal, task or wait. `wait_answer` ends an open wait as the person's: with one of its
+options, with free text, or, for `rest`, with its recommendation and that of every other open wait of its goal that
+has one. Each appends one `wait` event for each wait it ends.
+
+- `POST /api/lina/work/items` takes `{agent, text, due}` and opens a wait with no goal, kept by that agent. It
+  answers `201` with the item, `400 empty_text` or `invalid_due`, or `404 unknown_agent`.
+- `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
+  It answers `200 {items}` with the waits it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
+  `404 unknown_item`, or `409 not_open` for an item that is not an open wait.

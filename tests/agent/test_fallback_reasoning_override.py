@@ -74,7 +74,6 @@ class TestFallbackReasoningOverride:
             "api_key": "key",
             "client_kwargs": {},
             "use_prompt_caching": False,
-            "runtime_capabilities": {},
             "reasoning_config": {"enabled": True, "effort": "medium"},
             "compressor_model": "gemini-flash",
             "compressor_base_url": "",
@@ -88,7 +87,6 @@ class TestFallbackReasoningOverride:
         agent._fallback_index = 0
         agent._fallback_chain = []
         agent._fallback_model = None
-        agent._transport_cache = {}
         agent._config_context_length = None
         agent._rate_limited_until = 0
         # During fallback, reasoning was changed to xhigh (fallback model's override)
@@ -99,13 +97,11 @@ class TestFallbackReasoningOverride:
         agent.base_url = ""
         agent._anthropic_prompt_cache_policy = MagicMock(return_value=(False, False))
         agent._create_openai_client = MagicMock(return_value=MagicMock())
-        agent._ensure_lmstudio_runtime_loaded = MagicMock()
 
         result = restore_primary_runtime(agent)
         assert result is True
         # reasoning_config should be restored to primary's value (medium)
         assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
-        assert agent.runtime_capabilities == {}
 
     def test_fallback_global_fallback_with_yaml_false(self):
         """Fallback global fallback must not coerce YAML boolean False.

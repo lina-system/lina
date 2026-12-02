@@ -36,7 +36,6 @@ class _Agent:
     provider = "ollama"
     _fallback_chain = [object()]
     _fallback_index = 0
-    _credential_pool = None
 
     def __init__(self):
         self.activated = []

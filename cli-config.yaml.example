@@ -83,13 +83,10 @@ model:
   #   "deepinfra"    - DeepInfra (requires: DEEPINFRA_API_KEY)
   #   "kilocode"     - KiloCode gateway (requires: KILOCODE_API_KEY)
   #   "ai-gateway"   - Vercel AI Gateway (requires: AI_GATEWAY_API_KEY)
-  #   "lmstudio"     - LM Studio local server (optional: LM_API_KEY, defaults to http://127.0.0.1:1234/v1)
   #
-  # Local servers (LM Studio, Ollama, vLLM, llama.cpp):
+  # Local servers (vLLM and other OpenAI-compatible servers):
   #   "custom"       - Any other OpenAI-compatible endpoint. Set base_url below.
-  #   Aliases: "ollama", "vllm", "llamacpp" all map to "custom".
-  #   LM Studio is first-class and uses provider: "lmstudio".
-  #   It works with both no-auth and auth-enabled server modes.
+  #   Aliases: "vllm", "local" map to "custom".
   #
   # Can also be overridden for a single invocation with the --provider flag.
   provider: "auto"
@@ -115,17 +112,9 @@ model:
   #   Controls when Hermes compresses history and validates requests.
   #   Leave unset — Hermes auto-detects the correct value from the provider.
   #   Set manually only when auto-detection is wrong (e.g. a local server with
-  #   a custom num_ctx, or a proxy that doesn't expose /v1/models).
+  #   a custom window, or a proxy that doesn't expose /v1/models).
   #
   # context_length: 131072
-  #
-  # ollama_num_ctx: Ollama only — the num_ctx sent on every chat request.
-  #   Hermes auto-detects the model's window and sends it (Ollama otherwise
-  #   defaults to 2048); context_length, if set, caps the detected value.
-  #   An explicit ollama_num_ctx is sent as-is (never capped) — set it to
-  #   pin VRAM use.
-  #
-  # ollama_num_ctx: 32768
   #
   # Output-token limits are provider-owned, not user configuration. Native
   # protocols requiring a limit receive an internal value from Hermes.
@@ -252,7 +241,7 @@ model:
 # and can scale upward for very large contexts.
 #
 # providers:
-#   ollama-local:
+#   my-local-server:
 #     request_timeout_seconds: 300   # Longer timeout for local cold-starts
 #     stale_timeout_seconds: 900     # Explicitly re-enable stale detection on local endpoints
 #   openrouter:

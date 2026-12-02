@@ -12,7 +12,6 @@ def _runtime():
         "api_mode": None,
         "command": None,
         "args": None,
-        "credential_pool": None,
     }
 
 

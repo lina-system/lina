@@ -2,7 +2,7 @@
 
 Issue #54259 / #54669: switching a live agent to a MoA preset (the gateway
 ``/model <preset>`` path) built the MoAClient facade but left ``agent.api_mode``
-set to whatever ``determine_api_mode`` / the resolved aggregator transport
+set to whatever the resolved aggregator transport
 produced (e.g. ``plugin_dialect``). The conversation
 loop dispatches on ``agent.api_mode``, so a non-chat_completions value made it
 call ``client.responses.create`` — which the MoAClient facade has no
@@ -32,7 +32,6 @@ def _make_fake_agent():
     agent.client = object()
     agent._client_kwargs = {"base_url": "https://old.example/v1"}
     agent._config_context_length = 123456
-    agent._transport_cache = {}
     agent.quiet_mode = True
     # switch_model re-reads reasoning_echo for the incoming model as part of the
     # core field swap, before the moa branch runs. On a real AIAgent this is a
@@ -57,11 +56,7 @@ def test_switch_to_moa_pins_chat_completions(monkeypatch, incoming_api_mode):
     """
     from agent import agent_runtime_helpers as arh
 
-    # Neutralize the post-swap machinery that needs a real AIAgent (credential
-    # pool reload, context-compressor refresh, primary-runtime bookkeeping).
     # We only assert the api_mode invariant set in the moa client-build branch.
-    monkeypatch.setattr(arh, "load_pool", lambda *a, **k: None, raising=False)
-
     agent = _make_fake_agent()
     try:
         arh.switch_model(

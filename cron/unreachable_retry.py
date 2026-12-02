@@ -117,7 +117,7 @@ def is_retry_fire(job: dict[str, Any], next_run: str) -> bool:
     """True for the exact ladder instant parked by ``plan_retry`` (off the cron lattice).
 
     The expression fingerprint keeps a direct ``jobs.json`` schedule edit from inheriting the
-    exception, as in ``cron.quota_hold.is_recovery_fire``.
+    exception.
     """
     state = job.get(STATE_KEY) or {}
     return state.get("at") == next_run and state.get("expr") == (job.get("schedule") or {}).get("expr")

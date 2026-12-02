@@ -13,8 +13,8 @@ _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverRea
 
 def _provider_reset_delay(reset_at) -> float | None:
     """Seconds until the provider-declared reset, or None when missing/invalid/expired."""
-    from agent.credential_pool import _parse_absolute_timestamp
-    parsed = _parse_absolute_timestamp(reset_at)
+    from agent.timestamps import parse_absolute_timestamp
+    parsed = parse_absolute_timestamp(reset_at)
     delay = parsed - time.time() if parsed is not None else None
     if delay is not None and math.isfinite(delay) and delay > 0:
         return delay
@@ -79,9 +79,7 @@ def _arm_rate_limit_cooldown(
 def _mark_entitlement_rejected_model(agent, api_error) -> bool:
     """Record a Codex ChatGPT-account 400 that rejects the current model for this account.
 
-    Pool rotation runs first (recover_with_credential_pool benches (credential, model) and
-    moves to the next entitled entry, #71970); this runs only once no pool entry is left for
-    the model, so the (provider, model) pair is treated as dead for the session: the fallback
+    The (provider, model) pair is treated as dead for the session: the fallback
     walk skips it and restore_primary_runtime stops switching back — otherwise every turn
     re-fails on the primary, announces an unverified "Primary model restored", and oscillates
     forever (#106475).
@@ -96,9 +94,6 @@ def _mark_entitlement_rejected_model(agent, api_error) -> bool:
     model = str(getattr(agent, "model", "") or "").strip()
     if not provider or not model:
         return False
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is not None and pool.has_available(model=model):
-        return False  # another pool entry is still eligible for this model; rotation owns it
     rejected = getattr(agent, "_entitlement_rejected_models", None)
     if rejected is None:
         rejected = agent._entitlement_rejected_models = set()

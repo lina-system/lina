@@ -128,7 +128,7 @@ def init_plan_prompt(
 
     safe_worker = safe_worker_enabled()
     skip_rules = ignore_rules or safe_worker
-    if state.api_mode != "chat_completions" or state.provider == "moa":
+    if state.provider == "moa":
         return AdmissionReason.UNSUPPORTED_RUNTIME
     if selected_engine_name(cfg) is not None:
         return AdmissionReason.COMPRESSION_POLICY

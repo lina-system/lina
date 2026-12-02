@@ -1,21 +1,12 @@
-"""Credential-pool disk-boundary sanitization: strip raw secrets from *borrowed*
-pool entries before they reach ``auth.json``. Deliberately free of
-``hermes_cli.auth`` imports so the pool model and the auth-store write boundary
-share one policy without import cycles."""
+"""Secret-field detection and non-reversible secret fingerprints, shared by every surface that must
+compare or redact a credential without holding it. Deliberately free of ``hermes_cli.auth`` imports."""
 
 from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, Mapping
+from typing import Any
 
-
-# Sources Hermes owns and may persist with secrets.  Any other non-empty,
-# non-manual source is borrowed/reference-only so new external providers fail
-# closed at the disk boundary.
-_PERSISTABLE_PROVIDER_SOURCES = frozenset({
-    ("nous", "device_code"),
-})
 
 # Metadata keys that look secret-ish by suffix but are safe to persist.
 _SAFE_SECRETISH_METADATA_KEYS = frozenset({
@@ -49,15 +40,6 @@ def _normalize_key(key: Any) -> str:
     return raw.lower().replace("-", "_").replace(".", "_")
 
 
-def is_borrowed_credential_source(source: Any, provider_id: Any = None) -> bool:
-    """Return True when ``source`` points at a borrowed/reference-only secret."""
-    normalized_source = str(source or "").strip().lower()
-    if not normalized_source or normalized_source == "manual" or normalized_source.startswith("manual:"):
-        return False
-    normalized_provider = str(provider_id or "").strip().lower()
-    return (normalized_provider, normalized_source) not in _PERSISTABLE_PROVIDER_SOURCES
-
-
 def _is_secret_payload_key(key: Any) -> bool:
     normalized = _normalize_key(key)
     if not normalized or normalized in _SAFE_SECRETISH_METADATA_KEYS:
@@ -66,47 +48,9 @@ def _is_secret_payload_key(key: Any) -> bool:
 
 
 def fingerprint_secret_value(value: Any) -> str | None:
-    """Non-reversible ``sha256:<16 hex>`` fingerprint of one secret value.
-
-    Callers comparing a live secret against the ``secret_fingerprint`` left on
-    a sanitized (borrowed) pool row need exactly the digest this module writes.
-    """
+    """Non-reversible ``sha256:<16 hex>`` fingerprint of one secret value."""
     text = "" if value is None else str(value)
     if not text:
         return None
     digest = hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
     return f"sha256:{digest[:16]}"
-
-
-def _credential_secret_fingerprint(payload: Mapping[str, Any]) -> str | None:
-    preferred = ("agent_key", "access_token", "refresh_token", "api_key", "token", "secret")
-    candidates = [payload.get(k) for k in preferred]
-    candidates += [v for k, v in payload.items() if _is_secret_payload_key(k)]
-    for value in candidates:
-        fingerprint = fingerprint_secret_value(value)
-        if fingerprint:
-            return fingerprint
-    existing = payload.get("secret_fingerprint")
-    if isinstance(existing, str) and existing.startswith("sha256:"):
-        return existing
-    return None
-
-
-def sanitize_borrowed_credential_payload(
-    payload: Mapping[str, Any],
-    provider_id: Any = None,
-) -> dict[str, Any]:
-    """Return a disk-safe credential-pool payload.
-
-    Owned sources pass through unchanged.  Borrowed sources keep labels,
-    source refs, status/cooldown metadata, counters and a fingerprint, but
-    every raw secret value field is removed.
-    """
-    result = dict(payload)
-    if not is_borrowed_credential_source(result.get("source"), provider_id):
-        return result
-    fingerprint = _credential_secret_fingerprint(result)
-    sanitized = {k: v for k, v in result.items() if not _is_secret_payload_key(k)}
-    if fingerprint:
-        sanitized["secret_fingerprint"] = fingerprint
-    return sanitized
