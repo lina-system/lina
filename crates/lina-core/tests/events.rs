@@ -163,6 +163,7 @@ async fn every_path_needs_the_token() {
             client().post(&talk).json(&json!({"message": "Hi."})),
             client().get(&talk),
             client().get(&events),
+            client().post(events_url(&core, "http", "/ticket")),
         ];
         for request in requests {
             let request = match token {
@@ -188,10 +189,63 @@ async fn every_path_needs_the_token() {
 
     let mut by_header = connect(&core, None).await;
     assert_eq!(next(&mut by_header).await["events"], json!([]));
-    let mut by_query = handshake(events_url(&core, "ws", &format!("?token={TOKEN}")), None)
+    assert_refused(handshake(events_url(&core, "ws", &format!("?token={TOKEN}")), None).await);
+}
+
+/// `POST /events/ticket` with the session token, and the ticket it answers.
+async fn issue(core: &Core) -> (String, u64) {
+    let response = client()
+        .post(events_url(core, "http", "/ticket"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
         .await
         .unwrap();
-    assert_eq!(next(&mut by_query).await["events"], json!([]));
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    (
+        body["ticket"].as_str().unwrap().to_owned(),
+        body["expires_in"].as_u64().unwrap(),
+    )
+}
+
+fn ticket_socket(core: &Core, ticket: &str) -> String {
+    events_url(core, "ws", &format!("?ticket={ticket}"))
+}
+
+#[tokio::test]
+async fn a_new_ticket_gets_the_first_batch_and_a_second_use_is_refused() {
+    let database = support::database("events_ticket");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let (ticket, expires_in) = issue(&core).await;
+    assert_eq!(expires_in, 30);
+    let mut socket = handshake(ticket_socket(&core, &ticket), None)
+        .await
+        .unwrap();
+    assert_eq!(next(&mut socket).await["events"], json!([]));
+
+    assert_refused(handshake(ticket_socket(&core, &ticket), None).await);
+    assert_refused(handshake(events_url(&core, "ws", ""), None).await);
+    assert_refused(handshake(events_url(&core, "ws", &format!("?token={TOKEN}")), None).await);
+}
+
+#[tokio::test]
+async fn a_ticket_is_refused_after_its_life() {
+    let database = support::database("events_ticket_life");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--ticket-life", "1"]);
+
+    let (fresh, expires_in) = issue(&core).await;
+    assert_eq!(expires_in, 1);
+    let mut socket = handshake(ticket_socket(&core, &fresh), None).await.unwrap();
+    assert_eq!(next(&mut socket).await["events"], json!([]));
+
+    let (stale, _) = issue(&core).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_refused(handshake(ticket_socket(&core, &stale), None).await);
 }
 
 #[tokio::test]
