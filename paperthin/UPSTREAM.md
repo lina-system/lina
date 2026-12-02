@@ -23,6 +23,7 @@ Every file that carries a skill, a rule or a check:
 | `scripts/e2e/` | The end-to-end checks of `ssotize-local` (identity mutants) and of `re0-upgrade`'s scheduled job |
 | `hooks/commit-msg` | The commit-message check as a git hook |
 | `LICENSE` | The MIT notice |
+| `NOTICE` | The source's credit, with its MIT notice, for mattpocock/skills, from which `.agents/invocation.md` and `CONTRIBUTING.md` are adapted |
 
 ## What is not brought in
 
@@ -31,7 +32,6 @@ No skill, playbook, principle, rule or check is left out. These files of the pin
 | File | Reason |
 | --- | --- |
 | `CLAUDE.md` | A symlink to `AGENTS.md`, which is brought in |
-| `NOTICE` | A credit for another project (mattpocock/skills); no file or sentence of that project is in what comes in |
 | `.agents/install-block.md` | The install block for an agent handed only the repository; stays absent (see below) |
 | `.claude-plugin/marketplace.json` | Marketplace listing, the route of the marketplace auto-update; stays absent |
 | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json` | Plugin packaging for two editors; the roster they list is the 45 skill folders brought in |
@@ -54,7 +54,7 @@ These names of people and accounts outside LINA appear inside `upstream/`. Compa
 | --- | --- | --- |
 | LilMGenius, Bran Lee | The source's author (GitHub account and name); owner of `LilMGenius/paperthin`, `LilMGenius/vibeghost`, `LilMGenius/openflirt` | `LICENSE`, `README.md`, `CONTRIBUTING.md`, `scripts/gates/llms.cjs`, `scripts/gates/fixture.cjs`, `scripts/gates/prose.test.cjs`, `scripts/e2e/schedule.mjs`, `skills/breadth/re0-upgrade/SKILL.md`, `skills/breadth/re0-upgrade/scripts/upgrade.mjs`, `skills/breadth/re0-upgrade/scripts/upgrade.test.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.mjs`, `skills/breadth/re0-upgrade/scripts/schedule/schedule.test.mjs` |
 | `vibeghost` README text (`LilMGenius/vibeghost`, browser profile name "Bran") | Fixture files copied from another project of the author, whose repository no longer resolves, so its licence could not be checked. Whether LINA's set keeps them is a row of the merge issue's table | `skills/breadth/re0-readme/scripts/fixtures/vibeghost-before.txt`, `skills/breadth/re0-readme/scripts/fixtures/vibeghost-after.txt` |
-| mattpocock | Owner of `mattpocock/skills`, which the source credits; none of its files comes in | `README.md`, `AGENTS.md` |
+| mattpocock, Matt Pocock | Owner of `mattpocock/skills`, from which `.agents/invocation.md` and `CONTRIBUTING.md` are adapted, credited in `NOTICE` | `NOTICE`, `README.md`, `AGENTS.md` |
 | lidge-jun, code-yeongyu, router-for-me, oven-sh | Owners of repositories used as test data | `skills/coil/re0-watch/scripts/goal-rearm.test.mjs` |
 | openai (`openai/codex`) | Repository cited in a code comment | `skills/coil/re0-watch/scripts/goal-rearm.mjs` |
 | octocat, Copilot | GitHub's example account and bot, in test data | `scripts/gates/prose.test.cjs`, `scripts/gates/check-commit-messages.test.cjs` |
@@ -87,6 +87,7 @@ bac406a024b415f1cfff6f8815b661c7052a1b32e2f73c9c5e4096041ae581a5  .agents/invoca
 9cb91bb1f47d7eae8d8464bf70e6b851f089251500dd5d8cc3143155e352a0e9  AGENTS.md
 5aa4759f94efe34302e1b538d91a415fb0babebf77fd6ee09172d99edc09051d  CONTRIBUTING.md
 a3f8d514b2bdd3e16ed555c53add0b3381d3890fe2af312859c0b043867c1fb3  LICENSE
+ca355031966845a3f75bf0031689508025c79fc4e01239860d986230a89ada10  NOTICE
 e87901cd293e2a21a77298554e25493d0df2ffb50986e8a1fff7e8090d5deaf6  README.md
 b63f4b75490b6a9661bdda9f5a96c9c6f8d2c577738b82b34c822d81f274dcd0  hooks/commit-msg
 3bcf5a04af2b734010201194d8121063b59f14e37e7045b677ea148afc97f262  scripts/e2e/identity-mutants.mjs
