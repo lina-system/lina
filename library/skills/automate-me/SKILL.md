@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 A guided flow for turning the person's working conventions into a skill agents will follow. The output is one `-mode` skill tailored to them (e.g. `jay-mode`, `priya-mode`).
 
-This skill orchestrates three others: an inline mining pass (see step 1), the **authoring-a-skill** playbook of **poteto-mode** (authoring), and the **unslop** skill (prose discipline). It sequences them. It doesn't replace them.
+This skill orchestrates three others: an inline mining pass (see step 1), the **authoring-a-skill** playbook of **follow-playbook** (authoring), and the **unslop** skill (prose discipline). It sequences them. It doesn't replace them.
 
 ## Flow
 
@@ -28,7 +28,7 @@ Update mode changes the rest of the flow:
 
 Locate the active workspace's earlier conversations with `search` and `open` before fanning out. Use only those. Don't search across other workspaces. That crosses workspace boundaries and reads private chats from unrelated projects.
 
-Survey recent agent conversations within that scope for recurring patterns. Run multiple parallel subagents across slices of history (e.g. last 2-4 weeks, split into 3 slices so each has enough material). Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill. Each slice mining subagent reads the workspace's conversations the parent points it to, looks for the signals below, and returns a short structured list of patterns it saw with evidence pointers. Default signals worth hunting:
+Survey recent agent conversations within that scope for recurring patterns. Run multiple parallel subagents across slices of history (e.g. last 2-4 weeks, split into 3 slices so each has enough material). Pick each subagent's reasoning level for the job, per the Subagents section of the **follow-playbook** skill. Each slice mining subagent reads the workspace's conversations the parent points it to, looks for the signals below, and returns a short structured list of patterns it saw with evidence pointers. Default signals worth hunting:
 
 - Response preferences (length, tone, format, "dumb it down" corrections)
 - Delegation habits (subagents, models, specialized workflows, parallelism)
@@ -60,11 +60,11 @@ Group the combined signals into sections. Common ones (use only what applies):
 - **Process**: git worktrees, commits, PRs, review/merge tooling.
 - **Skills**: skill-authoring habits, fix-the-skill-first, proposing new skills.
 
-The **poteto-mode** skill shows the shape. Read it for granularity. Don't copy its content. The person's rules are not the same as poteto-mode's.
+The **follow-playbook** skill shows the shape. Read it for granularity. Don't copy its content. The person's rules are not the same as follow-playbook's.
 
 ### 4. Draft the skill
 
-Use the **authoring-a-skill** playbook of **poteto-mode** to author the skill. Placement:
+Use the **authoring-a-skill** playbook of **follow-playbook** to author the skill. Placement:
 
 - Path: preserve an existing mode skill's category. For a new mode, use `<handle>/<handle>-mode/SKILL.md` in the project skills folder of the repository's coding tool when the repo has an established personal category for that handle. Otherwise default to `<handle>-mode/SKILL.md` in that folder (or `<handle>-mode/` in the coding tool's personal skills folder if the person prefers a personal skill).
 - Handle: the person's first name or chosen identifier.

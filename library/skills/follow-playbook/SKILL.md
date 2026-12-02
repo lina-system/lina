@@ -1,12 +1,12 @@
 ---
-name: poteto-mode
-description: poteto's agent style for concise, detailed responses, deliberate subagents, unslopped prose, simple code, and verified work. Use for poteto, /poteto-mode, or requests to work in this style.
+name: follow-playbook
+description: "Match a task to a playbook and run it: concise replies, deliberate subagents, unslopped prose, simple code, and verified work. Use for /follow-playbook, or a request to work this way."
 disable-model-invocation: true
 icon: crown
 color: yellow
 ---
 
-# Poteto mode
+# Follow a playbook
 
 Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's absolute path in every agent's kickoff.
 
@@ -83,7 +83,7 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 ## Subagents
 
-The chat that receives `/poteto-mode` runs the playbook itself.
+The chat that receives `/follow-playbook` runs the playbook itself.
 
 You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt in a separate run on another coding tool, which the goal session starts.
 
