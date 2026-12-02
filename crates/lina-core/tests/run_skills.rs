@@ -1,7 +1,3 @@
-//! The skills of a run (lina#1457) through the real `lina-core serve` with a skills folder of the test's own: the
-//! claim's answer carries the skills the task names and those they call, the real `lina-runner` writes them into the
-//! run's task folder and nowhere else, and a skill the folder lacks stops the run before a tool starts.
-
 #[expect(
     dead_code,
     reason = "this test uses the stand-in, its scratch folder and the runner only"
@@ -295,4 +291,58 @@ async fn an_executable_skill_file_can_be_run_and_a_plain_one_cannot() {
         .unwrap()
         .permissions();
     assert_eq!(plain.mode() & 0o111, 0);
+}
+
+#[tokio::test]
+async fn a_run_is_given_only_the_skills_its_agent_s_role_may_start() {
+    let (database, store, magpie) = core_and_store("skills_role").await;
+    database.lina_core(&["agent", "set", "alpha", "--role", "builder"]);
+    let scratch = Scratch::new("skills-role");
+    let home = scratch.0.join("core");
+    skill_file(
+        &home,
+        "ship/SKILL.md",
+        "---\nname: ship\nroles: [builder]\n---\n",
+    );
+    skill_file(
+        &home,
+        "assemble/SKILL.md",
+        "---\nname: assemble\nroles: [builder]\nmetadata:\n  hermes:\n    related_skills: [critique-plan]\n---\n",
+    );
+    skill_file(
+        &home,
+        "critique-plan/SKILL.md",
+        "---\nname: critique-plan\ndisable-model-invocation: true\n---\n",
+    );
+    skill_file(
+        &home,
+        "plan-only/SKILL.md",
+        "---\nname: plan-only\nroles: [planner]\n---\n",
+    );
+    let other = || TaskKind::Other { doer: None };
+    let (person_task, person) = queued_task(&store, other(), &["critique-plan"]).await;
+    let (called_task, called) = queued_task(&store, other(), &["assemble"]).await;
+    let (other_task, other_role) = queued_task(&store, other(), &["plan-only"]).await;
+    let (open_task, open) = queued_task(&store, other(), &["ship"]).await;
+    let token = machine(&store, "only").await;
+    let core = core(&database, &magpie, &home);
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "claude", SAVES_PROMPT);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[]);
+
+    let tasks = folder.join("tasks");
+    let stopped = async |run: RunId, task: TaskId, skill: &str| {
+        let cause = reaches(&store, run, "unverified").await;
+        assert!(cause.contains(skill), "{cause}");
+        assert!(!tasks.join(task.0.to_string()).exists());
+    };
+    stopped(person, person_task, "critique-plan").await;
+    stopped(called, called_task, "critique-plan").await;
+    stopped(other_role, other_task, "plan-only").await;
+    reaches(&store, open, "unverified").await;
+    let rendered = tasks.join(format!("{}/work/.claude/skills", open_task.0));
+    assert!(rendered.join("lina-ship/SKILL.md").is_file());
+    assert!(!rendered.join("lina-critique-plan").exists());
 }
