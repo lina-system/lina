@@ -174,7 +174,16 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         };
         drop(waiting);
         let stop = stopped(stops, turn.agent.clone());
-        turn::run(&app.store, &app.model, &app.home, turn, frames, stop).await;
+        turn::run(
+            &app.store,
+            &app.model,
+            &app.home,
+            &app.questions,
+            turn,
+            frames,
+            stop,
+        )
+        .await;
     }
 }
 
