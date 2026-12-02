@@ -218,7 +218,7 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
 
 
 def _configured_plugin_entries(config: GatewayConfig) -> list:
-    """Plugin entries with activation evidence (config block, env/.env, credential pool); only those
+    """Plugin entries with activation evidence (config block, env/.env); only those
     are imported — an unconfigured adapter has nothing to enable. See gateway.platform_activation.
     config.yaml blocks already materialized their adapters in load_yaml_layer (and every merged
     block is in config.platforms), so the YAML is not parsed a second time here."""

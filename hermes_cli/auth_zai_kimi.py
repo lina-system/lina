@@ -121,7 +121,7 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
         logger.debug("Z.AI: using cached endpoint %s", cached["base_url"])
         return cached["base_url"]
     # Only a success is persisted, so a failing key (429/401 on every endpoint) would re-run the
-    # four chat-completion probes on every credential-pool load — dozens of times per picker open.
+    # four chat-completion probes on every credential resolution — dozens of times per picker open.
     if _zai_probe_failed_until.get(key_hash, 0.0) > time.time():
         return default_url
 
@@ -143,7 +143,7 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
             auth_store = _load_auth_store()  # reload under lock to avoid overwriting concurrent changes
             state_under_lock = _load_provider_state(auth_store, "zai") or {}
             state_under_lock["detected_endpoint"] = detected_endpoint
-            # set_active=False: runs from credential-pool env seeding; must not flip active provider.
+            # set_active=False: runs from credential resolution; must not flip active provider.
             _store_provider_state(auth_store, "zai", state_under_lock, set_active=False)
             _save_auth_store(auth_store)
     except Exception as exc:

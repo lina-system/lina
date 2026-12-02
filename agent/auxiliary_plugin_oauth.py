@@ -1,9 +1,8 @@
 """Auxiliary client for OAuth-shaped model-provider plugins (``auth_type`` oauth_external / oauth_device_code).
 
 Built-in OAuth routes (nous) have their own branches in ``auxiliary_client``.
-A plugin OAuth provider reaches this one: its credential is the pooled row ``hermes auth add <name>``
-wrote, and its transport comes from ``ProviderProfile.create_client``. ``CredentialPool.select()``
-rotates an expiring row before leasing it, so compression and titling never send a dead bearer.
+A plugin OAuth provider reaches this one: its credential is the main runtime's bearer, and its
+transport comes from ``ProviderProfile.create_client``.
 """
 
 from __future__ import annotations
@@ -29,12 +28,7 @@ def resolve_plugin_oauth_client(req: Any) -> tuple[Any, Any]:
 
     provider = req.provider
     api_key = aux._normalize_api_key(req.explicit_api_key)
-    entry = None
-    if not api_key:
-        _exists, entry = aux._select_pool_entry(provider)
-        api_key = str(getattr(entry, "runtime_api_key", "") or "") if entry is not None else ""
-    base_url = (req.explicit_base_url or str(getattr(entry, "runtime_base_url", "") or "")
-                or _configured_endpoint(provider)).strip().rstrip("/")
+    base_url = (req.explicit_base_url or _configured_endpoint(provider)).strip().rstrip("/")
     client = aux._api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url) if api_key else None
     if client is None:
         aux._log_once_debug(aux._LOGGED_UNSUPPORTED_OAUTH_KEYS, provider,

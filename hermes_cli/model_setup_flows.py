@@ -663,10 +663,7 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
         _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
              f"  {missing.code if missing else status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
         return None
-    from agent.credential_pool import load_pool
-    entry = load_pool(provider_id).select()
-    base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""
-    return str(base_url), (entry.runtime_api_key if entry else "") or ""
+    return str(status.get("base_url") or profile.base_url or ""), ""
 
 
 _PLUGIN_FLOW_CREDENTIALS = {

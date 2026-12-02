@@ -1,16 +1,16 @@
-"""Auxiliary-client pool recovery and credential refresh for unknown routes."""
+"""Auxiliary-client provider recovery and credential refresh for unknown routes."""
 
 import pytest
 
-def _import_recoverable_pool_provider():
-    from agent.auxiliary_client import _recoverable_pool_provider
-    return _recoverable_pool_provider
+def _import_recoverable_provider():
+    from agent.auxiliary_client import _recoverable_provider
+    return _recoverable_provider
 
 
-class TestRecoverablePoolProvider:
+class TestRecoverableProvider:
     @pytest.fixture(autouse=True)
     def _import(self):
-        self.recover = _import_recoverable_pool_provider()
+        self.recover = _import_recoverable_provider()
 
     def test_auto_with_unknown_host_returns_none(self):
         """auto provider with unknown host returns None."""

@@ -76,9 +76,8 @@ def test_a_portal_the_mirror_cannot_serve_is_asked_directly(server, monkeypatch,
     ({"providers": {"nous": {"auth_method": "anonymous", "access_token": "guest"}}}, None, None),
     ({"providers": {"nous": {"access_token": "a", "portal_base_url": "https://portal.staging-nousresearch.com"}}},
      None, "portal.staging-nousresearch.com"),
-    ({"credential_pool": {"nous": [{"access_token": "a"}]}}, None, "portal.nousresearch.com"),
     (None, "sk-nous-test", "portal.nousresearch.com"),
-], ids=["no-account", "guest", "signed-in", "pooled", "api-key-env"])
+], ids=["no-account", "guest", "signed-in", "api-key-env"])
 def test_gateway_refresh_fetches_recommendations_only_for_a_nous_account(server, monkeypatch, auth_store, env_key, host):
     from hermes_cli import model_catalog, models
 

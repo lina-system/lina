@@ -53,10 +53,6 @@ class AccountUsageSnapshot:
     windows: tuple[AccountUsageWindow, ...] = ()
     details: tuple[str, ...] = ()
     unavailable_reason: Optional[str] = None
-    # Stable account identity of the credential the snapshot was fetched with, when the provider
-    # supports one. Never a secret; ``None`` = the
-    # fetcher cannot tell accounts apart, so the snapshot belongs to the provider's legacy slot.
-    identity: Optional[str] = None
     # Exact decoded provider response body (no headers/credentials) for integrations that need
     # fields Hermes does not normalize yet. Only populated by providers that fetch a JSON body.
     raw: Optional[dict] = None
@@ -568,7 +564,6 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[
 
 def fetch_account_usage(
     provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
-    identity_id: Optional[str] = None,
 ) -> Optional[AccountUsageSnapshot]:
     from agent.account_usage_cache import remember_account_usage
 
@@ -588,9 +583,5 @@ def fetch_account_usage(
     except Exception:
         return None
     # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.
-    # A per-credential fetch is remembered under its account slot only; the provider-wide fetch
-    # keeps both the legacy gauge slot and (when the fetcher identifies the account) that
-    # account's slot current.
-    remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
-                           started_monotonic=started)
+    remember_account_usage(provider, snapshot, base_url=base_url, started_monotonic=started)
     return snapshot

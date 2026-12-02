@@ -52,7 +52,6 @@ class _Agent:
     api_key = "stale-token"
     _fallback_chain = [object()]
     _fallback_index = 0
-    _credential_pool = None
     _try_refresh_provider_runtime_credentials = ClientLifecycleMixin._try_refresh_provider_runtime_credentials
 
     def __init__(self):

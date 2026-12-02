@@ -73,7 +73,6 @@ def test_copilot_in_use_is_any_provider_slot_naming_it(tmp_path, config, env, au
 @pytest.mark.parametrize(("config", "env", "auth"), [
     ("model:\n  provider: nous\n", "GH_TOKEN=gho_x\nCOPILOT_GITHUB_TOKEN=gho_y\n", None),
     ("model:\n  provider: openrouter\n  default: github/copilot-like\n", "", None),
-    ("", "", {"credential_pool": {"copilot": [{"source": "gh_cli", "access_token": "t"}]}}),
     ("model: copilot\n", "", None),  # a bare model string names a model, not a provider
     # the user's own endpoint under a name that is also a Copilot alias: the resolver serves it as custom
     ("model:\n  provider: github\ncustom_providers:\n  - name: github\n"
@@ -93,17 +92,11 @@ def test_process_env_provider_counts_only_for_the_launch_home(tmp_path, monkeypa
     assert lcm.copilot_in_use(home, process_env=True) is True
 
 
-_GH_ONLY = {"credential_pool": {"copilot": [{"source": "gh_cli", "label": "gh auth token", "access_token": "t"}]}}
-
-
 @pytest.mark.parametrize(("config", "env", "auth", "notice"), [
-    ("model:\n  provider: copilot\n", "", _GH_ONLY, True),
     ("model:\n  provider: copilot\n", "", None, True),
-    ("model:\n  provider: copilot\n", "GITHUB_TOKEN=gho_x\n", _GH_ONLY, False),
-    ("model:\n  provider: copilot\n", "", {"credential_pool": {"copilot": [{"source": "manual"}]}}, False),
-    ("model:\n  provider: copilot\n", "", {"credential_pool": {"copilot": [{"source": "manual:device_code"}]}},
-     False),
-    ("model:\n  provider: nous\n", "", _GH_ONLY, False),
+    ("model:\n  provider: copilot\n", "GITHUB_TOKEN=gho_x\n", None, False),
+    ("model:\n  provider: copilot\n", "", {"providers": {"copilot": {"access_token": "t"}}}, False),
+    ("model:\n  provider: nous\n", "", None, False),
 ])
 def test_relogin_notice_only_for_a_copilot_home_without_a_token_the_plugin_reads(tmp_path, config, env, auth,
                                                                                   notice):
@@ -112,7 +105,7 @@ def test_relogin_notice_only_for_a_copilot_home_without_a_token_the_plugin_reads
 
 
 def test_gh_only_home_is_told_to_log_in_on_every_migration_outcome(tmp_path):
-    home = _home(tmp_path, config="model:\n  provider: copilot\n", auth=_GH_ONLY)
+    home = _home(tmp_path, config="model:\n  provider: copilot\n")
     said = []
 
     def install(name):
@@ -121,7 +114,7 @@ def test_gh_only_home_is_told_to_log_in_on_every_migration_outcome(tmp_path):
 
     assert lcm.migrate_home(home, install=install, say=said.append) == ["github-copilot"]
     assert "✓ GitHub Copilot moved out of core" in said[0] and "run `hermes auth add copilot`" in said[0]
-    other = _home(tmp_path / "b", config="model:\n  provider: copilot\n", auth=_GH_ONLY)
+    other = _home(tmp_path / "b", config="model:\n  provider: copilot\n")
     said.clear()
     lcm.migrate_home(other, install=lambda name: {"ok": False, "error": "network down"}, say=said.append)
     assert "could not be installed automatically" in said[0] and "run `hermes auth add copilot`" in said[0]

@@ -1,4 +1,4 @@
-"""Timestamp parsing shared by credential-pool status, refresh, and cooldown bookkeeping."""
+"""Parse a provider- or store-supplied timestamp into epoch seconds."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 
-def _parse_absolute_timestamp(value: Any) -> Optional[float]:
+def parse_absolute_timestamp(value: Any) -> Optional[float]:
     """Best-effort parse of epoch seconds / epoch ms / ISO-8601 into epoch seconds."""
     if value is None or value == "":
         return None

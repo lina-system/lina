@@ -111,8 +111,6 @@ def aux_probe_mode():
         _aux_probe_state.active = prev
 
 
-from agent.credential_pool import load_pool
-from agent.custom_entry_pool import entry_scoped_pool, pool_for_aux_provider
 from agent.message_metadata import data_use_requirement
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from hermes_cli.config import get_hermes_home
@@ -946,78 +944,6 @@ def _to_openai_base_url(base_url: str) -> str:
     return url
 
 
-def _load_pool_with_credentials(provider: str, note: str = "") -> Optional[Any]:
-    """``load_pool(provider)`` when it has credentials, else None (never raises)."""
-    try:
-        pool = load_pool(provider)
-    except Exception as exc:
-        logger.debug("Auxiliary client: could not load pool for %s%s: %s", provider, note, exc)
-        return None
-    return pool if pool and pool.has_credentials() else None
-
-
-def _select_pool_entry(provider: str) -> tuple[bool, Optional[Any]]:
-    """Return (pool_exists_for_provider, selected_entry)."""
-    pool = _load_pool_with_credentials(provider)
-    if pool is None:
-        return False, None
-    try:
-        return True, pool.select()
-    except Exception as exc:
-        logger.debug("Auxiliary client: could not select pool entry for %s: %s", provider, exc)
-        return True, None
-
-
-def _peek_pool_entry(provider: str, pool: Any = None) -> Optional[Any]:
-    """Best-effort current/next pool entry without mutating selection order.
-
-    ``pool`` skips the disk re-read when the caller already loaded it.
-    """
-    if pool is None:
-        pool = _load_pool_with_credentials(provider, " (peek)")
-    if pool is None:
-        return None
-    try:
-        current_fn = getattr(pool, "current", None)
-        current = current_fn() if callable(current_fn) else None
-        if current is not None:
-            return current
-        peek_fn = getattr(pool, "peek", None)
-        if callable(peek_fn):
-            return peek_fn()
-    except Exception as exc:
-        logger.debug("Auxiliary client: could not peek pool entry for %s: %s", provider, exc)
-    return None
-
-
-def _pool_runtime_api_key(entry: Any) -> str:
-    # runtime_api_key handles provider-specific fallback (e.g. agent_key for nous); None entry → "".
-    key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-    return str(key or "").strip()
-
-
-def _pool_runtime_base_url(entry: Any, fallback: str = "") -> str:
-    if entry is None:
-        return str(fallback or "").strip().rstrip("/")
-    if getattr(entry, "provider", None) == "nous":
-        # Canonical auth-layer reader so the env override shares one normalization path.
-        from hermes_cli.auth import _nous_inference_env_override
-        env_url = _nous_inference_env_override()
-        if env_url:
-            return env_url
-    # runtime_base_url is provider-aware; fall back for non-PooledCredential entries.
-    url = (getattr(entry, "runtime_base_url", None) or getattr(entry, "inference_base_url", None)
-           or getattr(entry, "base_url", None) or fallback)
-    return str(url or "").strip().rstrip("/")
-
-
-def _nous_min_key_ttl_seconds() -> int:
-    try:
-        return max(60, int(os.getenv("HERMES_NOUS_MIN_KEY_TTL_SECONDS", "1800")))
-    except (TypeError, ValueError):
-        return 1800
-
-
 def _scoped_key_env(name: str) -> str:
     """Read a provider API key (or its paired base-URL) env var through the profile secret scope.
 
@@ -1074,22 +1000,7 @@ class _AsyncAuxiliaryClientBase:
 
 
 def _read_nous_auth() -> Optional[dict]:
-    """Nous provider state dict from the credential pool or ~/.hermes/auth.json; None when not active with tokens."""
-    pool_present, entry = _select_pool_entry("nous")
-    if pool_present:
-        if entry is None:
-            return None
-        return {
-            "access_token": getattr(entry, "access_token", ""),
-            "refresh_token": getattr(entry, "refresh_token", None),
-            "agent_key": getattr(entry, "agent_key", None),
-            "inference_base_url": _pool_runtime_base_url(entry, _NOUS_DEFAULT_BASE_URL),
-            "portal_base_url": getattr(entry, "portal_base_url", None),
-            "client_id": getattr(entry, "client_id", None),
-            "scope": getattr(entry, "scope", None),
-            "token_type": getattr(entry, "token_type", "Bearer"),
-            "source": "pool",
-        }
+    """Nous provider state dict from ~/.hermes/auth.json; None when not active with tokens."""
     try:
         auth_path = _auth_json_path()
         if not auth_path.is_file():
@@ -1119,53 +1030,12 @@ def _nous_api_key(provider: dict) -> str:
     return ""
 
 
-def _resolve_nous_pool_runtime_api(*, force_refresh: bool = False) -> Optional[tuple[str, str]]:
-    """Resolve Nous auxiliary credentials from the selected pool entry."""
-    try:
-        from hermes_cli.auth import _agent_key_is_usable
-        pool = load_pool("nous")
-    except Exception as exc:
-        logger.debug("Auxiliary Nous pool credential resolution failed: %s", exc)
-        return None
-    if not pool or not pool.has_credentials():
-        return None
-    try:
-        entry = pool.select()
-    except Exception as exc:
-        logger.debug("Auxiliary Nous pool selection failed: %s", exc)
-        return None
-    if entry is None:
-        return None
-
-    def _entry_state(e: Any) -> dict[str, Any]:
-        return {k: getattr(e, k, None) for k in (
-            "agent_key", "agent_key_expires_at", "access_token", "expires_at", "scope")}
-
-    if force_refresh or not _agent_key_is_usable(_entry_state(entry), _nous_min_key_ttl_seconds()):
-        try:
-            refreshed = pool.try_refresh_current()
-        except Exception as exc:
-            logger.debug("Auxiliary Nous pool refresh failed: %s", exc)
-            refreshed = None
-        if refreshed is None:
-            return None
-        entry = refreshed
-    api_key = _nous_api_key(_entry_state(entry))
-    base_url = _pool_runtime_base_url(entry, _NOUS_DEFAULT_BASE_URL)
-    if not api_key or not base_url:
-        return None
-    return api_key, base_url
-
-
 def _resolve_nous_runtime_api(
     *, force_refresh: bool = False, stale_access_token: Optional[str] = None
 ) -> Optional[tuple[str, str]]:
-    """Fresh Nous runtime credentials (pool first, then auth store + JWT refresh) — mirrors the main
-    agent's 401 recovery. ``stale_access_token`` is the bearer that just 401'd; with ``force_refresh``
-    it lets the auth store adopt a sibling process's rotation instead of re-POSTing the shared grant."""
-    pooled = _resolve_nous_pool_runtime_api(force_refresh=force_refresh)
-    if pooled is not None:
-        return pooled
+    """Fresh Nous runtime credentials (auth store + JWT refresh) — mirrors the main agent's 401
+    recovery. ``stale_access_token`` is the bearer that just 401'd; with ``force_refresh`` it lets the
+    auth store adopt a sibling process's rotation instead of re-POSTing the shared grant."""
     try:
         from hermes_cli.auth import resolve_nous_runtime_credentials
         creds = resolve_nous_runtime_credentials(
@@ -1214,20 +1084,12 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         model = _get_aux_model_for_provider(provider_id) or None
         if model is None:
             continue  # skip provider if we don't know a valid aux model
-        pool_present, entry = _select_pool_entry(provider_id)
-        if pool_present:
-            api_key = _pool_runtime_api_key(entry)
-            if not api_key:
-                continue
-            raw_base_url = _pool_runtime_base_url(entry, pconfig.inference_base_url) or pconfig.inference_base_url
-            via = " via pool"
-        else:
-            creds = resolve_api_key_provider_credentials(provider_id)
-            api_key = str(creds.get("api_key", "")).strip()
-            if not api_key:
-                continue
-            raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-            via = ""
+        creds = resolve_api_key_provider_credentials(provider_id)
+        api_key = str(creds.get("api_key", "")).strip()
+        if not api_key:
+            continue
+        raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
+        via = ""
         # The session's own endpoint wins for its provider: the key was issued for that gateway, and
         # sending it to the registry default 401s, then quarantines the provider the main model is on.
         runtime = _normalize_main_runtime(None)
@@ -1345,19 +1207,8 @@ def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, 
     if not _is_free_model(or_model):
         _warn_paid_lane_once(or_model)
     # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) is
-    # authoritative over both the pool row and the canonical host (#121359).
+    # authoritative over the canonical host (#121359).
     override_url = (explicit_base_url or "").strip().rstrip("/")
-    pool_present, entry = _select_pool_entry("openrouter")
-    if pool_present:
-        or_key = explicit_api_key or _pool_runtime_api_key(entry)
-        if or_key:
-            base_url = override_url or _pool_runtime_base_url(entry, OPENROUTER_BASE_URL) or OPENROUTER_BASE_URL
-            logger.debug("Auxiliary client: OpenRouter via pool")
-            return _create_openai_client(
-                api_key=or_key, base_url=base_url, default_headers=build_or_headers()
-            ), or_model
-        # Exhausted pool: fall through to OPENROUTER_API_KEY rather than fail.
-        logger.debug("Auxiliary client: OpenRouter pool exhausted, trying OPENROUTER_API_KEY")
     or_key = explicit_api_key or _scoped_key_env("OPENROUTER_API_KEY")
     if not or_key:
         _mark_provider_unhealthy(
@@ -1378,12 +1229,6 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
             f"auxiliary.free_only rejected non-free model {or_model!r}; "
             "the request was skipped before provider availability checks"
         )
-    pool_present, entry = _select_pool_entry("openrouter")
-    if pool_present:
-        if entry is None:
-            return "OpenRouter credential pool has no usable entries (credentials may be exhausted)"
-        if not _pool_runtime_api_key(entry):
-            return "OpenRouter credential pool entry is missing a runtime API key"
     if not _scoped_key_env("OPENROUTER_API_KEY"):
         return "OPENROUTER_API_KEY not set"
     return "no usable OpenRouter credentials found"
@@ -1421,7 +1266,7 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
             logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
             # The health marker is provider-wide, so a full-length anonymous cooldown would
             # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
-            # (auth store lock, pool read) on every auxiliary call for the cooldown's duration.
+            # (auth store lock) on every auxiliary call for the cooldown's duration.
             _mark_provider_unhealthy(
                 "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
                 reason="Nous Portal rate-limited", level=logging.INFO)
@@ -2174,7 +2019,7 @@ def _is_connection_error(exc: Exception) -> bool:
 def _is_transient_transport_error(exc: Exception) -> bool:
     """One-off transport blip worth retrying on the SAME provider: connection/stream-close errors plus pure 5xx/408.
 
-    Deliberately narrow: payment/auth/rate-limit errors switch provider, refresh creds, or rotate the pool.
+    Deliberately narrow: payment/auth/rate-limit errors switch provider or refresh creds.
     """
     if _is_connection_error(exc):
         return True
@@ -2389,61 +2234,8 @@ def _evict_cached_client_instance(target: Any) -> bool:
     return evicted
 
 
-def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
-    """Secret-safe digest over the runtime key(s) backing the cache hint.
-
-    When ``entry`` (the peeked selection) carries a key, only THAT key is digested: rotating a
-    sibling account must not churn this entry's cached client. Otherwise every pool entry
-    contributes, taken WITHOUT availability filters (``pool.entries()``, not ``peek()``): an entry
-    benched by a per-model cooldown still counts, so a token rotated while the cooldown is active
-    changes the digest too (#113022 point 5). Only the blake2b of the keys enters the cache key.
-    """
-    keys = [k for k in (_pool_runtime_api_key(entry),) if k] if entry is not None else []
-    if not keys:
-        try:
-            entries_fn = getattr(pool, "entries", None)
-            entries = entries_fn() if callable(entries_fn) else []
-        except Exception as exc:
-            logger.debug("Auxiliary client: could not list pool entries for digest: %s", exc)
-            return ""
-        keys = sorted(k for k in (_pool_runtime_api_key(e) for e in entries or ()) if k)
-    if not keys:
-        return ""
-    digest = hashlib.blake2b(digest_size=16)
-    for key in keys:
-        digest.update(key.encode("utf-8"))
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None) -> str:
-    """Return a cache discriminator that follows the pooled credential, not just its entry id.
-
-    ``<provider>:<entry id>:<digest of that entry's key>`` when ``peek()`` names an entry,
-    ``<provider>::<digest of every entry's key>`` when every entry is filtered out (cooldown)
-    but keyed entries exist. A token rotated or
-    refreshed by another process yields a new client instead of a 401 round trip on the cached
-    one; the stale entry ages out through the non-closing FIFO cap (#113022).
-    """
-    normalized = _normalize_aux_provider(provider)
-    if normalized == "auto":
-        runtime = _normalize_main_runtime(main_runtime)
-        normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
-    if normalized in {"", "auto", "custom"}:
-        return ""
-    pool = _load_pool_with_credentials(normalized, " (cache hint)")
-    if pool is None:
-        return ""
-    entry = _peek_pool_entry(normalized, pool)
-    digest = _pool_credential_digest(pool, entry)
-    entry_id = str(getattr(entry, "id", "") or "").strip() if entry is not None else ""
-    if not entry_id and not digest:
-        return ""
-    return f"{normalized}:{entry_id}:{digest}"
-
-
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
-_POOL_PROVIDER_BY_HOST = (
+_PROVIDER_BY_HOST = (
     ("openrouter.ai", "openrouter"),
     ("inference-api.nousresearch.com", "nous"),
     ("api.kimi.com", "kimi-coding"),
@@ -2462,10 +2254,10 @@ def _provider_for_host(base_url: str, table: tuple[tuple[str, str], ...]) -> Opt
     return getattr(profile_for_host(base_url), "name", None)
 
 
-def _recoverable_pool_provider(
+def _recoverable_provider(
     resolved_provider: str, client: Any, main_runtime: Optional[dict[str, Any]] = None
 ) -> Optional[str]:
-    """Infer which provider pool can recover the current auxiliary client.
+    """Infer which provider's credential the current auxiliary client carries.
     None when the client targets a different host than the session's configured endpoint for that
     provider: a rejection there says nothing about the key, so rotating/quarantining it would kill a
     working credential (Miho report — proxy users)."""
@@ -2477,7 +2269,6 @@ def _recoverable_pool_provider(
     client_key = getattr(client, "api_key", None)
     # Only the SESSION's own key is shielded, and only when it was sent somewhere other than the
     # session's origin (scheme+host+port — a port or HTTPS→HTTP change is a different trust boundary).
-    # An independently owned auxiliary pool keeps rotating at its own origin.
     if (base and rt_base and normalized == runtime.get("provider")
             and isinstance(rt_key, str) and rt_key and client_key == rt_key
             and base_url_origin(base) != base_url_origin(rt_base)):
@@ -2487,11 +2278,11 @@ def _recoverable_pool_provider(
         return None
     if normalized not in {"", "auto", "custom"}:  # a pinned ``custom:<name>`` keeps its entry's identity
         return pinned if (pinned := str(resolved_provider or "").strip().lower()).startswith("custom:") else normalized
-    known = _provider_for_host(base, _POOL_PROVIDER_BY_HOST)
+    known = _provider_for_host(base, _PROVIDER_BY_HOST)
     if known is not None:
         return known
     # Providers outside the table (e.g. opencode-go): match base URL against registered
-    # api_key providers so pool rotation works for them too.
+    # api_key providers.
     if main_runtime:
         runtime = _normalize_main_runtime(main_runtime)
         rt_provider = runtime.get("provider", "")
@@ -2500,54 +2291,13 @@ def _recoverable_pool_provider(
                 from hermes_cli.auth import PROVIDER_REGISTRY
                 pconfig = PROVIDER_REGISTRY.get(rt_provider)
                 if pconfig and getattr(pconfig, "auth_type", None) == "api_key":
-                    # The pool's key was issued for the endpoint the main runtime actually uses; a
+                    # The key was issued for the endpoint the main runtime actually uses; a
                     # rejection at any other host (registry default vs configured proxy) says nothing
                     # about that key, so it must not be marked exhausted.
                     rt_base = str(runtime.get("base_url") or getattr(pconfig, "inference_base_url", "") or "").rstrip("/")
                     if rt_base and base_url_host_matches(base, base_url_hostname(rt_base)):
                         return rt_provider
     return None
-
-
-def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str = "") -> bool:
-    """Try same-provider credential-pool recovery for auxiliary calls.
-
-    ``failed_api_key`` lets mark_exhausted_and_rotate identify the right pool entry even if
-    another process already rotated (current() would be None).
-    """
-    normalized = _normalize_aux_provider(provider)
-    try:
-        pool = pool_for_aux_provider(provider, normalized, load_pool)
-    except Exception as load_exc:
-        logger.debug("Auxiliary client: could not load pool for %s recovery: %s", normalized, load_exc)
-        return False
-    if not pool or not pool.has_credentials():
-        return False
-    status_code = getattr(exc, "status_code", None)
-
-    def _rotate(fallback_status: int) -> bool:
-        error_context: dict[str, Any] = {"message": str(exc)}
-        if status_code is not None:
-            error_context["status_code"] = status_code
-        next_entry = pool.mark_exhausted_and_rotate(
-            status_code=status_code if status_code is not None else fallback_status,
-            error_context=error_context, api_key_hint=failed_api_key or None,
-        )
-        if next_entry is None:
-            return False
-        _evict_cached_clients(normalized)
-        return True
-
-    if _is_auth_error(exc):
-        if pool.try_refresh_current() is not None:
-            _evict_cached_clients(normalized)
-            return True
-        return _rotate(401)
-    if _is_payment_error(exc):
-        return _rotate(402)
-    if _is_rate_limit_error(exc) and not _is_overloaded_error(exc):
-        return _rotate(429)
-    return False
 
 
 def _prepare_same_provider_retry(
@@ -3176,7 +2926,7 @@ def _try_configured_fallback_chain(
 def _try_configured_fallback_for_unavailable_client(
     task: Optional[str], failed_provider: str
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Task fallback_chain when an explicit aux provider cannot build a client (no key/OAuth/pool creds);
+    """Task fallback_chain when an explicit aux provider cannot build a client (no key/OAuth creds);
     stops at the per-task chain — the main-agent model stays the runtime last resort."""
     explicit = (failed_provider or "").strip().lower()
     if not task or not explicit or explicit in {"auto"}:
@@ -3341,7 +3091,7 @@ def _try_main_provider_route(
         elif runtime_api_key:
             explicit_api_key = runtime_api_key
     elif runtime_api_key:
-        # Pin aux to the main session's working key, not a re-selected (maybe exhausted) pool key.
+        # Pin aux to the main session's working key, not a re-selected key.
         explicit_api_key = runtime_api_key
     # Skip if the main provider was recently 402'd (unhealthy TTL bounds the bypass).
     main_chain_label = _normalize_chain_label(resolved_provider)
@@ -3486,7 +3236,7 @@ def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optio
 
 
 def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_base: str) -> Any:
-    """Credential for a named custom provider: inline api_key → key_env → key_cmd → credential pool → placeholder.
+    """Credential for a named custom provider: inline api_key → key_env → key_cmd → placeholder.
     Aux resolves named custom providers here, not via _resolve_named_custom_runtime, so key_cmd must be
     honoured at the same precedence or every aux call 401s."""
     custom_key: Any = (custom_entry.get("api_key") or "").strip()
@@ -3497,23 +3247,6 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
     if custom_key_cmd:
         from agent.command_token_source import build_command_token_provider
         custom_key = build_command_token_provider(custom_key_cmd, custom_entry.get("name") or provider) or custom_key
-    if not custom_key:
-        with contextlib.suppress(Exception):
-            from agent.credential_pool import custom_provider_pool_key_candidates
-            pool_name = custom_entry.get("provider_key") or custom_entry.get("name") or provider
-            for pool_key in custom_provider_pool_key_candidates(custom_base, pool_name):
-                try:
-                    pool = load_pool(pool_key)
-                except Exception:
-                    continue
-                if (pool := entry_scoped_pool(pool, pool_key, custom_entry)) is None or not pool.has_credentials():
-                    continue
-                if (pool_entry := pool.select()) is None:
-                    continue
-                pool_api_key = getattr(pool_entry, "runtime_api_key", None) or getattr(pool_entry, "access_token", "") or ""
-                if str(pool_api_key).strip():
-                    custom_key = str(pool_api_key).strip()
-                    break
     return custom_key or "no-key-required"
 
 
@@ -4231,14 +3964,13 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     model_key = model or runtime.get("model", "")
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
-    # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
+    # Profile home leads the key: callers that omit api_key (Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
-    return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model_key,
+    return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, model_key,
             _borrowed_main_credential_key(provider, base_url, api_key, runtime))
 
 
@@ -4477,16 +4209,9 @@ def _get_cached_client(
             # foreign loop stays force-neutered.
             _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
             del _client_cache[cache_key]
-    # Build outside the lock. For pool-backed providers derive the key from the pool entry:
-    # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
-    # and retry an exhausted key. A pinned ``custom:<name>`` peeks only its entry's rows.
-    effective_api_key = api_key
-    if not effective_api_key:
-        _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"))
-        if _pool is not None and (_pe := _peek_pool_entry(provider, _pool)) is not None:
-            effective_api_key = _pool_runtime_api_key(_pe) or api_key
+    # Build outside the lock.
     client, default_model = resolve_provider_client(
-        provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
+        provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=api_key,
         api_mode=api_mode, main_runtime=runtime, is_vision=is_vision, task=task,
     )
     if client is not None and _aux_probe_active():
@@ -5718,7 +5443,7 @@ def _resolve_call_client(
         effective_provider = _effective_provider_for_client(client, resolved_provider)
         if client is None:
             # Explicit provider with no credentials: honor the task fallback_chain before
-            # raising (fallback entries may use OAuth / credential-pool auth).
+            # raising (fallback entries may use OAuth auth).
             _explicit = (resolved_provider or "").strip().lower()
             if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
@@ -6033,7 +5758,7 @@ def _ladder_nous_rungs(
 def _ladder_credential_rungs(
     first_err: Exception, route: _LadderRoute, kwargs: dict[str, Any], client_is_nous: bool,
 ):
-    """OAuth credential refresh + same-provider retry, then credential-pool rotation.
+    """OAuth credential refresh + same-provider retry, then a rate-limit backoff retry.
     Returns ``(response, None)`` or ``(None, first_err)`` to fall through."""
     client, task, tag, resolved_provider = route.client, route.task, route.tag, route.resolved_provider
     auth_refresh_provider = _auth_refresh_provider_for_route(resolved_provider, route.base_info)
@@ -6054,39 +5779,19 @@ def _ladder_credential_rungs(
             if first_err is None:
                 return resp, None
             # ``first_err`` is now the retry's own failure, not the original auth error: the
-            # pool gate below and the ladder tail's eviction check both read this narrowed
+            # backoff gate below and the ladder tail's eviction check both read this narrowed
             # value. An unclaimed failure (e.g. a 500) re-raised out of ``_rung`` above
             # instead, since the provider-fallback rung only acts on ``_FALLBACK_REASONS``.
-    pool_provider = _recoverable_pool_provider(resolved_provider, client, main_runtime=route.main_runtime)
-    # Capture the exact key used so recovery finds the right pool entry even if another
-    # process rotated the pool meanwhile (current() would be None).
-    _client_api_key = str(getattr(client, "api_key", "") or "")
+    owner = _recoverable_provider(resolved_provider, client, main_runtime=route.main_runtime)
     # Gate on the narrowed error: a connection failure from the retry above arrives here
-    # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint), so rotation
-    # is skipped and ``first_err`` is handed to the provider-fallback chain as-is.
-    if pool_provider and _credential_rung_accepts(first_err):
-        recovery_err = first_err
-        # No backoff retry for a payment/quota error: the same exhausted key stays refused.
-        if _is_rate_limit_error(first_err) and not _is_payment_error(first_err):
-            from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
-            resp, recovery_err = yield from rate_limit_retry_rungs(first_err, client, kwargs, f"{task or 'call'}{tag}")
-            if recovery_err is None:
-                return resp, None
-        if _recover_provider_pool(pool_provider, recovery_err, failed_api_key=_client_api_key):
-            logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
-                        task or "call", tag, pool_provider, type(recovery_err).__name__)
-            try:
-                return (yield _LadderStep(
-                    "retry_same_provider", (resolved_provider, route.resolved_model))), None
-            except Exception as retry2_err:
-                # Rotated key also hit a wall: mark it now so concurrent processes skip it,
-                # then fall through to the provider fallback.
-                if (_is_payment_error(retry2_err) or _is_auth_error(retry2_err)
-                        or _is_rate_limit_error(retry2_err)):
-                    _recover_provider_pool(pool_provider, retry2_err)
-                    first_err = retry2_err
-                else:
-                    raise
+    # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint). No backoff retry
+    # for a payment/quota error: the same exhausted key stays refused.
+    if (owner and _credential_rung_accepts(first_err)
+            and _is_rate_limit_error(first_err) and not _is_payment_error(first_err)):
+        from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
+        resp, recovery_err = yield from rate_limit_retry_rungs(first_err, client, kwargs, f"{task or 'call'}{tag}")
+        if recovery_err is None:
+            return resp, None
     return None, first_err
 
 
@@ -6141,7 +5846,7 @@ def _ladder_provider_fallback(first_err: Exception, route: _LadderRoute):
         # Mark the concrete backend (not the "auto" label) unhealthy so later aux calls skip
         # it instead of paying another doomed RTT.
         _mark_provider_unhealthy(
-            _recoverable_pool_provider(resolved_provider, route.client, main_runtime=route.main_runtime)
+            _recoverable_provider(resolved_provider, route.client, main_runtime=route.main_runtime)
             or resolved_provider, base_url=route.base_info)
     if reason == "request timed out":
         # WARNING, naming the endpoint, the budget and the knob: the only other trace of a slow
@@ -6218,7 +5923,7 @@ def _aux_recovery_ladder(
     main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]],
 ):
     """Ordered recovery rungs after the primary request failed (generator): parameter
-    strips → Nous heal/refresh → credential refresh/pool rotation → provider fallback.
+    strips → Nous heal/refresh → credential refresh/rate-limit backoff → provider fallback.
     Each rung returns a response, narrows ``first_err`` and falls through, or re-raises.
     Raises the narrowed ``first_err`` when exhausted (after evicting a connection-poisoned client)."""
     tag = " (async)" if async_mode else ""

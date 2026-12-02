@@ -481,52 +481,26 @@ def _clamp_to_affordable_budget(agent: Any, api_error: Exception, classified: An
     return True
 
 
-def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
-    """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
-    credential, until its reset; every other failure passes the error context through unchanged."""
-    if not (getattr(classified, "error_context", None) or {}).get("usage_window"):
-        return error_context
-    return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
-            **_usage_window_reset_context(agent)}
-
-
-def _usage_window_reset_context(agent) -> dict[str, float]:
-    """``{"reset_at": epoch s}`` for a usage-window 402: when the refused allowance frees up, from the usage
-    headers the 402 carried (the API's error body has no reset). Empty when the state names none, so the
-    pool keeps its default bench."""
-    try:
-        from agent.credits_tracker import window_stop_resets_at_ms
-        from agent.plan_limits import current_model_is_top_tier
-        state = getattr(agent, "_credits_state", None)
-        resets_ms = (window_stop_resets_at_ms(state, model_is_top_tier=current_model_is_top_tier(agent))
-                     if state is not None else None)
-    except Exception:
-        logger.debug("usage-window reset unavailable for the pool", exc_info=True)
-        return {}
-    return {"reset_at": resets_ms / 1000} if isinstance(resets_ms, (int, float)) and resets_ms > 0 else {}
-
-
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
     api_messages: Any,
-) -> tuple[bool, bool]:
+) -> bool:
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
-    credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
+    image shrink → multimodal-tool-content strip → corrupt-image
     strip → per-provider 401 credential refresh →
     format-recovery strips.
-    Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
+    Returns whether to retry now."""
     from agent.conversation_loop import _is_nous_inference_route
 
-    # The credit-limited 402 clamp runs before pool rotation, which would bench a credential
-    # that still has credit. A ``reasoning.context`` 400 is classified reasoning_mandatory, whose rung
+    # A ``reasoning.context`` 400 is classified reasoning_mandatory, whose rung
     # would drop the whole reasoning config; omit only the all_turns opt-in, ahead of it.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
     ):
-        return True, False
+        return True
 
     if (
         classified.reason == FailoverReason.billing
@@ -540,15 +514,7 @@ def recover_after_classification(
         _retry.nous_paid_entitlement_refresh_attempted = True
         if _try_refresh_nous_paid_entitlement_credentials(agent):
             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
-            return True, False
-
-    recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
-        status_code=status_code, has_retried_429=_retry.has_retried_429,
-        classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
-        billing_unverified=classified.billing_unverified,
-    )
-    if recovered_with_pool:
-        return True, recovered_with_pool
+            return True
 
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
@@ -557,7 +523,7 @@ def recover_after_classification(
             api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000
         ):
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
-            return True, recovered_with_pool
+            return True
         logger.info(
             "image-shrink recovery: no data-URL image parts found "
             "or shrink didn't reduce size; surfacing original error."
@@ -572,7 +538,7 @@ def recover_after_classification(
         _retry.multimodal_tool_content_retry_attempted = True
         if agent._try_strip_image_parts_from_tool_messages(api_messages):
             _vlines(agent, "📐 Provider rejected list-type tool content — downgraded screenshots to text and retrying...")
-            return True, recovered_with_pool
+            return True
         logger.info(
             "multimodal-tool-content recovery: no list-type tool "
             "messages with image parts found; surfacing original error."
@@ -598,7 +564,7 @@ def recover_after_classification(
             agent._reasoning_effort_rejected = True
             _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default for this session, retrying...")
             logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
-            return True, recovered_with_pool
+            return True
         agent._reasoning_disable_rejected = True
         # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the
         # OFF: step up to the floor effort (the closest the route allows to what the user asked for)
@@ -619,22 +585,22 @@ def recover_after_classification(
         else:
             _vlines(agent, f"⚠️  {agent.model} rejects disabling reasoning — using the route's default for this session, retrying...")
             logger.warning("%sReasoning-disable recovery: dropping reasoning disable for %s", agent.log_prefix, agent.model)
-        return True, recovered_with_pool
+        return True
 
     # Provider rejected the image bytes; shrinking can't help, so strip image parts.
     # Strip ONLY the per-call copy: replacing msg["content"] on the shallow api_messages
     # rows keeps canonical history's images (transient rejection must not erase history).
     if classified.reason == FailoverReason.image_corrupt:
         if _strip_request_images_and_retry(agent, api_messages):
-            return True, recovered_with_pool
+            return True
         logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
 
     if _refresh_credentials_after_401(agent, api_error, _retry, status_code):
-        return True, recovered_with_pool
+        return True
 
     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
-        return True, recovered_with_pool
-    return False, recovered_with_pool
+        return True
+    return False
 
 
 def _failed_turn_result(final_response: str, messages: Any, api_call_count: int, error: str) -> dict[str, Any]:
@@ -681,10 +647,10 @@ def _with_delivered_partial(final_response: str, error_summary: str, delivered: 
 def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
     """Epoch seconds when the provider says its limit lifts (Retry-After header, ``resets_at`` /
     ``retry_after`` body fields, "try again in N" text) — the same datum the backoff honours."""
-    from agent.credential_pool import _parse_absolute_timestamp
+    from agent.timestamps import parse_absolute_timestamp
 
     try:
-        return _parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at"))
+        return parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at"))
     except Exception:  # advisory only — never break the error path
         return None
 
@@ -738,12 +704,6 @@ def _print_nonretryable_auth_guidance(
                 "         Nous Portal won't recognize that model name. Either switch to a",
                 f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
             )
-        return
-    from hermes_cli.auth_plugin_providers import plugin_refresh_hook
-    if status_code == 401 and plugin_refresh_hook(str(provider or "")) is not None:
-        # A plugin OAuth grant the pool could not refresh: the fix is a fresh sign-in, not a key.
-        from agent.turn_failure_copy import oauth_relogin_command
-        _vlines(agent, f"   💡 {provider} sign-in was rejected (HTTP 401). Sign in again: `{oauth_relogin_command(provider)}`")
         return
     _vlines(
         agent,
@@ -1250,12 +1210,12 @@ def reset_hint(api_error: Exception) -> str:
     A bare "Rate limited. Waiting 60s" hides the one fact that decides whether to wait or switch
     models (#26889): a per-minute throttle and a 13-minute plan window look identical without it."""
     from agent.agent_runtime_helpers import extract_api_error_context
-    from agent.credential_pool import _parse_absolute_timestamp
+    from agent.timestamps import parse_absolute_timestamp
     from agent.usage_pricing import format_duration_compact
     reset_at = extract_api_error_context(api_error).get("reset_at")
     if reset_at is None:
         return ""
-    remaining = (_parse_absolute_timestamp(reset_at) or 0.0) - time.time()
+    remaining = (parse_absolute_timestamp(reset_at) or 0.0) - time.time()
     return f"~{format_duration_compact(remaining)}" if remaining >= 1 else ""
 
 
@@ -1540,7 +1500,7 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
 
 def route_classified_error(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *, error_msg: str,
-    error_context: Any, recovered_with_pool: bool, base_url: Any, model: Any,
+    error_context: Any, base_url: Any, model: Any,
     messages: list[dict[str, Any]], api_messages: Any, system_message: Any,
     active_system_prompt: Any, conversation_history: Any, retry_count: int, max_retries: int,
     compression_attempts: int, max_compression_attempts: int, api_call_count: int,
@@ -1549,11 +1509,10 @@ def route_classified_error(
     """Ordered (load-bearing) recovery steps between classification and overflow handling:
     compaction-disabled overflow → terminal error (output-cap errors exempt); Anthropic
     long-context tier 429 → cap at 200k and compress; eager fallback for rate-limit/billing
-    (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
-    still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
+    (immediately) and transport failures (after 1 retry); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
     from agent.conversation_compression import conversation_history_after_compression
-    from agent.conversation_loop import _arm_fallback_restart, _ra
+    from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough
 
     _provider_overflow_recovery_pending = False
@@ -1667,18 +1626,11 @@ def route_classified_error(
         or (_is_transport_failure and retry_count >= 2)
     ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
-        # No eager fallback while credential pool rotation may recover. Exception: an
-        # upstream-aggregator 429 — the pool can't help, always fall back.
-        # Fixes #11314.
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
-        pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
-        )
-        if not pool_may_recover:
-            agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
-                return _fallback_break()
+        agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
+        reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+        if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            return _fallback_break()
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:
     # escalate to the fallback chain once; False -> terminal handling.
@@ -1701,7 +1653,6 @@ def route_classified_error(
         is_rate_limited
         and agent.provider == "nous"
         and classified.reason == FailoverReason.rate_limit
-        and not recovered_with_pool
         and _is_genuine_nous_rate_limit(agent, api_error, error_context, classified)
     ):
         # Re-enter the loop exactly once so the top-of-loop Nous guard runs

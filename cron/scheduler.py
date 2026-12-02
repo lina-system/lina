@@ -100,8 +100,8 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
 
     A pinned job never borrows the global ``fallback_providers`` chain, the same rule a pinned
     ``delegate_task`` child follows (``scoped_fallback_chain``): a chain entry is a different
-    provider and usually a different model, which is exactly what the pin ruled out. Same-provider
-    credential-pool rotation is not the chain and still applies. Unpinned jobs inherit the chain.
+    provider and usually a different model, which is exactly what the pin ruled out. Unpinned jobs
+    inherit the chain.
     """
     return scoped_fallback_chain(
         get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
@@ -1808,23 +1808,6 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
         raise RuntimeError(format_runtime_provider_error(resolve_exc)) from resolve_exc
 
 
-def _load_credential_pool(runtime: dict, job_id: str):
-    runtime_provider = str(runtime.get("provider") or "").strip().lower()
-    if not runtime_provider:
-        return None
-    try:
-        from agent.credential_pool import load_pool
-        pool = load_pool(runtime_provider)
-        if pool.has_credentials():
-            logger.info(
-                "Job '%s': loaded credential pool for provider %s with %d entries",
-                job_id, runtime_provider, len(pool.entries()))
-            return pool
-    except Exception as e:
-        logger.debug("Job '%s': failed to load credential pool for %s: %s", job_id, runtime_provider, e)
-    return None
-
-
 def _init_cron_mcp_tools(job_id: str) -> None:
     """Register MCP servers for the agent's tool registry. Idempotent across ticks; non-fatal so a
     broken MCP server never kills a working job."""
@@ -2431,13 +2414,12 @@ class _CronAgentSetup:
     max_iterations: Any = None
     reasoning_config: Any = None
     fallback_model: Any = None
-    credential_pool: Any = None
     fallback_notice: Optional[str] = None
 
 
 def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _CronAgentSetup:
-    """Resolve model/runtime/reasoning/pool for the run, in the original gate order: exfil guard ->
-    preflight (may block) -> runtime (+ fallback chain) -> credential pool -> MCP."""
+    """Resolve model/runtime/reasoning for the run, in the original gate order: exfil guard ->
+    preflight (may block) -> runtime (+ fallback chain) -> MCP."""
     _cfg = jc.cfg
     setup = _CronAgentSetup(model=jc.model)
     setup.prefill_messages = _load_prefill_messages(_cfg, job_id)
@@ -2465,7 +2447,6 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # Mid-run provider ladder: same rule as resolution above, so a pinned job cannot be swapped
     # onto the global chain by a 5xx/429 either.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
-    setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
@@ -2492,7 +2473,6 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         reasoning_config=setup.reasoning_config,
         prefill_messages=setup.prefill_messages,
         fallback_model=setup.fallback_model,
-        credential_pool=setup.credential_pool,
         providers_allowed=pr.get("only"),
         providers_ignored=pr.get("ignore"),
         providers_order=pr.get("order"),

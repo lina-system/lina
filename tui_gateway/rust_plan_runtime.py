@@ -51,7 +51,7 @@ def _plain_chat_provider(provider: str) -> bool:
     profile = get_provider_profile(provider)
     return bool(profile and profile.api_mode == "chat_completions" and profile.auth_type == "api_key"
                 and type(profile).create_client is ProviderProfile.create_client
-                and not profile.refresh_credential and not profile.classify_api_error
+                and not profile.classify_api_error
                 and provider not in {"moa", "openrouter"})
 
 
@@ -68,33 +68,6 @@ def _plain_route_requested(server, overrides) -> bool:
     return _plain_chat_provider(requested)
 
 
-def _fixed_credential(runtime: dict) -> bool:
-    """The resolver has already selected a key. Never select or refresh it again."""
-    from agent.credential_pool import (
-        AUTH_TYPE_API_KEY, STATUS_OK, CredentialPool, credential_pool_entry_serves_endpoint,
-        credential_pool_matches_provider,
-    )
-
-    pool = runtime.get("credential_pool")
-    if pool is None:
-        return True
-    if type(pool) is not CredentialPool:
-        return False
-    entries = pool.entries()
-    if len(entries) != 1:
-        return False
-    entry = entries[0]
-    return (
-        pool.current() is entry and entry.auth_type == AUTH_TYPE_API_KEY
-        and entry.last_status in (None, STATUS_OK) and not entry.model_cooldowns
-        and not any((entry.refresh_token, entry.expires_at, entry.expires_at_ms,
-                     entry.agent_key, entry.agent_key_expires_at))
-        and entry.runtime_api_key == runtime.get("api_key")
-        and credential_pool_entry_serves_endpoint(entry, runtime["base_url"])
-        and credential_pool_matches_provider(pool, runtime["provider"], base_url=runtime["base_url"])
-    )
-
-
 def _project_route(state, model, runtime, cfg) -> bool:
     """Require a plain bearer-authenticated chat transport before touching tool state."""
     from agent import agent_init
@@ -108,7 +81,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     from tui_gateway.rust_turn_plan import _model_environment
 
     provider = runtime.get("provider") or ""
-    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider) or not _fixed_credential(runtime)
+    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider)
             or any(runtime.get(k) for k in ("_fallback_notice", "extra_headers"))):
         return False
     state.provider = provider

@@ -26,7 +26,7 @@ from hermes_cli.plugin_validate_core_override import _hermes_top_level, _python_
 # ``module:Name`` entries allow one name. Re-harvest when those docs or PluginContext change.
 _PUBLIC = frozenset({
     # developer-guide / plugins docs
-    "agent.account_usage", "agent.browser_provider", "agent.context_engine", "agent.credential_pool",
+    "agent.account_usage", "agent.browser_provider", "agent.context_engine",
     "agent.delegation_backends", "agent.delegation_provider", "hermes_cli.auth_model_picker:prompt_model_selection",
     "hermes_cli.model_setup",
     "agent.image_gen_provider", "agent.memory_manager", "agent.memory_provider", "agent.secret_scope",

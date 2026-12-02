@@ -1043,10 +1043,8 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
 @router.delete("/api/env")
 async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
     # Unified credential lifecycle: clears the .env entry AND every mirror of
-    # the credential — env-seeded credential_pool entries in auth.json (stale
-    # ones kept providers alive in the model picker), the affected providers'
-    # model-cache rows, and value-matched config.yaml api_key mirrors.
-    # OAuth/device-code/manual pool entries for the same provider are preserved.
+    # the credential — the affected providers' model-cache rows and
+    # value-matched config.yaml api_key mirrors.
     with _env_write_errors("DELETE /api/env failed"):
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 

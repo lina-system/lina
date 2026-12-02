@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Optional
 
 
 # httpx is imported lazily (~30ms) because hermes_cli.auth is on the interactive-CLI startup path
-# (credential_pool -> auxiliary_client -> cli_commands_mixin). The proxy resolves on first attribute
+# (auxiliary_client -> cli_commands_mixin). The proxy resolves on first attribute
 # access; ``from __future__ import annotations`` keeps ``httpx.Client`` annotations unevaluated.
 import importlib as _importlib
 from typing import TYPE_CHECKING
@@ -64,7 +64,6 @@ WELCOME_CLAIM_FLAG = "welcome_claim"
 NOUS_INFERENCE_INVOKE_SCOPE = "inference:invoke"
 NOUS_BILLING_MANAGE_SCOPE = "billing:manage"
 DEFAULT_NOUS_SCOPE = NOUS_INFERENCE_INVOKE_SCOPE
-NOUS_DEVICE_CODE_SOURCE = "device_code"
 NOUS_AUTH_PATH_INVOKE_JWT = "invoke_jwt"
 ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120       # refresh 2 min before expiry
 NOUS_INVOKE_JWT_MIN_TTL_SECONDS = ACCESS_TOKEN_REFRESH_SKEW_SECONDS
@@ -80,11 +79,6 @@ STEPFUN_STEP_PLAN_CN_BASE_URL = "https://api.stepfun.com/step_plan/v1"
 QWEN_OAUTH_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56"
 QWEN_OAUTH_TOKEN_URL = "https://chat.qwen.ai/api/v1/oauth2/token"
 QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
-# OpenRouter PKCE (https://openrouter.ai/docs/guides/overview/auth/oauth): the "token" endpoint
-# mints a plain user-controlled API key; there is no refresh token.
-OPENROUTER_AUTH_URL = "https://openrouter.ai/auth"
-OPENROUTER_AUTH_KEYS_URL = "https://openrouter.ai/api/v1/auth/keys"
-OPENROUTER_OAUTH_DOCS_URL = "https://openrouter.ai/docs/guides/overview/auth/oauth"
 
 OAUTH_OVER_SSH_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/guides/oauth-over-ssh"
 # Unused here; shipped updaters import it from hermes_cli.auth mid-update (tests/compat/old_updater_surface.json).
@@ -120,7 +114,6 @@ def _provider_error_factory(provider: str) -> Callable[..., AuthError]:
 # Per-provider AuthError constructors: ``_qwen_err(message, code, relogin=True)``.
 _nous_err = _provider_error_factory("nous")
 _qwen_err = _provider_error_factory("qwen-oauth")
-_openrouter_err = _provider_error_factory("openrouter")
 
 
 def _decode_jwt_claims(token: Any) -> dict[str, Any]:

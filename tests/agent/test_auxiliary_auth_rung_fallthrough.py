@@ -18,9 +18,7 @@ rung. An unclaimed failure (a 500, a malformed response) re-raises on purpose, s
 Used this way no exception is caught: when the
 refreshed client also fails (e.g. an out-of-credit 404 on a stale Nous runtime token),
 the error escapes ``_aux_recovery_ladder`` and ``_ladder_provider_fallback`` never
-runs -- the configured ``auxiliary.<task>.fallback_chain`` is silently skipped. The
-rung right below (credential-pool rotation) documents the intended behavior with "then
-fall through to the provider fallback" and guards its retry with try/except.
+runs -- the configured ``auxiliary.<task>.fallback_chain`` is silently skipped.
 
 The first test drives the real ladder generator with a scripted driver. The second
 exercises the real path end to end: a temp ``HERMES_HOME`` whose ``config.yaml``
@@ -105,7 +103,7 @@ def hermetic(monkeypatch):
         yield from ()
         return "chain-response"
 
-    monkeypatch.setattr(aux, "_recoverable_pool_provider", lambda *a, **kw: None)
+    monkeypatch.setattr(aux, "_recoverable_provider", lambda *a, **kw: None)
     monkeypatch.setattr(aux, "_nous_portal_account_has_fresh_paid_access", lambda: False)
     monkeypatch.setattr(aux, "_ladder_provider_fallback", _fake_provider_fallback)
     return chain_calls
@@ -177,7 +175,7 @@ def test_explicit_provider_auth_uses_its_configured_task_fallback(monkeypatch, s
     )
     monkeypatch.setattr(aux, "_auth_refresh_provider_for_route", lambda *args, **kwargs: "vertex")
     monkeypatch.setattr(aux, "_refresh_provider_credentials", lambda *args, **kwargs: False)
-    monkeypatch.setattr(aux, "_recoverable_pool_provider", lambda *args, **kwargs: None)
+    monkeypatch.setattr(aux, "_recoverable_provider", lambda *args, **kwargs: None)
     for name in ("_try_payment_fallback", "_try_main_fallback_chain", "_try_main_agent_model_fallback"):
         monkeypatch.setattr(aux, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} must stay gated for explicit auth"))
 
@@ -230,7 +228,7 @@ def test_explicit_provider_auth_never_uses_an_unconfigured_fallback(monkeypatch)
     monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {})
     monkeypatch.setattr(aux, "_auth_refresh_provider_for_route", lambda *args, **kwargs: "vertex")
     monkeypatch.setattr(aux, "_refresh_provider_credentials", lambda *args, **kwargs: False)
-    monkeypatch.setattr(aux, "_recoverable_pool_provider", lambda *args, **kwargs: None)
+    monkeypatch.setattr(aux, "_recoverable_provider", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         aux,
         "_try_main_agent_model_fallback",

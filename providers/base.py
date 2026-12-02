@@ -153,9 +153,8 @@ class ProviderProfile:
     signup_url: str = ""         # e.g. "https://www.gmicloud.ai/" — shown during setup
 
     # True when the provider is pre-release / not for public listing. Discovery surfaces (provider
-    # pickers, the setup provider list, the dashboard accounts tab) skip it unless ``listed()``
-    # says otherwise; resolution by name is untouched, so an explicit ``model.provider`` /
-    # ``hermes auth add <name>`` keeps working.
+    # pickers, the setup provider list, the dashboard accounts tab) skip it; resolution by name is
+    # untouched, so an explicit ``model.provider`` keeps working.
     hidden: bool = False
 
     # ── Auth & endpoints ─────────────────────────────────────
@@ -172,15 +171,11 @@ class ProviderProfile:
     # ── Provider-owned auth (optional; non-api-key plugins) ──────────
     # ``auth_handler(action, args) -> bool``: ``hermes auth add|status|logout|refresh <name>`` calls it
     # FIRST with the parsed CLI namespace; truthy = the plugin owned the action, falsy = built-in path.
-    # ``refresh_credential(entry) -> Mapping | None``: the credential pool's refresh of a pooled OAuth
-    # row — return the rotated fields (``access_token``, ``refresh_token``, ``expires_at_ms`` …) or raise.
-    # Both own their own token endpoints; Hermes passes no secrets beyond the pooled row itself.
     # ``classify_api_error(error, *, status_code, error_code, message, body, model) -> Mapping | None``:
     # consulted by ``agent.error_classifier.classify_api_error`` for THIS provider's failures only, after
     # the generic ``transform_api_error_classification`` plugin hooks and before the built-in pipeline.
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
     auth_handler: Callable[[str, Any], Any] | None = None
-    refresh_credential: Callable[[Any], Any] | None = None
     classify_api_error: Callable[..., Any] | None = None
 
     # ── Vision support ────────────────────────────────────────
@@ -451,16 +446,8 @@ class ProviderProfile:
         return None
 
     def listed(self) -> bool:
-        """Whether discovery surfaces may offer this provider.
-
-        Every non-``hidden`` profile is listed. A ``hidden`` (pre-release) one surfaces once the user
-        opted in by name (``hermes auth add <name>`` put a row in its credential pool), so the
-        pickers can then offer it. Reads auth.json only: it runs on every picker build.
-        """
-        if not self.hidden:
-            return True
-        from hermes_cli.auth import read_credential_pool  # lazy: providers/ must not import hermes_cli at load
-        return bool(read_credential_pool(self.name))
+        """Whether discovery surfaces may offer this provider: every non-``hidden`` profile."""
+        return not self.hidden
 
     def create_client(self, **client_kwargs: Any) -> Any | None:
         """Return a provider-specific client, or ``None`` for the standard one.
@@ -588,27 +575,11 @@ class ProviderProfile:
     ambient_credentials: bool = field(default=False, kw_only=True)
 
     def resolve_api_key_secret(self) -> tuple[str, str] | None:
-        """Provider-owned ``(runtime_api_key, source)`` resolution; None = generic env/pool ladder."""
+        """Provider-owned ``(runtime_api_key, source)`` resolution; None = generic env ladder."""
         return None
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
         """Runtime base URL derived from the credential (e.g. an account endpoint); None = env or default."""
-        return None
-
-    def prepare_pool_entry(self, entry: Any, api_key: str) -> str:
-        """Turn the selected pool row's secret into the runtime key (may update ``entry``); default as-is."""
-        return api_key
-
-    def seed_pool_credentials(self, *, suppressed_sources: frozenset[str],
-                              explicitly_configured: bool) -> list[dict] | None:
-        """Pool rows ``{source, access_token, base_url, label}`` this provider seeds itself; skip any source in
-        ``suppressed_sources`` (``hermes auth remove``). Plain data, so it crosses ``plugins.isolation: host``.
-        Overriding it replaces generic env seeding (that loop would overwrite exchanged tokens with the raw env
-        value), so an override returns ``[]`` for none; only the base implementation keeps generic env seeding."""
-        return None
-
-    def remove_credential_source(self, source: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-        """``hermes auth remove`` of *source*: ``(sources_to_suppress, hints)``; None = generic removal."""
         return None
 
     def refresh_runtime_credentials(self, *, reason: str) -> tuple[str, str | None] | None:

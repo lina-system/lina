@@ -1438,8 +1438,8 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             st.resolve_runtime(requested=st.target_provider, explicit_base_url=alias_url or None)
         except Exception as e:
             return st.fail_on_target(
-                f"{st.provider_label} is not connected: no API key or login was found for it. Add one with "
-                f"`hermes auth add {st.target_provider}`, or pick a connected provider in /model.\n"
+                f"{st.provider_label} is not connected: no API key or login was found for it. Set it up with "
+                f"`hermes model`, or pick a connected provider in /model.\n"
                 f"  Details: {e}")
     return None
 
@@ -1638,7 +1638,7 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
     base_url/api_mode are freshly resolved for the target route, so they are always synced —
     ``None`` when the target has none — otherwise the OLD provider's endpoint/wire-protocol lingers
     (#25106). A context pin is dropped only when its route identity changed (fail-closed).
-    Non-custom targets resolve credentials from env/auth.json/the pool, so an inline
+    Non-custom targets resolve credentials from env/auth.json, so an inline
     ``model.api_key`` is a leftover that would contaminate later custom resolution. For custom
     targets the inline key belongs to ONE endpoint: it survives only a same-route re-pick (same
     provider and base_url) — ``custom:a`` -> ``custom:b`` must not hand endpoint A's secret to B.
@@ -1794,7 +1794,7 @@ def _scoped_key_env(name: str) -> str:
     With a secret scope installed (multiplexed gateway turn, dashboard/kanban workers) the scope's
     verdict is authoritative: a hit is this profile's key, a miss must not borrow another profile's
     value from the process env or the default ``.env``. Multiplexing on with no scope fails closed
-    (``UnscopedSecretError`` -> ""). Otherwise resolve through ``get_env_prefer_dotenv`` — the
+    (``UnscopedSecretError`` -> ""). Otherwise resolve through ``get_env_value_prefer_dotenv`` — the
     chain ``client_lifecycle`` uses for the actual request — so a ``key_env`` that lives only in
     ``$HERMES_HOME/.env`` authenticates the ``/model`` verification probe (#109315) and a rotated
     ``.env`` beats a stale value inherited from the parent shell."""
@@ -1804,7 +1804,7 @@ def _scoped_key_env(name: str) -> str:
         from agent.secret_scope import current_secret_scope, get_secret, is_multiplex_active
         if current_secret_scope() is not None or is_multiplex_active():
             return (get_secret(name, "") or "").strip()
-        from agent.credential_pool import get_env_prefer_dotenv
-        return (get_env_prefer_dotenv(name) or "").strip()
+        from hermes_cli.config import get_env_value_prefer_dotenv
+        return (get_env_value_prefer_dotenv(name) or "").strip()
     except Exception:
         return ""

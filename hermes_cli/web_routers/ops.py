@@ -1,4 +1,4 @@
-"""Pairing, webhooks, gateway lifecycle, credential pool, memory provider and
+"""Pairing, webhooks, gateway lifecycle, memory provider and
 operations (doctor/backup/import/hooks/checkpoints) dashboard routes.
 
 Helpers/state that tests monkeypatch on ``web_server`` stay there and are
@@ -20,13 +20,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from hermes_cli.config import redact_key
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
-    BackupRequest, CredentialPoolAdd, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
+    BackupRequest, HookCreate, HookDelete, ImportRequest, MemoryProviderSelect,
     MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
@@ -320,167 +319,6 @@ async def stop_gateway(profile: Optional[str] = None, interrupt: bool = False):
     with http_failure("Failed to spawn gateway stop", 500, "Failed to stop gateway"):
         proc = _spawn_hermes_action(_gateway_subcommand(profile, "stop") + ["--interrupt"] * interrupt, "gateway-stop")
     return {"ok": True, "pid": proc.pid, "name": "gateway-stop"}
-
-
-# --- Credential pool (auth.json -> credential_pool.<provider>[]): secrets are
-# redacted on read; only the agent sees raw values at session start.
-#
-# load_pool() may hit the network synchronously (a provider token exchange over raw
-# urllib, whose timeout does NOT bound DNS resolution) — on a networkless host it
-# once froze the uvicorn loop for 17 minutes. Every pool load below runs off-loop.
-
-
-def _pool_entry_summary(entry: Any, index: int) -> dict[str, Any]:
-    """Redacted view of one PooledCredential; ``index`` is 1-based to match
-    CredentialPool.remove_index()."""
-    token = entry.access_token or ""
-    return {
-        "index": index,
-        "id": entry.id,
-        "label": entry.label,
-        "auth_type": entry.auth_type,
-        "source": entry.source,
-        "priority": entry.priority,
-        "last_status": entry.last_status,
-        "request_count": entry.request_count,
-        "token_preview": redact_key(token) if token else "",
-        "has_refresh": bool(entry.refresh_token),
-    }
-
-
-@router.get("/api/credentials/pool")
-async def list_credential_pool(profile: Optional[str] = None):
-    from agent.credential_pool import load_pool
-    from hermes_cli.auth import read_credential_pool
-
-    def _run():
-        providers = []
-        # read_credential_pool(None) lists every provider with pooled entries;
-        # load_pool() gives the rich PooledCredential objects per provider.
-        for provider_id in sorted(read_credential_pool().keys()):
-            try:
-                pool = load_pool(provider_id)
-            except Exception:
-                _log.exception("load_pool(%s) failed", provider_id)
-                continue
-            entries = pool.entries()
-            if entries:
-                providers.append({
-                    "provider": provider_id,
-                    "entries": [_pool_entry_summary(e, i) for i, e in enumerate(entries, start=1)],
-                })
-        return {"providers": providers}
-
-    # A named profile reads only its own auth.json (#111724), and the store path
-    # resolves at call time — so the pool the dashboard shows is the one the
-    # requested profile's agent would actually use.
-    return await config_scoped_to_thread(profile, _run)
-
-
-@router.post("/api/credentials/pool")
-async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[str] = None):
-    import uuid
-    from agent.credential_pool import (
-        AUTH_TYPE_API_KEY,
-        CUSTOM_POOL_PREFIX,
-        SOURCE_MANUAL,
-        PooledCredential,
-        load_pool,
-    )
-
-    provider = (body.provider or "").strip().lower()
-    api_key = (body.api_key or "").strip()
-    if not provider or not api_key:
-        raise HTTPException(status_code=400, detail="provider and api_key are required")
-
-    def _run():
-        try:
-            pool = load_pool(provider)
-            label = (body.label or "").strip() or f"key #{len(pool.entries()) + 1}"
-            pool.add_entry(PooledCredential(
-                provider=provider,
-                # Add a distinct, self-contained pool entry per account (matching the qwen-oauth
-                # multi-account pattern) instead of a singleton save path, which collapsed every added account into the latest login (#39236).
-                id=uuid.uuid4().hex[:6],
-                label=label,
-                auth_type=AUTH_TYPE_API_KEY,
-                priority=0,
-                source=SOURCE_MANUAL,
-                access_token=api_key,
-            ))
-            # Re-adding is an explicit re-engagement signal: lift every suppression
-            # for this provider so a source deleted earlier can seed again
-            # (mirrors `hermes auth add`).
-            if not provider.startswith(CUSTOM_POOL_PREFIX):
-                try:
-                    from hermes_cli.auth import _load_auth_store, unsuppress_credential_source
-
-                    suppressed = _load_auth_store().get("suppressed_sources", {})
-                    for src in list(suppressed.get(provider, []) or []):
-                        unsuppress_credential_source(provider, src)
-                except Exception:
-                    _log.exception("unsuppress after pool add failed (non-fatal)")
-            return {"ok": True, "provider": provider, "count": len(pool.entries())}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _log.exception("POST /api/credentials/pool failed")
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return await config_scoped_to_thread(profile, _run)
-
-
-@router.delete("/api/credentials/pool/{provider}/{index}")
-async def remove_credential_pool_entry(provider: str, index: int, profile: Optional[str] = None):
-    """Remove a pool entry (``index`` is 1-based, as listed).
-
-    Removal must be sticky: ``load_pool()`` re-seeds entries from their backing
-    source (.env var, OAuth file, custom-provider config) on every call, so
-    deleting only the row silently reverts on the next refresh. Dispatch through
-    the same RemovalStep registry as ``hermes auth remove``: each source cleans
-    its external state and suppresses ``(provider, source)`` so seeders skip it.
-    Manual entries have no step — nothing external, and they aren't re-seeded.
-
-    See #55217.
-    """
-    from agent.credential_pool import load_pool
-    from agent.credential_sources import find_removal_step
-    from hermes_cli.auth import suppress_credential_source
-
-    provider = (provider or "").strip().lower()
-
-    def _run():
-        try:
-            pool = load_pool(provider)
-            removed = pool.remove_index(index)
-        except Exception as exc:
-            _log.exception("DELETE /api/credentials/pool failed")
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if removed is None:
-            raise HTTPException(status_code=404, detail="No pool entry at that index")
-
-        cleaned: list[str] = []
-        hints: list[str] = []
-        step = find_removal_step(provider, removed.source or "")
-        if step is not None:
-            try:
-                result = step.remove_fn(provider, removed)
-                cleaned = list(result.cleaned)
-                hints = list(result.hints)
-                if result.suppress:
-                    suppress_credential_source(provider, removed.source)
-            except Exception:
-                # Cleanup is best-effort, but suppression is the actual fix —
-                # without it the entry resurrects on the next load_pool().
-                _log.exception("credential source cleanup failed for %s/%s; suppressing anyway", provider, removed.source)
-                try:
-                    suppress_credential_source(provider, removed.source)
-                except Exception:
-                    _log.exception("suppress_credential_source failed")
-        return {"ok": True, "provider": provider, "count": len(pool.entries()), "cleaned": cleaned, "hints": hints}
-
-    return await config_scoped_to_thread(
-        destructive_profile(profile, "DELETE /api/credentials/pool/{provider}/{index}"), _run)
 
 
 # --- Memory provider: setup is dashboard-native only via get_config_schema();

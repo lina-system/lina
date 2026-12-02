@@ -99,24 +99,6 @@ def _fetch_picker_live_models(
 _picker_prewarm_done = _threading.Event()
 
 
-def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False, for_picker: bool = False) -> bool:
-    """Whether *provider* has a credential that can be selected now.
-
-    Legacy opaque ``auth.json`` pool values that do not deserialize into ``PooledCredential``
-    stay visible (``raw_pool_present``); a real pool's availability is authoritative — an
-    all-exhausted/dead pool is not authenticated. ``for_picker`` (human-facing pickers) also
-    accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
-    one, and limits are per-model for many providers, so another model may still work."""
-    try:
-        from agent.credential_pool import load_pool
-        pool = load_pool(provider)
-        if pool.has_credentials():
-            return for_picker or pool.has_available()
-    except Exception:
-        pass
-    return raw_pool_present
-
-
 def prewarm_picker_cache_async() -> Optional[_threading.Thread]:
     """Warm ``provider_models_cache.json`` in a daemon thread by running the picker path once.
 
@@ -241,26 +223,6 @@ def _auth_store_has_provider(*keys: str) -> bool:
         return bool(store and any(k in providers_store for k in keys))
     except Exception as exc:
         logger.debug("Auth store check failed for %s: %s", keys[0] if keys else "", exc)
-        return False
-
-
-def _raw_pool_usable(hermes_id: str, *, for_picker: bool = False) -> bool:
-    """Section-1 pool check: only consult the pool when auth.json lists a raw entry."""
-    try:
-        from hermes_cli.auth import _load_auth_store
-        store = _load_auth_store()
-        if store and store.get("credential_pool", {}).get(hermes_id):
-            return _credential_pool_is_usable(hermes_id, raw_pool_present=True, for_picker=for_picker)
-    except Exception:
-        pass
-    return False
-
-
-def _pool_usable(slug: str, *, for_picker: bool = False) -> bool:
-    try:
-        return _credential_pool_is_usable(slug, for_picker=for_picker)
-    except Exception as exc:
-        logger.debug("Credential pool check failed for %s: %s", slug, exc)
         return False
 
 
@@ -482,10 +444,9 @@ def _discover_endpoint_models(
     declare a catalog), never the cache read — applying it to the read re-pins the endpoint to
     its declared subset. Returns None when nothing usable was found.
 
-    ``fast_custom_probe`` picks the discovery budget (1.5s fast / 5s full) independently of the
-    caller's exhausted-pool visibility flag: a picker that keeps cooldown providers visible
-    still deserves the full budget when it is the one surface that live-probes the current
-    custom endpoint."""
+    ``fast_custom_probe`` picks the discovery budget (1.5s fast / 5s full): a picker still
+    deserves the full budget when it is the one surface that live-probes the current custom
+    endpoint."""
     timeout = 1.5 if fast_custom_probe else 5.0
     if probe_live:
         try:
@@ -530,7 +491,7 @@ def _collect_authed_provider_slugs(
         seen.update(k.lower() for k in keys)
 
     for hermes_id, _mdev_id, _pconfig, env_vars in _iter_builtin_candidates(models_dev_data, excluded_set, seen):
-        if _any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id):
+        if _any_env(env_vars, _scoped_key_env):
             _emit(hermes_id, hermes_id)
 
     mdev_to_hermes = {v: k for k, v in models_dev_provider_map().items()}
@@ -540,7 +501,7 @@ def _collect_authed_provider_slugs(
             continue
         if (
             _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-            or _auth_store_has_provider(pid, hermes_slug) or _pool_usable(hermes_slug)):
+            or _auth_store_has_provider(pid, hermes_slug)):
             _emit(hermes_slug, pid, hermes_slug)
 
     for cp in CANONICAL_PROVIDERS:
@@ -549,7 +510,7 @@ def _collect_authed_provider_slugs(
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = bool(
             cp_config and cp_config.api_key_env_vars and _any_env(cp_config.api_key_env_vars, _scoped_key_env))
-        if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
+        if has_creds or _auth_store_has_provider(cp.slug):
             _emit(cp.slug, cp.slug)
 
     # Nous excluded: its picker branch builds from the curated list and never reads the
@@ -574,9 +535,8 @@ class _PickerBuild:
     refresh: bool
     excluded: set
     curated: dict
-    # Discovery budget override for custom endpoints (1.5s fast / 5s full). None keeps the
-    # historical coupling to for_picker; callers that only want exhausted-pool visibility set
-    # for_picker=True, fast_custom_probe=False so their probe budget is unchanged (#103843).
+    # Discovery budget override for custom endpoints (1.5s fast / 5s full). None defers to
+    # for_picker; fast_custom_probe=False keeps the full budget (#103843).
     fast_custom_probe: bool | None = None
     # GUI read path: catalogs are read from cache only; stale/missing ones warm in the background.
     non_blocking_catalogs: bool = False
@@ -684,7 +644,7 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
     for hermes_id, mdev_id, pconfig, env_vars in _iter_builtin_candidates(data, b.excluded, b.seen_slugs):
         # Per-profile scope, never raw os.environ: a secondary profile's picker otherwise listed the
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
-        if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
+        if not _any_env(env_vars, _scoped_key_env):
             continue
         model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
         # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
@@ -699,19 +659,11 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 
 
 def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> bool:
-    """Section-2 credential ladder: env, auth store, pool."""
+    """Section-2 credential ladder: env, then the auth store."""
     from hermes_cli.model_switch import _scoped_key_env
-    has_creds = _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-    # Auth store / credential pool cover OAuth providers AND api_key providers that also support OAuth.
-    has_creds = has_creds or _auth_store_has_provider(pid, hermes_slug)
-    if not has_creds:
-        # Full auto-seeding pool check catches external credential stores not yet in auth.json.
-        try:
-            if _credential_pool_is_usable(hermes_slug, for_picker=b.for_picker):
-                has_creds = True
-        except Exception as exc:
-            logger.debug("Credential pool check failed for %s: %s", hermes_slug, exc)
-    return has_creds
+    # The auth store covers OAuth providers AND api_key providers that also support OAuth.
+    return (_overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
+            or _auth_store_has_provider(pid, hermes_slug))
 
 
 def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
@@ -766,7 +718,7 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             sib_vars = set(sib.api_key_env_vars) if sib else set()
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
-        has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker)
+        has_creds = has_creds or _auth_store_has_provider(cp.slug)
         if not has_creds:
             continue
         model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
@@ -1005,9 +957,8 @@ def list_authenticated_providers(
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
     the disk cache only and stale/missing ones warm in the background, so a degraded provider
     never stalls the picker (#114215). ``fast_custom_probe`` overrides the custom-endpoint
-    discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps the
-    historical coupling, ``False`` retains the full 5s budget for callers that only want
-    exhausted-pool visibility (#103843)."""
+    discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps it,
+    ``False`` retains the full 5s budget (#103843)."""
 
     from agent.models_dev import fetch_models_dev
     from hermes_cli.config import coerce_provider_id, stringify_provider_map

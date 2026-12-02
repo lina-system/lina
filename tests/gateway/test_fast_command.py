@@ -114,7 +114,6 @@ def test_turn_route_injects_priority_processing_without_changing_runtime():
         "api_mode": "chat_completions",
         "command": None,
         "args": [],
-        "credential_pool": None,
     }
 
     route = gateway_run.GatewayRunner._resolve_turn_agent_config(runner, "hi", "gpt-5.4", runtime_kwargs)

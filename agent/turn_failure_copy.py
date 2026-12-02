@@ -444,24 +444,22 @@ def oauth_relogin_command(provider: Any) -> str:
     slug = str(provider or "").strip().lower()
     if slug == "nous":
         return f"hermes {profile_cli_selector()}portal"
-    return f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
+    return f"hermes {profile_cli_selector()}auth add {slug}"
 
 
 def relogin_command_hint(provider: Any) -> str:
     """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
-    the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
-    slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
-    ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
+    the exact OAuth command for a known OAuth slug, else ``hermes model`` (which saves an API key) —
+    always carrying the ``-p <profile>`` selector so a profile user never re-signs the ROOT store
+    (#114012)."""
     from hermes_constants import profile_cli_selector
 
     slug = str(provider or "").strip().lower()
-    if not slug:
-        return f"hermes {profile_cli_selector()}auth add <provider>"
     from agent.error_surface import auth_kind
 
-    if auth_kind(slug) == "oauth":
+    if slug and auth_kind(slug) == "oauth":
         return oauth_relogin_command(slug)
-    return f"hermes {profile_cli_selector()}auth add {slug}"
+    return f"hermes {profile_cli_selector()}model"
 
 
 def nonretryable_copy(

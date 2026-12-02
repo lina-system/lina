@@ -71,7 +71,6 @@ def _bare_agent() -> AIAgent:
     agent.api_mode = ""
     agent.session_id = "test-session"
     agent._parent_session_id = ""
-    agent._credential_pool = None
     agent._memory_store = object()
     agent._memory_enabled = True
     agent._user_profile_enabled = False

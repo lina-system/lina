@@ -388,9 +388,6 @@ def _show_model_picker(cli, ctx, force_refresh: bool) -> None:
             ctx, probe_custom_providers=force_refresh,
             probe_current_custom_provider=not force_refresh,
             capabilities=True,  # the effort step hides itself on reasoning-free routes
-            # Keep providers whose pool is entirely in cooldown visible: limits are
-            # per-model for many providers, so another model may work (#103829) —
-            # same contract as the gateway picker (#66584) and aux pickers (#66624).
             for_picker=True,
             # Visibility only, not a faster probe: this call live-probes the current custom
             # endpoint, which historically enjoyed the full 5s discovery budget (#103843).
@@ -532,7 +529,6 @@ class CLIModelSwitchMixin:
                 resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
-                    self._credential_pool = resolved.get("credential_pool")
                 if not stored_base_url and resolved.get("base_url"):
                     self.base_url = resolved["base_url"]
                 if not stored_api_mode and resolved.get("api_mode"):

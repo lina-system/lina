@@ -15,7 +15,7 @@ from hermes_cli.cli_output import line_input
 from hermes_cli.providers import custom_provider_slug
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _ask, _commit_model_config, _load_config_model_section,
-    _prune_replaced_custom_model_config_credentials, _radiolist, _say)
+    _radiolist, _say)
 
 
 def _parse_context_length(text: str):
@@ -210,7 +210,6 @@ def _model_flow_custom(config):
     # Auto-save to custom_providers so it appears in the menu next time
     _save_custom_provider(effective_url, effective_key, model_name or "", context_length=context_length,
                           name=display_name, api_mode=api_mode, key_env=custom_key_env)
-    _prune_replaced_custom_model_config_credentials(effective_url, provider_name=display_name)
 
 
 def _configured_model_ids(cfg_models) -> list[str]:
