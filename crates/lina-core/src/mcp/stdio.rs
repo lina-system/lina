@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, oneshot};
 
-use super::{Asked, LIST_CHANGED, hand, is_response, mask, outcome, unasked};
+use super::{Asked, LIST_CHANGED, hand, is_response, mask, outcome, reply_to};
 
 const CLOSED: &str = "the server closed the connection";
 /// The only variables a server inherits: the core's own hold store DSNs and API keys.
@@ -166,8 +166,8 @@ async fn next_line(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<Str
 }
 
 /// Routes each response to its call, and each request of the server to the waiting call with the greatest id that can
-/// answer it; with none, the request is answered `unasked`. A tool list change sets `changed`; other notifications are
-/// dropped. At the end of the stream every call that waits fails.
+/// answer it; when no call takes it, the request gets [`reply_to`]'s answer. A tool list change sets `changed`; other
+/// notifications are dropped. At the end of the stream every call that waits fails.
 async fn read(
     stdout: ChildStdout,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -180,15 +180,15 @@ async fn read(
             continue;
         };
         if message.get("method").is_some() {
-            if message.get("id").is_some() {
+            if let Some(reply) = reply_to(&message) {
                 let asked = locked(&pending)
                     .calls
                     .iter()
                     .filter_map(|(id, (_, asked))| Some((*id, asked.as_ref()?)))
                     .max_by_key(|(id, _)| *id)
                     .map(|(_, asked)| asked.clone());
-                if let Some(request) = hand(asked.as_ref(), message) {
-                    let _ = send(&stdin, &unasked(&request)).await;
+                if hand(asked.as_ref(), message).is_some() {
+                    let _ = send(&stdin, &reply).await;
                 }
             } else if message["method"] == LIST_CHANGED {
                 changed.store(true, Ordering::Relaxed);

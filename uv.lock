@@ -1764,10 +1764,6 @@ mistral = [
 modal = [
     { name = "modal" },
 ]
-otlp = [
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-]
 parallel-web = [
     { name = "parallel-web" },
 ]
@@ -1943,8 +1939,6 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'wake'", specifier = "==2.5.4" },
     { name = "openai", marker = "python_full_version >= '3.14'", specifier = "==2.54.0" },
     { name = "openpyxl", marker = "extra == 'documents'", specifier = "==3.1.5" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp'", specifier = "==1.45.1" },
-    { name = "opentelemetry-sdk", marker = "extra == 'otlp'", specifier = "==1.45.1" },
     { name = "packaging", marker = "python_full_version >= '3.14'", specifier = "==26.3" },
     { name = "parallel-web", marker = "extra == 'parallel-web'", specifier = "==0.6.0" },
     { name = "pathspec", marker = "python_full_version >= '3.14'", specifier = "==1.1.1" },
@@ -2015,7 +2009,7 @@ requires-dist = [
     { name = "websockets", marker = "python_full_version >= '3.14'", specifier = "==15.0.1" },
     { name = "youtube-transcript-api", marker = "extra == 'youtube'", specifier = "==1.2.4" },
 ]
-provides-extras = ["uvloop", "exa", "firecrawl", "parallel-web", "ddgs", "edge-tts", "neutts", "kittentts", "piper", "modal", "daytona", "vercel", "messaging", "cron", "keychain", "tts-premium", "voice", "wake", "telegram", "stt-whisper", "audio-io", "silk", "wake-openwakeword", "wake-sherpa", "wake-porcupine", "doc-extract", "documents", "documents-pdf", "trace-upload", "honcho", "korean", "vision", "pty", "mcp", "nemo-relay", "sms", "computer-use", "acp", "mistral", "otlp", "termux", "termux-all", "google", "youtube", "web", "all"]
+provides-extras = ["uvloop", "exa", "firecrawl", "parallel-web", "ddgs", "edge-tts", "neutts", "kittentts", "piper", "modal", "daytona", "vercel", "messaging", "cron", "keychain", "tts-premium", "voice", "wake", "telegram", "stt-whisper", "audio-io", "silk", "wake-openwakeword", "wake-sherpa", "wake-porcupine", "doc-extract", "documents", "documents-pdf", "trace-upload", "honcho", "korean", "vision", "pty", "mcp", "nemo-relay", "sms", "computer-use", "acp", "mistral", "termux", "termux-all", "google", "youtube", "web", "all"]
 
 [package.metadata.requires-dev]
 dev = [

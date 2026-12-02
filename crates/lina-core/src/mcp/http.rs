@@ -15,7 +15,7 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::oauth::{self, OAuth};
-use super::{Asked, LIST_CHANGED, PROTOCOL, hand, is_response, outcome, unasked};
+use super::{Asked, LIST_CHANGED, PROTOCOL, hand, is_response, outcome, reply_to};
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
@@ -156,8 +156,9 @@ impl Http {
         self.post(response).await.map(drop)
     }
 
-    /// The first event of the stream that is the response to request `id`. A request of the server before it goes to
-    /// `asked`, or with none is answered `unasked`; a tool list change sets `changed`, other notifications are skipped.
+    /// The first event of the stream that is the response to request `id`. A request of the server before it, such as a
+    /// ping the server waits on, goes to `asked`, or when no call takes it gets [`reply_to`]'s answer in a POST of its
+    /// own; a tool list change sets `changed`, other notifications are skipped.
     async fn first_event(
         &self,
         response: Response,
@@ -170,9 +171,9 @@ impl Http {
             let Ok(message) = serde_json::from_str::<Value>(&event.data) else {
                 continue;
             };
-            if message.get("method").is_some() && message.get("id").is_some() {
-                if let Some(request) = hand(asked, message) {
-                    self.respond(&unasked(&request)).await?;
+            if let Some(reply) = reply_to(&message) {
+                if hand(asked, message).is_some() {
+                    self.respond(&reply).await?;
                 }
             } else if message["method"] == LIST_CHANGED {
                 self.changed.store(true, Ordering::Relaxed);

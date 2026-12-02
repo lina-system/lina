@@ -1,8 +1,7 @@
-"""Verbose tool-progress args on markdown platforms: a code block on both progress paths."""
+"""Verbose tool-progress args on markdown platforms: a code block."""
 
 import pytest
 
-from gateway.stream_events import ToolCallChunk
 from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _run_with_agent
 from tests.waiting import wait_until
 
@@ -50,10 +49,10 @@ async def test_verbose_args_render_in_a_code_block_on_markdown_platforms(monkeyp
 
 
 def test_streamed_verbose_args_share_the_code_block_and_skip_it_for_embedded_fences():
-    """format_tool_event (streamed tool chrome) renders the same block; args holding ``` anywhere
-    stay plain JSON, since Slack/Discord would end the block there and render the rest as markup."""
-    adapter = object.__new__(_CodeBlockAdapter)
-    out = adapter.format_tool_event(ToolCallChunk("execute_code", args={"code": "a\nb"}), mode="verbose")
+    """verbose_tool_args_text renders the same block; args holding ``` anywhere stay plain
+    JSON, since Slack/Discord would end the block there and render the rest as markup."""
+    from agent.display import verbose_tool_args_text
+    out = verbose_tool_args_text({"code": "a\nb"}, 0, True)
     assert out.endswith('```\n{"code": "a\nb"}\n```'), out
-    nested = adapter.format_tool_event(ToolCallChunk("execute_code", args={"code": "see ```**k**``` x"}), mode="verbose")
-    assert nested.endswith('\n{"code": "see ```**k**``` x"}'), nested
+    nested = verbose_tool_args_text({"code": "see ```**k**``` x"}, 0, True)
+    assert nested.endswith('{"code": "see ```**k**``` x"}'), nested

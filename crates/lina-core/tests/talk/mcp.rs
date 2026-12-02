@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -163,17 +163,27 @@ pub(super) async fn logged(core: &Core, text: &str) {
 }
 
 const SESSION: &str = "fixture-session";
+const PING: &str = "fixture-ping";
 
 /// A Streamable HTTP MCP server on a local port, in this process. It refuses (401) a request without the header it was
 /// started with, and a request after `initialize` without the session id it handed out (400). It answers `echo` as one
 /// server-sent `message` event and the other calls as JSON; `crash` closes the connection, `hang` never answers.
 /// `sample` streams a sampling/createMessage request first and its result only once the client posted its answer;
 /// `deaf` streams a ping and never answers the client's POST of its answer, nor the call. `chatty` streams a ping again a
-/// moment after each answer and never answers the call.
+/// moment after each answer and never answers the call. `pinged` pings the client inside the call's event stream and
+/// answers only once the ping's reply is posted.
 struct Http {
     address: SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
     refused: Arc<AtomicUsize>,
+    pong: Arc<Pong>,
+}
+
+/// The response the client posted to the fixture's ping.
+#[derive(Default)]
+struct Pong {
+    reply: Mutex<Option<Value>>,
+    arrived: Condvar,
 }
 
 /// The responses the client posted to the server's own requests, from whichever connection got them to the call that
@@ -190,7 +200,8 @@ impl Http {
         let address = listener.local_addr().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let refused = Arc::new(AtomicUsize::new(0));
-        let (seen, turned) = (Arc::clone(&calls), Arc::clone(&refused));
+        let pong = Arc::new(Pong::default());
+        let (seen, turned, ponged) = (Arc::clone(&calls), Arc::clone(&refused), Arc::clone(&pong));
         let (posted, received) = mpsc::channel();
         let answers = Arc::new(Answers {
             posted,
@@ -200,13 +211,17 @@ impl Http {
             for socket in listener.incoming().flatten() {
                 let (seen, turned, answers) =
                     (Arc::clone(&seen), Arc::clone(&turned), Arc::clone(&answers));
-                thread::spawn(move || connection(socket, header, &seen, &turned, &answers));
+                let ponged = Arc::clone(&ponged);
+                thread::spawn(move || {
+                    connection(socket, header, &seen, &turned, &answers, &ponged);
+                });
             }
         });
         Self {
             address,
             calls,
             refused,
+            pong,
         }
     }
 
@@ -223,6 +238,11 @@ impl Http {
     fn refused(&self) -> usize {
         self.refused.load(Ordering::SeqCst)
     }
+
+    /// The reply to its ping, if one was posted.
+    fn pong(&self) -> Option<Value> {
+        self.pong.reply.lock().unwrap().clone()
+    }
 }
 
 /// The requests of one connection, until the client closes it.
@@ -232,6 +252,7 @@ fn connection(
     calls: &Mutex<Vec<String>>,
     refused: &AtomicUsize,
     answers: &Answers,
+    pong: &Pong,
 ) {
     let mut reader = BufReader::new(socket);
     while let Some((method, _, headers, body)) = read_request(&mut reader) {
@@ -260,15 +281,20 @@ fn connection(
             respond(socket, 400, "application/json", &[], "{}");
             continue;
         }
-        // A response to the server's own request goes to the call that waits for it; the answer to `deaf`'s ping is
-        // held unanswered until the end of the test process.
+        // A response to the server's own request goes to the call that waits for it; the reply to the fixture's ping is
+        // kept for the test to read, and the answer to `deaf`'s ping is held unanswered until the end of the test process.
         if message.get("method").is_none() {
             if message["id"] == "deaf-1" {
                 loop {
                     thread::park();
                 }
             }
-            let _ = answers.posted.send(message);
+            if message["id"] == PING {
+                *pong.reply.lock().unwrap() = Some(message);
+                pong.arrived.notify_all();
+            } else {
+                let _ = answers.posted.send(message);
+            }
             respond(socket, 202, "text/plain", &[], "");
             continue;
         }
@@ -305,14 +331,8 @@ fn connection(
                 match tool {
                     "echo" => {
                         let text = params["arguments"]["text"].as_str().unwrap_or_default();
-                        let event = reply(content(&format!("echo: {text}")));
-                        respond(
-                            socket,
-                            200,
-                            "text/event-stream",
-                            &[],
-                            &format!("event: message\ndata: {event}\n\n"),
-                        );
+                        let result = reply(content(&format!("echo: {text}")));
+                        respond(socket, 200, "text/event-stream", &[], &event(&result));
                     }
                     "env" => {
                         let name = params["arguments"]["name"].as_str().unwrap_or_default();
@@ -371,6 +391,26 @@ fn connection(
                             }
                             thread::sleep(Duration::from_millis(300));
                         }
+                    }
+                    // The stream stays open until the ping is answered, and closes without a result if it is not.
+                    "pinged" => {
+                        let ping = json!({"jsonrpc": "2.0", "id": PING, "method": "ping"});
+                        let head = "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(format!("{head}{}", event(&ping)).as_bytes());
+                        let _ = socket.flush();
+                        let (answer, _) = pong
+                            .arrived
+                            .wait_timeout_while(
+                                pong.reply.lock().unwrap(),
+                                Duration::from_secs(10),
+                                |answer| answer.is_none(),
+                            )
+                            .unwrap();
+                        if *answer == Some(json!({"jsonrpc": "2.0", "id": PING, "result": {}})) {
+                            let result = reply(content("pong answered"));
+                            let _ = socket.write_all(event(&result).as_bytes());
+                        }
+                        return;
                     }
                     // The connection closes with the answer unsent.
                     "crash" => return,
@@ -438,6 +478,11 @@ pub(super) fn respond(
     let _ = socket.write_all(format!("{head}\r\n{body}").as_bytes());
 }
 
+/// One server-sent `message` event.
+fn event(message: &Value) -> String {
+    format!("event: message\ndata: {message}\n\n")
+}
+
 pub(super) fn content(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}]})
 }
@@ -455,6 +500,7 @@ fn tools() -> Value {
         {"name": "deaf", "description": "Pings the client and never takes its answer.", "inputSchema": schema(json!({}))},
         {"name": "chatty", "description": "Pings the client again and again and never answers.",
             "inputSchema": schema(json!({}))},
+        {"name": "pinged", "description": "Pings the client before it answers.", "inputSchema": schema(json!({}))},
     ])
 }
 
@@ -589,6 +635,43 @@ async fn a_request_of_the_server_during_a_call_is_answered() {
         ]
     );
     assert_eq!(data(&frames, "run.completed").len(), 1);
+    assert!(data(&frames, "error").is_empty());
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_ping_inside_a_call_stream_is_answered_and_the_call_returns() {
+    let database = support::database("mcp_ping");
+    alpha(&database);
+    let web = Http::start(("x-fixture-key", "key-1"));
+    let home = home(
+        "mcp_ping",
+        json!({
+            "web": {"url": web.url(), "headers": {"X-Fixture-Key": "key-1"}, "timeout": 3},
+        }),
+    );
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![call("call_ping", "mcp__web__pinged", json!({}))]),
+        Reply::Stream(vec!["It answered.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = frames(&post_raw(&core, "alpha", "Call the pinging tool.").await);
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parsed(&sent[1].body),
+        [("call_ping".to_owned(), json!({"result": "pong answered"}))]
+    );
+    assert_eq!(web.calls(), ["pinged"]);
+    assert_eq!(
+        web.pong(),
+        Some(json!({"jsonrpc": "2.0", "id": PING, "result": {}}))
+    );
+    // The fixture turns away a post without the session id, the ping's reply too.
+    assert_eq!(web.refused(), 0);
+    assert_eq!(data(&frames, "assistant.completed").len(), 1);
     assert!(data(&frames, "error").is_empty());
     assert_eq!(turns(&database).await, ["complete"]);
 }

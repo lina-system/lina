@@ -1,0 +1,263 @@
+//! The folder of one task on this machine, which a later run of the same task continues in: brief.md, log.txt and
+//! work/, where the tool starts. For a task with a repository, work/ is a clone on the task's branch lina/<task id>.
+
+use std::fmt::Display;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use rustix::process::{self, Pid, Signal};
+use tokio::process::{Child, Command};
+use uuid::Uuid;
+
+use crate::protocol::Given;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetUp {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("git {0} failed")]
+    Git(String),
+    #[error("the tool {0:?} is not on this machine")]
+    Missing(String),
+}
+
+pub struct Folder {
+    root: PathBuf,
+    pub work: PathBuf,
+    /// log.txt, opened for appending: what the tool, git and the runner wrote during the task's runs.
+    pub log: File,
+}
+
+/// The clone in work/ of a task with a repository, and its branch.
+pub struct Checkout {
+    work: PathBuf,
+    branch: String,
+}
+
+pub struct Prepared {
+    /// An earlier run of the task left work/, and this run continues there as it is.
+    pub continued: bool,
+    pub checkout: Option<Checkout>,
+}
+
+/// Appends one line of the runner's own to log.txt.
+pub fn note(mut log: &File, line: impl Display) {
+    let _ = writeln!(log, "lina-runner: {line}");
+}
+
+/// The process group of a git command that runs. Dropped before the command ended, which is what a stop or the wall
+/// time does to the future that waits for it, it kills the group, so a hook or a transport that git started ends with
+/// git. The command is not reaped yet then, so the group's id is still its own.
+struct Group(Option<Pid>);
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        Self(
+            child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw),
+        )
+    }
+
+    /// The command ended by itself.
+    fn ended(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = process::kill_process_group(group, Signal::KILL);
+        }
+    }
+}
+
+/// git in `dir`, in a process group of its own. It never asks on the terminal: a credential it lacks fails the
+/// command at once, where a prompt nobody answers would hold the run until its wall time.
+fn command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .process_group(0)
+        .stdin(Stdio::null());
+    command
+}
+
+async fn git(dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+    let mut child = command(dir)
+        .arg(name)
+        .args(args)
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .spawn()?;
+    let mut group = Group::of(&child);
+    let status = child.wait().await?;
+    group.ended();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(SetUp::Git(name.to_owned()))
+    }
+}
+
+/// What a git query printed, or None when it failed.
+async fn read(dir: &Path, args: &[&str]) -> Option<String> {
+    let child = command(dir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut group = Group::of(&child);
+    let output = child.wait_with_output().await.ok()?;
+    group.ended();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+impl Folder {
+    pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
+        let root = folder.join("tasks").join(task.to_string());
+        fs::create_dir_all(&root)?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("log.txt"))?;
+        Ok(Self {
+            work: root.join("work"),
+            root,
+            log,
+        })
+    }
+
+    pub fn brief(&self) -> PathBuf {
+        self.root.join("brief.md")
+    }
+
+    /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale memo
+    /// is never reported.
+    pub async fn prepare(&self, given: &Given) -> Result<Prepared, SetUp> {
+        let mut continued = self.work.exists();
+        let checkout = match &given.repo {
+            None => {
+                fs::create_dir_all(&self.work)?;
+                None
+            }
+            Some(repo) => {
+                let checkout = Checkout {
+                    work: self.work.clone(),
+                    branch: format!("lina/{}", given.task),
+                };
+                if continued && !checkout.follows(&self.log).await? {
+                    note(
+                        &self.log,
+                        "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                }
+                if !continued {
+                    // Made beside work/ and renamed into place, so a clone that failed or was cut off is never the
+                    // work/ a later run continues in.
+                    let partial = self.root.join("work.partial");
+                    match fs::remove_dir_all(&partial) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                            return Err(error.into());
+                        }
+                        _ => {}
+                    }
+                    checkout
+                        .make(&partial, repo, given.base.as_deref(), &self.log)
+                        .await?;
+                    fs::rename(&partial, &self.work)?;
+                }
+                Some(checkout)
+            }
+        };
+        match fs::remove_file(self.work.join("RESULT.md")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        fs::write(self.brief(), &given.brief)?;
+        Ok(Prepared {
+            continued,
+            checkout,
+        })
+    }
+}
+
+impl Checkout {
+    /// Clones the repository into `into` and checks the branch out from origin's copy of it when origin has one,
+    /// which is how a new attempt on another machine starts from what the last one pushed; else from origin's base
+    /// branch, or from the clone's default head with no base.
+    async fn make(
+        &self,
+        into: &Path,
+        repo: &str,
+        base: Option<&str>,
+        log: &File,
+    ) -> Result<(), SetUp> {
+        fs::create_dir(into)?;
+        git(into, log, "clone", &["--origin", "origin", "--", repo, "."]).await?;
+        let pushed = format!("refs/remotes/origin/{}", self.branch);
+        let start = if read(into, &["rev-parse", "--verify", "--quiet", &pushed])
+            .await
+            .is_some()
+        {
+            format!("origin/{}", self.branch)
+        } else {
+            base.map_or_else(|| "HEAD".to_owned(), |base| format!("origin/{base}"))
+        };
+        git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
+        let info = into.join(".git/info");
+        fs::create_dir_all(&info)?;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(info.join("exclude"))?
+            .write_all(b"RESULT.md\nout/\n")?;
+        Ok(())
+    }
+
+    /// Brings the clone an earlier run left up to origin's branch of the task, which a run on another machine may
+    /// have pushed to since. False when the clone cannot be fast-forwarded there: it holds commits or changes that
+    /// origin's line does not, and every push from it would be refused.
+    async fn follows(&self, log: &File) -> Result<bool, SetUp> {
+        git(&self.work, log, "fetch", &["origin"]).await?;
+        if self.pushed().await.is_none() {
+            return Ok(true);
+        }
+        let pushed = format!("refs/remotes/origin/{}", self.branch);
+        let merged = git(&self.work, log, "merge", &["--ff-only", &pushed]).await;
+        Ok(merged.is_ok())
+    }
+
+    /// Pushes the branch when it has commits origin does not have. A refused push is logged, and the run goes on.
+    pub async fn push(&self, log: &File) {
+        let local = format!("refs/heads/{}", self.branch);
+        let ahead = read(
+            &self.work,
+            &["rev-list", "--count", &local, "--not", "--remotes=origin"],
+        )
+        .await;
+        if ahead.is_none_or(|count| count == "0") {
+            return;
+        }
+        if let Err(error) = git(&self.work, log, "push", &["origin", &self.branch]).await {
+            note(log, error);
+        }
+    }
+
+    /// The commit this clone last saw origin's branch of the task at, if origin has the branch.
+    pub async fn pushed(&self) -> Option<String> {
+        let pushed = format!("refs/remotes/origin/{}", self.branch);
+        read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed]).await
+    }
+}

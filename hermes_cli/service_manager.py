@@ -218,7 +218,7 @@ def _profile_dir_for_gateway_service(name: str) -> Path:
 
 def _write_gateway_desired_state(name: str, desired_state: str) -> None:
     """Persist the operator's start/stop intent (``desired_state``) next to the gateway's volatile
-    ``gateway_state`` so boot reconciliation can restore s6 want-up/down after pod recreation.
+    ``gateway_state``, so a transient runtime state can't erase it.
     Best-effort: a failed write must not block immediate s6 lifecycle control.
     """
     profile_dir = _profile_dir_for_gateway_service(name)
@@ -246,9 +246,8 @@ def register_unregistered_profile_gateway(mgr: ServiceManager, profile: str) -> 
 
     `hermes profile create` can only register a slot when it runs inside the container; created
     from the host against a bind-mounted home, the directory lands where the container reads it
-    but no ``/run/service/gateway-<name>`` exists, and the boot reconciler only notices on the
-    next container restart. Returns False without touching anything unless the directory carries
-    ``SOUL.md`` — the reconciler's own "real profile" marker — so a mistyped ``-p`` name cannot
+    but no ``/run/service/gateway-<name>`` exists. Returns False without touching anything unless
+    the directory carries ``SOUL.md`` — the "real profile" marker — so a mistyped ``-p`` name cannot
     mint a phantom slot. ``start_now=False``: the caller's ordinary ``start`` stays the single
     owner of the ``desired_state`` write.
     """
@@ -581,7 +580,7 @@ class S6ServiceManager:
         if svc_dir.exists():
             raise ValueError(f"profile gateway {profile!r} already registered at {svc_dir}")
         # Build atomically in a DOT-PREFIXED sibling (``.gateway-<profile>.tmp``) then rename:
-        # s6-svscan skips dot entries, so a concurrent rescan (cont-init reconciler, sibling
+        # s6-svscan skips dot entries, so a concurrent rescan (sibling
         # register) cannot supervise the half-built slot. Otherwise s6-supervise would spawn AS
         # ROOT on the ``.tmp`` (it already has ``type``/``run``), mkdir ``supervise/`` root-owned
         # 0700, and our ``_seed_supervise_skeleton`` would EACCES on ``supervise/event`` — the
@@ -604,7 +603,6 @@ class S6ServiceManager:
             # Seed hermes-owned supervise/ BEFORE publishing so the hermes-user s6-svc/s6-svstat/
             # s6-svwait calls never hit root-owned 0700 dirs (see _seed_supervise_skeleton).
             _seed_supervise_skeleton(tmp_dir)
-            # Mirrors container_boot._register_gateway_slot when start=False.
             if not start_now:
                 (tmp_dir / "down").touch()
             tmp_dir.rename(svc_dir)

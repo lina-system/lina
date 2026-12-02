@@ -1,5 +1,5 @@
-"""s6 container: the unset multiplex default resolves ON when the boot has parked every named
-slot, ``hermes gateway migrate --multiplex`` folds an UP slot in-process, a guard refusal on a
+"""s6 container: the unset multiplex default resolves ON when every named
+slot is parked, ``hermes gateway migrate --multiplex`` folds an UP slot in-process, a guard refusal on a
 multi-profile host is loud, and the resolved default is written back to config.yaml."""
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from hermes_cli import gateway as gw
 from hermes_cli import gateway_migrate as gm
 from hermes_cli import gateway_multiplex_mode as mode
 from hermes_cli import gateway_multiplex_s6 as s6
-from hermes_cli.container_boot import reconcile_profile_gateways
 from hermes_cli.service_manager import S6ServiceManager
 
 
@@ -74,9 +73,9 @@ def test_parked_named_slots_do_not_veto_the_unset_default(s6_host):
     assert blocked.source == "guard" and "alpha" in blocked.reason
 
 
-def test_migrate_folds_an_up_named_slot_in_process_and_boot_shares_the_rule(s6_host, tmp_path):
+def test_migrate_folds_an_up_named_slot_in_process(s6_host):
     """In-container convergence: an UP alpha slot is stopped + parked (down file), the root slot
-    (re)started, no container restart. The fold rule is the ONE ``fold_named_slot_intent``."""
+    (re)started, no container restart."""
     root, fake = s6_host
     fake.up.update({"gateway-alpha", "gateway-default"})
     plan = gm.build_migration_plan()
@@ -86,13 +85,9 @@ def test_migrate_folds_an_up_named_slot_in_process_and_boot_shares_the_rule(s6_h
     assert (fake.scandir / "gateway-alpha" / "down").exists()
     assert "gateway-alpha" not in fake.up and "gateway-default" in fake.up
     assert mode.explicit_multiplex_flag(root) is True
-    # Boot and migration fold through the same function: a running named intent moves to the root.
+    # A running named intent moves to the root.
     fold = s6.fold_named_slot_intent(None, [("alpha", "running"), ("beta", "stopped")])
     assert fold == s6.FoldDecision(folded=("alpha",), root_should_start=True)
-    (root / "profiles/alpha/gateway_state.json").write_text('{"desired_state": "running"}', encoding="utf-8")
-    actions = {a.profile: a for a in reconcile_profile_gateways(
-        hermes_home=root, scandir=tmp_path / "boot-svc", dry_run=True, container_argv=())}
-    assert actions["default"].action == "started" and actions["alpha"].folded_into_root
 
 
 def test_standalone_box_names_unserved_profiles_and_is_silent_for_single_profile(s6_host):
