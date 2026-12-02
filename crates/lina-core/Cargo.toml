@@ -30,6 +30,7 @@ thiserror = "2.0.18"
 # One feature to a line, in name order: two changes that each add one do not meet on the same line.
 tokio = { version = "1.49.0", features = [
     "macros",
+    "process",
     "rt-multi-thread",
     "sync",
     "time",

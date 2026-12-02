@@ -1,0 +1,156 @@
+//! The owner-device gate: who may write through the app. A handler that takes a [`Device`] is behind it. The caller's
+//! tailnet identity, from `<tailscale> whois --json <address>`, passes when its device is one of the owner's agent
+//! machines (whatever its login: a tagged node such as the hub has no user login), or when it has the owner's login and
+//! its device is one of the owner's devices. Any whois failure refuses. With neither agents nor a login with devices
+//! nobody writes through the app. Who may write is a flag of `lina-core serve`, never a setting, so a write can never
+//! change it.
+#![expect(
+    dead_code,
+    reason = "no handler is behind the gate until the writes of lina#1107; the first one removes this"
+)]
+
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use super::{App, Refusal};
+
+const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
+pub struct Owner {
+    /// The devices of the owner's fleet that run agents: any login.
+    pub agents: Vec<String>,
+    /// The owner's own devices: only with the owner's login.
+    pub devices: Vec<String>,
+    /// The owner's tailnet login; empty when none was given.
+    pub login: String,
+    /// The tailscale command whois is asked through.
+    pub tailscale: String,
+}
+
+impl Owner {
+    /// Whether anybody may write at all, so a caller is not looked up for nothing.
+    fn anybody(&self) -> bool {
+        !self.agents.is_empty() || (!self.login.is_empty() && !self.devices.is_empty())
+    }
+
+    fn admits(&self, login: &str, device: &str) -> bool {
+        let named = |names: &[String]| names.iter().any(|name| name == device);
+        named(&self.agents)
+            || (!self.login.is_empty() && login == self.login && named(&self.devices))
+    }
+}
+
+/// The owner's device or agent machine a request came from.
+pub(super) struct Device {
+    login: String,
+    name: String,
+}
+
+impl Device {
+    /// The contract's `By` of a write made from this device.
+    pub(super) fn by(&self) -> Value {
+        json!({"kind": "app", "principal": self.login, "device": self.name})
+    }
+}
+
+fn not_owner_device() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "not_owner_device",
+        "this is written only from the owner's devices and agent machines",
+    )
+}
+
+/// The address judged. Behind the hub's own `tailscale serve` the direct peer is loopback and the device is the last
+/// `X-Forwarded-For` entry (tailscale serve sets it and drops what the client sent). Any other peer's header is
+/// ignored, and an entry that is not an address leaves the direct peer.
+fn address(parts: &Parts) -> Option<IpAddr> {
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>()?.0.ip();
+    if !peer.is_loopback() {
+        return Some(peer);
+    }
+    let forwarded = parts
+        .headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|last| last.trim().parse().ok());
+    Some(forwarded.unwrap_or(peer))
+}
+
+/// `(login, device)` of a tailnet address; None when tailscale cannot say.
+async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
+    let mut command = Command::new(tailscale);
+    command
+        .args(["whois", "--json", &address.to_string()])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(WHOIS_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let text = |pointer| {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let device = text("/Node/ComputedName")
+        .or_else(|| {
+            text("/Node/Name")
+                .and_then(|name| name.split('.').next().filter(|label| !label.is_empty()))
+        })
+        .or_else(|| text("/Node/Hostinfo/Hostname"))?;
+    let login = text("/UserProfile/LoginName").unwrap_or_default();
+    Some((login.to_owned(), device.to_lowercase()))
+}
+
+/// `Option<Device>` asks the gate without refusing: None when the caller may not write.
+impl OptionalFromRequestParts<Arc<App>> for Device {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        app: &Arc<App>,
+    ) -> Result<Option<Self>, Infallible> {
+        let owner = &app.owner;
+        if !owner.anybody() {
+            return Ok(None);
+        }
+        let Some(address) = address(parts) else {
+            return Ok(None);
+        };
+        Ok(whois(&owner.tailscale, address)
+            .await
+            .filter(|(login, device)| owner.admits(login, device))
+            .map(|(login, name)| Device { login, name }))
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Device {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Refusal> {
+        let device = <Self as OptionalFromRequestParts<Arc<App>>>::from_request_parts(parts, app);
+        match device.await {
+            Ok(Some(device)) => Ok(device),
+            Ok(None) | Err(_) => Err(not_owner_device()),
+        }
+    }
+}
