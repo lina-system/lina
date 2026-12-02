@@ -10,6 +10,7 @@ use std::{env, iter};
 
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
+use lina_core::serve::Core;
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
@@ -84,8 +85,14 @@ async fn serve(address: &str) -> Result<(), Error> {
     let store = Store::connect(&dsn, POOL_SIZE).await?;
     let listener = TcpListener::bind(address).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
+    let core = Core {
+        home,
+        model,
+        store,
+        token,
+    };
     tokio::select! {
-        served = lina_core::serve::serve(listener, store, model, token, home) => Ok(served?),
+        served = lina_core::serve::serve(listener, core) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
     }
 }
