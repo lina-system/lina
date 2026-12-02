@@ -17,13 +17,17 @@
     "build:work": "npm run generate && tsc -p tsconfig.json --noEmit && VITE_LINA_MODE=work vite build --outDir dist-work",
     "preview": "vite preview",
     "preview:work": "vite preview --outDir dist-work",
+    "build:glasses": "npm run generate && tsc -p tsconfig.json --noEmit && vite build -c vite.glasses.config.ts",
+    "test:glasses": "vitest run -c vitest.glasses.config.ts",
     "capture": "npm run build && playwright test"
   },
   "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
     "mermaid": "12.3.0",
     "preact": "11.1.1"
   },
   "devDependencies": {
+    "@evenrealities/evenhub-simulator": "0.9.5",
     "@playwright/test": "1.64.1",
     "@preact/preset-vite": "2.10.6",
     "@testing-library/preact": "3.2.6",

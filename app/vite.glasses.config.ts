@@ -1,0 +1,36 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { defineConfig, type Plugin } from "vite";
+import { readVersion } from "./scripts/version.ts";
+
+// The glasses client (lina-app#297): its own entry, packaged for the maker's phone app and served from there, not by the
+// core. The core's origin is a build-time value kept outside the repository, LINA_GLASSES_CORE; without it the build
+// keeps the manifest's placeholder.
+const ROOT = path.resolve("src/glasses");
+const OUT = path.resolve("dist-glasses");
+const manifest = JSON.parse(readFileSync(path.join(ROOT, "app.json"), "utf8"));
+const network = manifest.permissions.find((permission: { name: string }) => permission.name === "network");
+const CORE: string = process.env.LINA_GLASSES_CORE || network.whitelist[0];
+
+/** Writes the manifest beside the build with the core's origin as the one domain the client may reach. */
+function glassesManifest(): Plugin {
+  return {
+    name: "glasses-manifest",
+    closeBundle() {
+      network.whitelist = [CORE];
+      writeFileSync(path.join(OUT, "app.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    },
+  };
+}
+
+export default defineConfig({
+  root: ROOT,
+  base: "./",
+  plugins: [glassesManifest()],
+  build: { outDir: OUT, emptyOutDir: true, target: "es2022" },
+  define: {
+    __APP_VERSION__: JSON.stringify(readVersion()),
+    __LINA_WORK_ONLY__: "false",
+    __LINA_GLASSES_CORE__: JSON.stringify(CORE),
+  },
+});
