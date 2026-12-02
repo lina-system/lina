@@ -19,6 +19,7 @@ use super::{
 const OFFERED: &[&str] = &[
     "read_file",
     "search_files",
+    "terminal",
 ];
 
 #[tokio::test]
