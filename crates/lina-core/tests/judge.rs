@@ -185,6 +185,15 @@ async fn item(core: &Core, id: Uuid) -> Value {
     response.json().await.unwrap()
 }
 
+/// A goal item's tasks done, and its tasks not dropped.
+async fn counts(core: &Core, goal: Uuid) -> (Option<i64>, Option<i64>) {
+    let item = item(core, goal).await;
+    (
+        item["goal"]["tasks_verified"].as_i64(),
+        item["goal"]["tasks_planned"].as_i64(),
+    )
+}
+
 async fn connect(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 2).await.unwrap()
 }
@@ -213,8 +222,8 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
         states(&store, run).await,
         ("proven".to_owned(), "done".to_owned())
     );
-    let one_of_one = json!({"proven": 1, "total": 1});
-    assert_eq!(item(&core, goal.0).await["goal"]["tasks"], one_of_one);
+    let one_of_one = (Some(1), Some(1));
+    assert_eq!(counts(&core, goal.0).await, one_of_one);
     assert_eq!(pointing(&store).await, 0);
 
     // The core dies; another run ends while it is down. Once the second start has judged that one, each goal reads its
@@ -232,11 +241,8 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
         states(&store, run).await,
         ("proven".to_owned(), "done".to_owned())
     );
-    assert_eq!(item(&core, goal.0).await["goal"]["tasks"], one_of_one);
-    assert_eq!(
-        item(&core, second_goal.0).await["goal"]["tasks"],
-        one_of_one
-    );
+    assert_eq!(counts(&core, goal.0).await, one_of_one);
+    assert_eq!(counts(&core, second_goal.0).await, one_of_one);
     assert_eq!(pointing(&store).await, 0);
 }
 

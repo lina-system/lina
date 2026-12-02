@@ -44,7 +44,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             }),
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _| {
+            body: Box::new(move |args, _, _, _| {
                 let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
                 Box::pin(async move {
                     let title = args["title"].as_str().unwrap_or_default().trim();

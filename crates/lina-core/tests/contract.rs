@@ -28,7 +28,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId, TaskKind, TodoId,
+    self, Check, End, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId, TaskKind,
+    TodoId,
 };
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
@@ -1053,6 +1054,96 @@ async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
     again.conforms("work", "GET /work/items");
     assert_eq!(again.status, 304);
     assert_eq!(again.body, "");
+}
+
+fn goal_missing_the_counts_fails(item: &Value) {
+    let mut broken = item.clone();
+    let goal = broken.get_mut("goal").unwrap().as_object_mut().unwrap();
+    assert!(goal.remove("tasks_verified").is_some());
+    assert!(goal.remove("tasks_planned").is_some());
+    let response = declared("work", "GET /work/items/{id}", 200).unwrap();
+    let schema = &response["content"]["application/json"]["schema"];
+    let mut schema = schema.as_object().unwrap().clone();
+    schema.insert("components".into(), contract("work")["components"].clone());
+    let validator = jsonschema::draft7::new(&Value::Object(schema)).unwrap();
+    assert!(validator.validate(&broken).is_err());
+}
+
+fn counts(item: &Value) -> (Option<i64>, Option<i64>) {
+    (
+        item["goal"]["tasks_verified"].as_i64(),
+        item["goal"]["tasks_planned"].as_i64(),
+    )
+}
+
+#[tokio::test]
+async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
+    let database = support::database("contract_goal_ring");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let lease = Duration::from_secs(600);
+    let read = async |verified: Option<i64>, planned: Option<i64>| {
+        let one = item(&core, goal.0).await;
+        let listed = items(&core, &format!("?conversation={conversation}")).await;
+        let from_list = listed.iter().find(|row| row["id"] == one["id"]).unwrap();
+        assert_eq!(counts(&one), (verified, planned));
+        assert_eq!(counts(from_list), (verified, planned));
+        one
+    };
+
+    goal_missing_the_counts_fails(&read(None, None).await);
+    let tasks = plan(
+        &store,
+        goal,
+        &[
+            task("Book the train", None),
+            task("Book the hotel", None),
+            task("Pack the bag", None),
+        ],
+    )
+    .await;
+    read(Some(0), Some(3)).await;
+
+    store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "go",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            let queued = work::run_queue(transaction, tasks[0], new).await?.unwrap();
+            let machine =
+                work::machine_invite(transaction, "box", &AgentId::new("alpha"), "box", lease)
+                    .await?;
+            let tools = vec!["codex".to_owned()];
+            let claimed = work::run_claim(transaction, machine, &tools, lease)
+                .await?
+                .unwrap();
+            assert_eq!(claimed.run, queued);
+            let end = End {
+                cause: "exit",
+                exit_code: Some(0),
+                memo: Some("done"),
+                head: None,
+            };
+            assert!(work::run_end(transaction, claimed.run, claimed.claim, end).await?);
+            assert!(work::run_check(transaction, claimed.run, Check::Proven).await?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    read(Some(1), Some(3)).await;
+
+    store
+        .shared(async |transaction| {
+            work::plan_change(transaction, goal, &[], &[(tasks[1], "not needed")]).await
+        })
+        .await
+        .unwrap();
+    read(Some(1), Some(2)).await;
 }
 
 #[tokio::test]

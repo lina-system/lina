@@ -13,12 +13,14 @@ agent's rows.
 
 ## How a turn is stored
 
-The system prompt is assembled when the conversation is created and never changes after: the base text
-(`crates/lina-core/src/base.md`), then the agent's name, its field and its persona; a goal's conversation has the
-goal section right after the base text. A turn in a goal's conversation stands alone: its request is that prompt and
-the rows of the turn only ([goal.md](goal.md)). Each request of any other turn is that
-prompt plus the stored messages of the conversation up to the turn's own, in order: every owner's message, every row
-of a complete or interrupted turn, and every row of the turn that is running. A call with no stored result is left
+The system prompt is assembled when the conversation is created and changes only at a compression
+([compress.md](compress.md)): the base text (`crates/lina-core/src/base.md`), then the agent's name, its field and its
+persona; a goal's conversation has the goal section right after the base text. A turn in a goal's conversation stands
+alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
+([goal.md](goal.md)). Each request of any other turn is that prompt, then the conversation's summary block when it has
+one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
+message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
+stored result is left
 out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
 before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
@@ -131,7 +133,8 @@ every later request tells the model that the call may have run. A call whose que
 a clarify question) was open gets a tool row that says the person stopped the turn, so the question is withdrawn and
 the call did not run; the question is no longer pending, and an answer to it finds nothing. Any other staged call that
 only reads gets no row and so leaves later requests. A core killed while a turn runs leaves the same `outcome_unknown`
-rows: at the next start `memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as
+rows: at the next start the core first ends the process groups its terminal calls recorded, then
+`memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as
 `interrupted`, sets its staged calls to `unknown`, and writes that row for each of them that may have had an effect,
 a call that asked counting once the person let it run; a call that only reads, or whose question was still open,
 gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the

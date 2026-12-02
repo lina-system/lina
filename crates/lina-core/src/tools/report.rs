@@ -59,7 +59,7 @@ fn entry(
         }),
         budget: Some(BUDGET),
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _| {
+        body: Box::new(move |args, _, _, _| {
             let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
             Box::pin(async move { write(&store, &agent, conversation, &frames, &args).await })
         }),

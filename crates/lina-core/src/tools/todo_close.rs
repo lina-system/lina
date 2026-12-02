@@ -38,7 +38,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             }),
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _| {
+            body: Box::new(move |args, _, _, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let Some(answer) = args["answer"].as_str() else {

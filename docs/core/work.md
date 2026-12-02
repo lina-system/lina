@@ -10,7 +10,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped` |
 | `work.parts` | the conversation of an agent that takes part in another agent's goal |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
-| `work.artifacts` | a file a run produced: name, sha256 and size |
+| `work.artifacts` | a file a run produced: name, sha256, size and the forge `commit` that holds it once committed ([judge.md](judge.md#files)) |
 | `work.todos` | one to-do, a thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
@@ -40,8 +40,8 @@ Three views read the record; `lina_app` can select from each:
   dropped task).
 
 `lina_app` can read, add and change these rows but not delete them. The older singular tables (`work.goal`,
-`work.run`, ...) are untouched; they go with the Python work module. `work.artifacts`, `work.corrections` and
-`work.parts` have no writer yet.
+`work.run`, ...) are untouched; they go with the Python work module. `work.corrections` and `work.parts` have no
+writer yet.
 
 Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
 and to-dos gain `line`, the one sentence an agent writes for an item's state; goals and to-dos gain a `due` date;
@@ -67,7 +67,10 @@ that has one. Each appends one `todo` event for each to-do it ends.
   answers `201` with the item, `400 empty_text` or `invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
-  `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
+  `404 unknown_item`, or `409 not_open` for an item that is not an open to-do. A to-do whose `once_key` starts with
+  `question:` is a question nobody answered within the question limit; answering it also queues, in the same
+  commit, a turn in the conversation that asked, which carries the answer
+  ([questions.md](questions.md#when-nobody-answers)).
 
 The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
 the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of

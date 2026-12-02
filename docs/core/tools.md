@@ -19,7 +19,8 @@ before any tool runs. A call id the conversation already has is not run again: o
 result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
 touches. A call still running at the limit, 60 seconds unless `lina-core serve --tool-limit <seconds>` sets another, is
 ended there; its result is an error that says it timed out, with what the call had so far. A question to the person is
-asked before the call starts, so its wait is not counted; a form an MCP server sends during its call is the exception
+asked before the call starts, so its wait is not counted; it has its own limit, `--question-limit`
+([questions.md](questions.md#when-nobody-answers)). A form an MCP server sends during its call is the exception
 ([mcp.md](mcp.md#what-a-server-asks-during-a-call)). When a message from the person waits to steer the turn
 ([talk.md](talk.md#a-message-while-a-turn-runs)), the calls that have started finish under the limit, and each call
 that has not started gets an error result that says it was not run, with no question and no tool frame. One transaction stores every result as a row with role

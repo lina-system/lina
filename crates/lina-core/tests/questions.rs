@@ -14,7 +14,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
@@ -180,6 +180,13 @@ fn asks(log: &Path, mut arguments: Value) -> Reply {
     Reply::Calls(vec![("call_probe".into(), "probe".into(), arguments)])
 }
 
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
 /// Sends a request with the session token: the response's status and JSON body.
 async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
     let response = request
@@ -236,23 +243,31 @@ async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
     ]);
     let core = probing(&database, &magpie);
     let api = api(&core);
+    let before = now();
     let mut stream = send(&api, "Send the report.").await;
     let mut body = String::new();
 
     let asked = read(&mut stream, &mut body, Some("approval.request")).await;
 
+    let after = now();
     assert_eq!(
         events(&asked),
         ["talk.started", "run.started", "approval.request"]
     );
     let request = &asked[2].data;
+    // Asked between `before` and `after`, it waits the default limit of ten minutes.
+    let expires = request["expires_at"].as_f64().unwrap();
+    assert!(
+        before + 599.0 < expires && expires < after + 601.0,
+        "{expires}"
+    );
     let pending = json!({
         "agent": "alpha",
         "request_id": request["request_id"],
         "target": "probe",
         "action_summary": "Send the weekly report.",
         "content_version": request["content_version"],
-        "expires_at": 253_402_300_799.0,
+        "expires_at": request["expires_at"],
         "state": "pending",
     });
     assert_eq!(shown(&asked[2]), pending);
@@ -405,7 +420,7 @@ async fn a_free_form_answer_reaches_the_call_and_the_model() {
 }
 
 #[tokio::test]
-async fn an_approval_waits_past_any_fixed_time_limit() {
+async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     // SAFETY: every core of this test binary turns the probe on, so the variable changes nothing for the other tests,
     // and Rust's own readers of the environment take its lock.
     unsafe { std::env::set_var("LINA_CORE_PROBE", "1") };
@@ -424,6 +439,7 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let servers = lina_core::mcp::Servers::start(&home).await;
     let core = lina_core::serve::Core {
+        forge: None,
         home,
         lease: Duration::from_secs(90),
         model,
@@ -433,6 +449,7 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
             login: String::new(),
             tailscale: "tailscale".into(),
         },
+        question_limit: Duration::from_secs(600),
         servers,
         store,
         ticket_life: Duration::from_secs(30),
@@ -445,7 +462,8 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
     let asked = read(&mut stream, &mut body, Some("approval.request")).await;
     let request = &asked[2].data;
 
-    // Every timer of the core due within 121 s fires, so a limit of two minutes on the wait would have ended it.
+    // Every timer of the core due within 121 s fires, so a limit of two minutes on the wait would have ended it; the
+    // question limit of ten minutes does not.
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(121)).await;
     tokio::time::resume();

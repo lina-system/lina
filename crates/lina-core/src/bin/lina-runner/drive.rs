@@ -166,14 +166,14 @@ async fn start(
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given).await?;
+    let prepared = folder.prepare(given, tool).await?;
     let log_from = folder.log.metadata()?.len();
     let stdin = match tool.brief {
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
     };
     let child = Command::new(binary)
-        .args(tool.args(&given.brief, prepared.continued))
+        .args(tool.args(&prepared.brief, prepared.continued))
         .current_dir(&folder.work)
         .process_group(0)
         .stdin(stdin)
