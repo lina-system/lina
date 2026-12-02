@@ -2,10 +2,13 @@
 //! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
 //! this file only composes them.
 
+mod devices;
 mod events;
+mod gate;
 mod items;
 mod local;
 mod magpie;
+mod push;
 mod questions;
 mod reports;
 mod runner;
@@ -14,6 +17,7 @@ mod talk;
 mod view;
 
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +41,8 @@ use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{self, Services};
 
+pub use gate::Owner;
+
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
 /// two changes that each add one do not meet at the tail.
 pub struct Core {
@@ -45,6 +51,8 @@ pub struct Core {
     /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
+    /// Who may write through the app.
+    pub owner: Owner,
     /// The MCP servers started before the core listened; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
@@ -57,6 +65,7 @@ pub struct Core {
 
 struct App {
     lease: Duration,
+    owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
@@ -120,9 +129,11 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    let vapid = push::Vapid::from_env();
     let app = Arc::new(App {
         lease: core.lease,
-        push_key: local::push::public_key(),
+        owner: core.owner,
+        push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             home: core.home,
             model: core.model,
@@ -140,10 +151,12 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
+        .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())
         .merge(local::routes())
         .merge(magpie::routes())
+        .merge(push::routes())
         .merge(questions::routes())
         .merge(reports::routes())
         .merge(settings::routes())
@@ -158,9 +171,14 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside the layer above: a work machine holds its machine token, not the app's.
         .nest("/api/lina/runner", runner::routes())
         .with_state(Arc::clone(&app));
+    if let Some(vapid) = vapid {
+        tokio::spawn(push::sender(Arc::clone(&app), vapid));
+    }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
-    axum::serve(listener, router).await
+    // The gate judges the direct peer, so each request carries the address it came from.
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).await
 }
 
 fn holds_token(app: &App, token: Option<&[u8]>) -> bool {

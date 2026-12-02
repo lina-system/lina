@@ -20,12 +20,22 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
 - the events socket ([events.md](events.md))
+- `POST /api/lina/devices/{name}/restart` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([devices.md](devices.md))
+- `POST /api/lina/devices/{name}/sign-in` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([devices.md](devices.md))
+- `POST /api/lina/push/subscriptions` of [`docs/api/push-client.yaml`](../api/push-client.yaml) ([push.md](push.md))
+- `POST /api/lina/push/subscriptions/remove` of [`docs/api/push-client.yaml`](../api/push-client.yaml) ([push.md](push.md))
+- `PATCH /api/lina/work/settings` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
+- `POST /api/lina/work/settings/rollback` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/runner/poll` and `POST /api/lina/runner/runs/{run}/end` of
   [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
-(default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable.
+(default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable. It
+reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
+([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and
+`--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
+writes through the app ([settings.md](settings.md)).
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 
@@ -34,14 +44,16 @@ Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_
 Each part of the core has its own file. A new part adds its file and one line here, in file-name order.
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
+- [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
+- [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
 - [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick
-- [settings.md](settings.md): the table `work.settings` and the reads of the work settings
+- [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
 - [tools.md](tools.md): the tool round, and the links to each tool's file
