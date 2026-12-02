@@ -24,6 +24,8 @@ mod mcp_gate;
 mod mcp_oauth;
 #[path = "talk/mcp_refresh.rs"]
 mod mcp_refresh;
+#[path = "talk/memory.rs"]
+mod memory;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/patch.rs"]
