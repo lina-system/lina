@@ -625,17 +625,13 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
             })
             .await
     };
-    let landed = match attempt().await {
+    match attempt().await {
         Err(error) => {
             report(&error);
             attempt().await
         }
         landed => landed,
-    };
-    if matches!(landed, Ok(true)) {
-        store.appended();
     }
-    landed
 }
 
 /// Ends the turn as failed; the owner's message stays and the next request carries it.
@@ -650,9 +646,8 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
             Ok(())
         })
         .await;
-    match failed {
-        Ok(()) => store.appended(),
-        Err(error) => report(&error),
+    if let Err(error) = failed {
+        report(&error);
     }
 }
 
@@ -670,10 +665,7 @@ async fn interrupt(store: &Store, turn: &Turn, open: &[Call]) -> String {
         })
         .await;
     match interrupted {
-        Ok(last) => {
-            store.appended();
-            last
-        }
+        Ok(last) => last,
         Err(error) => {
             report(&error);
             turn.message.clone()
