@@ -246,10 +246,17 @@ pub fn holds_secret(text: &str) -> bool {
 fn prefixed(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for found in PREFIX.find_iter(text) {
+    let mut from = 0;
+    while let Some(found) = PREFIX.find_at(text, from) {
         let before = text[..found.start()].chars().next_back();
         let after = text[found.end()..].chars().next();
         if before.is_some_and(token_char) || after.is_some_and(token_char) {
+            // A match inside a word (`task-a.sk-…`) can run on over a real key, so look again one character on.
+            from = found.start()
+                + text[found.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
             continue;
         }
         let label = PREFIXES
@@ -259,6 +266,7 @@ fn prefixed(text: &str) -> String {
         out.push_str(&text[last..found.start()]);
         out.push_str(&format!("«redacted:{label}…»"));
         last = found.end();
+        from = last;
     }
     out.push_str(&text[last..]);
     out
