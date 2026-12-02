@@ -1,6 +1,6 @@
 ---
 name: re0-workflow
-description: "Read one stated intent, pick and order the installed skills that serve it, show that order, then run the steps the session may run and stop where a person must act. Use when someone states a goal but does not know which skills serve it or in what order, asks which skills to use, or wants a job that needs several skills run end to end. Typing /paperthin lands here."
+description: "Read one stated intent, pick and order the installed skills that serve it, show that order, then run the steps the session may run and stop where a person must act. Use when someone states a goal but does not know which skills serve it or in what order, asks which skills to use, or wants a job that needs several skills run end to end."
 ---
 
 Turn one stated intent into an ordered skill graph, show it, and run the steps the session may run.
@@ -31,7 +31,7 @@ Someone who does not know this suite's catalog should be able to say what they w
 
 ## Rules
 
-- Never select `re0-workflow` itself or its alias `paperthin` as a step; the alias only forwards here, so either would loop.
+- Never select `re0-workflow` itself as a step. Selecting it would loop.
 - The router writes nothing of its own; every write comes from a run step's own skill under that skill's contract.
 - Destructive or irreversible means every step the base rules ask before: deleting, force-pushing, publishing, tagging, sending a message to someone, spending money, using credentials, any other step that cannot be undone or that reaches outside, and a step that goes against a decision the person made. Such a step is a `user-handoff` even when its skill is model-invoked.
 - Never run a user-only skill, and never drop an installed one to make the order runnable; it stays in the graph as a `user-handoff`. A step the router cannot run is a `user-handoff` or a `skip`, never a silent recommendation, and a skip never counts as success.

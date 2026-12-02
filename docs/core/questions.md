@@ -71,18 +71,17 @@ on the paths above is answered 404. The turn does not hold on to it.
   question is now on their to-do list and their answer will come as a new message, and not to ask again.
 - No later question of the round is asked, and no call of the round runs, not even one already approved or
   answered: each gets a result that says it was not run because the turn ended while a question waited.
-- The turn ends as `complete` with one message, `I am waiting for your answer to: <question>`, streamed and stored
-  as its final answer.
+- The turn ends as `complete` with no message of its own; the question's to-do is what the person sees.
 
 In the transaction that stores the round's results, the question becomes the person's to-do: an open row of
 `work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
-keeps its words and choices but not its `recommend`; an approval keeps its `action_summary`, masked as the app was
-shown it, with the options `approve` and `reject`. Its `once_key` is
-`question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice in one
-conversation is one open to-do.
+keeps its words, its choices and its `recommend` as the to-do's recommendation; an approval keeps its
+`action_summary`, masked as the app was shown it, with the options `approve` and `reject`, and no recommendation. Its
+`once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
+in one conversation is one open to-do.
 
-- An answer on `POST /api/lina/work/items/{id}/answer`, an option or free text, ends the to-do as the person's and,
-  in the same commit, queues a new turn of the owner's in that conversation whose message is
+- An answer on `POST /api/lina/work/items/{id}/answer`, an option, free text or `rest: as_recommended` (the
+  recommendation as the answer), ends the to-do as the person's and, in the same commit, queues a new turn of the owner's in that conversation whose message is
   `My answer to "<question>": <answer>`. The turn runs as a talk turn does, behind any turn of the conversation, and
   no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
   starts no turn.

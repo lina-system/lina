@@ -168,6 +168,8 @@ pub struct Services {
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.
     pub hooks: Hooks,
+    /// Where the Desk's inbox is checked out for the agents' file tools; None when the core has no forge.
+    pub inbox: Option<PathBuf>,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
@@ -742,7 +744,7 @@ async fn answer(
             .map_err(stored)?,
         Err(message) => {
             let reply = spoken(message, None, &turn.agent, frames);
-            return finish(&services.store, turn, Vec::new(), reply).await;
+            return finish(&services.store, turn, Vec::new(), reply, None).await;
         }
     }
     let tools = Tools::offered(&Needs {
@@ -807,6 +809,19 @@ async fn answer(
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
+                Outcome::Asked => {
+                    said.extend(reply.messages);
+                    // A question left to the person ends the turn with no message; its to-do is what they see.
+                    let last = said
+                        .last()
+                        .map_or_else(|| turn.message.clone(), |message| message.uid.clone());
+                    let reply = Reply {
+                        messages: Vec::new(),
+                        calls: Vec::new(),
+                        usage: reply.usage,
+                    };
+                    return finish(&services.store, turn, said, reply, Some(last)).await;
+                }
             };
             said.extend(reply.messages);
             let Some(text) = halt else { continue };
@@ -817,7 +832,7 @@ async fn answer(
             said.extend(reply.messages);
             continue;
         }
-        return finish(&services.store, turn, said, reply).await;
+        return finish(&services.store, turn, said, reply, None).await;
     }
 }
 
@@ -839,14 +854,19 @@ fn spoken(
     }
 }
 
-/// Commits the reply that ends the turn, after the messages the turn `said` before it.
+/// Commits the reply that ends the turn, after the messages the turn `said` before it. `run.completed` names `last`
+/// when given, else the reply's last message, which it must have.
 async fn finish(
     store: &Store,
     turn: &Turn,
     mut said: Vec<Said>,
     reply: Reply,
+    last: Option<String>,
 ) -> Result<Answer, String> {
-    let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
+    let last = match last {
+        Some(last) => last,
+        None => reply.messages.last().ok_or(NO_TEXT)?.uid.clone(),
+    };
     match commit(store, turn, &reply).await {
         Ok(true) => {
             said.extend(reply.messages);
