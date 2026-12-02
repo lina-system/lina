@@ -7,6 +7,7 @@
 mod goal;
 mod machine;
 mod plan;
+mod push;
 mod read;
 mod run;
 mod schedule;
@@ -22,6 +23,9 @@ use crate::store::{StoreError, Transaction};
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use machine::{machine_invite, machine_join, machine_remove};
 pub use plan::{NewTask, TaskKind, plan_change};
+pub use push::{
+    Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
+};
 pub use read::{
     Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agents, item, items, machines,
     person_waits, stand,
