@@ -1,7 +1,9 @@
 //! Drives one run: prepares its task folder, starts the tool there in its own process group, pushes the task's branch
 //! while the tool runs, and says how it ended. No rule looks at the tool's output; the wall time is the only bound.
 
+use std::convert::Infallible;
 use std::fs::{self, File};
+use std::future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -18,21 +20,22 @@ use crate::tools::{Brief, Tool};
 /// How long a tool has between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// How long the push after the tool's end may take before the run is reported without it.
+const PUSH_LIMIT: Duration = Duration::from_secs(600);
+
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub push_every: Duration,
     pub wall: Duration,
 }
 
-/// A started tool, and the clone it works in when the task has one.
-struct Running {
+/// A started tool. It leads its own process group, so a stop reaches whatever it started.
+struct Process {
     child: Child,
-    /// The tool leads its own process group, so a stop reaches whatever it started.
     group: Option<Pid>,
-    checkout: Option<Checkout>,
 }
 
-impl Running {
+impl Process {
     /// TERM to the tool's group, KILL to whatever is left of it after the grace, then reaps the tool.
     async fn stop(&mut self) {
         if let Some(group) = self.group {
@@ -44,20 +47,42 @@ impl Running {
         }
         let _ = self.child.wait().await;
     }
+}
 
-    async fn push(&self, log: &File, head: &mut Option<String>) {
-        if let Some(checkout) = &self.checkout
-            && let Some(pushed) = checkout.push(log).await
-        {
-            *head = Some(pushed);
+/// How the wait for a tool ended.
+enum Ending {
+    Exit(Option<i32>),
+    Wall,
+    Stop,
+}
+
+/// Pushes the task's branch every `every`, and never returns: the wait for the tool drops it, which ends a push that
+/// is under way.
+async fn pushes(
+    checkout: Option<&Checkout>,
+    log: &File,
+    every: Duration,
+    head: &mut Option<String>,
+) -> Infallible {
+    match checkout {
+        None => future::pending().await,
+        Some(checkout) => {
+            let mut pushes = time::interval_at(Instant::now() + every, every);
+            pushes.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                pushes.tick().await;
+                if let Some(pushed) = checkout.push(log).await {
+                    *head = Some(pushed);
+                }
+            }
         }
     }
 }
 
-/// A set-up that failed ends the run as an exit with no exit code.
-fn failed() -> Report {
+/// A set-up that did not finish ends the run with no exit code.
+fn failed(cause: Cause) -> Report {
     Report {
-        cause: Cause::Exit,
+        cause,
         exit_code: None,
         memo: None,
         head: None,
@@ -68,7 +93,7 @@ async fn start(
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf)>,
-) -> Result<Running, SetUp> {
+) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given).await?;
@@ -88,41 +113,45 @@ async fn start(
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
-    Ok(Running {
-        child,
-        group,
-        checkout: prepared.checkout,
-    })
+    Ok((Process { child, group }, prepared.checkout))
 }
 
-/// Waits for the tool to exit, pushing every `push_every` and stopping it at the wall time, then pushes once more.
+/// Waits for the tool to exit, pushing every `push_every` beside the wait, so a push that stalls holds back neither
+/// the stop nor the wall time. Then pushes once more, for at most PUSH_LIMIT and still open to the stop.
 async fn watch(
     folder: &Folder,
-    mut running: Running,
+    mut tool: Process,
+    checkout: Option<Checkout>,
     limits: Limits,
-    mut stop: oneshot::Receiver<()>,
+    wall: Instant,
+    stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let wall = time::sleep(limits.wall);
-    tokio::pin!(wall);
-    let mut pushes = time::interval_at(Instant::now() + limits.push_every, limits.push_every);
-    pushes.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut head = None;
-    let (cause, exit_code) = loop {
-        tokio::select! {
-            status = running.child.wait() => break (Cause::Exit, status.ok().and_then(|status| status.code())),
-            () = &mut wall => {
-                note(&folder.log, "the tool reached the wall time; stopping it");
-                running.stop().await;
-                break (Cause::Timeout, None);
-            }
-            _ = &mut stop => {
-                running.stop().await;
-                return None;
-            }
-            _ = pushes.tick() => running.push(&folder.log, &mut head).await,
+    let ending = tokio::select! {
+        status = tool.child.wait() => Ending::Exit(status.ok().and_then(|status| status.code())),
+        () = time::sleep_until(wall) => Ending::Wall,
+        _ = &mut *stop => Ending::Stop,
+        never = pushes(checkout.as_ref(), &folder.log, limits.push_every, &mut head) => match never {},
+    };
+    let (cause, exit_code) = match ending {
+        Ending::Exit(exit_code) => (Cause::Exit, exit_code),
+        Ending::Wall => {
+            note(&folder.log, "the tool reached the wall time; stopping it");
+            tool.stop().await;
+            (Cause::Timeout, None)
+        }
+        Ending::Stop => {
+            tool.stop().await;
+            return None;
         }
     };
-    running.push(&folder.log, &mut head).await;
+    if let Some(checkout) = &checkout {
+        tokio::select! {
+            pushed = checkout.push(&folder.log) => head = pushed.or(head),
+            () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
+            _ = &mut *stop => return None,
+        }
+    }
     Some(Report {
         cause,
         exit_code,
@@ -132,26 +161,35 @@ async fn watch(
 }
 
 /// Drives the run to its end report. None when the core stopped it: its claim no longer holds the run, so nothing is
-/// reported.
+/// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls.
 pub async fn drive(
     folder: &Path,
     given: Given,
     tool: Option<(&'static Tool, PathBuf)>,
     limits: Limits,
-    stop: oneshot::Receiver<()>,
+    mut stop: oneshot::Receiver<()>,
 ) -> Option<Report> {
     let folder = match Folder::open(folder, given.task) {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-runner: run {}: {error}", given.run);
-            return Some(failed());
+            return Some(failed(Cause::Exit));
         }
     };
-    match start(&folder, &given, tool).await {
-        Ok(running) => watch(&folder, running, limits, stop).await,
+    let wall = Instant::now() + limits.wall;
+    let started = tokio::select! {
+        started = start(&folder, &given, tool) => started,
+        () = time::sleep_until(wall) => {
+            note(&folder.log, "the set-up reached the wall time");
+            return Some(failed(Cause::Timeout));
+        }
+        _ = &mut stop => return None,
+    };
+    match started {
+        Ok((tool, checkout)) => watch(&folder, tool, checkout, limits, wall, &mut stop).await,
         Err(error) => {
             note(&folder.log, format_args!("the set-up failed: {error}"));
-            Some(failed())
+            Some(failed(Cause::Exit))
         }
     }
 }
