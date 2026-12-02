@@ -1,8 +1,8 @@
-import type { Report, ReportSummary } from "../api/client";
+import type { CoreReport, CoreReportSummary } from "../api/client";
 
 /**
  * Synthetic reports for the viewer (lina-app#50, #83, #114): made-up words and numbers, generated images, no real
- * report text. `&reports=demo` puts them in the scene, links the long one to k-101 and goal G1, and has the first agent
+ * report text. `&reports=demo` puts them in the scene, links the long one to k-101, and has the first agent
  * send reference lines for them in its window. The images are SVG drawn here, served as the report's own images 0-2.
  */
 export const REPORT_IDS = { long: "rep_5e1f0a7c2b90", legacy: "rep_0b5d3c6e8a14", broken: "rep_9c2e7f41d6a3", nested: "rep_3a7c0e5f9b21", slow: "rep_6c1e8d3f5a27", negative: "rep_7d4b2e9a1c06" } as const;
@@ -16,7 +16,7 @@ export function pageOf(id: string): string {
 }
 
 export interface SceneReport {
-  readonly summary: Omit<ReportSummary, "title" | "summary" | "version" | "updatedAt">;
+  readonly summary: Omit<CoreReportSummary, "title" | "summary" | "version" | "updatedAt">;
   /** Every version, oldest first: its number, time, title, line and body. */
   readonly versions: { version: number; at: number; title: string; summary: string; body: string }[];
   /**
@@ -30,7 +30,7 @@ const MIN = 60;
 const HOUR = 3600;
 
 /** A report as GET /reports/{id} serves it: the newest version, or the one asked for; null for a version it lacks. */
-export function reportOf(report: SceneReport, version?: number): Report | null {
+export function reportOf(report: SceneReport, version?: number): CoreReport | null {
   const newest = report.versions[report.versions.length - 1];
   const shown = version === undefined ? newest : report.versions.find((each) => each.version === version);
   if (!shown) return null;
@@ -46,7 +46,7 @@ export function reportOf(report: SceneReport, version?: number): Report | null {
   };
 }
 
-export function summaryOf(report: SceneReport): ReportSummary {
+export function summaryOf(report: SceneReport): CoreReportSummary {
   const newest = report.versions[report.versions.length - 1];
   return { ...report.summary, title: newest.title, summary: newest.summary, version: newest.version, updatedAt: newest.at };
 }
@@ -310,12 +310,12 @@ const NEGATIVE_BODY = [
   "```",
 ].join("\n");
 
-/** The four reports at `now`: the long one with three versions (k-101, G1), the legacy one, the broken one, and one whose images sit only inside blocks. */
-export function syntheticReports(now: number, agents: readonly string[], options: { card: string; goal: string }): Record<string, SceneReport> {
-  const base = { private: false, page: "" };
+/** The reports at `now`: the long one with three versions (on k-101), the legacy one, the broken one, and one whose images sit only inside blocks. */
+export function syntheticReports(now: number, agents: readonly string[], options: { item: string }): Record<string, SceneReport> {
+  const base = { private: false };
   return {
     [REPORT_IDS.long]: {
-      summary: { ...base, id: REPORT_IDS.long, agent: agents[0], card: options.card, goal: options.goal, createdAt: now - 6 * HOUR, page: `/reports/${REPORT_IDS.long}/page` },
+      summary: { ...base, id: REPORT_IDS.long, agent: agents[0], item_id: options.item, createdAt: now - 6 * HOUR },
       versions: [
         { version: 1, at: now - 6 * HOUR, title: "가상 릴리스 변경 정리", summary: "변경 목록 첫 정리", body: longBody(0).split("## 추이")[0] },
         { version: 2, at: now - 2 * HOUR, title: "가상 릴리스 변경 정리 · 중간 보고", summary: "묶음과 그림을 더함", body: longBody(0).split("## 흐름")[0] },
@@ -323,23 +323,23 @@ export function syntheticReports(now: number, agents: readonly string[], options
       ],
     },
     [REPORT_IDS.legacy]: {
-      summary: { ...base, id: REPORT_IDS.legacy, agent: agents[0], card: null, goal: null, createdAt: now - 3 * 86_400, page: `/reports/${REPORT_IDS.legacy}/page` },
+      summary: { ...base, id: REPORT_IDS.legacy, agent: agents[0], item_id: null, createdAt: now - 3 * 86_400 },
       versions: [{ version: 1, at: now - 3 * 86_400, title: "가상 백업 점검 메모", summary: "백업 세 곳의 상태", body: LEGACY_BODY }],
     },
     [REPORT_IDS.nested]: {
-      summary: { ...base, id: REPORT_IDS.nested, agent: agents[0], card: null, goal: null, createdAt: now - 30 * MIN, page: `/reports/${REPORT_IDS.nested}/page` },
+      summary: { ...base, id: REPORT_IDS.nested, agent: agents[0], item_id: null, createdAt: now - 30 * MIN },
       versions: [{ version: 1, at: now - 30 * MIN, title: "가상 블록 안 그림 예시", summary: "접힌 곳·상자·표 칸의 그림", body: NESTED_BODY }],
     },
     [REPORT_IDS.slow]: {
-      summary: { ...base, id: REPORT_IDS.slow, agent: agents[0], card: null, goal: null, createdAt: now - 20 * MIN, page: `/reports/${REPORT_IDS.slow}/page` },
+      summary: { ...base, id: REPORT_IDS.slow, agent: agents[0], item_id: null, createdAt: now - 20 * MIN },
       versions: [{ version: 1, at: now - 20 * MIN, title: "가상 늦은 그림 예시", summary: "첫째 그림이 늦게 오는 보고서", body: SLOW_BODY }],
     },
     [REPORT_IDS.negative]: {
-      summary: { ...base, id: REPORT_IDS.negative, agent: agents[0], card: null, goal: null, createdAt: now - 10 * MIN, page: `/reports/${REPORT_IDS.negative}/page` },
+      summary: { ...base, id: REPORT_IDS.negative, agent: agents[0], item_id: null, createdAt: now - 10 * MIN },
       versions: [{ version: 1, at: now - 10 * MIN, title: "가상 음수 차트 예시", summary: "비율 차트의 음수와 막대·선 차트의 음수", body: NEGATIVE_BODY }],
     },
     [REPORT_IDS.broken]: {
-      summary: { ...base, id: REPORT_IDS.broken, agent: agents[1] ?? agents[0], card: null, goal: null, createdAt: now - HOUR, page: `/reports/${REPORT_IDS.broken}/page` },
+      summary: { ...base, id: REPORT_IDS.broken, agent: agents[1] ?? agents[0], item_id: null, createdAt: now - HOUR },
       versions: [{ version: 1, at: now - HOUR, title: "가상 블록 오류 예시", summary: "틀린 블록이 어떻게 보이는지", body: BROKEN_BODY }],
     },
   };

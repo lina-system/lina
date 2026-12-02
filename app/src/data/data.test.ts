@@ -1,36 +1,38 @@
 import { describe, expect, test, vi } from "vitest";
-import { bootstrapLabel, bootstrapOptions, HttpSource } from "./http-source";
+import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
 import type { ChangeMessage, TalkEvent } from "../api/client";
 import { SCENE_COUNTS } from "../fixtures/synthetic";
-import { STREAM_TICK_MS, SYNTHETIC_REPLY_AFTER, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS, UNDO_SECONDS } from "./synthetic-source";
+import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
 
-test("reads each route on its schema's server url with the session token and the last ETag", async () => {
+test("reads each route on the core's path under /api/lina with the session token and the last ETag", async () => {
   const calls: { url: string; headers: Record<string, string> }[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     calls.push({ url, headers: { ...(init?.headers as Record<string, string>) } });
     if ((init?.headers as Record<string, string>)["If-None-Match"] === '"v1"') return new Response(null, { status: 304 });
-    return new Response(JSON.stringify({ goals: [] }), { status: 200, headers: { ETag: '"v1"' } });
+    return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { ETag: '"v1"' } });
   }) as typeof fetch;
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a", basePath: "/core/" });
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
 
-  expect((await source.read("goals")).kind).toBe("data");
-  expect((await source.read("goals")).kind).toBe("unchanged");
-  await source.read("board");
+  expect((await source.read("items")).kind).toBe("data");
+  expect((await source.read("items")).kind).toBe("unchanged");
+  await source.read("items", "final:50");
   await source.read("item", "a b");
+  await source.read("agents");
   await source.read("checks");
-  await source.read("usage", "7d");
   await source.read("modelsState");
+  await source.read("reports", "k-101");
 
   expect(calls.map((call) => call.url)).toEqual([
-    "/core/api/plugins/kanban/work/goals",
-    "/core/api/plugins/kanban/work/goals",
-    "/core/api/lina/board",
-    "/core/api/lina/work/items/a%20b",
-    "/core/api/lina/status/checks",
-    "/core/api/lina/usage?range=7d",
-    "/core/api/lina/models/state",
+    "/api/lina/work/items",
+    "/api/lina/work/items",
+    "/api/lina/work/items?final=true&limit=50",
+    "/api/lina/work/items/a%20b",
+    "/api/lina/agents",
+    "/api/lina/status/checks",
+    "/api/lina/models/state",
+    "/api/lina/reports?item=k-101",
   ]);
   expect(calls[0].headers["X-Hermes-Session-Token"]).toBe("token-a");
   expect(calls[0].headers["If-None-Match"]).toBeUndefined();
@@ -38,17 +40,13 @@ test("reads each route on its schema's server url with the session token and the
   expect(calls[2].headers["If-None-Match"]).toBeUndefined();
 });
 
-test("tells an unreachable core from a failed route and a missing record", async () => {
+test("tells an unreachable core from a failed route, a refused token and a missing record", async () => {
   const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
-  expect(await offline.read("board")).toMatchObject({ kind: "failed", offline: true });
-  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/quota") ? 500 : 404 })) as typeof fetch });
-  expect(await failing.read("quota")).toMatchObject({ kind: "failed", offline: false });
-  expect(await failing.read("card", "gone")).toMatchObject({ kind: "missing" });
-});
-
-test("takes the token and base path from the core's bootstrap globals, and no token when the gate is on", () => {
-  expect(bootstrapOptions({ __HERMES_SESSION_TOKEN__: "token-b", __HERMES_BASE_PATH__: "/x" })).toEqual({ token: "token-b", basePath: "/x" });
-  expect(bootstrapOptions({ __HERMES_AUTH_REQUIRED__: true })).toEqual({ token: null, basePath: "" });
+  expect(await offline.read("items")).toMatchObject({ kind: "failed", offline: true });
+  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/status/checks") ? 500 : url.endsWith("/devices") ? 401 : 404 })) as typeof fetch });
+  expect(await failing.read("checks")).toMatchObject({ kind: "failed", offline: false });
+  expect(await failing.read("devices")).toMatchObject({ kind: "failed", denied: true });
+  expect(await failing.read("item", "gone")).toMatchObject({ kind: "missing" });
 });
 
 // lina-app#181: the install's label in the head, as the core sets it on /app/ (lina#730).
@@ -74,10 +72,10 @@ test("&error=checks fails the checks read and leaves the other slow routes answe
   const source = chooseSource({ search: "?source=synthetic&error=checks" }, undefined);
   expect(source).toBeInstanceOf(SyntheticSource);
   expect(await source.read("checks")).toMatchObject({ kind: "failed", offline: false });
-  expect((await source.read("quota")).kind).toBe("data");
+  expect((await source.read("devices")).kind).toBe("data");
 });
 
-test("machines, quota, usage, OCX's state and checks are read on the same refresh, at most once a minute", async () => {
+test("machines, OCX's state and checks are read on the same refresh, at most once a minute", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const reads: string[] = [];
@@ -92,22 +90,20 @@ test("machines, quota, usage, OCX's state and checks are read on the same refres
       },
     });
     const store = new Store(source);
-    // Usage is one route per range, so the three reads share the route name.
-    const slow = () => ["devices", "quota", "usage", "modelsState", "checks"].map((route) => reads.filter((name) => name === route).length);
+    const slow = () => ["devices", "modelsState", "checks"].map((route) => reads.filter((name) => name === route).length);
     await store.refresh();
-    expect(slow()).toEqual([1, 1, 3, 1, 1]);
+    expect(slow()).toEqual([1, 1, 1]);
     expect(store.get("checks")?.checks).toHaveLength(SCENE_COUNTS.checks);
-    expect(store.input().usage).toMatchObject({ today: { range: "today" }, "7d": { range: "7d" }, "30d": { range: "30d" } });
     expect(store.input().modelsState?.enabled).toBe(SCENE_COUNTS.modelsEnabled);
     for (let tick = 1; tick <= 5; tick += 1) {
       vi.advanceTimersByTime(10_000);
       await store.refresh();
     }
-    expect(slow()).toEqual([1, 1, 3, 1, 1]);
-    expect(reads.filter((name) => name === "board")).toHaveLength(6);
+    expect(slow()).toEqual([1, 1, 1]);
+    expect(reads.filter((name) => name === "items")).toHaveLength(12);
     vi.advanceTimersByTime(10_000);
     await store.refresh();
-    expect(slow()).toEqual([2, 2, 6, 2, 2]);
+    expect(slow()).toEqual([2, 2, 2]);
   } finally {
     vi.useRealTimers();
   }
@@ -122,171 +118,80 @@ function recordingFetch(answer: (url: string) => Response) {
   return { calls, fetchImpl };
 }
 
-const ACTION = { ok: true, id: "T4", state: "in_progress", reason: null, cid: "c9", undoUntil: null };
-
-test("a comment posts its text as JSON to the item's comments route with the session token", async () => {
-  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify(ACTION), { status: 200 }));
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a", basePath: "/core" });
-  expect(await source.comment("T 4", { text: "한 줄" })).toEqual({ ok: true, data: ACTION });
-  expect(calls).toEqual([
-    {
-      url: "/core/api/lina/work/items/T%204/comments",
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Hermes-Session-Token": "token-a" },
-      body: { text: "한 줄" },
-    },
-  ]);
-});
-
-test("a refused write answers the core's status and detail; no answer reads status 0", async () => {
-  const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "no open decision" }), { status: 409 })).fetchImpl });
-  expect(await refused.comment("T4", { text: "네", answer: true })).toEqual({ ok: false, status: 409, detail: "no open decision" });
-  const broken = new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl });
-  expect(await broken.comment("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null });
-  const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
-  expect(await offline.comment("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
-});
-
-test("the synthetic source adds the comment to its copy and the agent replies on a read after a few seconds", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const source = new SyntheticSource();
-    await source.read("item", "T4");
-    expect((await source.read("item", "T4")).kind).toBe("unchanged");
-    const result = await source.comment("T4", { text: "  한 줄 더  " });
-    expect(result).toMatchObject({ ok: true, data: { id: "T4", cid: expect.any(String) } });
-    const after = await source.read("item", "T4");
-    expect(after.kind).toBe("data");
-    const added = after.kind === "data" ? after.data.comments.at(-1) : undefined;
-    expect(added).toMatchObject({ by: "owner", text: "한 줄 더", status: "open", kind: "comment", replies: [] });
-    vi.advanceTimersByTime((SYNTHETIC_REPLY_AFTER - 1) * 1000);
-    expect((await source.read("item", "T4")).kind).toBe("unchanged");
-    vi.advanceTimersByTime(1000);
-    const replied = await source.read("item", "T4");
-    expect(replied.kind === "data" ? replied.data.comments.at(-1)?.replies : []).toMatchObject([{ by: "ag-2", result: "applied" }]);
-    expect(await source.comment("T4", { text: "네", answer: true })).toMatchObject({ ok: false, status: 409 });
-    expect(await source.comment("T4", { text: "   " })).toMatchObject({ ok: false, status: 400, detail: "text must be 1-2000 characters after trimming" });
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("done, undo, retry and a card answer post to their routes with their bodies", async () => {
-  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify(ACTION), { status: 200 }));
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a" });
-  await source.done("G1", { withOpen: true });
-  await source.done("T3", {});
-  await source.undo("G1");
-  await source.retry("T5");
-  await source.answerCard("k-102", { text: "네" });
+test("an answer posts one of option, text or rest to the item's answer route with the session token", async () => {
+  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+  expect(await source.answer("T 2", { option: "금요일 오후" })).toEqual({ ok: true, data: { items: [] } });
+  await source.answer("T2", { text: "네" });
+  await source.answer("T2", { rest: "as_recommended" });
   expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
-    ["POST", "/api/lina/work/items/G1/done", { withOpen: true }],
-    ["POST", "/api/lina/work/items/T3/done", {}],
-    ["POST", "/api/lina/work/items/G1/undo", {}],
-    ["POST", "/api/lina/work/items/T5/retry", {}],
-    ["POST", "/api/plugins/kanban/work/inbox/k-102/answer", { text: "네" }],
+    ["POST", "/api/lina/work/items/T%202/answer", { option: "금요일 오후" }],
+    ["POST", "/api/lina/work/items/T2/answer", { text: "네" }],
+    ["POST", "/api/lina/work/items/T2/answer", { rest: "as_recommended" }],
   ]);
   expect(calls.every((call) => call.headers["X-Hermes-Session-Token"] === "token-a" && call.headers["Content-Type"] === "application/json")).toBe(true);
 });
 
-test("an owner's to-do posts its text and due date to the items route and answers the row the list shows", async () => {
-  const row = { id: "T40", kind: "todo", parent: null, title: "영수증 정리", agent: null, addedBy: "owner", mine: true, state: "planned", reason: null, stateSince: 1, lastActivityAt: 1, createdAt: 1, closedAt: null, due: "2026-12-01", doneCondition: null, area: null, projects: [], todos: null, runCount: 0, commentCount: 0 };
-  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify(row), { status: 200 }));
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a", basePath: "/core" });
-  expect(await source.addItem({ text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
-  await source.addItem({ text: "전화하기", due: null });
-  expect(calls.map((call) => [call.method, call.url, call.body, call.headers["X-Hermes-Session-Token"]])).toEqual([
-    ["POST", "/core/api/lina/work/items", { text: "영수증 정리", due: "2026-12-01" }, "token-a"],
-    ["POST", "/core/api/lina/work/items", { text: "전화하기", due: null }, "token-a"],
-  ]);
-  const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "text is required" }), { status: 400 })).fetchImpl });
-  expect(await refused.addItem({ text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
+test("a refused write answers the core's status and its error message; no answer reads status 0", async () => {
+  const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl });
+  expect(await refused.answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision" });
+  const broken = new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl });
+  expect(await broken.answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null });
+  const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
+  expect(await offline.answer("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
 });
 
-test("the synthetic copy adds an owner's to-do to the list and 내 할 일 with a work event, and refuses empty text and a bad date", async () => {
+test("an item posts its agent, text and due date to the items route and answers the row the list shows", async () => {
+  const row = { id: "T40", kind: "wait", title: "영수증 정리", state: "waiting", detail: [], since: 1, line: "", owner: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: "2026-12-01" };
+  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify(row), { status: 201 }));
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+  expect(await source.addItem({ agent: "ag-1", text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
+  await source.addItem({ agent: "ag-1", text: "전화하기", due: null });
+  expect(calls.map((call) => [call.method, call.url, call.body, call.headers["X-Hermes-Session-Token"]])).toEqual([
+    ["POST", "/api/lina/work/items", { agent: "ag-1", text: "영수증 정리", due: "2026-12-01" }, "token-a"],
+    ["POST", "/api/lina/work/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
+  ]);
+  const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl });
+  expect(await refused.addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
+});
+
+test("the synthetic copy adds an item to the list with a work event, and refuses empty text, a bad date and an unknown agent", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
   try {
     const source = new SyntheticSource();
     const scene = source.scene;
+    const agent = scene.agents.agents[0].id;
     const messages: ChangeMessage[] = [];
     const socket = source.changes(null, { message: (message) => messages.push(message), closed() {} });
     await Promise.resolve();
-    const added = await source.addItem({ text: "  영수증 정리  ", due: "2026-12-01" });
-    expect(added).toMatchObject({ ok: true, data: { kind: "todo", parent: null, title: "영수증 정리", due: "2026-12-01", mine: true, addedBy: "owner", agent: null, state: "planned" } });
+    const added = await source.addItem({ agent, text: "  영수증 정리  ", due: "2026-12-01" });
+    expect(added).toMatchObject({ ok: true, data: { kind: "wait", title: "영수증 정리", due: "2026-12-01", owner: agent, on_person: true, goal_id: null, state: "waiting" } });
     const id = added.ok ? added.data.id : "";
     expect(id).toMatch(/^T\d+$/);
-    expect(scene.items.items.find((item) => item.id === id)).toEqual(added.ok ? added.data : null);
-    expect(scene.board.inbox.mine.find((row) => row.id === id)).toEqual({ id, title: "영수증 정리", waiting: false, due: "2026-12-01", agent: "owner" });
-    expect(scene.itemDetails[id]).toMatchObject({ id, state: "planned", comments: [], ownerDone: null });
+    expect(scene.rows.find((row) => row.id === id)).toEqual(added.ok ? added.data : null);
     vi.advanceTimersByTime(STREAM_TICK_MS);
     expect(messages.flatMap((message) => ("events" in message ? message.events : []))).toContainEqual(expect.objectContaining({ source: "work", id }));
     socket.close();
-    expect(await source.addItem({ text: "   ", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
-    expect(await source.addItem({ text: "전화하기", due: "12월 1일" })).toMatchObject({ ok: false, status: 400, detail: expect.any(String) });
-    expect(await source.addItem({ text: "가".repeat(2001), due: null })).toMatchObject({ ok: false, status: 400, detail: "text must be 1-2000 characters after trimming" });
-    expect(scene.board.inbox.mine.filter((row) => row.title === "전화하기")).toEqual([]);
-    // The new to-do is the owner's: a done mark on it can be taken back like any other.
-    expect(await source.done(id, {})).toMatchObject({ ok: true, data: { state: "done" } });
-    expect(scene.board.inbox.mine.some((row) => row.id === id)).toBe(false);
-    expect(await source.undo(id)).toMatchObject({ ok: true, data: { state: "planned" } });
-    expect(scene.board.inbox.mine.some((row) => row.id === id)).toBe(true);
+    expect(await source.addItem({ agent, text: "   ", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
+    expect(await source.addItem({ agent, text: "전화하기", due: "12월 1일" })).toMatchObject({ ok: false, status: 400, detail: expect.any(String) });
+    expect(await source.addItem({ agent, text: "가".repeat(2001), due: null })).toMatchObject({ ok: false, status: 400, detail: "text must be 1-2000 characters after trimming" });
+    expect(await source.addItem({ agent: "ag-404", text: "전화하기", due: null })).toMatchObject({ ok: false, status: 404 });
+    expect(scene.rows.filter((row) => row.title === "전화하기")).toEqual([]);
   } finally {
     vi.useRealTimers();
   }
 });
 
-test("the synthetic copy marks done, refuses a goal with open to-dos, and one undo within ten minutes reopens all", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const source = new SyntheticSource();
-    const scene = source.scene;
-    expect(await source.done("G1", {})).toMatchObject({ ok: false, status: 409, detail: "G1에 열린 할 일이 남아 있어 완료로 표시하지 않았다: T1, T2, T3 — 함께 닫으려면 --with-open" });
-    const marked = await source.done("G1", { withOpen: true });
-    expect(marked).toMatchObject({ ok: true, data: { state: "done", undoUntil: expect.any(Number) } });
-    expect(["G1", "T1", "T2", "T3"].map((id) => scene.itemDetails[id].state)).toEqual(["done", "done", "done", "done"]);
-    expect(scene.itemDetails.G1.ownerDone?.with).toEqual(["T1", "T2", "T3"]);
-    expect(scene.items.items.find((item) => item.id === "G1")?.todos).toEqual({ done: 3, total: 3 });
-    expect(scene.board.inbox.mine.map((row) => row.id)).toEqual(["T9"]);
-    expect(await source.undo("G1")).toMatchObject({ ok: true, data: { state: "in_progress" } });
-    expect(["G1", "T1", "T2", "T3"].map((id) => scene.itemDetails[id].state)).toEqual(["in_progress", "in_progress", "waiting", "planned"]);
-    expect(scene.board.inbox.mine.map((row) => row.id)).toEqual(["T3", "T9"]);
-    expect(await source.undo("G1")).toMatchObject({ ok: false, status: 409 });
-
-    await source.done("T3", {});
-    vi.advanceTimersByTime((UNDO_SECONDS + 1) * 1000);
-    expect(await source.undo("T3")).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/^완료 표시 뒤 10분이 지나 되돌리지 않았다/) });
-    await source.done("T9", {});
-    await source.comment("T9", { text: "끝냈어요" });
-    expect(await source.undo("T9")).toMatchObject({ ok: false, status: 409, detail: "T9의 마지막 기록이 주인의 완료 표시가 아니다" });
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("a card answer leaves a comment on the card and takes its question out of the work inbox", async () => {
+test("the synthetic copy closes a wait with an option, with text or with the recommendation, and refuses what the wait does not offer", async () => {
   const source = new SyntheticSource();
-  expect(await source.answerCard("k-102", { text: "네, 여섯 자리까지요" })).toMatchObject({ ok: true, data: { cardId: "k-102" } });
-  expect(source.scene.cardDetails["k-102"].comments.at(-1)).toMatchObject({ author: "owner", body: "네, 여섯 자리까지요" });
-  expect(source.scene.inbox.questions).toEqual([]);
-  expect(await source.retry("T5")).toMatchObject({ ok: true });
-  expect(source.scene.itemDetails.T5.comments.at(-1)).toMatchObject({ by: "owner", text: "다시 시도해 주세요." });
-  expect(source.scene.itemDetails.T5.state).toBe("stopped");
-});
-
-test("read marks post the chosen keys or all, and the synthetic copy answers the unread count", async () => {
-  const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify({ ok: true, unread: 3 }), { status: 200 }));
-  const http = new HttpSource({ fetch: fetchImpl, token: "token-a" });
-  expect(await http.readNotices({ keys: ["ask:T2:1"] })).toEqual({ ok: true, data: { ok: true, unread: 3 } });
-  await http.readNotices({ all: true });
-  expect(calls.map((call) => [call.url, call.body])).toEqual([
-    ["/api/lina/notices/read", { keys: ["ask:T2:1"] }],
-    ["/api/lina/notices/read", { all: true }],
-  ]);
-  const source = new SyntheticSource();
-  const key = source.scene.board.notices.find((notice) => !notice.read)?.key ?? "";
-  expect(await source.readNotices({ keys: [key] })).toEqual({ ok: true, data: { ok: true, unread: 4 } });
-  expect(source.scene.board.counts.unread).toBe(4);
-  expect(await source.readNotices({ all: true })).toEqual({ ok: true, data: { ok: true, unread: 0 } });
+  const wait = (id: string) => source.scene.rows.find((row) => row.id === id);
+  expect(await source.answer("T2", { option: "없는 선택" })).toMatchObject({ ok: false, status: 400 });
+  expect(await source.answer("T2", { option: "금요일 오후" })).toMatchObject({ ok: true });
+  expect(wait("T2")).toMatchObject({ state: "done", on_person: false, wait: { answer: "금요일 오후", answered_by: "person" } });
+  expect(await source.answer("T2", { text: "네" })).toMatchObject({ ok: false, status: 409 });
+  expect(await source.answer("k-102-ask", { text: "  네, 여섯 자리까지요  " })).toMatchObject({ ok: true });
+  expect(wait("k-102-ask")).toMatchObject({ state: "done", wait: { answer: "네, 여섯 자리까지요" } });
+  expect(await source.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
 });
 
 test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart, the same on every run", async () => {
@@ -296,8 +201,8 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
     for (const _run of [1, 2]) {
       vi.setSystemTime(new Date("2026-03-02T09:00:00Z"));
       const source = new SyntheticSource();
-      const comments = source.scene.itemDetails.T4.comments.length;
-      const result = await source.talk("T4", { message: "  입력 폼 봐 주세요  " });
+      const row = source.scene.rows.find((each) => each.id === "k-101")!;
+      const result = await source.talk("k-101", { message: "  입력 폼 봐 주세요  ", after_this: false, images: [] });
       if (!result.ok) throw new Error("refused");
       const seen: TalkEvent[] = [];
       const reading = (async () => {
@@ -311,12 +216,11 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
       await reading;
       expect(seen.map((event) => event.event)).toEqual(["talk.started", "run.started", "message.started", ...TALK_REPLY_DELTAS.map(() => "assistant.delta"), "assistant.completed", "talk.carried", "run.completed", "done"]);
       const started = seen[0];
-      expect(started.event === "talk.started" && started.data).toMatchObject({ item: { id: "T4", title: "카드 입력 폼 다듬기" }, agent: source.scene.itemDetails.T4.agent });
+      expect(started.event === "talk.started" && started.data).toMatchObject({ item: { id: "k-101", title: row.title }, agent: row.doer ?? row.owner });
       const run = seen[1];
       expect(run.event === "run.started" && run.data.user_message).toEqual({ role: "user", content: "입력 폼 봐 주세요" });
       const completed = seen.find((event) => event.event === "assistant.completed");
       expect(completed?.event === "assistant.completed" && completed.data.content).toBe(TALK_REPLY_DELTAS.join(""));
-      expect(source.scene.itemDetails.T4.comments).toHaveLength(comments);
       runs.push(seen.map((event) => JSON.stringify(event)));
     }
     expect(runs[0]).toEqual(runs[1]);
@@ -327,19 +231,19 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
 
 test("the synthetic talk turn refuses like the core: one status per case", async () => {
   const cases = [
-    [new SyntheticSource({ talk: "busy" }), "T4", "안녕", 429, null],
-    [new SyntheticSource({ talk: "down" }), "T4", "안녕", 503, "gateway_unreachable"],
-    [new SyntheticSource({ talk: "none" }), "T4", "안녕", 409, "no_owning_agent"],
+    [new SyntheticSource({ talk: "busy" }), "k-101", "안녕", 429, null],
+    [new SyntheticSource({ talk: "down" }), "k-101", "안녕", 503, "gateway_unreachable"],
+    [new SyntheticSource({ talk: "none" }), "k-101", "안녕", 409, "no_owning_agent"],
     [new SyntheticSource(), "T404", "안녕", 404, "unknown_item"],
-    [new SyntheticSource(), "T4", "   ", 400, "empty_message"],
-    [new SyntheticSource(), "T4", "가".repeat(4001), 413, "message_too_long"],
+    [new SyntheticSource(), "k-101", "   ", 400, "empty_message"],
+    [new SyntheticSource(), "k-101", "가".repeat(4001), 413, "message_too_long"],
   ] as const;
   for (const [source, id, message, status, code] of cases) {
-    expect(await source.talk(id, { message })).toEqual({ ok: false, status, code });
+    expect(await source.talk(id, { message, after_this: false, images: [] })).toMatchObject({ ok: false, status, code });
   }
-  expect(chooseSource({ search: "?source=synthetic&talk=busy" }) instanceof SyntheticSource).toBe(true);
   const busy = chooseSource({ search: "?source=synthetic&talk=busy" });
-  expect(await busy.talk("T4", { message: "안녕" })).toEqual({ ok: false, status: 429, code: null });
+  expect(busy instanceof SyntheticSource).toBe(true);
+  expect(await busy.talk("k-101", { message: "안녕", after_this: false, images: [] })).toMatchObject({ ok: false, status: 429, code: null });
 });
 
 test("talk posts the message with the session token and reads the reply off the fetch body as server-sent events", async () => {
@@ -358,8 +262,8 @@ test("talk posts the message with the session token and reads the reply off the 
     });
     return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   }) as typeof fetch;
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a" });
-  const result = await source.talk("T1", { message: "안녕" });
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+  const result = await source.talk("T1", { message: "안녕", after_this: false, images: [] });
   if (!result.ok) throw new Error("refused");
   const events: TalkEvent[] = [];
   for await (const event of result.events) events.push(event);
@@ -367,11 +271,11 @@ test("talk posts the message with the session token and reads the reply off the 
   expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
   expect(calls[0].url).toBe("/api/lina/work/items/T1/talk");
   expect(calls[0].init.method).toBe("POST");
-  expect(calls[0].init.body).toBe('{"message":"안녕"}');
+  expect(calls[0].init.body).toBe('{"message":"안녕","after_this":false,"images":[]}');
   expect((calls[0].init.headers as Record<string, string>)["X-Hermes-Session-Token"]).toBe("token-a");
   expect((calls[0].init.headers as Record<string, string>).Accept).toBe("text/event-stream");
-  expect(await source.talk("busy", { message: "안녕" })).toEqual({ ok: false, status: 429, code: null });
-  expect(await source.talk("none", { message: "안녕" })).toEqual({ ok: false, status: 409, code: "no_owning_agent" });
+  expect(await source.talk("busy", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 429, code: null, message: null });
+  expect(await source.talk("none", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
 });
 
 const WRITTEN = { ok: true, changes: [{ path: "devices.workers.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
@@ -382,7 +286,7 @@ test("a settings write is a merge patch (or a bare rollback) with the ETag of th
     if (calls.at(-1)?.method === "GET") return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { ETag: tag } });
     return new Response(JSON.stringify(WRITTEN), { status: 200 });
   });
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a", basePath: "/core" });
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
   await source.read("settings");
   const patch = { devices: { workers: { "machine-a": { cap: 2, fast: null } } } };
   expect(await source.patchSettings(patch, "r3")).toEqual({ ok: true, data: WRITTEN });
@@ -392,20 +296,20 @@ test("a settings write is a merge patch (or a bare rollback) with the ETag of th
   await source.rollbackSettings("r4");
   expect(calls.slice(1).filter((call) => call.method !== "GET")).toEqual([
     {
-      url: "/core/api/lina/work/settings",
+      url: "/api/lina/work/settings",
       method: "PATCH",
       headers: { Accept: "application/json", "Content-Type": "application/merge-patch+json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r3-aaa"' },
       body: patch,
     },
     {
-      url: "/core/api/lina/work/settings/rollback",
+      url: "/api/lina/work/settings/rollback",
       method: "POST",
       headers: { Accept: "application/json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r4-bbb"' },
       body: undefined,
     },
   ]);
   // The read after a write sends the read's own tag, so the core answers with the new revision.
-  expect(calls[2]).toMatchObject({ method: "GET", url: "/core/api/lina/work/settings", headers: { "If-None-Match": '"r3-aaa"' } });
+  expect(calls[2]).toMatchObject({ method: "GET", url: "/api/lina/work/settings", headers: { "If-None-Match": '"r3-aaa"' } });
 });
 
 test("the settings, their history by limit and the OCX model list are read on the settings schema's urls", async () => {
@@ -418,9 +322,9 @@ test("the settings, their history by limit and the OCX model list are read on th
 });
 
 test("a refused settings write answers the core's status and detail: stale 412, invalid 422", async () => {
-  const stale = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "the settings changed since you read them (now r5): read again" }), { status: 412 })).fetchImpl });
+  const stale = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl });
   expect(await stale.patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again" });
-  const invalid = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "worker.default_runner: runner 'omo' is off", errors: [{ path: "worker.default_runner", message: "runner 'omo' is off" }] }), { status: 422 })).fetchImpl });
+  const invalid = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'omo' is off" } }), { status: 422 })).fetchImpl });
   expect(await invalid.rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'omo' is off" });
 });
 
@@ -494,7 +398,7 @@ test("restart and sign-in post to the device's routes with the session token", a
       status: url.endsWith("/sign-in") ? 202 : 200,
     });
   const { calls, fetchImpl } = recordingFetch(answer);
-  const source = new HttpSource({ fetch: fetchImpl, token: "token-a" });
+  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
   expect(await source.restartDevice("솔 방울", "worker")).toMatchObject({ ok: true, data: { action: "restart", state: "restarted" } });
   expect(await source.signInDevice("솔 방울", "글결")).toMatchObject({ ok: true, data: { action: "sign-in", state: "started" } });
   expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
@@ -504,39 +408,21 @@ test("restart and sign-in post to the device's routes with the session token", a
   expect(calls.every((call) => call.headers["X-Hermes-Session-Token"] === "token-a")).toBe(true);
 });
 
-test("sign-in waits, then the next devices read shows signingIn and the one after shows signed in", async () => {
+test("sign-in waits and answers started, refuses one already running, an unknown machine and an unknown runner; restart takes worker or proxy", async () => {
   const source = new SyntheticSource();
-  const machine = source.scene.devices.machines.find((item) => item.runners.some((cell) => cell.why === "sign_in"));
-  expect(machine).toBeTruthy();
-  const runner = machine?.runners.find((cell) => cell.why === "sign_in");
-  expect(runner).toBeTruthy();
-  await source.read("devices");
-  const started = Date.now();
-  const first = source.signInDevice(machine?.name ?? "", runner?.name ?? "");
-  expect(await source.signInDevice(machine?.name ?? "", runner?.name ?? "")).toMatchObject({ ok: false, status: 409 });
+  const machine = source.scene.devices.machines[0];
+  const runner = machine.runners[0].name;
+  const first = source.signInDevice(machine.name, runner);
+  expect(await source.signInDevice(machine.name, runner)).toMatchObject({ ok: false, status: 409 });
   expect(await first).toMatchObject({ ok: true, data: { action: "sign-in", state: "started" } });
-  expect(Date.now() - started).toBeGreaterThanOrEqual(150);
-  expect(runner).toMatchObject({ signingIn: false, signIn: "signed_out" });
-  const reading = await source.read("devices");
-  expect(reading.kind).toBe("data");
-  const pending = reading.kind === "data" ? reading.data.machines.find((item) => item.name === machine?.name)?.runners.find((cell) => cell.name === runner?.name) : undefined;
-  expect(pending).toMatchObject({ signingIn: true, signIn: "signed_out", why: "sign_in" });
-  expect(await source.signInDevice(machine?.name ?? "", runner?.name ?? "")).toMatchObject({ ok: false, status: 409 });
-  const done = await source.read("devices");
-  expect(done.kind).toBe("data");
-  const after = done.kind === "data" ? done.data.machines.find((item) => item.name === machine?.name)?.runners.find((cell) => cell.name === runner?.name) : undefined;
-  expect(after).toMatchObject({ signingIn: false, signIn: "signed_in", why: null, ready: true });
-  expect(await source.signInDevice(machine?.name ?? "", runner?.name ?? "")).toMatchObject({ ok: false, status: 409 });
-  const person = source.scene.devices.person[0];
-  expect(await source.signInDevice(person.name, runner?.name ?? "")).toMatchObject({ ok: false, status: 409 });
-  expect(await source.signInDevice("없는 기기", runner?.name ?? "")).toMatchObject({ ok: false, status: 404 });
-  expect(await source.restartDevice(machine?.name ?? "", "ocx")).toMatchObject({ ok: true, data: { action: "restart", state: "restarted" } });
+  expect(await source.signInDevice("없는 기기", runner)).toMatchObject({ ok: false, status: 404 });
+  expect(await source.signInDevice(machine.name, "없는 실행기")).toMatchObject({ ok: false, status: 404 });
+  expect(await source.restartDevice(machine.name, "proxy")).toMatchObject({ ok: true, data: { action: "restart", state: "restarted" } });
+  expect(await source.restartDevice("없는 기기", "worker")).toMatchObject({ ok: false, status: 404 });
   expect(source.deviceWrites).toEqual([
-    { device: machine?.name, action: "sign-in", runner: runner?.name },
-    { device: machine?.name, action: "restart", service: "ocx" },
+    { device: machine.name, action: "sign-in", runner },
+    { device: machine.name, action: "restart", service: "proxy" },
   ]);
-  expect((await source.read("devices")).kind).toBe("unchanged");
-  expect(await source.restartDevice(person.name, "worker")).toMatchObject({ ok: false, status: 409 });
 });
 
 test("a read that lands after another read of the same route keeps the data the first one brought", async () => {
@@ -552,14 +438,14 @@ test("a route read once with ensure is read again with the lists, so a resync le
   const source = new SyntheticSource();
   const store = new Store(source);
   await store.refresh();
-  store.ensure([["item", "T4"]]);
-  await vi.waitFor(() => expect(store.get("item", "T4")).toBeTruthy());
-  const before = store.get("item", "T4")?.comments.length ?? 0;
+  store.ensure([["item", "T2"]]);
+  await vi.waitFor(() => expect(store.get("item", "T2")).toBeTruthy());
+  expect(store.get("item", "T2")?.state).toBe("waiting");
   const otherDevice = new SyntheticSource({ scene: source.scene });
-  await otherDevice.comment("T4", { text: "다른 기기에서 쓴 댓글" });
-  expect(store.get("item", "T4")?.comments.length).toBe(before);
+  await otherDevice.answer("T2", { text: "다른 기기에서 한 답" });
+  expect(store.get("item", "T2")?.state).toBe("waiting");
   await store.refresh();
-  expect(store.get("item", "T4")?.comments.length).toBe(before + 1);
+  expect(store.get("item", "T2")?.state).toBe("done");
 });
 
 test("a route read once with ensure whose read failed is healable and is read again (lina-app#209)", async () => {
@@ -569,7 +455,7 @@ test("a route read once with ensure whose read failed is healable and is read ag
     get(target, key, receiver) {
       if (key !== "read") return Reflect.get(target, key, receiver);
       return (name: Parameters<SyntheticSource["read"]>[0], id?: string) => {
-        if (failing && name === "item" && id === "T4") return Promise.resolve({ kind: "failed", offline: false } as Awaited<ReturnType<SyntheticSource["read"]>>);
+        if (failing && name === "item" && id === "T2") return Promise.resolve({ kind: "failed", offline: false } as Awaited<ReturnType<SyntheticSource["read"]>>);
         return target.read(name, id);
       };
     },
@@ -577,13 +463,13 @@ test("a route read once with ensure whose read failed is healable and is read ag
   const store = new Store(source);
   await store.refresh();
   expect(store.healable()).toBe(false);
-  store.ensure([["item", "T4"]]);
-  await vi.waitFor(() => expect(store.status("item", "T4")).toBe("failed"));
+  store.ensure([["item", "T2"]]);
+  await vi.waitFor(() => expect(store.status("item", "T2")).toBe("failed"));
   expect(store.ensuredFailed()).toBe(true);
   expect(store.healable()).toBe(true);
   failing = false;
   await store.readFailed();
-  expect(store.status("item", "T4")).toBe("ok");
+  expect(store.status("item", "T2")).toBe("ok");
   expect(store.ensuredFailed()).toBe(false);
   expect(store.healable()).toBe(false);
 });
@@ -606,8 +492,8 @@ describe("a report image", () => {
     const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     try {
       const { calls, fetchImpl } = record(png);
-      const image = await new HttpSource({ fetch: fetchImpl, token: "token-a", basePath: "/core" }).reportImage("rep_5e1f0a7c2b90", 2);
-      expect(calls).toEqual([{ url: "/core/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Hermes-Session-Token": "token-a" }, credentials: "same-origin" }]);
+      const image = await new HttpSource({ fetch: fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
+      expect(calls).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Hermes-Session-Token": "token-a" }, credentials: "same-origin" }]);
       expect(calls[0].url).not.toContain("token");
       expect(image).toMatchObject({ ok: true, url: "blob:report-image-1" });
       expect(created).toHaveBeenCalledTimes(1);
@@ -629,7 +515,7 @@ describe("a report image", () => {
       const signIn = record(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } }));
       expect(await new HttpSource({ fetch: signIn.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
       const refused = record(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } }));
-      expect(await new HttpSource({ fetch: refused.fetchImpl, token: "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource({ fetch: refused.fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
       const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
       expect(await offline.reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 0 });
       expect(created).toHaveBeenCalledTimes(1);

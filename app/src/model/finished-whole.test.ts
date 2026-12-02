@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
-import type { BoardSnapshot, ItemList, WorkCardList } from "../api/client";
+import type { ItemList } from "../api/client";
 import { W } from "../words";
+import type { RecordView } from "./items";
 import { buildModel, cardCount, type CardSummary } from "./index";
 
 // lina-app#231 (QA round 22, the real hub): 완료 drew finished titles with a hole where a Latin word or a ref was cut
@@ -38,9 +39,9 @@ function finished(id: string, title: string, endedAt: number, extra: Partial<Hub
 }
 
 const items = { version: 1, at: NOW, errors: [], owner: { id: "owner", name: "가상주인" }, agents: [{ id: "ag-a", name: "가온" }], items: [] } as unknown as ItemList;
-const board = { version: 1, at: NOW, errors: [], cards: [], counts: { unread: 0 }, due: { overdue: [], today: [], week: [], later: [] }, inbox: { decide: [], mine: [] }, machines: [], notices: [], quota: [], writer: { state: "ok", lastSuccessAt: NOW } } as unknown as BoardSnapshot;
 
-const model = (rows: readonly HubRow[]) => buildModel({ board, items, cards: { cards: [...rows] } as WorkCardList, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
+const model = (rows: readonly HubRow[]) =>
+  buildModel({ record: { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, mine: [], dueRows: [] } as unknown as RecordView, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 
 /** Titles whose only drawable form is a cut, each leaving the hole shape the hub showed. */
 const HOLES: readonly [string, string, Partial<HubRow>?][] = [

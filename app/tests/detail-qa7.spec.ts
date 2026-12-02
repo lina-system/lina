@@ -19,7 +19,7 @@ const DETAILS: readonly { name: string; query: string; hash: string; prepare?: (
       }, LONG_OWN_TITLE);
     },
   },
-  { name: "stopped card", query: "&runs=ended", hash: "#/cards/k-108" },
+  { name: "stopped card", query: "", hash: "#/cards/k-103" },
   { name: "to-do with a due date", query: "", hash: "#/items/T3" },
   { name: "goal", query: "", hash: "#/goals/G2" },
 ];

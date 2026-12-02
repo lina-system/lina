@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, EVENTS_PATH, routePath, USAGE_RANGES, type ItemSummary, type RouteName } from "../src/api/client";
+import { agentTalkPath, EVENTS_PATH, EVENTS_TICKET_PATH, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 import { stripTop } from "./strip";
 
@@ -8,30 +8,26 @@ import { stripTop } from "./strip";
 const GOAL_ROWS = 28;
 // The app's service worker would fetch past page.route once it takes the page.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly RouteName[] = ["board", "items", "goals", "cards", "inbox", "devices", "quota", "modelsState", "checks", "settingsModels"];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 
 async function serveCore(page: Page): Promise<void> {
   const source = new SyntheticSource();
-  const items = source.scene.items.items as ItemSummary[];
-  const first = items.find((item) => item.kind === "goal" && item.agent === "ag-1")!;
-  const mine = items.filter((item) => item.kind === "goal" && item.agent === "ag-1").length;
+  const rows = source.scene.rows;
+  const first = rows.find((row) => row.kind === "goal" && row.owner === "ag-1")!;
+  const mine = rows.filter((row) => row.kind === "goal" && row.owner === "ag-1").length;
   for (let index = 0; index < GOAL_ROWS - mine; index += 1) {
     const words = ["검토 목록 정리", "배포 순서 맞추기", "문서 사이트 첫 화면 손보기", "알림 문구 다듬기와 설정 화면의 남은 항목 옮기기"];
-    items.push({ ...first, id: `GX${index + 1}`, title: `${words[index % words.length]} ${index + 1}단계`, state: index % 3 ? "in_progress" : "waiting", reason: index % 3 ? null : "review", due: null });
+    rows.push({ ...first, id: `GX${index + 1}`, conversation_id: `conv-GX${index + 1}`, title: `${words[index % words.length]} ${index + 1}단계`, state: index % 3 ? "running" : "waiting", due: null });
   }
   const bodies = new Map<string, unknown>();
-  for (const name of LIST_ROUTES) {
-    const result = await source.read(name);
-    if (result.kind === "data") bodies.set(routePath(name), result.data);
-  }
-  for (const range of USAGE_RANGES) {
-    const result = await source.read("usage", range);
-    if (result.kind === "data") bodies.set(routePath("usage", range), result.data);
+  for (const [name, id] of LIST_ROUTES) {
+    const result = await source.read(name, id);
+    if (result.kind === "data") bodies.set(routePath(name, id), result.data);
   }
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const path = `${url.pathname}${url.search}`;
-    if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "one-use" } });
+    if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     if (url.pathname === agentTalkPath("ag-1")) return route.fulfill({ json: { agent: "ag-1", session_id: null, messages: [] } });
     if (url.pathname.startsWith("/api/lina/agents/")) return route.fulfill({ json: { agent: "", session_id: null, messages: [] } });
     const body = bodies.get(path) ?? bodies.get(url.pathname);

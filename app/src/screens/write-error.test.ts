@@ -28,7 +28,7 @@ const CORE: readonly (readonly [number, string, string])[] = [
 ];
 
 test.each(CORE)("the core's %i %s reads as one short line", (status, detail, line) => {
-  expect(writeError("comment", { ok: false, status, detail })).toBe(line);
+  expect(writeError("answer", { ok: false, status, detail })).toBe(line);
 });
 
 test("every refusal line is short: at most six words", () => {
@@ -36,12 +36,10 @@ test("every refusal line is short: at most six words", () => {
 });
 
 test("a 429 reads as too many writes whatever its detail; an unknown 409 reads by its action; anything else reads one neutral line, never the core's text (lina-app#154)", () => {
-  expect(writeError("done", { ok: false, status: 429, detail: null })).toBe(W.errTooMany);
-  expect(writeError("undo", { ok: false, status: 409, detail: "something new" })).toBe(W.errUndoExpired);
-  expect(writeError("read", { ok: false, status: 503, detail: "quota: quota source did not answer" })).toBe("저장하지 못함 · 다시 시도");
-  expect(writeError("comment", { ok: false, status: 400, detail: "due must be YYYY-MM-DD, not 12월 1일" })).toBe("저장하지 못함 · 다시 시도");
-  expect(writeError("comment", { ok: false, status: 409, detail: "기록이 읽기 전용이다" })).toBe("저장하지 못함 · 다시 시도");
-  expect(writeError("comment", { ok: false, status: 0, detail: null })).toBe(W.writeFailed);
+  expect(writeError("answer", { ok: false, status: 429, detail: null })).toBe(W.errTooMany);
+  expect(writeError("answer", { ok: false, status: 400, detail: "due must be YYYY-MM-DD, not 12월 1일" })).toBe("저장하지 못함 · 다시 시도");
+  expect(writeError("answer", { ok: false, status: 409, detail: "기록이 읽기 전용이다" })).toBe(W.errNoDecision);
+  expect(writeError("answer", { ok: false, status: 0, detail: null })).toBe(W.writeFailed);
 });
 
 test("a device refusal reads by status and never shows the core's line", () => {
@@ -53,7 +51,7 @@ test("a device refusal reads by status and never shows the core's line", () => {
   expect(writeError("device", { ok: false, status: 502, detail: "the node refused" })).toBe(W.deviceRefused);
   expect(writeError("device", { ok: false, status: 400, detail: "service must be worker or ocx" })).toBe(W.writeFailed);
   expect(writeError("device", { ok: false, status: 500, detail: null })).toBe(W.writeFailed);
-  expect(writeError("comment", { ok: false, status: 429, detail: "not the owner's device" })).toBe(W.errTooMany);
+  expect(writeError("answer", { ok: false, status: 429, detail: "not the owner's device" })).toBe(W.errTooMany);
 });
 
 /**
@@ -62,19 +60,19 @@ test("a device refusal reads by status and never shows the core's line", () => {
  * `admission_conflict` or null), and a busy gateway answers 429. The messages are made up.
  */
 const REFUSED_TURNS: readonly (readonly [string, number, string, string])[] = [
-  ["the core's no owning agent", 409, JSON.stringify({ error: { code: "no_owning_agent", message: "no agent owns T9" } }), W.talkNoAgent],
-  ["the gateway's admission conflict", 409, JSON.stringify({ error: { message: "a turn is already running in this conversation", type: "invalid_request_error", param: null, code: "admission_conflict" } }), W.talkBusy],
-  ["a gateway 409 with no code", 409, JSON.stringify({ error: { message: "conflict", type: "invalid_request_error", param: null, code: null } }), W.talkBusy],
+  ["the core's no owning agent", 409, JSON.stringify({ error: { code: "no_owning_agent", message: "no agent owns T9" } }), "no agent owns T9"],
+  ["the gateway's admission conflict", 409, JSON.stringify({ error: { message: "a turn is already running in this conversation", type: "invalid_request_error", param: null, code: "admission_conflict" } }), "a turn is already running in this conversation"],
+  ["a gateway 409 with no code", 409, JSON.stringify({ error: { message: "conflict", type: "invalid_request_error", param: null, code: null } }), "conflict"],
   ["a 409 with no body", 409, "", W.talkBusy],
-  ["the gateway's rate limit", 429, JSON.stringify({ error: { message: "too many runs at once", type: "rate_limit_error", param: null, code: "rate_limit_exceeded" } }), W.talkBusy],
+  ["the gateway's rate limit", 429, JSON.stringify({ error: { message: "too many runs at once", type: "rate_limit_error", param: null, code: "rate_limit_exceeded" } }), "too many runs at once"],
   ["a 429 in plain text", 429, "gateway busy", W.talkBusy],
-  ["a gateway 500", 500, JSON.stringify({ error: { message: "internal error", type: "server_error", param: null, code: null } }), W.saveFailed],
-  ["a 400 the window does not know", 400, JSON.stringify({ error: { message: "bad request", type: "invalid_request_error", param: "message", code: "invalid_value" } }), W.saveFailed],
+  ["a gateway 500", 500, JSON.stringify({ error: { message: "internal error", type: "server_error", param: null, code: null } }), "internal error"],
+  ["a 400 the window does not know", 400, JSON.stringify({ error: { message: "bad request", type: "invalid_request_error", param: "message", code: "invalid_value" } }), "bad request"],
 ];
 
-test.each(REFUSED_TURNS)("a refused turn, %s (%i), reads by the body's code, not by the status alone", async (_name, status, body, line) => {
-  const source = new HttpSource({ fetch: (async () => new Response(body || null, { status })) as typeof fetch, token: "token-a" });
-  const result = await source.agentTalk("ag-x", { message: "가짜 메시지" });
+test.each(REFUSED_TURNS)("a refused turn, %s (%i), reads the core's own message, else by status", async (_name, status, body, line) => {
+  const source = new HttpSource({ fetch: (async () => new Response(body || null, { status })) as typeof fetch, token: () => "token-a" });
+  const result = await source.agentTalk("ag-x", { message: "가짜 메시지", after_this: false, images: [] });
   if (result.ok) throw new Error("not refused");
   expect(talkError(result)).toBe(line);
 });

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { EVENTS_PATH, routePath, USAGE_RANGES, type RouteName } from "../src/api/client";
+import { EVENTS_PATH, EVENTS_TICKET_PATH, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#172: UI QA round 9. The hub's done conditions run up to 90 characters, so the synthetic scene is served
@@ -9,9 +9,9 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 test.use({ serviceWorkers: "block", colorScheme: "dark" });
 test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
 
-const LIST_ROUTES: readonly RouteName[] = ["board", "items", "goals", "cards", "inbox", "devices", "quota", "modelsState", "checks", "settingsModels"];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 const LONGER = " 그리고 휴대폰 폭과 넓은 창에서 같은 순서로 다시 확인하기";
-const LONG_KEYS = new Set(["title", "doneCondition"]);
+const LONG_KEYS = new Set(["title", "direction"]);
 const VERIFY = "../.agents/skills/verify-lina-app/scripts/verify.mjs";
 
 function lengthen(value: unknown): unknown {
@@ -23,17 +23,13 @@ function lengthen(value: unknown): unknown {
 async function serveCore(page: Page): Promise<void> {
   const source = new SyntheticSource();
   const bodies = new Map<string, unknown>();
-  for (const name of LIST_ROUTES) {
-    const result = await source.read(name);
-    if (result.kind === "data") bodies.set(routePath(name), lengthen(result.data));
-  }
-  for (const range of USAGE_RANGES) {
-    const result = await source.read("usage", range);
-    if (result.kind === "data") bodies.set(routePath("usage", range), result.data);
+  for (const [name, id] of LIST_ROUTES) {
+    const result = await source.read(name, id);
+    if (result.kind === "data") bodies.set(routePath(name, id), lengthen(result.data));
   }
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "one-use" } });
+    if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     const body = bodies.get(`${url.pathname}${url.search}`) ?? bodies.get(url.pathname);
     return body === undefined ? route.fulfill({ status: 404, json: { detail: "not found" } }) : route.fulfill({ json: body });
   });

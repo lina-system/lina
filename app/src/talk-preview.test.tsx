@@ -15,8 +15,8 @@ class HeldHistory extends SyntheticSource {
 
   constructor() {
     super({ now: Math.floor(Date.now() / 1000) });
-    const agents = this.scene.items.agents;
-    for (let index = agents.length; index < 9; index += 1) agents.push({ id: `ag-${index + 1}`, name: `에이전트${index + 1}` });
+    const agents = this.scene.agents.agents;
+    for (let index = agents.length; index < 9; index += 1) agents.push({ id: `ag-${index + 1}`, name: `에이전트${index + 1}`, reviewer: false, specialty: "" });
   }
 
   override async agentTalkHistory(agent: string) {

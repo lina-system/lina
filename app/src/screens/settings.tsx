@@ -10,6 +10,7 @@ import {
   CAP_MIN,
   defaultRunner,
   devicesOf,
+  EFFORTS,
   effortOf,
   effortWord,
   findModel,
@@ -496,7 +497,12 @@ function Pending() {
 /** 설정: the work settings in grouped rows, each control saving as it changes. */
 export function SettingsScreen() {
   const { edits } = useSettings();
-  if (!edits.view) return <Pending />;
+  if (!edits.view)
+    return (
+      <div class="list settings" data-testid="screen-settings">
+        <Pending />
+      </div>
+    );
   // The revision is the core's record id: never drawn, kept on the screen for tests and the verify drivers.
   return (
     <div class="list settings" data-testid="screen-settings" data-revision={edits.view.revision.id}>
@@ -555,7 +561,7 @@ function RunnerPage({ name }: { name: string }) {
   const runner = new Map(runnerTable(settings)).get(name);
   if (!runner) return <p class="empty">{W.notFound}</p>;
   const key = (field: string) => `runner:${name}:${field}`;
-  const effort = effortOf(runner.model, settings, models);
+  const effort = effortOf(runner.model, settings);
   return (
     <>
       <Group label={runnerName(name, settings)}>
@@ -577,16 +583,16 @@ function RunnerPicker({ name, field }: { name: string; field: string }) {
   if (!runner) return <p class="empty">{W.notFound}</p>;
   const key = `runner:${name}:${field}`;
   const save = (fields: Partial<Record<keyof SettingsRunner, unknown>>) => edits.change(key, runnerPatch(settings, name, fields));
-  if (field === "model") return <PickerBody error={edits.error(key)}><ModelList value={runner.model} choose={(model) => save({ model: pickModel(model, runner.model, settings) })} /></PickerBody>;
+  if (field === "model") return <PickerBody error={edits.error(key)}><ModelList value={runner.model} choose={(model) => save({ model: pickModel(model) })} /></PickerBody>;
   if (field === "fallback") return <PickerBody error={edits.error(key)}><ModelList value={runner.fallback_model} choose={(model) => save({ fallback_model: modelValue(model, null) })} followDefault={() => save({ fallback_model: null })} /></PickerBody>;
   if (field === "effort") {
     const model = findModel(parseModel(runner.model, settings), models);
-    const chosen = effortOf(runner.model, settings, models);
-    if (!model?.efforts.length) return <p class="empty">{W.empty}</p>;
+    const chosen = effortOf(runner.model, settings);
+    if (!model) return <p class="empty">{W.empty}</p>;
     return (
       <PickerBody error={edits.error(key)}>
         <Group label={W.effort}>
-          {model.efforts.map((effort) => (
+          {EFFORTS.map((effort) => (
             <ChoiceRow key={effort} title={effortWord(effort)} chosen={effort === chosen} disabled={locked} onChoose={() => save({ model: modelValue(model, effort) })} />
           ))}
         </Group>
@@ -636,7 +642,7 @@ function FallbackPicker() {
   const value = settings.worker?.models?.fallback;
   return (
     <PickerBody error={edits.error("fallback")}>
-      <ModelList value={value} choose={(model) => edits.change("fallback", { worker: { models: { fallback: pickModel(model, value, settings) } } })} />
+      <ModelList value={value} choose={(model) => edits.change("fallback", { worker: { models: { fallback: pickModel(model) } } })} />
     </PickerBody>
   );
 }

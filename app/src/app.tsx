@@ -3,14 +3,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import type { AppLabel } from "./data/http-source";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
-import { newestFirst, SLOW_ROUTES, useClock, useStore, type Store, type Want } from "./data/store";
-import { buildModel, runRow, type Model } from "./model";
+import { SLOW_ROUTES, useClock, useStore, type Store, type Want } from "./data/store";
+import { buildModel, type Model } from "./model";
 import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, tabRoot, TABS, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, RunningScreen, StatusScreen, TodayScreen } from "./screens/lists";
 import { AgentCard, AgentTalk, TalkAgents, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
-import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen, RoundScreen, roundRunId, RunScreen, workerTitle } from "./screens/details";
+import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
@@ -69,16 +69,6 @@ export function titleOf(route: Route, model: Model, store: Store): string {
       return model.cards.get(route.id)?.name ?? W.cards;
     case "group":
       return groupOf(route, model, store)?.name ?? W.done;
-    case "run": {
-      const run = model.runs.get(route.id);
-      // A card's worker run reads its card's title: the core serves none of its own (lina-app#61, #128).
-      const cardId = model.runOwner.get(route.id) ?? store.get("record", route.id)?.cardId;
-      return run ? runRow(run).name : cardId ? workerTitle(model, cardId) : W.cards;
-    }
-    case "round": {
-      const id = roundRunId(store, route.card, route.n);
-      return id ? titleOf({ name: "run", id }, model, store) : workerTitle(model, route.card);
-    }
     case "report":
       return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
   }
@@ -95,35 +85,15 @@ function wantsFor(route: Route, store: Store): Want {
     case "group":
       return route.goal ? wantsFor({ name: "goal", id: route.goal }, store) : [];
     case "goal":
-    case "item": {
-      const detail = store.get("item", route.id);
-      const goalCards = new Set((store.get("goals")?.goals ?? []).map((goal) => goal.id));
-      return [["item", route.id], ...(detail?.workCards ?? []).filter((id) => goalCards.has(id)).map((id) => ["goal", id] as const)];
-    }
-    case "card": {
-      // A card's detail and the records of its worker runs (the timeline). The record of the run seen last comes first
-      // and alone: on a long card each run may serve the card's whole record again, 110 reads of 300 kB that the history
-      // waited for on a phone (lina-app#232). The others are asked once it is in, newest first: the store reads a few at
-      // a time in that order, and each adds under the history that stands (lina-app#253).
-      const runs = newestFirst(store.get("card", route.id)?.workerRuns ?? []);
-      const records = runs.length && store.status("record", runs[0]) === "pending" ? [runs[0]] : runs;
-      // The reports that belong to the card stand in its detail as cards (lina-app#50).
-      return [["card", route.id], ["reports", route.id], ...records.map((id) => ["record", id] as const)];
-    }
-    case "run": {
-      // The card that started the run, named by its record: a run page opened on its own still finds its card.
-      const cardId = store.get("record", route.id)?.cardId;
-      return cardId ? [["record", route.id], ["card", cardId]] : [["record", route.id]];
-    }
-    case "round": {
-      // The card names which worker run stands at the place, then that run's record is read.
-      const id = roundRunId(store, route.card, route.n);
-      return id ? [["card", route.card], ["record", id]] : [["card", route.card]];
-    }
+    case "item":
+      return [["item", route.id]];
+    case "card":
+      // The card's own row, and the reports that belong to it stand in its detail as cards (lina-app#50).
+      return [["item", route.id], ["reports", route.id]];
     case "report":
       return [["report", reportKey(route.id, route.version)]];
     case "status":
-      // Its machines, quota, usage, OCX's state and checks are drawn on its first screen, so they come with the lists.
+      // Its machines, OCX's state and checks are drawn on its first screen, so they come with the lists.
       return SLOW_ROUTES.filter(([name]) => name !== "settingsModels");
     case "settings":
     case "setting": {
@@ -132,41 +102,6 @@ function wantsFor(route: Route, store: Store): Want {
     }
     default:
       return [];
-  }
-}
-
-/**
- * Screens that list or count every finished card (완료, 오늘, an agent and its 대화 card, a goal's or to-do's cards, the
- * goals whose lines fold their cards (lina-app#237), a finished card's fold) read them all; the work tab reads the newest
- * few (lina-app#186). A card the list does not hold may be a finished one not read yet.
- */
-function readsEveryFinished(route: Route, store: Store): boolean {
-  if (WORK_ONLY) return false;
-  switch (route.name) {
-    case "goals":
-    case "done":
-    case "today":
-    case "agent":
-    case "talk":
-    case "goal":
-    case "item":
-    case "group":
-      return true;
-    case "card":
-    case "round": {
-      if (store.status("cards") === "pending") return false;
-      const id = route.name === "round" ? route.card : route.id;
-      const card = store.get("cards")?.cards.find((each) => each.id === id);
-      return card === undefined || card.state === "done";
-    }
-    case "run": {
-      // A run's page names its card and links to it: an older finished card the page does not hold is read first.
-      const cardId = store.get("record", route.id)?.cardId;
-      if (cardId === undefined || store.status("cards") === "pending") return false;
-      return !store.get("cards")?.cards.some((each) => each.id === cardId);
-    }
-    default:
-      return false;
   }
 }
 
@@ -182,8 +117,6 @@ function Screen({ route }: { route: Route }) {
       case "agent":
       case "card":
       case "group":
-      case "run":
-      case "round":
       case "report":
         return <RunningScreen />;
     }
@@ -231,10 +164,6 @@ function Screen({ route }: { route: Route }) {
       return <CardScreen id={route.id} />;
     case "group":
       return <GroupScreen route={route} />;
-    case "run":
-      return <RunScreen id={route.id} />;
-    case "round":
-      return <RoundScreen card={route.card} n={route.n} />;
     case "report":
       return <PanelReport id={route.id} version={route.version} />;
   }
@@ -474,7 +403,6 @@ function noticeHref(model: Model, target: string): string {
     return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: target }) : href({ name: "home" });
   }
   if (model.cards.has(target)) return href({ name: "card", id: target });
-  if (model.runs.has(target)) return href({ name: "run", id: target });
   const item = model.items.get(target);
   return href({ name: item?.kind === "goal" ? "goal" : "item", id: target });
 }
@@ -498,14 +426,8 @@ export function InstallLabel() {
   );
 }
 
-/**
- * The bell: the badge is the core's unread count, the dialog lists the notices with read ones dimmed. Choosing a
- * notice opens its item and marks it read on the core; 모두 읽음 marks them all. Read marks live on the core only,
- * so every device shows the same number after its next refresh.
- */
+/** The bell: its dialog holds this device's push switch. The core serves no notices and no read marks. */
 export function Bell() {
-  const { model } = useApp();
-  const actions = useActions();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -520,57 +442,22 @@ export function Bell() {
       document.removeEventListener("keydown", close);
     };
   }, [open]);
-  const marking = model.notices.filter((notice) => !notice.read && actions.isRead(notice.key, false)).length;
-  const count = Math.max(0, model.counts.unread - marking);
   return (
     <div class="bell" ref={ref}>
-      <button type="button" class="tool" aria-label={count ? `${W.bell} ${count}` : W.bell} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} data-testid="bell">
+      <button type="button" class="tool" aria-label={W.bell} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} data-testid="bell">
         <BellIcon />
-        {count ? (
-          <span class="badge" data-testid="bell-count">
-            {count}
-          </span>
-        ) : null}
       </button>
       {open ? <div class="sheet-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
       {open ? (
         <div class="popover" role="dialog" aria-label={W.bell} data-testid="notices">
           <div class="popover-bar">
-            <h2 class="popover-title" data-testid="unread-count">
-              {W.unread(count)}
-            </h2>
+            <h2 class="popover-title">{W.bell}</h2>
             <div class="popover-tools">
-              <button type="button" class="text-button" disabled={!count || actions.busy("notices")} onClick={() => void actions.readNotices("all")} data-testid="read-all">
-                {W.readAll}
-              </button>
               <button type="button" class="text-button is-plain" onClick={() => setOpen(false)} data-testid="close-notices">
                 {W.close}
               </button>
             </div>
           </div>
-          <ul class="rows" aria-label={W.bell}>
-            {model.notices.map((notice) => {
-              const read = actions.isRead(notice.key, notice.read);
-              return (
-                <li key={notice.key} class={`row notice-row${read ? " is-read" : ""}`} data-testid="row" data-read={read ? "true" : "false"}>
-                  <a
-                    href={noticeHref(model, notice.target)}
-                    onClick={(event) => {
-                      setOpen(false);
-                      if (!read) void actions.readNotices([notice.key]);
-                      linkClick(event);
-                    }}
-                  >
-                    <span class={read ? "notice-dot" : "notice-dot is-unread"} aria-hidden="true" />
-                    <span class="lines">
-                      <span class="title">{notice.line}</span>
-                    </span>
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-          {actions.noticesError ? <p class="write-error notice-error" role="alert" data-testid="write-error">{actions.noticesError}</p> : null}
           <PushRow />
         </div>
       ) : null}
@@ -975,27 +862,21 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   latest.current = model;
   const push = usePushFor(store.source, host, store.painted, (request) => {
     navigate(pushHref(latest.current, request));
-    // A reply's tag is the key the core read-marks, which closes that notification on every device. Opening a
-    // decision, a stopped card or a question sends nothing: those close when the owner answers or retries.
-    if (request.kind === "reply" && request.tag) void actions.readNotices([request.tag]);
   });
 
   useEffect(() => {
     // A new window opened from a notification carries the tag in `?open=`, because the worker may have restarted
-    // before this page loaded. Read it once and drop it, so a reload does not mark the reply again.
+    // before this page loaded. Drop it, so a reload does not carry it again.
     const url = new URL(window.location.href);
-    const tag = url.searchParams.get("open");
-    if (tag === null) return;
+    if (url.searchParams.get("open") === null) return;
     url.searchParams.delete("open");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-    if (tag.startsWith("reply:")) void actions.readNotices([tag]);
-  }, [actions]);
+  }, []);
 
   // Before the first paint, not after it (lina-app#186): the reads leave while the browser draws the empty screen.
   useLayoutEffect(() => startLive(store), [store]);
   useLayoutEffect(() => {
     store.want(wantsFor(nav.route, store));
-    if (readsEveryFinished(nav.route, store)) void store.showFinished(true);
   }, [nav.hash, version]);
   useEffect(() => {
     if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false);

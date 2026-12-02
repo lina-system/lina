@@ -11,6 +11,11 @@ const version = readVersion();
 export const BASE = "/app/";
 
 const WORK_ONLY = process.env.VITE_LINA_MODE === "work";
+
+// The built app and the core share one origin, the core under /api/lina. For local runs and browser QA the dev and
+// preview servers pass /api/lina on to a local core: LINA_CORE_URL, else this default.
+const CORE = process.env.LINA_CORE_URL || "http://localhost:8642";
+const PROXY = { "/api/lina": { target: CORE, changeOrigin: true, ws: true } };
 const APP_NAME = WORK_ONLY ? "LINA 작업" : "LINA";
 
 /** Stamps the work-only install name into index.html and the web manifest. The default build leaves both as "LINA". */
@@ -49,6 +54,8 @@ function linaModePlugin(): Plugin {
 export default defineConfig({
   base: BASE,
   plugins: [preact(), linaModePlugin()],
+  server: { proxy: PROXY },
+  preview: { proxy: PROXY },
   define: {
     __APP_VERSION__: JSON.stringify(version),
     __LINA_WORK_ONLY__: JSON.stringify(WORK_ONLY),

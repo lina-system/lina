@@ -9,9 +9,6 @@ import { SyntheticSource } from "./data/synthetic-source";
 // question and answer, the history is in time order with no tags or repeated state words, the kind is never guessed
 // as 코드, and a goal opened in 대화 adds no second talk box.
 
-const MIN = 60;
-const TIME = "(?:어제 |\\d+월 \\d+일 )?(\\d\\d):(\\d\\d)";
-const LINE = new RegExp(`^${TIME} · `);
 
 function setWide(wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -36,23 +33,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const scene = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000), endedRuns: true });
+const scene = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
 
-/** As the real hub serves its board: every work card read-only, and a question on k-112, the card waiting on the owner. */
-function readOnlyScene(): SyntheticSource {
-  const { scene: base } = scene();
-  const cards = base.cards.cards.map((card) => ({ ...card, readOnly: true }));
-  const cardDetails = Object.fromEntries(Object.entries(base.cardDetails).map(([id, detail]) => [id, { ...detail, readOnly: true }]));
-  const inbox = { ...base.inbox, questions: [...base.inbox.questions, { ...base.inbox.questions[0], cardId: "k-112", commentId: 9 }] };
-  return new SyntheticSource({ now: base.now, scene: { ...base, cards: { cards }, cardDetails, inbox } });
-}
 
-/** Seconds since midnight of a history line's time, for checking the order. */
-function clock(line: string): number {
-  const match = LINE.exec(line);
-  if (!match) throw new Error(`no time on ${JSON.stringify(line)}`);
-  return Number(match[1]) * 60 + Number(match[2]);
-}
 
 test("item 1: the head reads the name of the row that was tapped; the card's own title is the line under it when it differs", async () => {
   const view = await open("#/running", scene());
@@ -75,96 +58,7 @@ test("item 1: the head reads the name of the row that was tapped; the card's own
   expect(differs).toBeGreaterThan(0);
 });
 
-test("item 2: a read-only card has no line saying so (G138), and makes no claim that the owner must act", async () => {
-  const view = await open("#/cards/k-112", readOnlyScene());
-  const card = within(await frame(view));
-  expect(card.queryByTestId("read-only")).toBeNull();
-  expect(view.getByTestId("detail-frame").textContent).not.toContain("읽기 전용");
-  expect(card.getByTestId("decision").textContent).toContain("카드 번호를 앞 여섯 자리까지 표시할지 결정 필요");
-  expect(card.queryByRole("textbox")).toBeNull();
-  const state = view.getByTestId("detail-frame").querySelector(".detail-head [data-testid=state]")?.textContent ?? "";
-  expect(state).toBe("중단됨");
-  expect(view.getByTestId("detail-frame").textContent).not.toMatch(/칸반|확인 필요|피드백 대기/);
-});
 
-test("item 2: a writable card waiting on the owner keeps its answer box and its words of why it waits", async () => {
-  const view = await open("#/cards/k-112", scene());
-  const card = within(await frame(view));
-  expect(card.getByTestId("card-answer")).toBeTruthy();
-  expect(view.getByTestId("detail-frame").querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 결정 대기");
-});
-
-/** T2 as the real core serves it after the owner answered: still waiting on a decision, the decision answered, the answer stored as a comment of kind answer. */
-function answeredScene(): { source: SyntheticSource; answeredAt: number } {
-  const { scene: base } = scene();
-  const answeredAt = base.now - 20 * MIN;
-  const T2 = base.itemDetails.T2;
-  const itemDetails = {
-    ...base.itemDetails,
-    T2: { ...T2, state: "waiting" as const, reason: "decision", decision: T2.decision ? { ...T2.decision, answered: true, cid: "n9" } : null, comments: [...T2.comments, { cid: "n9", by: base.items.owner?.id ?? "owner", at: answeredAt, text: "금요일 오후", status: "open" as const, kind: "answer" as const, replies: [] }] },
-  };
-  return { source: new SyntheticSource({ now: base.now, scene: { ...base, itemDetails } }), answeredAt };
-}
-
-test("item 3: an answered decision reads 답함 with the answer's time; its question and answer show together; the history has 질문에 답함", async () => {
-  const { source } = answeredScene();
-  const view = await open("#/items/T2", source);
-  const item = await frame(view);
-  const head = item.querySelector(".detail-head .sub")?.textContent ?? "";
-  expect(head).toBe("답함 · 20분 전");
-  expect(head).not.toContain("결정 필요");
-  const answered = within(item).getByTestId("decision-answered");
-  expect(answered.querySelector(".box-head")?.textContent).toBe("질문 · 답");
-  expect(answered.textContent).toContain("배포를 금요일 오후에 할지 결정 필요");
-  expect(answered.textContent).toContain("금요일 오후");
-  expect(within(item).queryByTestId("decision")).toBeNull();
-  expect(within(item).queryByTestId("decision-answer")).toBeNull();
-  const history = [...within(item).getByTestId("item-history").querySelectorAll("[data-testid=history-row]")].map((row) => row.textContent ?? "");
-  expect(history.filter((line) => line.replace(LINE, "") === "질문에 답함")).toHaveLength(1);
-  for (const line of history) expect(line).toMatch(LINE);
-});
-
-/**
- * Comments as the real hub served one card (round 5; ids and roles in their shape, none real): bracket tags with a
- * role and a time, a whole sentence in brackets, a worker's 완료 four times in one minute, out of time order, and a
- * sentence holding another time than its own.
- */
-function noisyComments(now: number) {
-  const at = (minutesAgo: number) => Math.floor(now - minutesAgo * MIN);
-  const rows: [number, string, string][] = [
-    [30, "worker-a", "완료"],
-    [30, "worker-a", "완료"],
-    [31, "worker-a", "[검토자 02:21 결정] 배포는 금요일 오후로 함."],
-    [30, "worker-a", "완료"],
-    [30, "worker-a", "완료"],
-    [45, "worker-a", "[작업자 04:40 코드 반영 끝, 시험 통과]"],
-    [44, "worker-a", "[작업자 04:41 문구 정리, 화면 확인]"],
-    [12, "worker-a", "22:45 기준으로 문구를 다시 확인함."],
-    [60, "worker-a", "첫 화면 문구를 짧게 고쳤어요."],
-    [59, "worker-a", "두 번째 화면도 같이 맞췄어요."],
-  ];
-  return rows.map(([ago, author, body], index) => ({ id: 300 + index, author, body, createdAt: at(ago) }));
-}
-
-test("item 4: a card's history is in time order, with no bracket tags, no repeated state word, dropped comments folded once and no time inside a sentence", async () => {
-  // The lines are compared by clock time alone, so the day is pinned to noon: just after midnight the older lines fall on
-  // the day before and read later on the clock (the CI run at 00:12 UTC failed on that).
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 10, 16, 12, 0, 0));
-  const { scene: base } = scene();
-  const cardDetails = { ...base.cardDetails, "k-103": { ...base.cardDetails["k-103"], comments: noisyComments(base.now) } };
-  const view = await open("#/cards/k-103", new SyntheticSource({ now: base.now, scene: { ...base, cardDetails } }));
-  await frame(view);
-  const lines = within(view.getByTestId("card-comments"))
-    .getAllByTestId("history-row")
-    .map((row) => row.textContent ?? "");
-  const texts = lines.map((line) => line.replace(LINE, ""));
-  // A sentence holding a time of day is not drawn, never drawn without its time (lina-app#226): it folds. The same state
-  // word in a row is one line with its count (lina-app#236).
-  expect(texts).toEqual(["접힌 댓글", "완료 ×4", "배포는 금요일 오후로 함.", "접힌 댓글 2건", "두 번째 화면도 같이 맞췄어요.", "첫 화면 문구를 짧게 고쳤어요."]);
-  for (let index = 1; index < lines.length; index += 1) expect(clock(lines[index]), lines.join(" | ")).toBeLessThanOrEqual(clock(lines[index - 1]));
-  for (const text of texts) expect(text).not.toMatch(/^\[|\d\d:\d\d/);
-});
 
 test("item 5: a card with no kind of its own shows no kind in its head, never 코드; a documents card keeps 문서", async () => {
   const plain = await open("#/cards/k-101", scene());

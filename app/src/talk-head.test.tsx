@@ -13,7 +13,7 @@ async function open(hash: string, wide: boolean) {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   const view = render(<App store={new Store(source)} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return { view, agents: source.scene.items.agents };
+  return { view, agents: source.scene.agents.agents };
 }
 
 /** The bar the window's head stands in: the phone's navbar, the wide window's toolbar. */
@@ -58,38 +58,4 @@ test("an agent without the picture flag gets the letter circle and no image requ
   fireEvent.click(rows[1].querySelector("a") as HTMLElement);
   await waitFor(() => expect(within(bar(view, false)).getByTestId("agent-talk-name").textContent).toBe(agents[1].name));
   expect(bar(view, false).querySelector("img")).toBeNull();
-});
-
-test("a core served under a base path gets the picture from under that path", async () => {
-  vi.stubGlobal("__HERMES_BASE_PATH__", "/core/");
-  try {
-    const { view } = await open("#/talk/ag-1", false);
-    const img = await waitFor(() => {
-      const found = bar(view, false).querySelector(".talk-head > .mark img");
-      expect(found).toBeTruthy();
-      return found as HTMLImageElement;
-    });
-    expect(img.getAttribute("src")).toBe("/core/api/lina/agents/ag-1/avatar");
-  } finally {
-    vi.stubGlobal("__HERMES_BASE_PATH__", undefined);
-  }
-});
-
-// Last: a picture that failed is remembered for the page, so later marks of that agent stay the letter circle.
-test("an agent the people list gives a picture draws it in its mark; a picture that fails leaves the letter circle in the same place", async () => {
-  const { view, agents } = await open("#/talk/ag-1", false);
-  const mark = await waitFor(() => {
-    const found = bar(view, false).querySelector(".talk-head > .mark");
-    expect(found?.querySelector("img")).toBeTruthy();
-    return found as HTMLElement;
-  });
-  const img = mark.querySelector("img") as HTMLImageElement;
-  expect(img.getAttribute("src")).toBe("/api/lina/agents/ag-1/avatar");
-  expect(img.getAttribute("alt")).toBe("");
-  // The letter is drawn under the picture, so the circle is there before it loads and after it fails.
-  expect(mark.textContent).toBe(Array.from(agents[0].name)[0].toUpperCase());
-  fireEvent.error(img);
-  await waitFor(() => expect(mark.querySelector("img")).toBeNull());
-  expect(mark.textContent).toBe(Array.from(agents[0].name)[0].toUpperCase());
-  expect(mark.isConnected).toBe(true);
 });

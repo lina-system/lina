@@ -29,19 +29,10 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "goals", hash: "#/goals" },
   { id: "goal-detail", hash: "#/goals/G2" },
   { id: "goal-done", hash: "#/goals/G4" },
-  { id: "item-detail", hash: "#/items/T4" },
-  {
-    id: "item-comment",
-    hash: "#/items/T4",
-    open: async (page) => {
-      await page.getByRole("textbox", { name: "댓글 달기" }).fill("휴대폰 가로 화면도 봐 주세요");
-      await page.getByTestId("comments").getByRole("button", { name: "보내기", exact: true }).click();
-      await expect(page.getByTestId("comment-pending")).toHaveText(/에게 보냄 · 방금$/);
-    },
-  },
+  { id: "item-detail", hash: "#/items/T3" },
   {
     id: "talk-streaming",
-    hash: "#/items/T4",
+    hash: "#/items/T3",
     clock: true,
     open: async (page) => {
       await page.clock.pauseAt(new Date(Date.now() + 60_000));
@@ -54,7 +45,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "talk-replied",
-    hash: "#/items/T4",
+    hash: "#/items/T3",
     open: async (page) => {
       await talk(page, "입력 폼 간격 봐 주세요");
       await expect(page.getByTestId("talk-carried")).toHaveText(/ 대화에 남음$/, { timeout: 10_000 });
@@ -63,7 +54,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "talk-refused",
-    hash: "#/items/T4",
+    hash: "#/items/T3",
     query: "&talk=busy",
     open: async (page) => {
       await talk(page, "입력 폼 간격 봐 주세요");
@@ -73,34 +64,13 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   { id: "item-decision", hash: "#/items/T2" },
   { id: "goal-decision", hash: "#/goals/G3" },
-  { id: "card-question", hash: "#/cards/k-102" },
+  { id: "card-question", hash: "#/cards/k-102-ask" },
   { id: "card-detail", hash: "#/cards/k-101" },
-  // The home with the writer of the checked lines stopped (lina#151); card-question above is the card with none.
-  { id: "summaries-stopped", hash: "#/running", query: "&writer=stopped" },
-  // 완료 filtered to one agent in its address, and a card whose comments fold.
+  // 완료 filtered to one agent in its address.
   { id: "done-filtered", hash: "#/done?agent=ag-1" },
-  { id: "card-comment-folded", hash: "#/cards/k-103" },
   // An agent with a card just created: 예정 after 검토 필요, no time beside it.
   { id: "agent-planned", hash: "#/agents/ag-3" },
-  // The run's own timeline on a card, scrolled to it.
-  {
-    id: "card-timeline",
-    hash: "#/cards/k-101",
-    open: async (page) => {
-      await expect(page.getByTestId("timeline")).toBeVisible();
-      await page.getByTestId("timeline").scrollIntoViewIfNeeded();
-    },
-  },
-  { id: "run-detail", hash: "#/runs/r6" },
   { id: "status", hash: "#/status" },
-  {
-    id: "status-accounts",
-    hash: "#/status",
-    open: async (page) => {
-      await page.getByRole("list", { name: "쿼터", exact: true }).locator("summary").first().click();
-      await expect(page.getByTestId("account").first()).toBeVisible();
-    },
-  },
   { id: "settings", hash: "#/settings" },
   { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
   { id: "settings-device", hash: "#/settings/device/machine-a" },
@@ -133,19 +103,19 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
       });
     },
   },
-  { id: "read-failed", hash: "#/inbox", query: "&error=quota" },
+  { id: "read-failed", hash: "#/status", query: "&error=checks" },
   {
     id: "decision-open",
     hash: "#/inbox",
     open: async (page) => {
-      // A decision opens in the detail frame at once (lina-app#142), its answers and what waits on it there.
+      // A decision opens in the detail frame at once (lina-app#142), its question and its answer field there.
       const rows = page.getByRole("list", { name: "결정 필요" }).locator(".decision-row > a");
       await rows.filter({ hasText: "배포를 금요일" }).click();
       await expect(page.getByTestId("detail-frame").getByRole("button", { name: /추천$/ })).toBeVisible();
       // On a phone the frame is a sheet over the list: it closes before the next row.
       if ((page.viewportSize()?.width ?? 0) < 900) await page.getByTestId("frame-close").click();
       await rows.filter({ hasText: "복구 연습" }).click();
-      await expect(page.getByTestId("detail-frame").getByTestId("waiting-on")).toBeVisible();
+      await expect(page.getByTestId("detail-frame").getByTestId("decision")).toContainText("복구 연습");
     },
   },
   {
@@ -157,41 +127,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
       await expect(page.getByTestId("toast")).toHaveText(/^답함/);
     },
   },
-  {
-    id: "done-toast",
-    hash: "#/goals/G2",
-    open: async (page) => {
-      await page.getByRole("checkbox", { name: "결제 실패 화면 검토 완료로 표시" }).click();
-      await expect(page.getByRole("checkbox", { name: "결제 실패 화면 검토 완료됨" })).toBeVisible();
-      await expect(page.getByTestId("toast")).toHaveText(/^완료로 표시함/);
-    },
-  },
-  {
-    id: "goal-with-open",
-    hash: "#/goals/G1",
-    open: async (page) => {
-      await page.getByRole("checkbox", { name: "릴리스 노트 정리 완료로 표시" }).click();
-      await expect(page.getByTestId("with-open")).toBeVisible();
-    },
-  },
   { id: "running-stopped-only", hash: "#/running", query: "&running=none" },
-  {
-    id: "done-held",
-    hash: "#/inbox",
-    open: async (page) => {
-      await page.getByRole("checkbox", { name: "공지 문구 확인 완료로 표시" }).click();
-      await page.waitForFunction(() => (window as unknown as { __linaScene: { itemDetails: Record<string, { state: string }> } }).__linaScene.itemDetails.T3.state === "done");
-      await expect(page.getByRole("checkbox", { name: "공지 문구 확인 완료됨" })).toBeVisible();
-    },
-  },
-  {
-    id: "retry-requested",
-    hash: "#/running",
-    open: async (page) => {
-      await page.getByTestId("retry").click();
-      await expect(page.getByTestId("retry-requested")).toBeVisible();
-    },
-  },
   {
     id: "bell",
     hash: "#/inbox",

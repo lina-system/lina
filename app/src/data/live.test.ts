@@ -80,7 +80,7 @@ describe("the change stream", () => {
     const stop = live.start();
     await settle();
     await store.refresh();
-    store.ensure([["item", "T4"]]);
+    store.ensure([["item", "T2"]]);
     await settle();
     const kept = live.cursor;
 
@@ -88,7 +88,7 @@ describe("the change stream", () => {
     // The reconnect lands inside the settle time, so the line never left 실시간 (lina-app#150).
     expect(store.live).toBe("open");
     const otherDevice = new SyntheticSource({ scene: source.scene });
-    await otherDevice.comment("T4", { text: "폭도 봐 주세요" });
+    await otherDevice.answer("T2", { text: "폭도 봐 주세요" });
     const refresh = vi.spyOn(store, "refresh");
     const invalidate = vi.spyOn(store, "invalidate");
 
@@ -96,27 +96,10 @@ describe("the change stream", () => {
     expect(source.stream[1]).toEqual({ since: kept, first: "missed", missed: 1, open: true });
     expect(store.live).toBe("open");
     expect(refresh).not.toHaveBeenCalled();
-    expect(invalidate).toHaveBeenCalledWith([["board"], ["items"], ["item", "T4"]]);
+    expect(invalidate).toHaveBeenCalledWith([["items"], ["items", "final:50"], ["item", "T2"]]);
     await settle();
-    expect(store.get("item", "T4")?.comments.at(-1)?.text).toBe("폭도 봐 주세요");
+    expect(store.get("item", "T2")?.state).toBe("done");
     expect(live.cursor).not.toBe(kept);
-    stop();
-  });
-
-  test("a read mark from another device re-reads the bell's notices and counts, and nothing else", async () => {
-    const source = new SyntheticSource();
-    const store = new Store(source);
-    const stop = new Live(store, tab().host).start();
-    await settle();
-    const otherDevice = new SyntheticSource({ scene: source.scene });
-    const key = source.scene.board.notices.find((notice) => !notice.read)?.key ?? "";
-    const unread = store.get("board")?.counts.unread ?? 0;
-    const invalidate = vi.spyOn(store, "invalidate");
-    await otherDevice.readNotices({ keys: [key] });
-    await step(STREAM_TICK_MS);
-    expect(invalidate).toHaveBeenCalledWith([["board"]]);
-    expect(store.get("board")?.counts.unread).toBe(unread - 1);
-    expect(store.get("board")?.notices.find((notice) => notice.key === key)?.read).toBe(true);
     stop();
   });
 
@@ -125,10 +108,10 @@ describe("the change stream", () => {
     const store = new Store(source);
     const stop = new Live(store, tab().host).start();
     await settle();
-    const [first, second] = source.scene.items.agents.map((agent) => agent.id);
+    const [first, second] = source.scene.agents.agents.map((agent) => agent.id);
     const before = { first: store.talkChanges(first), second: store.talkChanges(second), reads: source.reads };
     const otherDevice = new SyntheticSource({ scene: source.scene });
-    const turn = await otherDevice.agentTalk(first, { message: "배포 순서는 정해졌어요?" });
+    const turn = await otherDevice.agentTalk(first, { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
     if (!turn.ok) throw new Error("the turn was refused");
     const frames = (async () => {
       for await (const _ of turn.events);
@@ -148,7 +131,7 @@ describe("the change stream", () => {
   test("the first tail makes the open conversation read its history again, and leaves the rows' last lines alone (lina-app#209)", async () => {
     const source = new SyntheticSource();
     const store = new Store(source);
-    const [first] = source.scene.items.agents.map((agent) => agent.id);
+    const [first] = source.scene.agents.agents.map((agent) => agent.id);
     const before = { window: store.talkWindowChanges(first), rows: store.talkChanges(first) };
     const stop = new Live(store, tab().host).start();
     await settle();
@@ -274,31 +257,31 @@ describe("the change stream", () => {
 });
 
 describe("what a change touches", () => {
-  test("work, worker and kanban events name only their routes", () => {
-    const store = { cardsWithRun: (id: string) => (id === "job-1" ? ["k-101"] : []), readIds: () => [] };
-    expect(routesFor([{ source: "work", kind: "commented", id: "T4", at: 1 }], store)).toEqual([["board"], ["items"], ["item", "T4"]]);
-    expect(routesFor([{ source: "worker", kind: "exec_end", id: "job-1", at: 1 }], store)).toEqual([["board"], ["record", "job-1"], ["card", "k-101"]]);
-    expect(routesFor([{ source: "kanban", kind: "moved", id: "k-102", at: null }], store)).toEqual([["cards"], ["goals"], ["inbox"], ["card", "k-102"], ["goal", "k-102"]]);
+  test("a work event names the open and final items and that item; worker and kanban events name nothing", () => {
+    const store = { readIds: () => [] };
+    expect(routesFor([{ source: "work", kind: "answered", id: "T4", at: 1 }], store)).toEqual([["items"], ["items", "final:50"], ["item", "T4"]]);
+    expect(routesFor([{ source: "worker", kind: "exec_end", id: "job-1", at: 1 }], store)).toEqual([]);
+    expect(routesFor([{ source: "kanban", kind: "moved", id: "k-102", at: null }], store)).toEqual([]);
   });
 
   test("a settings event reads the settings, the history lists a screen read and the model list", () => {
-    const store = { cardsWithRun: () => [], readIds: () => [] };
+    const store = { readIds: () => [] };
     expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], store)).toEqual([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
   });
 
-  test("a notices event reads the board, which holds the bell's lines and counts; a talk event names no snapshot route", () => {
-    const store = { cardsWithRun: () => [], readIds: () => [] };
-    expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], store)).toEqual([["board"]]);
+  test("a notices event and a talk event name no snapshot route", () => {
+    const store = { readIds: () => [] };
+    expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], store)).toEqual([]);
     expect(routesFor([{ source: "talk", kind: "message", id: "alpha", at: 1 }], store)).toEqual([]);
   });
 
   test("a reports event reads the report again and every card's report list a screen read (lina-app#50)", () => {
-    const store = { cardsWithRun: () => [], readIds: (name: string) => (name === "reports" ? ["k-101", "k-102"] : []) };
+    const store = { readIds: (name: string) => (name === "reports" ? ["k-101", "k-102"] : []) };
     expect(routesFor([{ source: "reports", kind: "updated", id: "rep_5e1f0a7c2b90", at: 1 }], store)).toEqual([["report", "rep_5e1f0a7c2b90"], ["reports", "k-101"], ["reports", "k-102"]]);
   });
 
   test("a reports event reads again each version of that report a screen read, whose history and newest move too, and no other report (lina-app#274)", () => {
-    const store = { cardsWithRun: () => [], readIds: (name: string) => (name === "report" ? ["rep_a", "rep_a@1", "rep_a@3", "rep_ab@1", "rep_b@2"] : []) };
+    const store = { readIds: (name: string) => (name === "report" ? ["rep_a", "rep_a@1", "rep_a@3", "rep_ab@1", "rep_b@2"] : []) };
     expect(routesFor([{ source: "reports", kind: "updated", id: "rep_a", at: 1 }], store)).toEqual([["report", "rep_a"], ["report", "rep_a@1"], ["report", "rep_a@3"]]);
   });
 });
@@ -373,12 +356,12 @@ describe("the settings", () => {
 });
 
 describe("the core's socket", () => {
-  test("goes to /api/lina/events on the page's origin with the token and the cursor", () => {
-    expect(eventsUrl("https://core.example/app/#/inbox", "/base", "tok en", "c2.abc")).toBe("wss://core.example/base/api/lina/events?token=tok+en&since=c2.abc");
-    expect(eventsUrl("http://127.0.0.1:9119/app/?source=x", "", null, null)).toBe("ws://127.0.0.1:9119/api/lina/events");
+  test("goes to /api/lina/events on the page's origin with the one-use ticket and the cursor, never the token", () => {
+    expect(eventsUrl("https://core.example/app/#/inbox", "tick et", "c2.abc")).toBe("wss://core.example/api/lina/events?ticket=tick+et&since=c2.abc");
+    expect(eventsUrl("http://127.0.0.1:9119/app/?source=x", "tk", null)).toBe("ws://127.0.0.1:9119/api/lina/events?ticket=tk");
   });
 
-  test("passes each message on, and an error or close ends it once; closing it ourselves says nothing", () => {
+  test("asks for a ticket first, passes each message on, and an error or close ends it once; closing it ourselves says nothing", async () => {
     const sockets: FakeSocket[] = [];
     class FakeSocket {
       onmessage: ((event: MessageEvent) => void) | null = null;
@@ -392,11 +375,18 @@ describe("the core's socket", () => {
         this.closed += 1;
       }
     }
-    const source = new HttpSource({ token: "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
+    const posts: { url: string; token: string | undefined }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      posts.push({ url, token: (init?.headers as Record<string, string>)["X-Hermes-Session-Token"] });
+      return new Response(JSON.stringify({ ticket: "tk", expires_in: 30 }), { status: 200 });
+    }) as typeof fetch;
+    const source = new HttpSource({ fetch: fetchImpl, token: () => "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
     const messages: unknown[] = [];
     let closed = 0;
     source.changes("c2.x", { message: (message) => messages.push(message), closed: () => (closed += 1) });
-    expect(sockets[0].url).toBe("ws://h/api/lina/events?token=t&since=c2.x");
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    expect(posts).toEqual([{ url: "/api/lina/events/ticket", token: "t" }]);
+    expect(sockets[0].url).toBe("ws://h/api/lina/events?ticket=tk&since=c2.x");
     sockets[0].onmessage?.({ data: JSON.stringify({ cursor: "c2.y", events: [] }) } as MessageEvent);
     sockets[0].onerror?.();
     sockets[0].onclose?.({ code: 1006 } as CloseEvent);
@@ -404,12 +394,14 @@ describe("the core's socket", () => {
     expect(closed).toBe(1);
 
     const mine = source.changes(null, { message: () => {}, closed: () => (closed += 1) });
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
     mine.close();
     sockets[1].onclose?.({ code: 1000 } as CloseEvent);
     expect(sockets[1].closed).toBe(1);
     expect(closed).toBe(1);
 
     source.changes(null, { message: () => {}, closed: () => (closed += 1) });
+    await vi.waitFor(() => expect(sockets).toHaveLength(3));
     sockets[2].onmessage?.({ data: "not json" } as MessageEvent);
     expect(closed).toBe(2);
   });

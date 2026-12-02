@@ -32,7 +32,7 @@ export interface paths {
         put?: never;
         /**
          * Add or refresh this device's subscription (idempotent by endpoint).
-         * @description The body is the browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a known push service host (Apple, Google, Mozilla, Microsoft). Writes share the client API's limit of 30 a minute per client.
+         * @description The body is the browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a known push service host (Apple, Google, Mozilla, Microsoft).
          */
         post: operations["savePushSubscription"];
         delete?: never;
@@ -69,6 +69,14 @@ export interface components {
             /** @enum {integer} */
             v: 1;
         };
+        /** @description Every refusal of the core, on every path of this file (build 5 contract design, open point 8). */
+        CoreError: {
+            error: {
+                code: string;
+                message: string;
+            };
+        };
+        /** @description Served by the Python relay until it goes; the core answers CoreError. No path of this file declares it. */
         Error: {
             detail: string;
         };
@@ -91,15 +99,20 @@ export interface components {
             removed: boolean;
         };
         ShowMessage: {
-            /** @description Seconds since the epoch the item came in; 0 when not known (a blocked card). */
+            /** @description Seconds since the epoch of the wait's last change, the item's `since`. */
             at: number;
+            /** @description The keeping agent's name, then ` · ` and the goal's title when the wait has a goal. */
             body: string;
-            /** @enum {string} */
+            /**
+             * @description The core sends only `ask`. The other three are the Python relay's, until it goes.
+             * @enum {string}
+             */
             kind: "ask" | "reply" | "blocked" | "question";
-            /** @description The item's key, used as the notification tag: `ask:<item>:<at>` (the bell notice key), `reply:<item>:<comment>`, `blocked:<card>`, `question:<card>:<comment>`. An `ask` or `reply` key is read-marked through `POST /api/lina/notices/read` (`keys`), which closes it on every device. */
+            /** @description The notification tag, `wait:<item id>`. */
             tag: string;
-            /** @description The work record item (ask, reply) or kanban card (blocked, question) to open. */
+            /** @description The item id of the wait, to open. */
             target: string;
+            /** @description The wait's title, as every view names the item. */
             title: string;
             /** @enum {string} */
             type: "show";
@@ -160,6 +173,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The session token is missing or wrong (`unauthorized`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
         };
     };
     savePushSubscription: {
@@ -184,31 +206,40 @@ export interface operations {
                     "application/json": components["schemas"]["SubscriptionResult"];
                 };
             };
-            /** @description The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret. */
+            /** @description The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret (`invalid_subscription`). */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description Too many writes from this client. */
-            429: {
+            /** @description The session token is missing or wrong (`unauthorized`). */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description Push is not set up on this core (no VAPID key). */
+            /** @description The store failed (`store_error`). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            /** @description Push is not set up on this core, which has no VAPID key (`push_off`). */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["CoreError"];
                 };
             };
         };
@@ -235,22 +266,31 @@ export interface operations {
                     "application/json": components["schemas"]["RemoveResult"];
                 };
             };
-            /** @description The body is malformed. */
+            /** @description The body is malformed (`invalid_subscription`). */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description Too many writes from this client. */
-            429: {
+            /** @description The session token is missing or wrong (`unauthorized`). */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            /** @description The store failed (`store_error`). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
                 };
             };
         };

@@ -7,11 +7,9 @@ import { stripTop } from "./strip";
 const APP = "/app/?source=synthetic";
 const HEIGHT = 280;
 
-// `prepare` readies the list (the home shows the owner's first to-dos and folds the rest, lina-app#152); `inside` is a link followed from the
-// first frame (a worker run is no list row, lina-app#141: it opens from its card, in the same frame).
-const KINDS: readonly { kind: string; list: string; row: string; prepare?: (page: Page) => Promise<void>; inside?: string }[] = [
+// `prepare` readies the list (the home shows the owner's first to-dos and folds the rest, lina-app#152).
+const KINDS: readonly { kind: string; list: string; row: string; prepare?: (page: Page) => Promise<void> }[] = [
   { kind: "work card", list: "#/running", row: "[data-testid=screen-running] [data-testid=row] > a[href^='#/cards/']" },
-  { kind: "run", list: "#/running", row: "[data-testid=screen-running] [data-testid=row] > a[href='#/cards/k-101']", inside: "[data-testid=timeline-link]" },
   {
     kind: "to-do",
     list: "#/",
@@ -36,7 +34,7 @@ for (const hash of ["#/", "#/inbox"]) {
   test(`on a phone the bottom bar never covers the last row of ${hash} brought into view`, async ({ page }, info) => {
     test.skip(info.project.name !== "phone", "phone layout only");
     await page.setViewportSize({ width: 390, height: 480 });
-    await page.goto(`/app/?source=synthetic&writer=stopped&runs=ended&todos=many${hash}`);
+    await page.goto(`/app/?source=synthetic&todos=many${hash}`);
     await expect(page.getByTestId("freshness-line")).toHaveText("");
     const fold = page.getByRole("button", { name: /^내 할 일/ });
     if (await fold.count()) await fold.first().click();
@@ -50,7 +48,7 @@ for (const hash of ["#/", "#/inbox"]) {
   });
 }
 
-for (const { kind, list, row: rowSelector, prepare, inside } of KINDS) {
+for (const { kind, list, row: rowSelector, prepare } of KINDS) {
   test(`a ${kind} far down its list opens in the one frame at the viewport, and back keeps the list's place`, async ({ page }, info) => {
     const wide = (page.viewportSize()?.width ?? 0) >= 900;
     await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: HEIGHT });
@@ -69,12 +67,6 @@ for (const { kind, list, row: rowSelector, prepare, inside } of KINDS) {
     await row.click();
 
     const frame = page.getByTestId("detail-frame");
-    if (inside) {
-      // k-101 has no steps (G138): its rounds sit in its closed 이전 기록 fold, opened first as a reader does.
-      await frame.getByTestId("earlier-records-head").click();
-      await frame.locator(inside).first().click();
-      await expect(frame.getByTestId("screen-run")).toBeVisible();
-    }
     await expect(frame).toHaveAttribute("data-frame", wide ? "panel" : "sheet");
     // The sheet rises into place; it is measured once it stands.
     await frame.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
@@ -88,7 +80,6 @@ for (const { kind, list, row: rowSelector, prepare, inside } of KINDS) {
     await page.screenshot({ path: info.outputPath(`frame-${kind.replace(" ", "-")}.png`) });
 
     await page.goBack();
-    if (inside) await page.goBack();
     await expect(frame).toHaveCount(0);
     expect(Math.abs((await scroller.evaluate((element) => element.scrollTop)) - before), "the list's scroll after back").toBeLessThanOrEqual(1);
     if (target) await expect(page.locator(`[data-testid=row] > a[href="${target}"]`).last()).toHaveAttribute("aria-current", "page");

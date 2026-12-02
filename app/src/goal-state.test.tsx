@@ -60,7 +60,7 @@ class DriftedGoal extends SyntheticSource {
     const result = await super.read(name, id);
     if (name !== "item" || id !== this.drifted || result.kind !== "data") return result;
     const detail = result.data as Routes["item"];
-    return { ...result, data: { ...detail, state: "done", reason: null, workCards: [] } satisfies Routes["item"] as unknown as Routes[N] };
+    return { ...result, data: { ...detail, state: "done" } satisfies Routes["item"] as unknown as Routes[N] };
   }
 }
 

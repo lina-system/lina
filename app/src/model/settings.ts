@@ -108,7 +108,7 @@ export function findModel(ref: ModelRef | null, models: readonly SettingsModel[]
 }
 
 export function modelName(model: SettingsModel): string {
-  return model.name || model.id;
+  return model.id;
 }
 
 /** How a model value reads: the OCX model's name, else the id it names, else the value itself (an alias). */
@@ -135,11 +135,13 @@ export function warningLines(view: SettingsModels, settings: Settings): string[]
   return view.warnings.map((line) => values.reduce((text, value) => text.split(value).join(modelLabel(value, settings, view.models)), named(line)));
 }
 
-/** The effort a model value runs at: its own, else the OCX model's default. */
-export function effortOf(value: string | undefined | null, settings: Settings, models: readonly SettingsModel[]): string | null {
-  const ref = parseModel(value, settings);
-  return ref?.effort ?? findModel(ref, models)?.defaultEffort ?? null;
+/** The effort a model value runs at: its own; the core lists no default effort for a model. */
+export function effortOf(value: string | undefined | null, settings: Settings): string | null {
+  return parseModel(value, settings)?.effort ?? null;
 }
+
+/** The efforts a runner's model may run at: the core lists none per model, so every effort the screen has a word for. */
+export const EFFORTS: readonly string[] = Object.keys(W.effortWord);
 
 export function effortWord(effort: string): string {
   return Object.hasOwn(W.effortWord, effort) ? W.effortWord[effort] : effort;
@@ -147,7 +149,7 @@ export function effortWord(effort: string): string {
 
 /** A runner's line under its name: `<모델> · <생각 깊이>`. */
 export function runnerLine(runner: SettingsRunner, settings: Settings, models: readonly SettingsModel[]): string {
-  const effort = effortOf(runner.model, settings, models);
+  const effort = effortOf(runner.model, settings);
   return [modelLabel(runner.model, settings, models), effort ? effortWord(effort) : null].filter(Boolean).join(SEP);
 }
 
@@ -164,10 +166,9 @@ export function runModelLine(model: RunCard["model"], settings: Settings, models
   return [modelLabel(value, settings, models), effort, fallback].filter(Boolean).join(SEP);
 }
 
-/** Choosing a model keeps the effort when the new model offers it. */
-export function pickModel(model: SettingsModel, current: string | undefined | null, settings: Settings): string {
-  const effort = parseModel(current, settings)?.effort ?? null;
-  return modelValue(model, effort && model.efforts.includes(effort) ? effort : null);
+/** Choosing a model names no effort: the core lists none per model, so none is known to be offered. */
+export function pickModel(model: SettingsModel): string {
+  return modelValue(model, null);
 }
 
 /**
@@ -339,7 +340,7 @@ const CLI_DEVICE = "local";
  */
 export function historyLine(line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; who: string } {
   return {
-    title: [stamp(line.at), W.byKind[line.by.kind] ?? line.by.kind, changesLine(line, settings, models)].join(SEP),
-    who: line.by.device === CLI_DEVICE ? "" : line.by.device,
+    title: [stamp(line.at), line.by ? (W.byKind[line.by.kind] ?? line.by.kind) : "", changesLine(line, settings, models)].filter(Boolean).join(SEP),
+    who: !line.by || line.by.device === CLI_DEVICE ? "" : line.by.device,
   };
 }

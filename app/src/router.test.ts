@@ -36,16 +36,6 @@ describe("a finished group's own address carries its list (lina-app#244)", () =>
   });
 });
 
-describe("a card's worker run by its place (lina-app#238)", () => {
-  test("#/cards/<card>/runs/<n> reads back as the same place, a frame under the work tab; a place that is no number from 1 is no round", () => {
-    expect(parse("#/cards/hermes%3At_1/runs/3")).toEqual({ name: "round", card: "hermes:t_1", n: 3 });
-    expect(href({ name: "round", card: "hermes:t_1", n: 3 })).toBe("#/cards/hermes%3At_1/runs/3");
-    expect(tabOf(parse("#/cards/k-1/runs/1"))).toBe("work");
-    expect(defaultListFor({ name: "round", card: "k-1", n: 1 })).toEqual({ name: "running" });
-    for (const hash of ["#/cards/k-1/runs/0", "#/cards/k-1/runs/01", "#/cards/k-1/runs/r1", "#/cards/k-1/runs"]) expect(parse(hash).name, hash).toBe("home");
-  });
-});
-
 describe("설정 and the lists it pushes", () => {
   test("#/settings is a list; what it pushes reads back as the same page", () => {
     expect(parse("#/settings")).toEqual({ name: "settings" });
@@ -95,8 +85,8 @@ describe("the three tabs", () => {
 });
 
 describe("a work-only build lands hidden addresses on the work home", () => {
-  test("talk, status, running, cards, runs, rounds, groups and settings parse as home; work screens stay", () => {
-    for (const hash of ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/status", "#/settings", "#/settings/runner/codex", "#/running", "#/agents/ag-1", "#/cards/k-1", "#/runs/r1", "#/cards/k-1/runs/1", "#/group/k-1", "#/reports/rep_1", "#/reports/rep_1?v=2"]) {
+  test("talk, status, running, cards, groups and settings parse as home; work screens stay", () => {
+    for (const hash of ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/status", "#/settings", "#/settings/runner/codex", "#/running", "#/agents/ag-1", "#/cards/k-1", "#/group/k-1", "#/reports/rep_1", "#/reports/rep_1?v=2"]) {
       expect(parse(hash, true), hash).toEqual({ name: "home" });
       expect(isHiddenInWork(parse(hash, false).name), hash).toBe(true);
     }
@@ -239,7 +229,6 @@ describe("the screen a detail frame stands over (lina-app#142)", () => {
   test("a link followed inside a frame that was opened directly keeps the screen that frame stood on", () => {
     expect(baseOf(parse("#/items/T4"), ["#/goals/G1", "#/items/T4"])).toEqual(baseOf(parse("#/goals/G1"), ["#/goals/G1"]));
     expect(baseOf(parse("#/items/T4"), ["#/talk/ag-1?goal=G1", "#/items/T4"])).toEqual({ name: "talk", id: "ag-1" });
-    expect(baseOf(parse("#/runs/r1"), ["#/talk/ag-1?goal=G1", "#/items/T4", "#/runs/r1"])).toEqual({ name: "talk", id: "ag-1" });
   });
 
   test("a frame opened from a screen stands on that screen, and a lone frame falls back to its list", () => {

@@ -1,12 +1,12 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { agentTalkPath, EVENTS_PATH, routePath, USAGE_RANGES, type RouteName } from "../src/api/client";
+import { agentTalkPath, EVENTS_PATH, EVENTS_TICKET_PATH, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#187: the agent's window read through the core's client API (not `?source=synthetic`), the way the live hub
 // answers: a long reply with a code block and a table drawn as markdown and never as HTML, a reply that comes in while
 // the owner reads up, a refused send and a lost connection.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly RouteName[] = ["board", "items", "goals", "cards", "inbox", "devices", "quota", "modelsState", "checks", "settingsModels"];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 
 const LONG_REPLY = [
   "## 오늘 정리",
@@ -49,13 +49,9 @@ interface Core {
 async function serveCore(page: Page, ids = false): Promise<Core> {
   const source = new SyntheticSource();
   const bodies = new Map<string, unknown>();
-  for (const name of LIST_ROUTES) {
-    const result = await source.read(name);
-    if (result.kind === "data") bodies.set(routePath(name), result.data);
-  }
-  for (const range of USAGE_RANGES) {
-    const result = await source.read("usage", range);
-    if (result.kind === "data") bodies.set(routePath("usage", range), result.data);
+  for (const [name, id] of LIST_ROUTES) {
+    const result = await source.read(name, id);
+    if (result.kind === "data") bodies.set(routePath(name, id), result.data);
   }
   const now = Math.floor(Date.now() / 1000);
   const history = [
@@ -81,7 +77,7 @@ async function serveCore(page: Page, ids = false): Promise<Core> {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const path = `${url.pathname}${url.search}`;
-    if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "one-use" } });
+    if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     if (url.pathname === agentTalkPath("ag-1") && route.request().method() === "POST") {
       if (core.refuse) return route.fulfill({ status: 429, json: { detail: "busy" } });
       const ts = Math.floor(Date.now() / 1000);

@@ -4,15 +4,32 @@
  */
 
 export interface paths {
-    "/board": {
+    "/agents": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** One snapshot of the to-dos, decisions, due groups, worker run cards, devices, quota and notices. */
-        get: operations["getBoard"];
+        /** The agents the core serves, by id. */
+        get: operations["listAgents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One agent's picture (lina#738): its profile's stored assets/avatar.png or .jpg, a PNG or JPEG of at most 1 MB, served as stored (no resizing). Cached privately for an hour; the ETag, over the stored bytes, answers 304. Ask only for an agent whose Person has `avatar: true`. */
+        get: operations["getAgentAvatar"];
         put?: never;
         post?: never;
         delete?: never;
@@ -28,7 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The devices of devices.workers by role (lina#234): the nodes (work, files) with readiness, load, runners and, with a metrics reader, usage; the person devices with their status and tool versions only. */
+        /** The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record each time, so a `work` change event of kind `machine` is followed by a read of the new state. */
         get: operations["getDevices"];
         put?: never;
         post?: never;
@@ -47,7 +64,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The owner restarts a node's worker or OCX through the node's service layer (lina#234). Only from the owner's devices (the work settings' owner-device gate); logged to <LINA root>/board/device-actions.jsonl. */
+        /** The owner asks a work machine of the record to restart its worker or its local magpie service (proxy) (lina#1107). The core records the ask, and the machine's own runner carries it out and ends it; asking again while the ask is open is the same ask. Refused while a run is active on the machine. Only from the owner's devices and agent machines (the owner-device gate). The reply carries only the machine's name and one word. */
         post: operations["restartDeviceService"];
         delete?: never;
         options?: never;
@@ -64,7 +81,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The owner starts a runner's sign-in on a node (lina#230's start function, lina#234). The start runs in the background: the answer is 202 at once, its end is a second line in device-actions.jsonl, and the app sees it in the node's runner signIn. No sign-in address, code or token is ever in a reply or the log. */
+        /** The owner asks a work machine of the record to sign in one of its runners (lina#1107). The core records the ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's output or a change event: they carry only the machine, the runner and one word. */
         post: operations["startDeviceSignIn"];
         delete?: never;
         options?: never;
@@ -79,27 +96,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The models on and off, and for each machine whether its OCX link answered recently (lina#232). */
+        /**
+         * The models magpie lists (lina#232, lina#588).
+         * @description Answers 200 when magpie cannot be read: `enabled`, `disabled` and `enabledModels` are null, and `errors` holds `{source: magpie}`.
+         */
         get: operations["getModelsState"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/notices/read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Mark notices read for the owner (kept by the core, the same on every device). */
-        post: operations["readNotices"];
         delete?: never;
         options?: never;
         head?: never;
@@ -113,7 +116,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Quota per service from LINA's OCX, with the burn rate of each window. */
+        /**
+         * Quota per service from this machine's magpie, read when asked.
+         * @description Answers 200 when magpie cannot be read: `quota` and `missing` are null and `errors` holds `{source: magpie}`. The core keeps no quota history, so no window has a burn rate (`ratePerHour` is null) and none warns.
+         */
         get: operations["getQuota"];
         put?: never;
         post?: never;
@@ -130,7 +136,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` file, newest `at` first. A missing folder is an empty list; a malformed file is one error row naming it, never a failed response. */
+        /** The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row naming it and its reason, never a failed response. */
         get: operations["getStatusChecks"];
         put?: never;
         post?: never;
@@ -147,164 +153,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tokens, estimated cost and requests of one range from OCX, by model, provider, account and machine (lina#232). No split by agent: every agent sends with the same OCX key, so OCX records none. */
-        get: operations["getUsage"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/add": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Quick add: one line to a chosen agent (add 메모 --by <agent> --via app). */
-        post: operations["addWorkItem"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/due": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Open goals and to-dos with a due date, grouped. */
-        get: operations["getWorkDue"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Every open goal and to-do plus those closed in the last three days (lina#166). */
-        get: operations["listWorkItems"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One goal or to-do with the owner's words, children, comments, runs, links and decision (lina#166). */
-        get: operations["getWorkItem"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items/{id}/comments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** The owner comments, or answers the item's open decision (comment --via app). */
-        post: operations["commentWorkItem"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items/{id}/done": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** The owner marks a goal or to-do done (owner-done --via app). */
-        post: operations["markWorkItemDone"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items/{id}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** A comment asking the owning agent to retry; nothing is re-run by the core. */
-        post: operations["retryWorkItem"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/items/{id}/undo": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Undo the owner's done mark within ten minutes (owner-undo --via app). */
-        post: operations["undoWorkItemDone"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/work/runs/{id}/record": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
         /**
-         * One lina worker run's own record, round by round, newest round first (lina#201).
-         * @description The run's session record lives on the build device that ran it and the hub cannot read it, so the record is made of what the hub keeps: its receipts (each round's start and own end, the owner's verdict notes and cancel reasons), the last fetched final message and report (an earlier round's are replaced by the next fetch), and for the round going now the runner's live view (its recent sentences and tool steps; only its last line from a device that does not send them). The sentences of a round that ended before the last fetch are not on the hub and are not served.
+         * Tokens, estimated cost and requests of one range from magpie, by model, provider, account and caller key (lina#232, lina#588).
+         * @description Answers 200 when magpie cannot be read: every number, every `tokens` field and every `by*` list is null, and `errors` holds `{source: magpie}`.
          */
-        get: operations["getWorkRunRecord"];
+        get: operations["getUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -327,6 +180,32 @@ export interface components {
             /** @description While the owner's done mark can be undone. */
             undoUntil: number | null;
         };
+        AgentCard: {
+            /** @description The agent's id, the one its paths take. */
+            id: string;
+            /** @description Its display name, else its id. */
+            name: string;
+            /** @description True when it reviews other agents' runs. */
+            reviewer: boolean;
+            /** @description What it is for, in the person's words; empty when unset. */
+            specialty: string;
+        };
+        AgentList: {
+            agents: components["schemas"]["AgentCard"][];
+        };
+        /** @description The same shape as `Artifact` in work-client.yaml. */
+        Artifact: {
+            commit: string | null;
+            createdAt: number;
+            goal: string | null;
+            id: number;
+            /** @enum {string} */
+            kind: "draft" | "final";
+            path: string;
+            repo: string | null;
+            run: string;
+            task: string | null;
+        };
         Basis: {
             at: number | null;
             text: string;
@@ -337,6 +216,8 @@ export interface components {
             counts: components["schemas"]["Counts"];
             due: components["schemas"]["DueGroups"];
             errors: components["schemas"]["Errors"];
+            /** @description Present only while the hermes source serves the old record (lina#533): when its rows were read, in epoch seconds; null before the first read ended. */
+            hermesAt?: number | null;
             inbox: components["schemas"]["Inbox"];
             machines: components["schemas"]["Machine"][];
             notices: components["schemas"]["Notice"][];
@@ -358,17 +239,19 @@ export interface components {
         /** @description One change; no item body (refetch the snapshot it touches). */
         ChangeEvent: {
             at: number | null;
-            /** @description The item, run or card the event is about; the agent for talk, the owner for notices. */
+            /** @description The item, run or card the event is about; the agent for talk, the owner for notices, the report for reports. */
             id: string;
-            /** @description The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message` for talk, `read` for notices. */
+            /** @description The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message` for talk, `read` for notices, `created` or `updated` for reports. */
             kind: string;
+            /** @description talk only: the `id` of the last message of the agent's app conversation once the turn was stored (`AgentTalkHistory.messages[].id`, docs/api/talk-client.yaml); absent when the history could not be read back. */
+            message_id?: string;
             /**
              * @description work = the work record's event table; worker = a `lina worker` run state change (hub receipts); kanban = a kanban task event; settings = a work settings revision (`docs/api/settings-client.yaml`); talk = a turn added to an agent's app conversation, readable from GET /api/lina/agents/{agent}/talk (lina#742); notices = the owner's notice read marks changed (refetch the bell); reports = a report was written or got a new version, readable from GET /api/lina/reports/{id} (lina#263, docs/api/work-client.yaml). Device status, quota and usage have no source: read them when a screen opens.
              * @enum {string}
              */
             source: "work" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports";
         };
-        /** @description A message of the change stream (lina#150). GET /api/lina/events is a WebSocket, not a JSON route (OpenAPI cannot describe it as a path): upgrade with the dashboard credential (?token=, as the other dashboard sockets) and optional since=<cursor>. Without since the first message is a ChangeBatch with the tail cursor and no events; with a kept since it is the missed events; otherwise one ChangeResync. Then a ChangeBatch whenever something changed, at most every 300 ms, and one ChangeResync when a store that was down when the cursor was taken reads again. */
+        /** @description A message of the change stream (lina#150). GET /api/lina/events is a WebSocket, not a JSON route (OpenAPI cannot describe it as a path): upgrade with the dashboard credential (?token=, as the other dashboard sockets) and optional since=<cursor>. Without since the first message is a ChangeBatch with the tail cursor and no events; with a kept since it is the missed events; otherwise one ChangeResync. Then a ChangeBatch whenever something changed, at most every 300 ms, and one ChangeResync when a store that was down when the cursor was taken reads again. A stream with nothing to send sends a ChangeBatch with no events at its cursor every 3 s (lina#692), so idle limits on the way do not close it; a client may treat a longer silence as a dead socket. */
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {
             cursor: string;
@@ -377,6 +260,40 @@ export interface components {
              * @enum {boolean}
              */
             resync: true;
+        };
+        CoreModelsState: {
+            at: number;
+            /** @description Always 0 from the core, which has no link state to switch a model off. Null when magpie could not be read. */
+            disabled: number | null;
+            /** @description How many models magpie lists; null when magpie could not be read. */
+            enabled: number | null;
+            /** @description The models magpie lists, by provider and model name; null when magpie could not be read. */
+            enabledModels: {
+                model: string | null;
+                provider: string | null;
+            }[] | null;
+            errors: components["schemas"]["Errors"];
+            version: number;
+        };
+        CoreUsageView: {
+            at: number;
+            /** @description Null when magpie could not be read. */
+            byAccount: components["schemas"]["UsageRow"][] | null;
+            /** @description One row per caller key name from magpie's usage summary; null when magpie could not be read. */
+            byMachine: components["schemas"]["UsageRow"][] | null;
+            /** @description Null when magpie could not be read. */
+            byModel: components["schemas"]["UsageRow"][] | null;
+            /** @description Null when magpie could not be read. */
+            byProvider: components["schemas"]["UsageRow"][] | null;
+            costUsd: number | null;
+            errors: components["schemas"]["Errors"];
+            /** @description Always null from the core. magpie's usage summary carries no time. */
+            generatedAt: number | null;
+            /** @enum {string} */
+            range: "today" | "7d" | "30d";
+            requests: number | null;
+            tokens: components["schemas"]["UsageTokens"];
+            version: number;
         };
         /** @description The length of the list it labels; null when its source failed to read. */
         Count: number | null;
@@ -402,6 +319,8 @@ export interface components {
              * @enum {string}
              */
             kind: "ask" | "act";
+            /** @description Present and true on rows of the old work record served by the read-only hermes source (lina#481); their ids start with "hermes:" and the write routes refuse them with 409. */
+            readOnly?: boolean;
             /** @description The work record item the decision is aimed at. */
             target: string;
             text: string;
@@ -417,6 +336,7 @@ export interface components {
             recommended: string | null;
             text: string;
         };
+        /** @description Served by the Python relay until it goes; the core answers DeviceAsk. No path of this file declares it. */
         DeviceAction: {
             /** @enum {string} */
             action: "restart" | "sign-in";
@@ -426,11 +346,26 @@ export interface components {
             /** @description restarted, or started for a sign-in. */
             state: string;
         };
+        DeviceAsk: {
+            /** @enum {string} */
+            action: "restart" | "sign-in";
+            /** @description The machine's name. */
+            device: string;
+            ok: boolean;
+            /**
+             * @description The ask is recorded; the machine's own runner carries it out and ends it.
+             * @enum {string}
+             */
+            state: "started";
+        };
+        /** @description Served by the Python relay until it goes; the core serves MachinesView. */
         DevicesView: {
             at: number;
             errors: components["schemas"]["Errors"];
             /** @description The nodes, work first, then files; in each, down, then warn, then ok. */
             machines: components["schemas"]["Machine"][];
+            /** @description Machines only Beszel watches; down, then warn, then ok, each by name. */
+            monitored: components["schemas"]["MonitoredMachine"][];
             person: components["schemas"]["PersonDevice"][];
             power?: components["schemas"]["PowerView"];
             version: number;
@@ -446,8 +381,16 @@ export interface components {
             count: components["schemas"]["Count"];
             due: components["schemas"]["DueGroups"];
             errors: components["schemas"]["Errors"];
+            /** @description Present only while the hermes source serves the old record (lina#533): when its rows were read, in epoch seconds; null before the first read ended. */
+            hermesAt?: number | null;
             today: string | null;
             version: number;
+        };
+        Error: {
+            error: {
+                code: string;
+                message: string;
+            };
         };
         Errors: components["schemas"]["SourceError"][];
         Inbox: {
@@ -475,6 +418,8 @@ export interface components {
             agent: string | null;
             /** @description The area's title. */
             area: string | null;
+            /** @description The result records of a to-do (its runs' files) or of a goal (every result tied to it), the `Artifact` shape of work-client.yaml (lina#527). */
+            artifacts: components["schemas"]["Artifact"][];
             basis: components["schemas"]["Basis"][];
             children: components["schemas"]["ItemSummary"][];
             closedAt: number | null;
@@ -538,6 +483,8 @@ export interface components {
             id: string;
             /** @enum {string} */
             kind: "goal" | "todo";
+            /** @description Present and true on rows of the old work record served by the read-only hermes source (lina#481); their ids start with "hermes:" and the write routes refuse them with 409. */
+            readOnly?: boolean;
             title: string;
         };
         ItemRun: {
@@ -581,14 +528,15 @@ export interface components {
             todos: components["schemas"]["TodoCount"] | null;
         };
         LinkState: {
-            /** @description The link's alias in OCX. */
+            /** @description The link's alias. */
             machine: string | null;
             /** @description Connected and reported within the last 10 minutes. */
             ok: boolean;
             reportedAt: number | null;
-            /** @description OCX's link state (connected, failed, ...). */
+            /** @description The link state. */
             state: string | null;
         };
+        /** @description Served by the Python relay until it goes; the core serves RecordMachine. */
         Machine: {
             cap: number;
             cores: number | null;
@@ -597,8 +545,11 @@ export interface components {
             freeGb: number | null;
             load: number | null;
             memory: number | null;
+            /** @description When Beszel last read cpu, memory, disk and temp; served also when ssh does not reach the node. */
             metricsAt: number | null;
+            metricsWhy: components["schemas"]["MetricsWhy"];
             name: string;
+            proxy: components["schemas"]["NodeProxy"];
             /** @description Whether ssh (or the local contact) reached the node. */
             reachable: boolean;
             /**
@@ -614,20 +565,36 @@ export interface components {
             /** @enum {string|null} */
             why: "unreachable" | "runner" | "service" | "disk" | "over" | "down" | "cpu" | "memory" | "temp" | "pending" | "quiet" | null;
         };
+        MachinesView: {
+            /** @description When the record was read, Unix epoch seconds. */
+            at: number;
+            /** @description The work machines the record holds, none removed, by name. */
+            machines: components["schemas"]["RecordMachine"][];
+            /** @enum {integer} */
+            version: 1;
+        };
+        /**
+         * @description Why cpu, memory, disk and temp are null (lina#662); null when Beszel's readings are served. no_source: no Beszel database named (devices.metrics.beszel) or at its default path, or it could not be read (errors says so); unknown: Beszel has no system for the machine; down: Beszel reports it down.
+         * @enum {string|null}
+         */
+        MetricsWhy: "no_source" | "unknown" | "down" | null;
         MineRow: {
             /** @description The agent that asked for the to-do. */
             agent: string | null;
             due: string | null;
             id: string;
+            /** @description Present and true on rows of the old work record served by the read-only hermes source (lina#481); their ids start with "hermes:" and the write routes refuse them with 409. */
+            readOnly?: boolean;
             title: string;
             /** @description The to-do still waits on an open item, a hold or a wait sentence. */
             waiting: boolean;
         };
+        /** @description Served by the Python relay until it goes; the core serves CoreModelsState. */
         ModelsState: {
             at: number;
             disabled: number;
             enabled: number;
-            /** @description The models on, by provider and model name. */
+            /** @description The models magpie lists, by provider and model name. */
             enabledModels: {
                 model: string | null;
                 provider: string | null;
@@ -635,6 +602,43 @@ export interface components {
             machines: components["schemas"]["LinkState"][];
             version: number;
         };
+        /** @description A machine Beszel watches that no devices.workers entry goes by (lina#662): never probed, never given work; its state is Beszel's alone. A system paused in Beszel is retired and not listed. */
+        MonitoredMachine: {
+            cpu: number | null;
+            disk: number | null;
+            memory: number | null;
+            metricsAt: number | null;
+            metricsWhy: components["schemas"]["MetricsWhy"];
+            /** @description Its Beszel system name. */
+            name: string;
+            /** @enum {string} */
+            role: "monitored";
+            /** @enum {string} */
+            state: "ok" | "warn" | "down";
+            temp: number | null;
+            /** @enum {string|null} */
+            why: "down" | "cpu" | "memory" | "disk" | "temp" | "pending" | "quiet" | null;
+        };
+        /** @description The node's magpie from its hello (lina#589; capabilities.proxy, lina#586); null when the node reports none (a file node) or was not reached. */
+        NodeProxy: {
+            /** @description HTTP status of the node's local /v1/models check; null when nothing answers. */
+            health: number | null;
+            /** @description The remote_id of the node's link to the hub's magpie (model ids <link>/<provider>/<model>); local when the node's own magpie holds the models (remote_id "", model ids <provider>/<model>). */
+            link: string | null;
+            /** @description The number of models its local /v1/models lists (it does not prove the link works). */
+            models: number | null;
+            /** @description The node's local magpie service (worker.proxy.service) and its state. */
+            service: {
+                name: string;
+                /** @description running, stopped, not installed or unknown. */
+                state: string;
+            } | null;
+            /**
+             * @description Where the accounts behind the proxy are signed in (hub = the hub's magpie, not the node).
+             * @enum {string}
+             */
+            signIn: "hub";
+        } | null;
         Notice: {
             at: number | null;
             /** @description kind:target:time; a new key is a new notice. */
@@ -654,17 +658,28 @@ export interface components {
             with: string[];
         };
         Person: {
+            /**
+             * @description Present only when the agent has a picture (GET /agents/{id}/avatar); never on the owner.
+             * @enum {boolean}
+             */
+            avatar?: true;
             id: string;
             name: string;
         };
-        /** @description An owner's own device (role person): never a node, never probed, never given work. Read only, at most every 15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed. */
+        /** @description An owner's own device (role person): never a node, never probed, never given work. Read only, at most every 15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed. cpu, memory, disk and temp are Beszel's when it watches the device (lina#662), matched like a node's. */
         PersonDevice: {
             checkedAt: number | null;
+            cpu: number | null;
+            disk: number | null;
+            memory: number | null;
+            metricsAt: number | null;
+            metricsWhy: components["schemas"]["MetricsWhy"];
             name: string;
             /** @description Null until the first read ends; false keeps the last versions read. */
             reachable: boolean | null;
             /** @enum {string} */
             role: "person";
+            temp: number | null;
             tools: {
                 fleet: string | null;
                 installed: string | null;
@@ -733,17 +748,18 @@ export interface components {
             why: "stopped" | "cloud" | null;
         };
         QuotaAccount: {
-            /** @description OCX's active account of its provider. */
+            /** @description Always false from the core. */
             active: boolean;
-            /** @description A hash of the OCX account id. */
+            /** @description A hash of the account id. */
             id: string;
             mainWindow: string | null;
             /** @description The account's place in its service (1, 2, ...). */
             number: number;
+            /** @description Always false from the core. */
             paused: boolean;
             plan: string;
             /**
-             * @description reauth when OCX needs the account signed in again, else paused when paused, else ok.
+             * @description Always ok from the core. magpie's quota cards say nothing of a pause or a sign-in.
              * @enum {string}
              */
             state: "ok" | "paused" | "reauth";
@@ -753,34 +769,58 @@ export interface components {
         };
         QuotaService: {
             accounts: components["schemas"]["QuotaAccount"][];
+            /** @description The mean of the main window's percent over the accounts that are not paused: weekly, else monthly; Antigravity by its Gemini 7-day window, Cursor by its month's Total (lina#662). Null when no account has one. */
             percent: number | null;
+            /** @description Always null from the core. */
             ratePerHour: number | null;
             service: string;
         };
         QuotaView: {
             at: number;
             errors: components["schemas"]["Errors"];
-            /** @description Services OCX holds no account for (null when OCX could not be read). */
+            /** @description Services magpie holds no account for (null when magpie could not be read). */
             missing: string[] | null;
-            quota: components["schemas"]["QuotaService"][];
+            /** @description Null when magpie could not be read. */
+            quota: components["schemas"]["QuotaService"][] | null;
             version: number;
         };
         QuotaWindow: {
-            /** @description weekly, fiveHour, monthly, or custom:<OCX label>. */
+            /** @description weekly, monthly, or custom:<label>; never a five-hour window (lina#654). */
             key: string;
             /** @description 100 - percent, clamped to 0..100. */
             left: number;
-            /** @description The used share, as OCX reports it. */
+            /** @description The used share, as magpie reports it. */
             percent: number;
-            /** @description Percent per hour over the last three hours of this reset period; null under 30 minutes of records. */
+            /** @description Always null. The core keeps no quota history to take a rate from. */
             ratePerHour: number | null;
             resetAt: number | null;
-            /** @description At this rate the window reaches 100% before it resets. */
+            /** @description Always false. With no rate, no window is known to reach 100% before it resets. */
             warn: boolean;
         };
         ReadResult: {
             ok: boolean;
             unread: number;
+        };
+        RecordMachine: {
+            /** @description How many runs the machine has room for. */
+            cap: number;
+            /** @description True once the machine's runner joined; false while it is only invited. */
+            joined: boolean;
+            /** @description The id of the agent that keeps the machine. */
+            keeper: string;
+            name: string;
+            /** @description The runners the machine's own runner reports it has, sorted by name. */
+            runners: {
+                name: string;
+                /** @description The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or needs_person; null before one ended. */
+                signIn: string | null;
+                /** @description True while a sign-in of this runner is open (POST /devices/{name}/sign-in). */
+                signingIn: boolean;
+            }[];
+            /** @description How many runs are running on it now. */
+            running: number;
+            /** @description When the machine last reported, Unix epoch seconds; null before its first report. */
+            seenAt: number | null;
         };
         /** @description One run of the task, from its own start to its own end. A row belongs to the round going at its time; a row after a round's end and before the next round's start belongs to none. */
         RecordRound: {
@@ -823,9 +863,12 @@ export interface components {
         };
         RunCard: {
             agent: string | null;
-            /** @description The board slug the run's card is on (lina#630); null when no card started the run. */
+            /** @description The board slug of the card in `card`; null when the card is on the current board or there is none. */
             board?: string | null;
-            /** @description The work card that started the run (lina#630): exactly the `id` the card has in `GET /work/cards` and `GET /work/cards/{id}`, source prefix included; null when no card started the run. The cards list holds a window of cards and may not hold this one. */
+            /**
+             * @description The card that started the run (lina#630), as exactly the id that card has in GET /work/cards and GET /work/cards/{id} of work-client.yaml, source prefix included (`hermes:<id>` for a card of the Hermes board, the bare id for a card of LINA's own board); null when no card started the run. The list holds a window of cards, so it may not hold this one; the run still carries its id.
+             * @example hermes:card-1
+             */
             card?: string | null;
             endedAt: number | null;
             host: string | null;
@@ -839,44 +882,48 @@ export interface components {
             /** @description planned: new, queued; waiting: review, decision; stopped: failed, unresponsive, result_missing, cancelled, rejected. */
             reason: string | null;
             /**
-             * @description On a stopped run (lina#629): whether it will be tried again, `scheduled` (the core or the agent will start another run), `none`, or null when unknown.
+             * @description On a stopped run (lina#629): scheduled when a later run of the same to-do exists, none when nothing replaces it (a run with no to-do included); null on every run that is not stopped.
              * @enum {string|null}
              */
             retry?: "scheduled" | "none" | null;
+            seat?: components["schemas"]["RunSeat"];
             settingsRevision: components["schemas"]["SettingsRevision"];
             startedAt: number | null;
             state: components["schemas"]["WorkState"];
             title: string;
             /** @description The work record to-do the run takes on. */
             todo: string | null;
-            /** @description Who the run waits on: `agent:<name>` for a finished run waiting for the verdict of the agent that handed it out. Such a run is counted under that agent in `counts.agents`, never in `inbox.review`, the `review` notices or `counts.inbox`; null otherwise (shown as before). On a stopped run (lina#629): who has to act next, `owner`, `agent:<id>`, or null when nobody has to (for example the work was replaced or its goal finished). */
+            /** @description Who acts next on the run: `agent:<name>` for a finished run waiting for the verdict of the agent that handed it out. Such a run is counted under that agent in `counts.agents`, never in `inbox.review`, the `review` notices or `counts.inbox`. On a stopped run (lina#629): `agent:<name>` of the agent that handed it out when nothing replaced it (failed, unresponsive, result_missing, rejected), owner when no agent handed it out; null when a later run of the same to-do replaced it or it was cancelled. Null on every other run (shown as before). */
             waitingOn?: string | null;
         };
         /** @description The model the run started with (lina#257); null when it runs on the runner's own default. A follow-up keeps it. */
         RunModel: {
             id: string | null;
             provider: string | null;
-            /** @description Where it came from: --model, runner:<runner> (the runner's model in the work settings), mode:<mode> (the mode default), fallback:<off|out_of_quota|no_account> (the fallback model, because OCX said so of the chosen one), runner (the runner's own default). */
+            /** @description Where it came from: --model, runner:<runner> (the runner's model in the work settings), mode:<mode> (the mode default), fallback:<off|out_of_quota|no_account> (the fallback model, because magpie said so of the chosen one), runner (the runner's own default). */
             source: string;
             /** @description The effort (off, minimal, low, medium, high, xhigh, max), null for the model's own. */
             thinking: string | null;
         } | null;
         /** @description One runner on a node, from its hello (lina#222, lina#218). A node that cannot be reached lists the runners the hub offers, each why unreachable; one whose hello has no runner rows yet lists them why update. */
         RunnerCell: {
-            /** @description The hub's pinned version (pm/lina-deps.json; omo's own pin for omo); null for a runner LINA does not pin. lina#238 moves the fleet version to its own record later. */
+            /** @description The hub's pinned version (pm/lina-deps.json); null for a runner LINA does not pin. lina#238 moves the fleet version to its own record later. */
             fleet: string | null;
-            /** @description The version the node reports installed (omo, from the node's last `lina omo status`). */
+            /** @description The version the node reports installed (from the node's `lina runners status`). */
             installed: string | null;
             name: string;
             /** @description Null for a runner LINA does not pin. */
             ready: boolean | null;
-            /** @enum {string|null} */
-            signIn: "signed_in" | "signed_out" | "api_key" | "ocx" | "unknown" | null;
+            /**
+             * @description magpie (lina#589): a runner that reaches models through the node's magpie; its account is on the hub's magpie and is not signed in on the node (POST /devices/{name}/sign-in answers 409).
+             * @enum {string|null}
+             */
+            signIn: "signed_in" | "signed_out" | "api_key" | "magpie" | "unknown" | null;
             /** @description True while a sign-in this hub started for this runner on this node is still running (POST /devices/{name}/sign-in); false otherwise. How it ended shows in signIn on a later read. */
             signingIn: boolean;
             type: string | null;
             /**
-             * @description One reason when not ready. update also when the installed version is not the fleet version, whatever the node says; unknown when the node gave no reason or omo's status was not read yet.
+             * @description One reason when not ready. update also when the installed version is not the fleet version, whatever the node says; unknown when the node gave no reason or the runner's status was not read yet.
              * @enum {string|null}
              */
             why: "update" | "prepare" | "sign_in" | "unreachable" | "unknown" | null;
@@ -893,14 +940,17 @@ export interface components {
             model: components["schemas"]["RunModel"];
             /** @description Newest round first. */
             rounds: components["schemas"]["RecordRound"][];
+            seat?: components["schemas"]["RunSeat"];
             settingsRevision: components["schemas"]["SettingsRevision"];
         };
+        /** @description The runner seat the run ran on (lina#1017; Claude Code: opus or fable); null for a runner without seats or a run from before. */
+        RunSeat: string | null;
         /** @description The work-settings revision (r<n>) the run was submitted under; null for a run from before lina#257. */
         SettingsRevision: string | null;
         SourceError: {
             message: string;
             /** @enum {string} */
-            source: "work" | "worker" | "devices" | "metrics" | "quota";
+            source: "work" | "worker" | "devices" | "metrics" | "quota" | "hermes" | "magpie";
         };
         StatusCheck: {
             /** @description Unix epoch seconds the check last wrote (a malformed file's mtime). A file whose `at` is not a finite number is malformed, so no served `at` is ever NaN or Infinity. */
@@ -935,28 +985,30 @@ export interface components {
             done: number;
             total: number;
         };
-        /** @description Requests, tokens and OCX's estimated cost in USD (null when OCX prices none of them). */
+        /** @description Requests, tokens and magpie's estimated cost in USD (null when none of the calls are priced). */
         UsageRow: {
-            /** @description OCX's accountLogLabel as given (may be a hash). */
+            /** @description The account label from magpie (an address is hashed). */
             account?: string | null;
             costUsd: number | null;
-            /** @description The name after `link:` of the machine's OCX access key. */
+            /** @description The caller key name the machine calls magpie with (lina#588). */
             machine?: string;
             model?: string | null;
             provider?: string | null;
-            requests: number;
+            requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
+        /** @description Token counts; null when magpie does not give that count (unknown, never 0). */
         UsageTokens: {
-            cacheRead: number;
-            input: number;
-            output: number;
-            total: number;
+            cacheRead: number | null;
+            input: number | null;
+            output: number | null;
+            total: number | null;
         };
+        /** @description Served by the Python relay until it goes; the core serves CoreUsageView. */
         UsageView: {
             at: number;
             byAccount: components["schemas"]["UsageRow"][];
-            /** @description One row per OCX access key named `link:<machine>`, summed over this range's days from one 30-day `usage --api-key-id` read per machine key. Those reads run in the background, started by a usage read at most every 15 minutes; a read serves the last finished ones and never waits, so the list is empty until the first one finishes and a day they have no record for counts 0 until the next. */
+            /** @description One row per caller key name from magpie's usage summary. */
             byMachine: components["schemas"]["UsageRow"][];
             byModel: components["schemas"]["UsageRow"][];
             byProvider: components["schemas"]["UsageRow"][];
@@ -964,7 +1016,7 @@ export interface components {
             generatedAt: number | null;
             /** @enum {string} */
             range: "today" | "7d" | "30d";
-            requests: number;
+            requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
             version: number;
         };
@@ -997,7 +1049,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    getBoard: {
+    listAgents: {
         parameters: {
             query?: never;
             header?: {
@@ -1008,14 +1060,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The snapshot. */
+            /** @description The agents. */
             200: {
                 headers: {
                     ETag: components["headers"]["ETag"];
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BoardSnapshot"];
+                    "application/json": components["schemas"]["AgentList"];
                 };
             };
             /** @description Unchanged since the ETag sent. */
@@ -1024,6 +1076,86 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAgentAvatar: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path: {
+                /** @description An id from the people list's `agents`. */
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, max-age=3600";
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                    "image/png": string;
+                };
+            };
+            /** @description Unchanged since the ETag sent. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_avatar`: not one of the record's agents, or no picture: none stored, or one that is empty, over 1 MB, not a PNG or JPEG, or a link out of the profile's assets folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };
@@ -1045,7 +1177,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DevicesView"];
+                    "application/json": components["schemas"]["MachinesView"];
                 };
             };
             /** @description Unchanged since the ETag sent. */
@@ -1054,6 +1186,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };
@@ -1070,40 +1220,72 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    service: "worker" | "ocx";
+                    service: "worker" | "proxy";
                 };
             };
         };
         responses: {
-            /** @description Restarted. */
+            /** @description Asked (state started), or the same ask was open already. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DeviceAction"];
+                    "application/json": components["schemas"]["DeviceAsk"];
                 };
             };
-            400: components["responses"]["Refused"];
-            403: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            /** @description A person device, which is never a node. */
+            /** @description `invalid_service`: the body names no service worker or proxy. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_device`: no work machine of the record that is not removed has this name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `run_active`: a run is active on the machine; nothing was asked. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Refusal"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
-            429: components["responses"]["Refused"];
-            /** @description The node refused; detail is its reason. */
-            502: {
+            /** @description `store_error`: the store cannot be written. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Refusal"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };
@@ -1120,41 +1302,73 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description A runner of worker.runners. */
+                    /** @description A runner the machine reports, runners[].name of GET /devices. */
                     runner: string;
                 };
             };
         };
         responses: {
-            /** @description Started (state started). */
+            /** @description Asked (state started). */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DeviceAction"];
+                    "application/json": components["schemas"]["DeviceAsk"];
                 };
             };
-            400: components["responses"]["Refused"];
-            403: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            /** @description A person device, or a sign-in of the same runner on the same device is already running. */
+            /** @description `invalid_runner`: the body names no runner; `unknown_runner`: the machine reports no runner of this name. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_device`: no work machine of the record that is not removed has this name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `sign_in_running`: a sign-in of this runner on this machine is open already. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Refusal"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
-            429: components["responses"]["Refused"];
-            /** @description This core has no sign-in start yet (lina#230). */
-            501: {
+            /** @description `store_error`: the store cannot be written. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Refusal"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };
@@ -1170,14 +1384,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Models and links. */
+            /** @description The models. */
             200: {
                 headers: {
                     ETag: components["headers"]["ETag"];
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ModelsState"];
+                    "application/json": components["schemas"]["CoreModelsState"];
                 };
             };
             /** @description Unchanged since the ETag sent. */
@@ -1187,43 +1401,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description OCX could not be read. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    readNotices: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    all?: boolean;
-                    keys?: string[];
-                };
-            };
-        };
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReadResult"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
-            400: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-            503: components["responses"]["Refused"];
         };
     };
     getQuota: {
@@ -1253,6 +1439,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };
@@ -1284,6 +1479,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getUsage: {
@@ -1306,7 +1510,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UsageView"];
+                    "application/json": components["schemas"]["CoreUsageView"];
                 };
             };
             /** @description Unchanged since the ETag sent. */
@@ -1316,304 +1520,23 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description OCX could not be read (not running, not installed, or the external OCX's proxy is down). */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    addWorkItem: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    agent: string;
-                    /** @description YYYY-MM-DD. */
-                    due?: string | null;
-                    /** @description 1-2000 characters after trimming. */
-                    text: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
+            /** @description `invalid_range`: a `range` that is not today, 7d or 30d. */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResult"];
+                    "application/json": components["schemas"]["Error"];
                 };
             };
-            400: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-        };
-    };
-    getWorkDue: {
-        parameters: {
-            query?: never;
-            header?: {
-                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Due groups. */
-            200: {
-                headers: {
-                    ETag: components["headers"]["ETag"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DueView"];
-                };
-            };
-            /** @description Unchanged since the ETag sent. */
-            304: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    listWorkItems: {
-        parameters: {
-            query?: {
-                /** @description Only the items that answer to this agent. */
-                agent?: string;
-            };
-            header?: {
-                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The goals and to-dos; a record that fails to read is in errors and items is empty. */
-            200: {
-                headers: {
-                    ETag: components["headers"]["ETag"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ItemList"];
-                };
-            };
-            /** @description Unchanged since the ETag sent. */
-            304: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    getWorkItem: {
-        parameters: {
-            query?: never;
-            header?: {
-                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
-            };
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The item. */
-            200: {
-                headers: {
-                    ETag: components["headers"]["ETag"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ItemDetail"];
-                };
-            };
-            /** @description Unchanged since the ETag sent. */
-            304: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description No such goal or to-do (an unknown id, an area, a memo or a dropped item). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description The work record failed to read. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    commentWorkItem: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    /** @description An answer to the open decision (else 409 when there is none). */
-                    answer?: boolean;
-                    /** @description 1-2000 characters after trimming. */
-                    text: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionResult"];
+                    "application/json": components["schemas"]["Error"];
                 };
-            };
-            400: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            409: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-        };
-    };
-    markWorkItemDone: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    /** @description Close a goal's open to-dos with it (else 409 while any is open). */
-                    withOpen?: boolean;
-                };
-            };
-        };
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionResult"];
-                };
-            };
-            400: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            409: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-        };
-    };
-    retryWorkItem: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionResult"];
-                };
-            };
-            400: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            409: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-        };
-    };
-    undoWorkItemDone: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Done: the item's state after the write. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionResult"];
-                };
-            };
-            400: components["responses"]["Refused"];
-            404: components["responses"]["Refused"];
-            409: components["responses"]["Refused"];
-            429: components["responses"]["Refused"];
-        };
-    };
-    getWorkRunRecord: {
-        parameters: {
-            query?: never;
-            header?: {
-                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
-            };
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The run's record. */
-            200: {
-                headers: {
-                    ETag: components["headers"]["ETag"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RunRecord"];
-                };
-            };
-            /** @description Unchanged since the ETag sent. */
-            304: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description No such worker run (an unknown or malformed id). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

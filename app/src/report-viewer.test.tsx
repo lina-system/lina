@@ -125,7 +125,7 @@ test("a report has its own address, opens in the detail frame and reads one vers
   expect(href({ name: "report", id: REPORT_IDS.long, version: 2 })).toBe(`#/reports/${REPORT_IDS.long}?v=2`);
   expect(isFrame({ name: "report", id: REPORT_IDS.long })).toBe(true);
   expect(routePath("report", `${REPORT_IDS.long}@2`)).toBe(`/api/lina/reports/${REPORT_IDS.long}?version=2`);
-  expect(routePath("reports", "k-101")).toBe("/api/lina/reports?card=k-101");
+  expect(routePath("reports", "k-101")).toBe("/api/lina/reports?item=k-101");
 });
 
 test("the chat shows one card per report with its title and agent, no body; the card opens the inspector beside the usable chat, a second replaces it, close returns", async () => {

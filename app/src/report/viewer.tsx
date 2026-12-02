@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { reportKey, type ReportSummary } from "../api/client";
+import { reportKey, type CoreReportSummary } from "../api/client";
 import { href, navigate, parse } from "../router";
 import { ago, dateClock } from "../time";
 import { ReportIcon } from "../ui/icons";
@@ -36,7 +36,7 @@ export function reportLinkClick(event: MouseEvent): void {
 }
 
 /** Reads a report a chat card draws without making it the open screen's; a card given its summary reads nothing. */
-function useReport(id: string, known?: ReportSummary): ReportSummary | undefined {
+function useReport(id: string, known?: CoreReportSummary): CoreReportSummary | undefined {
   const { store } = useApp();
   useEffect(() => {
     if (!known) store.ensure([["report", id]]);
@@ -48,7 +48,7 @@ function useReport(id: string, known?: ReportSummary): ReportSummary | undefined
  * One report as a card (lina-app#50), styled like a work card's row: its icon, its title on one line and one grey line
  * with the agent and when it last changed. No body: the report opens in the viewer.
  */
-export function ReportCard({ id, reference, known }: { id: string; reference?: ReportReference; known?: ReportSummary }) {
+export function ReportCard({ id, reference, known }: { id: string; reference?: ReportReference; known?: CoreReportSummary }) {
   const { model, now } = useApp();
   const report = useReport(id, known);
   const title = report?.title ?? reference?.summary ?? REPORT_WORD.report;
@@ -171,7 +171,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
   const updated = version === undefined && seen !== null && report.version > seen;
   // The time of the version on screen: `updatedAt` is the report's newest change, an earlier version's is its own (`versions[].at`).
   const shownAt = report.versions.find((each) => each.version === report.shownVersion)?.at ?? report.updatedAt;
-  const goal = report.goal ? (store.get("item", report.goal)?.title ?? model.items.get(report.goal)?.title ?? null) : null;
+  const item = report.item_id ? (store.get("item", report.item_id)?.title ?? model.items.get(report.item_id)?.title ?? null) : null;
   const versions = [...report.versions].sort((a, b) => b.version - a.version);
   const show = (n: number) => navigate({ name: "report", id, ...(n === report.version ? {} : { version: n }) }, { replace: true });
   return (
@@ -205,9 +205,9 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
             </button>
           ) : null}
         </p>
-        {report.goal ? (
-          <a class="report-goal" href={href({ name: "goal", id: report.goal })} data-testid="report-goal">
-            {[REPORT_WORD.goal, goal ?? report.goal].join(SEP)}
+        {report.item_id ? (
+          <a class="report-goal" href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">
+            {[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}
           </a>
         ) : null}
       </header>

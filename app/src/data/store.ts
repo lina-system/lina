@@ -1,7 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
-import { USAGE_RANGES, type RouteName, type Routes, type UsageRange, type UsageView } from "../api/client";
+import { finalItems, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
+import { devicesView, itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
 import { nowSeconds, type Source, type WriteResult } from "./source";
 import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
 
@@ -15,87 +16,38 @@ interface Entry {
 
 export type Want = readonly (readonly [RouteName, string?])[];
 
-/**
- * Whether an id can name a worker run: one token of letters, digits, dots, dashes and underscores with at least one
- * digit (r1, OT-SIO1113214433). A card's worker runs from the hub once held the words of the commands its text names
- * (status, wait, accept, ...); those are not runs and are never read (lina-app#128).
- */
-export function isRunId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) && /\d/.test(id);
-}
-
-/**
- * A card's worker runs that are runs, seen last first; of two seen at the same time, the one listed later. The first's
- * record holds the card's newest round and is read first and alone (lina-app#232); the history is newest first, so read
- * in this order each record adds under what stands (lina-app#253).
- */
-export function newestFirst(workers: readonly { readonly id: string; readonly lastSeenAt: number }[]): string[] {
-  return workers
-    .map((worker, index) => ({ worker, index }))
-    .filter(({ worker }) => isRunId(worker.id))
-    .sort((a, b) => b.worker.lastSeenAt - a.worker.lastSeenAt || b.index - a.index)
-    .map(({ worker }) => worker.id);
-}
-
-/** The routes once each, in order, without a record whose id cannot name a run. */
+/** The routes once each, in order. */
 function distinct(routes: Want): Want {
   const seen = new Set<string>();
   return routes.filter(([name, id]) => {
     const key = id === undefined ? name : `${name}:${id}`;
-    if (seen.has(key) || (name === "record" && (id === undefined || !isRunId(id)))) return false;
+    if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 }
 
-/**
- * How many worker-run records are read at once (lina-app#253): a long card names more than a hundred, and the core
- * answers one read after another, so asking them all at once put every list read behind them.
- */
-export const RECORDS_AT_ONCE = 4;
-
 /** The change stream: not opened yet, open (the screens are current), or down (they may be stale). */
 export type LiveState = "connecting" | "open" | "down";
 
 /**
- * Snapshot lists the first refresh reads. A work-only build keeps the board and the item record (goals and to-dos);
- * it never asks the kanban work-client (`goals`/`cards`/`inbox`) or agent-ops details.
+ * The lists the first refresh reads: the open rows, the final (done) rows and the agents. Every screen's lists are drawn
+ * from these through the record adapter (model/items.ts).
  */
-export const LIST_ROUTES: readonly RouteName[] = WORK_ONLY ? ["board", "items"] : ["board", "items", "goals", "cards", "inbox"];
+export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
+
+/** Store routes a work-only install must never read: machines, status, settings and reports. */
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "modelsState", "checks", "settings", "settingsHistory", "settingsModels", "report", "reports"]);
 
 /**
- * Store routes a work-only install must never read: kanban cards and inbox, worker-run records, and status / settings.
- * `goals` here is work-client `/work/goals` (card links), not the `#/goals` screen, which is drawn from `/work/items`.
+ * Machines, OCX's models and links, the hub's own checks and the settings' OCX model list change slowly: read on the same
+ * refresh trigger, at most once a minute. A work-only build reads none of them.
  */
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["goals", "goal", "cards", "card", "inbox", "record", "devices", "quota", "usage", "modelsState", "checks", "settings", "settingsHistory", "settingsModels", "report", "reports"]);
-
-/**
- * Machines, quota, usage, OCX's models and links, the hub's own checks and the settings' OCX model list change
- * slowly: read on the same refresh trigger, at most once a minute. Usage is one route per range, the route's id
- * being the range. A work-only build reads none of them.
- */
-export const SLOW_ROUTES: Want = WORK_ONLY
-  ? []
-  : [
-      ["devices"],
-      ["quota"],
-      ...USAGE_RANGES.map((range) => ["usage", range] as const),
-      ["modelsState"],
-      ["checks"],
-      ["settingsModels"],
-    ];
+export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 
-/** How many finished cards the work tab reads first (lina-app#186); the rest are read when its fold opens. */
+/** How many finished cards the work tab shows before its fold. */
 export const FINISHED_SHOWN = 5;
-
-/** The finished cards the core holds (`total`), the ones this page read, whether those are all, and a read of the rest out. */
-export interface FinishedCards {
-  readonly total: number;
-  readonly loaded: number;
-  readonly all: boolean;
-  readonly loading: boolean;
-}
 
 export interface StoreOptions {
   /**
@@ -105,22 +57,6 @@ export interface StoreOptions {
   readonly afterPaint?: () => Promise<void>;
   /** The copy of the store kept on this device (lina-app#194); none for the synthetic scene and tests. */
   readonly stored?: StoredCopy | null;
-}
-
-/**
- * The cards a kept copy holds: every unfinished card and the newest FINISHED_SHOWN finished ones, as the core's first page
- * holds them (lina#729), with the page's total. Not the first in the list's order: the hub lists its newest last
- * (lina-app#231), and a page opened from the copy would show old cards first.
- */
-function firstPage(view: Routes["cards"], total: number): Routes["cards"] {
-  const newest = new Set(
-    view.cards
-      .filter((card) => card.state === "done")
-      .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
-      .slice(0, FINISHED_SHOWN),
-  );
-  const cards = view.cards.filter((card) => card.state !== "done" || newest.has(card));
-  return { ...view, cards, finishedTotal: total };
 }
 
 /** The frame after the next one, or a tenth of a second when no frame comes (a hidden tab draws none). */
@@ -149,10 +85,8 @@ export class Store {
   live: LiveState = "connecting";
   /** The board's last read failed while the core answered: the stream alone does not make the screens current. */
   boardFailed = false;
-  /** The core refused the page's credential again after one renewal: nothing will read until something changes. */
+  /** The core refused the token (a 401 or 403): it is missing or wrong, and nothing will read until it changes. */
   denied = false;
-  private renewing: Promise<boolean> | null = null;
-  private renewedInStreak = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
   private wanted: Want = [];
@@ -160,17 +94,6 @@ export class Store {
   private ensured: Want = [];
   private slowReadAt: number | null = null;
   private shown: ModelInput;
-  /** A screen lists or counts every finished card: the cards are read without a limit from then on. */
-  private finishedAll = false;
-  private finishing: Promise<void> | null = null;
-  /** The last read of every finished card left the page short: a screen's own asks stop until the user asks again. */
-  private finishFailed = false;
-  /**
-   * The cards last read were read without a limit: they are every finished card, and the core's total, counted apart from
-   * its list at another moment, is not theirs (lina-app#217).
-   */
-  private cardsWhole = false;
-  private cardsReading = 0;
   private readonly afterPaint: () => Promise<void>;
   private firstPaint: () => void = () => {};
   /**
@@ -186,8 +109,6 @@ export class Store {
   /** The screens show the kept copy and the stream has not caught up since: the freshness line says how old it is. */
   catchingUp = false;
   private readonly stored: StoredCopy | null;
-  /** The owner the kept copy belonged to, until a read of the items says who is signed in. */
-  private keptOwner: string | null | undefined;
   /** The last stream cursor whose reads have landed, and what the kept copy was last written with. */
   private cursor: string | null = null;
   private keptAt: { readonly cursor: string; readonly version: number } | null = null;
@@ -208,15 +129,6 @@ export class Store {
   private reportResyncs = 0;
   private talkResyncs = 0;
   private talkTails = 0;
-  /**
-   * The record reads waiting for their turn (lina-app#253): at most RECORDS_AT_ONCE are out, none starts while a list is
-   * read, and the reads of the stream and of a refresh go first, then the open screen's records in the order it asks.
-   */
-  private readonly recordsWaiting: { readonly id: string; readonly wanted: boolean; readonly go: () => void }[] = [];
-  private recordsOut = 0;
-  private listsReading = 0;
-  /** A record landed and its change is drawn with the next frame, with any other that lands before it. */
-  private changing = false;
 
   constructor(
     readonly source: Source,
@@ -237,16 +149,14 @@ export class Store {
       if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) continue;
       this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok" });
     }
-    this.keptOwner = kept.owner;
-    this.lastOk = this.entries.get("board")?.receivedAt ?? null;
+    this.lastOk = this.entries.get("items")?.receivedAt ?? null;
     this.catchingUp = true;
     this.version = 1;
   }
 
   /**
-   * Writes the kept copy at the stream's cursor: the lists, the slow routes, the open screen's routes and the read
-   * details of stopped cards (their comments hold a standing 다시 시도, lina-app#208) as last read, the finished cards
-   * cut to the first page. Not while the credential is refused, and not again for the same state.
+   * Writes the kept copy at the stream's cursor: the lists, the slow routes and the open screen's routes as last read.
+   * Not while the credential is refused, and not again for the same state.
    */
   private keep(): void {
     if (!this.stored || this.refused || this.denied || this.cursor === null) return;
@@ -256,18 +166,17 @@ export class Store {
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     // A list that never answered would be missing from the copy while the cursor says nothing changed: a page opened from
     // it would not read that list until some event named it. Without every list there is no copy.
-    for (const list of LIST_ROUTES) if (this.entries.get(list)?.data === undefined) return;
+    for (const [name, id] of LIST_ROUTES) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
-    const stopped = (this.get("cards")?.cards ?? []).filter((card) => card.state === "stopped").map((card) => ["card", card.id] as const);
-    for (const [name, id] of [...LIST_ROUTES.map((list) => [list] as const), ...SLOW_ROUTES, ...this.wanted, ...stopped]) {
+    for (const [name, id] of [...LIST_ROUTES, ...SLOW_ROUTES, ...this.wanted]) {
       // The settings' writes need the ETag of the read that is on screen, which a kept copy does not hold.
       if (name === "settings" || name === "settingsHistory") continue;
       const key = this.key(name, id);
       const entry = this.entries.get(key);
       if (entry?.data === undefined) continue;
-      routes[key] = { data: name === "cards" ? firstPage(entry.data as Routes["cards"], this.finished().total) : entry.data, receivedAt: entry.receivedAt };
+      routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
-    this.stored.save({ cursor: this.cursor, owner: this.get("items")?.owner?.id ?? null, routes });
+    this.stored.save({ cursor: this.cursor, owner: null, routes });
     this.keptAt = { cursor: this.cursor, version: this.version };
   }
 
@@ -276,16 +185,6 @@ export class Store {
     this.stored?.clear();
     this.keptAt = null;
     this.refused = true;
-  }
-
-  /** A read of the items names another owner than the kept copy's: the copy goes and every list is read again. */
-  private checkOwner(owner: string | null): void {
-    if (this.keptOwner === undefined) return;
-    const same = owner === this.keptOwner;
-    this.keptOwner = undefined;
-    if (same) return;
-    this.forget();
-    void this.refresh();
   }
 
   private key(name: RouteName, id?: string): string {
@@ -305,38 +204,22 @@ export class Store {
     return () => this.listeners.delete(listener);
   }
 
-  /** One read of a route. `wanted`: a record the open screen asked for, read in its order behind the others' re-reads. */
-  private async load(name: RouteName, id?: string, wanted = false): Promise<boolean> {
+  /** One read of a route. */
+  private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
     const key = this.key(name, id);
-    const cards = name === "cards";
-    const record = name === "record";
-    const list = LIST_ROUTES.includes(name);
-    if (record) await this.recordTurn(id ?? "", wanted);
-    if (cards) this.cardsReading += 1;
-    if (list) this.listsReading += 1;
-    const limit = cards && !this.finishedAll ? String(FINISHED_SHOWN) : id;
-    let result: Awaited<ReturnType<Source["read"]>>;
-    try {
-      result = await this.source.read(name, limit);
-    } finally {
-      if (cards) this.cardsReading -= 1;
-      if (list) this.listsReading -= 1;
-      if (record) this.recordsOut -= 1;
-      if (list || record) this.nextRecords();
-    }
-    if (cards && result.kind === "data") this.cardsWhole = limit === undefined;
+    const result = await this.source.read(name, id);
     // What the store holds when the answer lands: another read of the route may have landed meanwhile.
     const before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") {
       this.refused = false;
       this.setDenied(false);
     } else if (result.kind === "failed" && result.denied) {
-      // A 401 or 403 is the core's own answer: signed out, or a credential it no longer takes.
-      this.forget();
-      void this.credentialRefused();
+      // A 401 or 403 is the core's own answer: the token is missing or wrong.
+      this.credentialRefused();
     }
-    if (name === "board") {
+    // The open rows are the page's one read of the record: their answer says whether the core is reached.
+    if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline;
       this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
@@ -344,7 +227,6 @@ export class Store {
     switch (result.kind) {
       case "data":
         this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" });
-        if (name === "items") this.checkOwner((result.data as Routes["items"]).owner?.id ?? null);
         return true;
       case "unchanged":
         if (before?.status === "ok") return false;
@@ -357,40 +239,6 @@ export class Store {
         this.entries.set(key, { ...before, status: "failed" });
         return before?.status !== "failed";
     }
-  }
-
-  /** Resolves when this record may be read. */
-  private recordTurn(id: string, wanted: boolean): Promise<void> {
-    return new Promise((go) => {
-      this.recordsWaiting.push({ id, wanted, go });
-      this.orderRecords();
-      this.nextRecords();
-    });
-  }
-
-  /** The waiting records in turn: re-reads first, then the open screen's own in its order (a run page's ahead of a card's). */
-  private orderRecords(): void {
-    const wanted = this.wanted.flatMap(([name, id]) => (name === "record" && id !== undefined ? [id] : []));
-    const place = (turn: { readonly id: string; readonly wanted: boolean }) => (turn.wanted ? wanted.indexOf(turn.id) + 1 || wanted.length + 1 : 0);
-    this.recordsWaiting.sort((a, b) => place(a) - place(b));
-  }
-
-  private nextRecords(): void {
-    while (this.listsReading === 0 && this.recordsOut < RECORDS_AT_ONCE) {
-      const turn = this.recordsWaiting.shift();
-      if (!turn) return;
-      this.recordsOut += 1;
-      turn.go();
-    }
-  }
-
-  private changeSoon(): void {
-    if (this.changing) return;
-    this.changing = true;
-    void this.afterPaint().then(() => {
-      this.changing = false;
-      this.changed();
-    });
   }
 
   private changed(): void {
@@ -442,47 +290,14 @@ export class Store {
     for (const listener of this.listeners) listener();
   }
 
-  /**
-   * The core refused the page's credential (a 401 or 403 on a read, or the stream turned away at the upgrade). The
-   * first refusal of a streak reads the credential again and, when it got one, reads every snapshot with it; the
-   * answer says whether to connect again now. A refusal after that renewal marks the store denied (연결 끊김) and asks
-   * nothing more. A page signed in by cookie renews nothing: its sign-in path handles a 401. Concurrent refusals share
-   * one renewal.
-   */
-  credentialRefused(): Promise<boolean> {
-    if (this.renewing) return this.renewing;
-    if (this.renewedInStreak) {
-      this.setDenied(true);
-      return Promise.resolve(false);
-    }
-    this.renewing = this.source
-      .renewCredential()
-      .then((renewal) => {
-        if (renewal === "gated" || renewal === "unreachable") return false;
-        // The core served the page again: a new credential, or none. A stream that never opened only says the core
-        // was not reached, which keeps the copy.
-        if (renewal !== "same") this.forget();
-        this.renewedInStreak = true;
-        if (renewal === "none") {
-          this.setDenied(true);
-          return false;
-        }
-        void this.refresh();
-        return true;
-      })
-      .finally(() => {
-        this.renewing = null;
-      });
-    return this.renewing;
+  /** The core refused the token (a 401 or 403 on a read, or the stream turned away at the upgrade): the kept copy goes and nothing reads until it changes. */
+  credentialRefused(): void {
+    this.forget();
+    this.setDenied(true);
   }
 
-  /**
-   * The streak ends when the stream opens, or when the person comes back (the tab shown, online again), which may
-   * renew once more. A read that answers only clears the red line: a stream refused while reads pass must not renew
-   * on every try.
-   */
+  /** The stream opened or the person came back (the tab shown, online again): the next read may ask again. */
   credentialTaken(): void {
-    this.renewedInStreak = false;
     this.setDenied(false);
   }
 
@@ -556,7 +371,7 @@ export class Store {
    */
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return LIST_ROUTES.some((name) => this.entries.get(name)?.status === "failed") || this.ensuredFailed();
+    return LIST_ROUTES.some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
   }
 
   /** A route read once with ensure (a stopped card's comments) whose last read failed: nothing else reads it again (lina-app#209). */
@@ -569,8 +384,8 @@ export class Store {
    * empty. With no name, any of the lists.
    */
   unread(name?: RouteName): boolean {
-    return (name === undefined ? LIST_ROUTES : [name]).some((list) => {
-      const entry = this.entries.get(list);
+    return LIST_ROUTES.filter(([list]) => name === undefined || list === name).some(([list, id]) => {
+      const entry = this.entries.get(this.key(list, id));
       return entry?.status === "failed" && entry.data === undefined;
     });
   }
@@ -609,21 +424,9 @@ export class Store {
     return [...this.entries.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
   }
 
-  /** Loaded card details that list a worker run, for a worker event about it. */
-  cardsWithRun(runId: string): string[] {
-    const ids: string[] = [];
-    for (const [key, entry] of this.entries) {
-      if (!key.startsWith("card:")) continue;
-      const detail = entry.data as Routes["card"] | undefined;
-      if (detail?.workerRuns.some((run) => run.id === runId)) ids.push(key.slice("card:".length));
-    }
-    return ids;
-  }
-
   /**
-   * One read of every list route, then whatever the open screen wants. The lists are drawn as soon as they answer; a
-   * work card's detail is read only while a screen shows it (lina-app#100: one read per card held the first screen
-   * for a minute).
+   * One read of every list route, then whatever the open screen wants. The lists are drawn as soon as they answer; an
+   * item's own read is made only while a screen shows it.
    */
   refresh(): Promise<void> {
     return this.queue(() => this.readAll());
@@ -638,7 +441,7 @@ export class Store {
     const slow = this.slowDue();
     const reading = ([name, id]: Want[number]) => this.entries.get(this.key(name, id))?.status === "pending";
     const drawn = ([name, id]: Want[number]) => this.wanted.some(([wanted, wantedId]) => wanted === name && wantedId === id);
-    const firstWave = await Promise.all([...LIST_ROUTES.map((name) => this.load(name)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
+    const firstWave = await Promise.all([...LIST_ROUTES.map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
     const listed = firstWave.some(Boolean) || this.version === 0;
     if (listed) this.changed();
     const later = slow.filter((route) => !drawn(route) && !reading(route));
@@ -668,41 +471,7 @@ export class Store {
   }
 
   /**
-   * What the page holds of the finished cards, from the last cards read. A core that sends no total sent every one, and so
-   * did a read without a limit: the 완료 head, its fold and its lines count the same cards at every moment (lina-app#217).
-   */
-  finished(): FinishedCards {
-    const loaded = (this.get("cards")?.cards ?? []).filter((card) => card.state === "done").length;
-    const total = this.cardsWhole ? loaded : (this.get("cards")?.finishedTotal ?? loaded);
-    return { total, loaded, all: loaded >= total, loading: this.finishing !== null };
-  }
-
-  /**
-   * Every finished card from now on: the fold under the work tab's 완료, or a screen that lists or counts them all. A
-   * cards read already out or landed is followed by one without a limit; before the first, the first asks for them all.
-   */
-  showFinished(automatic = false): Promise<void> {
-    if (WORK_ONLY) return Promise.resolve();
-    if (this.finishing) return this.finishing;
-    // A screen asks again on every change of the store, a failed read included: only the user's own ask reads again after it.
-    if (automatic && this.finishFailed) return Promise.resolve();
-    const entry = this.entries.get("cards");
-    // Asked for already: nothing to read while a read is out, before the first read, or once the page holds them all. A
-    // read that failed leaves the page with the few it had, so the next ask reads again.
-    if (this.finishedAll && (this.cardsReading > 0 || !entry || (entry.status === "ok" && this.finished().all))) return Promise.resolve();
-    this.finishedAll = true;
-    if (!entry && !this.cardsReading) return Promise.resolve();
-    this.finishing = this.invalidate([["cards"]]).finally(() => {
-      this.finishing = null;
-      this.finishFailed = !this.finished().all;
-      this.notify();
-    });
-    this.notify();
-    return this.finishing;
-  }
-
-  /**
-   * Reads routes not read yet without changing what the open screen wants (a stopped card's comments, lina-app#208).
+   * Reads routes not read yet without changing what the open screen wants (a report the viewer opens).
    * Read after the last cursor whose reads landed, so the kept copy written then stays at least as new as its cursor.
    */
   ensure(routes: Want): void {
@@ -721,22 +490,13 @@ export class Store {
 
   want(routes: Want): void {
     this.wanted = distinct(WORK_ONLY ? routes.filter(([name]) => !AGENT_OPS_ROUTES.has(name)) : routes);
-    // A record this screen asks for that is still waiting moves up to its place (a run page opened from a long card).
-    this.orderRecords();
     const missing = this.wanted.filter(([name, id]) => !this.entries.has(this.key(name, id)));
     if (!missing.length) return;
     // Held as pending while the read is out, so a redraw meanwhile does not ask for it again.
     for (const [name, id] of missing) this.entries.set(this.key(name, id), { status: "pending" });
-    const others = missing.filter(([name]) => name !== "record");
-    if (others.length)
-      void Promise.all(others.map(([name, id]) => this.load(name, id))).then((changes) => {
-        if (changes.some(Boolean)) this.changed();
-      });
-    // Each record is drawn as it lands, not after the last of a long card's (lina-app#253).
-    for (const [, id] of missing.filter(([name]) => name === "record"))
-      void this.load("record", id, true).then((changed) => {
-        if (changed) this.changeSoon();
-      });
+    void Promise.all(missing.map(([name, id]) => this.load(name, id))).then((changes) => {
+      if (changes.some(Boolean)) this.changed();
+    });
   }
 
   /**
@@ -747,34 +507,50 @@ export class Store {
     return this.shown;
   }
 
+  /** The work record in the version 1 shapes (model/items.ts), as of the last change. */
+  record(): RecordView | undefined {
+    return this.shown.record;
+  }
+
+  /** A work card's page: one task read from the item route, through the adapter. */
+  cardDetail(id: string): WorkCardDetail | undefined {
+    return this.shown.cardDetails[id];
+  }
+
+  /** A goal's or a person's to-do's page: one row read from the item route, through the adapter. */
+  itemDetail(id: string): ItemDetail | undefined {
+    const item = this.get("item", id);
+    if (!item) return undefined;
+    const detail = itemDetail(item);
+    // A goal's cards are the tasks the record lists under it.
+    const goal = this.shown.record?.goals.goals.find((each) => each.id === id);
+    return goal ? { ...detail, workCards: goal.workCards.map((card) => card.id) } : detail;
+  }
+
   private read(): ModelInput {
-    const cardDetails: Record<string, Routes["card"]> = {};
-    for (const card of this.get("cards")?.cards ?? []) {
-      const detail = this.get("card", card.id);
-      if (detail) cardDetails[card.id] = detail;
+    const open = this.get("items");
+    const rows = [...(open?.items ?? []), ...(this.get("items", finalItems())?.items ?? [])];
+    const at = this.entries.get("items")?.receivedAt ?? nowSeconds();
+    const record = open ? recordView(rows, this.get("agents")?.agents ?? [], at) : undefined;
+    const cardDetails: Record<string, WorkCardDetail> = {};
+    for (const [key, entry] of this.entries) {
+      const item = key.startsWith("item:") ? (entry.data as Routes["item"] | undefined) : undefined;
+      // A task is a card; so is a wait a goal asks (a question the inbox links to as a card). A goal has its own page.
+      if (!item || item.kind === "goal") continue;
+      const goal = item.goal_id ? record?.goals.goals.find((each) => each.id === item.goal_id) : undefined;
+      cardDetails[item.id] = workCardDetail(item, goal?.title ?? null, entry.receivedAt ?? at);
     }
+    const devices = this.get("devices");
     const failed: string[] = [];
     for (const [key, entry] of this.entries) {
       if (entry.status !== "failed") continue;
-      // A route with an id is a detail, except usage and the settings' history, whose ids are what they were read for.
-      failed.push(key.startsWith("usage:") ? "usage" : key.startsWith("settingsHistory:") ? "settingsHistory" : key.includes(":") ? "detail" : key);
-    }
-    const usage: Partial<Record<UsageRange, UsageView>> = {};
-    for (const range of USAGE_RANGES) {
-      const view = this.get("usage", range);
-      if (view) usage[range] = view;
+      // A route with an id is a detail, except the settings' history and the final rows, whose ids are what they were read for.
+      failed.push(key.startsWith("settingsHistory:") ? "settingsHistory" : key.startsWith("items:") ? "items" : key.includes(":") ? "detail" : key);
     }
     return {
-      board: this.get("board"),
-      items: this.get("items"),
-      goals: this.get("goals"),
-      cards: this.get("cards"),
-      cardsAt: this.entries.get("cards")?.receivedAt,
-      finished: this.finished(),
-      inbox: this.get("inbox"),
-      devices: this.get("devices"),
-      quota: this.get("quota"),
-      usage,
+      record,
+      cardsAt: at,
+      devices: devices ? devicesView(devices) : undefined,
       modelsState: this.get("modelsState"),
       checks: this.get("checks"),
       cardDetails,
