@@ -90,52 +90,6 @@ class TestLoginNous:
     ):
         assert self._run(monkeypatch, tmp_path).get("model_ids") == CURATED
 
-class TestModelSwitchPicker:
-    """The ``/model`` picker's nous branch (``list_authenticated_providers``)."""
-
-    def _rows(self, monkeypatch):
-        import hermes_cli.auth as auth_mod
-        import hermes_cli.model_switch as ms
-
-        monkeypatch.setattr(
-            auth_mod,
-            "_load_auth_store",
-            lambda *a, **k: {"providers": {"nous": {"access_token": "tok"}}},
-        )
-        monkeypatch.setattr(models_mod, "get_curated_nous_model_ids", lambda: list(CURATED))
-        monkeypatch.setattr(models_pricing, "get_pricing_for_provider", lambda _p: {})
-        monkeypatch.setattr(models_mod, "check_nous_free_tier", lambda **_k: None)
-        monkeypatch.setattr(
-            models_mod,
-            "union_with_portal_paid_recommendations",
-            lambda ids, pricing, _portal: (list(ids), pricing),
-        )
-        rows = ms.list_authenticated_providers(max_models=10)
-        return next((r for r in rows if r["slug"] == "nous"), None)
-
-    def test_hidden_model_is_filtered(self, monkeypatch, policy):
-        row = self._rows(monkeypatch)
-        assert row is not None, "nous row should be listed"
-        assert "vendor/blocked" not in row["models"]
-        assert "vendor/allowed" in row["models"]
-
-    def test_unrestricted_org_keeps_both(self, monkeypatch, no_policy):
-        row = self._rows(monkeypatch)
-        assert row is not None
-        assert set(CURATED) <= set(row["models"])
-
-    def test_filter_survives_a_failed_recommendation_fetch(self, monkeypatch, policy):
-        """The filter sits outside the try wrapping the Portal union."""
-
-        def _boom(_p):
-            raise RuntimeError("portal down")
-
-        monkeypatch.setattr(models_pricing, "get_pricing_for_provider", _boom)
-        row = self._rows(monkeypatch)
-        assert row is not None
-        assert "vendor/blocked" not in row["models"]
-
-
 class TestAuxiliaryFastModel:
     """``_fast_model_from_catalog`` uses the catalog's keys as a source of ids."""
 

@@ -1657,7 +1657,7 @@ cli:
     # picker
     effort_none: "none (disable reasoning)"
     effort_keep_current: "Keep current effort"
-    no_authenticated_providers: "No authenticated providers found."
+    no_authenticated_providers: "magpie listed no models. Run `hermes model` to point LINA at magpie."
     usage_switch: "switch model (this session)"
     usage_switch_global: "switch model and persist as default"
     usage_switch_once: "switch for the next turn only"
@@ -2122,7 +2122,7 @@ cli:
     empty_base_url: "⚠️  Provider resolver returned an empty base URL. Check your provider config or run: hermes setup"
     switching_to_fallback: "⚠️  {reason} — switching to fallback: {provider} / {model}"
     first_run_no_provider: "☤ No inference provider is configured yet — let's fix that."
-    first_run_pick_provider: "You'll pick a provider (Nous Portal OAuth is the fastest; no API key needed) and a model."
+    first_run_pick_provider: "You'll point LINA at magpie (URL + key) and pick a model."
     first_run_prompt: "Set up a provider now? [Y/n]:"
     first_run_skipped: "Skipped. Run 'hermes model' or 'hermes setup' any time."
     first_run_cancelled: "Setup cancelled. Run 'hermes model' any time."
