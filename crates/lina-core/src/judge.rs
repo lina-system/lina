@@ -1,5 +1,5 @@
 //! The core judges a finished run (build 5 design on lina#1146). A run of a task of another kind than code that ended
-//! is judged by its memo and its uploaded files. A proven run makes its task done and writes no message: the goal's
+//! is judged by its result and its uploaded files. A proven run makes its task done and writes no message: the goal's
 //! item shows it. There is no queue to lose: a run still `checking` is the work left, so a crash leaves the run to the
 //! next pass, and the state guard of the change makes a repeated pass change nothing.
 
@@ -23,7 +23,7 @@ const CHECKING: &str = "SELECT run_id FROM work.runs WHERE state = 'checking' OR
 pub enum Found {
     Proven,
     Rejected(String),
-    Unjudged(String),
+    Unverified(String),
 }
 
 impl Found {
@@ -31,7 +31,7 @@ impl Found {
         match self {
             Found::Proven => Check::Proven,
             Found::Rejected(cause) => Check::Rejected(cause),
-            Found::Unjudged(cause) => Check::Unjudged(cause),
+            Found::Unverified(cause) => Check::Unverified(cause),
         }
     }
 }
@@ -49,12 +49,12 @@ pub fn check(
         return None;
     }
     let Some(memo) = memo.and_then(Memo::parse) else {
-        return Some(Found::Unjudged(format!(
+        return Some(Found::Unverified(format!(
             "{ended}: RESULT.md is missing or does not parse"
         )));
     };
     if memo.result == Outcome::Blocked {
-        return Some(Found::Unjudged(format!(
+        return Some(Found::Unverified(format!(
             "{ended}: the run says it is blocked"
         )));
     }

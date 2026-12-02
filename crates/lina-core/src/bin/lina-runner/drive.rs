@@ -102,14 +102,14 @@ fn memo(folder: &Folder) -> Option<String> {
 }
 
 /// The path of a file work/RESULT.md names, when it is a file inside work/. A name that is missing, or that leaves
-/// work/ by a `..` or a link, is skipped: the core rejects a run whose memo names a file it never got.
+/// work/ by a `..` or a link, is skipped: the core rejects a run whose result names a file it never got.
 fn inside(work: &Path, name: &str) -> Option<PathBuf> {
     let path = work.join(name).canonicalize().ok()?;
     (path.starts_with(work.canonicalize().ok()?) && path.is_file()).then_some(path)
 }
 
-/// Uploads each file the memo names under `artifacts:`, so the core has them when it reads the end report. A failed
-/// upload is only logged: the end report goes on, and the core judges the run without that file.
+/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
+/// failed upload is only logged: the end report goes on, and the core judges the run without that file.
 async fn upload(core: &Core, held: Held, folder: &Folder, memo: &str) {
     let Some(memo) = Memo::parse(memo) else {
         return;
@@ -153,7 +153,7 @@ fn failed(cause: Cause) -> Report {
     Report {
         cause,
         exit_code: None,
-        memo: None,
+        result: None,
         head: None,
         limit_until: None,
     }
@@ -252,7 +252,7 @@ async fn watch(
     Some(Report {
         cause,
         exit_code,
-        memo: memo(folder),
+        result: memo(folder),
         head,
         limit_until,
     })
@@ -290,7 +290,7 @@ pub async fn drive(
         Ok((tool, checkout)) => {
             let report = watch(&folder, tool, checkout, limits, wall, stop).await?;
             // Before the end report, so the core has the files when it judges the run.
-            if let Some(memo) = &report.memo {
+            if let Some(memo) = &report.result {
                 let held = Held {
                     run: given.run,
                     claim: given.claim,

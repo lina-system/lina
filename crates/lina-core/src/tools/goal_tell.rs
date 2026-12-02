@@ -11,10 +11,10 @@ use crate::turn;
 const BUDGET: usize = 4_000;
 
 const GOAL: &str =
-    "SELECT title FROM work.goals WHERE goal_id = $1 AND owner = $2 AND state <> 'done'";
+    "SELECT title FROM work.goals WHERE goal_id = $1 AND agent = $2 AND state <> 'done'";
 
 const GOALS: &str = "SELECT goal_id::text || ' ' || title FROM work.goals
-    WHERE owner = $1 AND state <> 'done'
+    WHERE agent = $1 AND state <> 'done'
     ORDER BY created_at, goal_id";
 
 /// The person's latest words in the turn: its opening message or its last steer. A pointer moves no state, so it takes

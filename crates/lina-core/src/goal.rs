@@ -21,7 +21,7 @@ const CONVERSATION: &str =
     VALUES ($1, $2, 'goal', $3)";
 
 const OF_CONVERSATION: &str =
-    "SELECT goal_id, owner, title, state FROM work.goals WHERE conversation_id = $1";
+    "SELECT goal_id, agent, title, state FROM work.goals WHERE conversation_id = $1";
 
 const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2";
 
@@ -29,12 +29,12 @@ const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2
 /// the limits used. Runs count as the run limit counts them: the ones that moved since the goal last opened.
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
         g.decided || ARRAY(SELECT w.what || ' -> ' || w.answer || ' (answered by ' || w.ended_by || ')'
-                           FROM work.waits w WHERE w.goal_id = g.goal_id AND w.state = 'done'
-                           ORDER BY w.created_at, w.wait_id),
-        ARRAY(SELECT w.wait_id::text || ' ' || w.what || '. Why: ' || w.why || '. Recommended: ' || w.recommend
+                           FROM work.todos w WHERE w.goal_id = g.goal_id AND w.state = 'done'
+                           ORDER BY w.created_at, w.todo_id),
+        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || '. Recommended: ' || w.recommend
                      || '.' || coalesce(' (task ' || t.n || ')', '')
-              FROM work.waits w LEFT JOIN work.tasks t ON t.task_id = w.task_id
-              WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.wait_id),
+              FROM work.todos w LEFT JOIN work.tasks t ON t.task_id = w.task_id
+              WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id)
          WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes
@@ -64,7 +64,7 @@ const UNTOLD: &str = "SELECT EXISTS (SELECT FROM memory.messages
 
 /// The agent's goals as the work view shows them.
 const GOALS: &str = "SELECT item_id, title, state, detail, line FROM work.items
-    WHERE kind = 'goal' AND owner = $1
+    WHERE kind = 'goal' AND agent = $1
     ORDER BY born, item_id";
 
 /// The goal lines the conversation's last note carried.

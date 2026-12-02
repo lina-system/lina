@@ -19,8 +19,8 @@ A task of kind code is not judged here; it waits for the forge check of a later 
 
 | The run left | It becomes |
 |---|---|
-| no `RESULT.md`, or one that does not parse | `unjudged` |
-| `result: blocked` | `unjudged` |
+| no `RESULT.md`, or one that does not parse | `unverified` |
+| `result: blocked` | `unverified` |
 | `result: done`, and a named file was not uploaded | `rejected` |
 | `result: done`, and every named file was uploaded | `proven`, its task `done` |
 
@@ -33,9 +33,9 @@ and the files stay with the run, and the task's item lists them.
 
 ## Files
 
-A runner uploads each file its memo names with `PUT /api/lina/runner/runs/{run}/artifacts/{name}` under its claim, with
-the body's sha256 in `x-lina-sha256` ([`docs/api/runner.yaml`](../api/runner.yaml)). A wrong hash is refused, so a row
-of `work.artifacts` means the file arrived with that hash. The core writes the bytes first, to
+A runner uploads each file its result names with `PUT /api/lina/runner/runs/{run}/artifacts/{name}` under its claim,
+with the body's sha256 in `x-lina-sha256` ([`docs/api/runner.yaml`](../api/runner.yaml)). A wrong hash is refused, so a
+row of `work.artifacts` means the file arrived with that hash. The core writes the bytes first, to
 `LINA_HOME/artifacts/<run>/<sha256>` through a temporary file and a rename, then the row under the claim in a
 transaction. Bytes are addressed by their hash, so a write never changes bytes another row points at, and a refused
 claim leaves only a file no row names. The app reads a file's bytes with `GET /api/lina/runs/{run}/artifacts/{name}`
@@ -43,7 +43,7 @@ claim leaves only a file no row names. The app reads a file's bytes with `GET /a
 
 ## The plain subagent
 
-A run whose tool is `subagent` is never offered to a machine. The core starts it (`work::run_start`) with the goal
-owner's model and the run's brief, and offers the model one tool, `artifact`, which keeps a text file of the run. The
-model's last reply is the run's memo, and the run is judged like any other. A run that ends with a model error, or
-that still asks for tools after 8 replies, has no memo and is `unjudged`.
+A run whose tool is `subagent` is never offered to a machine. The core starts it (`work::run_start`) with the model of
+the goal's agent and the run's brief, and offers the model one tool, `artifact`, which keeps a text file of the run. The
+model's last reply is the run's result, and the run is judged like any other. A run that ends with a model error, or
+that still asks for tools after 8 replies, has no result and is `unverified`.

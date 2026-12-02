@@ -5,15 +5,15 @@ use std::time::SystemTime;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, WaitId};
+use super::{GoalId, TaskId, TodoId};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
 
-const PERSON_WAITS: &str =
-    "SELECT wait_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
+const PERSON_TODOS: &str =
+    "SELECT todo_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
         created_at
-    FROM work.person_waits";
+    FROM work.person_todos";
 
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
 /// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
@@ -21,7 +21,7 @@ macro_rules! item_select {
     () => {
         "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
-            'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'owner', i.owner,
+            'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'agent', i.agent,
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
@@ -45,7 +45,7 @@ macro_rules! item_select {
                 ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
                           'material', w.material, 'awaited', w.awaited, 'answer', w.answer,
                           'answered_by', w.ended_by)
-                      FROM work.waits w WHERE w.wait_id = i.item_id)
+                      FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
     };
@@ -55,7 +55,7 @@ macro_rules! item_select {
 macro_rules! item_filter {
     () => {
         " WHERE ($1::boolean = false OR i.on_person)
-            AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.owner) = $2::text))
+            AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.agent) = $2::text))
             AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
     };
 }
@@ -66,7 +66,7 @@ const ITEMS: &str = concat!(
     item_select!(),
     item_filter!(),
     " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
-    ORDER BY NOT i.on_person, coalesce(i.doer, i.owner), i.due NULLS LAST, i.born, i.n, i.item_id"
+    ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
 );
 
 const FINISHED: &str = concat!(
@@ -100,7 +100,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         ELSE '[]' END
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
-const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
 /// One item of the work view, in the contract's `Item` shape.
 #[derive(Debug, Serialize)]
@@ -123,7 +123,6 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub specialty: String,
-    pub reviewer: bool,
 }
 
 /// One work machine of the record, in the contract's `Machine` shape.
@@ -146,12 +145,12 @@ pub struct Machine {
 /// Where a goal stands, read from its rows (W6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
-    /// The owner has the move.
+    /// The goal's agent has the move.
     Running,
-    /// Something else has the move: a run, a check, a reviewer, a wait.
+    /// Something else has the move: a run, a check, a to-do.
     Waiting,
     Stopped,
-    /// The owner has the move and three wakes in a row changed nothing.
+    /// The agent has the move and three wakes in a row changed nothing.
     Stuck,
     Done,
 }
@@ -159,7 +158,7 @@ pub enum Reading {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub reading: Reading,
-    /// What the owner has to do, or one line for each thing pending, or the reason a goal stopped.
+    /// What the agent has to do, or one line for each thing pending, or the reason a goal stopped.
     pub detail: Vec<String>,
     /// The goal's last change.
     pub since: SystemTime,
@@ -167,8 +166,8 @@ pub struct Stand {
 
 /// One of the person's to-dos.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonWait {
-    pub wait: WaitId,
+pub struct PersonTodo {
+    pub todo: TodoId,
     pub keeper: AgentId,
     pub what: String,
     pub why: String,
@@ -203,13 +202,13 @@ pub async fn stand(
     }))
 }
 
-/// Every open wait, by keeper and then oldest first.
-pub async fn person_waits(transaction: &Transaction<'_>) -> Result<Vec<PersonWait>, StoreError> {
-    let rows = transaction.query(PERSON_WAITS, &[]).await?;
+/// Every open to-do, by keeper and then oldest first.
+pub async fn person_todos(transaction: &Transaction<'_>) -> Result<Vec<PersonTodo>, StoreError> {
+    let rows = transaction.query(PERSON_TODOS, &[]).await?;
     Ok(rows
         .iter()
-        .map(|row| PersonWait {
-            wait: WaitId(row.get(0)),
+        .map(|row| PersonTodo {
+            todo: TodoId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             what: row.get(2),
             why: row.get(3),
@@ -247,7 +246,7 @@ pub async fn items(
     Ok(rows.iter().map(|row| Item(row.get(0))).collect())
 }
 
-/// The item, or None when no goal, task or wait has that id.
+/// The item, or None when no goal, task or to-do has that id.
 pub async fn item(transaction: &Transaction<'_>, id: Uuid) -> Result<Option<Item>, StoreError> {
     let row = transaction.query_opt(ITEM, &[&id]).await?;
     Ok(row.map(|row| Item(row.get(0))))
@@ -273,7 +272,6 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             id: row.get(0),
             name: row.get(1),
             specialty: row.get(2),
-            reviewer: row.get(3),
         })
         .collect())
 }

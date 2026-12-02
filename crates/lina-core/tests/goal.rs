@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, Claim, End, GoalId, NewTask, NewWait, Reading, RunId, Stand, TaskId, TaskKind,
+    self, Check, Claim, End, GoalId, NewTask, NewTodo, Reading, RunId, Stand, TaskId, TaskKind,
 };
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
@@ -128,7 +128,6 @@ fn task(title: &str, kind: TaskKind) -> NewTask {
         brief: format!("{title}, and upload notes.md."),
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
-        reviewer: None,
         after: Vec::new(),
     }
 }
@@ -446,7 +445,7 @@ impl Runner {
 
     /// Ends the run as its tool exited with this memo.
     async fn exit(&self, given: &Given, memo: &str) {
-        let report = json!({"cause": "exit", "exit_code": 0, "memo": memo, "head": null});
+        let report = json!({"cause": "exit", "exit_code": 0, "result": memo, "head": null});
         assert_eq!(self.end(given, report).await, StatusCode::NO_CONTENT);
     }
 
@@ -505,7 +504,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
                 .query(
                     "SELECT g.goal_id, g.conversation_id, c.kind
                      FROM work.goals g JOIN memory.conversations c USING (conversation_id)
-                     WHERE g.owner = 'alpha'",
+                     WHERE g.agent = 'alpha'",
                     &[],
                 )
                 .await?;
@@ -889,7 +888,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
     );
     let wait: Uuid = one(
         &store,
-        "SELECT wait_id FROM work.waits WHERE goal_id = $1 AND state = 'open'",
+        "SELECT todo_id FROM work.todos WHERE goal_id = $1 AND state = 'open'",
         goal.0,
     )
     .await;
@@ -957,7 +956,7 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let core = Core::start(&database, &magpie);
     let runner = Runner::new(&core, &token);
     let first = runner.take().await;
-    let report = json!({"cause": "exit", "exit_code": 0, "memo": null, "head": "0123abcd"});
+    let report = json!({"cause": "exit", "exit_code": 0, "result": null, "head": "0123abcd"});
     assert_eq!(runner.end(&first, report).await, StatusCode::NO_CONTENT);
     let checking = reads(&store, goal, Reading::Waiting, &["checks: Ship it"]).await;
 
@@ -1027,7 +1026,7 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
     let limited = runner.take().await;
     let reset = SystemTime::now() + Duration::from_secs(3600);
     let until_epoch = reset.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let report = json!({"cause": "exit", "exit_code": 1, "memo": null, "head": null, "limit_until": until_epoch});
+    let report = json!({"cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": until_epoch});
     assert_eq!(runner.end(&limited, report).await, StatusCode::NO_CONTENT);
     // The driver looks at the store within its gap after the commit; give it a pass.
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1204,7 +1203,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
         .unwrap();
     assert!(
         content(&refusal)
-            .contains("run 1 of task 1 (Collect vendors) is unjudged and has no verdict"),
+            .contains("run 1 of task 1 (Collect vendors) is unverified and has no verdict"),
         "{refusal}"
     );
     assert_eq!(goal_state(&store, goal).await, "open");
@@ -1222,7 +1221,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
         failures().await == 1
     })
     .await;
-    assert_eq!(runs(&store, task).await[0].state, "unjudged");
+    assert_eq!(runs(&store, task).await[0].state, "unverified");
     assert_eq!(goal_state(&store, goal).await, "open");
 
     // Wake 3 is the third in a row, so the goal reads stuck while it runs; its session is not reported stuck before its
@@ -1236,7 +1235,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let asked_person: String = one(
         &store,
-        "SELECT coalesce(string_agg(what, '; '), '') FROM work.waits WHERE goal_id = $1",
+        "SELECT coalesce(string_agg(what, '; '), '') FROM work.todos WHERE goal_id = $1",
         goal.0,
     )
     .await;
@@ -1272,7 +1271,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let wait = store
         .shared(async |transaction| {
             work::goal_stop(transaction, goal, why).await?;
-            let new = NewWait {
+            let new = NewTodo {
                 goal: Some(goal),
                 task: None,
                 what: "Find chair vendors stopped",
@@ -1284,7 +1283,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 options: &[],
                 due: None,
             };
-            work::wait_open(transaction, &AgentId::new("alpha"), new).await
+            work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
         .await
         .unwrap()

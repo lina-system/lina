@@ -85,7 +85,6 @@ async fn queued_with(store: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunI
             brief: "ship".to_owned(),
             skills: Vec::new(),
             tool: tool.map(str::to_owned),
-            reviewer: None,
             after: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];

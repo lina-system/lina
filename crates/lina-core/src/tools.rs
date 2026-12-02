@@ -17,9 +17,11 @@ mod plan;
 mod probe;
 mod read_file;
 mod report;
-mod schedule_set;
+mod routine_set;
 mod search;
 mod search_files;
+mod skill_view;
+mod skills_list;
 mod terminal;
 mod v4a;
 mod verify;
@@ -133,7 +135,7 @@ impl Tools {
 
     /// The table a turn offers, by the kind of its conversation. Each tool registers from its own file; a new tool adds
     /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
-    /// terminal, schedule or server tool.
+    /// terminal, routine, skill or server tool.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match needs.kind {
@@ -153,9 +155,11 @@ impl Tools {
                 probe::register(&mut tools);
                 read_file::register(&mut tools, needs);
                 report::register(&mut tools, needs);
-                schedule_set::register(&mut tools, needs);
+                routine_set::register(&mut tools, needs);
                 search::register(&mut tools, needs);
                 search_files::register(&mut tools, needs);
+                skill_view::register(&mut tools, needs);
+                skills_list::register(&mut tools, needs);
                 terminal::register(&mut tools, needs);
                 wait_close::register(&mut tools, needs);
                 wait_open::register(&mut tools, needs);
