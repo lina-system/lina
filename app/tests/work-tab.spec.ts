@@ -44,7 +44,7 @@ test("a row's second line wraps to at most two lines at 390, and a stopped row's
     expect(count, (await sub.textContent()) ?? "").toBeLessThanOrEqual(2);
   }
   // A long second line takes its second line instead of an ellipsis.
-  const long = page.getByTestId("screen-running").getByTestId("row-sub").filter({ hasText: "위키: 결제 화면 문서 정리" }).first();
+  const long = page.getByTestId("screen-running").getByTestId("row-sub").filter({ hasText: "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" }).first();
   await expect(long).toBeVisible();
   for (const row of await page.getByRole("list", { name: "중단됨" }).getByTestId("row").all()) {
     const state = row.locator(".lines > .sub:not(.row-sub):not(.stop-ask)").first();
@@ -54,9 +54,9 @@ test("a row's second line wraps to at most two lines at 390, and a stopped row's
   }
 });
 
-test("a long to-do title and a long running title take two lines at 390, with nothing cut on the first", async ({ page }) => {
+test("a long to-do title and a running row's long goal title take two lines at 390, with nothing cut on the first", async ({ page }) => {
   await page.goto(APP);
-  const running = page.getByRole("list", { name: "진행 중인 작업" }).locator("li:has(> a[href='#/cards/k-102']) .title");
+  const running = page.getByRole("list", { name: "진행 중인 작업" }).locator("li:has(> a[href='#/cards/k-102']) .row-sub");
   await expect(running).toHaveText("결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리");
   expect(await lines(running)).toEqual({ lines: 2, cut: false });
   await page.getByRole("button", { name: "내 할 일 외 49개" }).click();

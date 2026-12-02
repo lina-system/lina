@@ -58,7 +58,7 @@ test("a goal's wrapped done condition is no defect for the driver, and a cut one
 test("상태 opens the 메뉴 the other tabs have, and 설정 is in it", async ({ page }, info) => {
   await serveCore(page);
   await page.goto("/app/#/status");
-  await expect(page.getByRole("list", { name: "기기", exact: true })).toBeVisible();
+  await expect(page.getByTestId("section-machines").getByRole("list", { name: "기기", exact: true })).toBeVisible();
   const menuButton = page.getByRole("button", { name: "메뉴" });
   await expect(menuButton).toBeVisible();
   const box = await menuButton.boundingBox();

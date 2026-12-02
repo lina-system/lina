@@ -223,7 +223,7 @@ test("a reply that broke off before the gateway kept it stays above the next exc
   ];
   await field.fill("배포는 언제예요?");
   await field.press("Enter");
-  await expect(talk.getByTestId("write-error")).toHaveText("답을 받지 못함");
+  await expect(talk.getByTestId("write-error")).toHaveText("agent failed");
   // The second turn comes back whole and the core keeps it.
   core.send = (message, ts) => {
     core.history.push({ id: "m_answered", role: "user", content: `[LINA app]\n\n${message}`, timestamp: ts }, { id: "m_answer", role: "assistant", content: "금요일 오후예요.", timestamp: ts });

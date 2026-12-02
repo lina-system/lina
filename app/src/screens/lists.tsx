@@ -1114,7 +1114,7 @@ export function StatusScreen() {
       {model.power ? <PowerSection power={model.power} /> : null}
       {model.ocx ? (
         <section class="list-section" data-testid="section-ocx">
-          <ul class="rows" aria-label={W.devices}>
+          <ul class="rows" aria-label={W.modelsOcx}>
             <PlainQuotaRow testid="ocx-line" text={W.ocxLine(model.ocx.enabled, model.ocx.down)} />
           </ul>
         </section>
