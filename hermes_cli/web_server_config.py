@@ -623,8 +623,8 @@ def _plugin_aux_tasks() -> list[dict[str, Any]]:
 
 def _aux_task_slots() -> tuple[str, ...]:
     """Every auxiliary slot the dashboard may read or assign: built-ins first (UI order), then
-    plugin-registered keys. The picker in ``hermes model`` (``main_provider_setup._all_aux_tasks``)
-    folds plugin tasks in the same way; the dashboard must not disagree with it."""
+    plugin-registered keys. ``main_provider_setup._all_aux_tasks`` folds plugin tasks in the same
+    way; the dashboard must not disagree with it."""
     return _AUX_TASK_SLOTS + tuple(entry["key"] for entry in _plugin_aux_tasks())
 
 

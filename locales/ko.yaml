@@ -3180,7 +3180,7 @@ tips:
   t081: "hermes webhook subscribe는 HMAC 검증이 포함된 이벤트 기반 웹훅 경로를 만들어요."
   t082: "비용을 아끼세요: hermes tools로 사용하지 않는 도구를 비활성화하고, hermes skills config로 스킬을 줄여요."
   t083: "/reasoning low나 /reasoning minimal은 생각 깊이를 기본값(medium) 아래로 낮춰요 — 더 빠르고 저렴한 응답을 받아요."
-  t084: "hermes models는 비전, 압축, 보조 작업을 더 저렴한 모델로 라우팅해요 — 주 채팅 모델을 낮추지 않고도 백그라운드 토큰 비용을 85% 이상 줄여요."
+  t084: "hermes config set auxiliary.<task>.model로 비전, 압축, 보조 작업을 더 저렴한 모델로 라우팅해요 — 주 채팅 모델을 낮추지 않고도 백그라운드 토큰 비용을 85% 이상 줄여요."
   t085: "config.yaml에 display.bell_on_complete: true를 설정하면 긴 작업이 끝날 때 알림음이 울려요."
   t086: "display.streaming: true를 설정하면 모델이 생성하는 토큰을 실시간으로 볼 수 있어요."
   t087: "display.show_reasoning: true를 설정하면 모델의 사고 과정 추론을 지켜볼 수 있어요."

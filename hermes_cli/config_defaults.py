@@ -748,7 +748,7 @@ DEFAULT_CONFIG = {
         "goal_judge": _aux(60),          # /goal satisfaction + contract drafting; JSON calls
         "brain_dream": _aux(30), "brain_extract": _aux(30),  # lina brain dream / extract (docs/brain.md)
         # Curator skill-usage review can take minutes on reasoning models (umbrellas over hundreds
-        # of skills); route cheaper via `hermes model` → auxiliary → Curator.
+        # of skills); route cheaper via `hermes config set auxiliary.curator.model <id>`.
         "curator": _aux(600),
         "monitor": _aux(60),   # important-mail 0-10 scorer; high-volume, small model fine
         # Post-turn self-improvement fork (save memory / patch skill). "auto" = main model replaying

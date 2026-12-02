@@ -3272,7 +3272,7 @@ tips:
   t081: "hermes webhook subscribe creates event-driven webhook routes with HMAC validation."
   t082: "Save money: hermes tools disables unused tools, hermes skills config trims skills down."
   t083: "/reasoning low or /reasoning minimal cuts thinking depth below the default (medium) — faster, cheaper responses."
-  t084: "hermes models routes vision, compression, and aux tasks to cheaper models — cuts background token cost 85%+ without downgrading your main chat model."
+  t084: "hermes config set auxiliary.<task>.model routes vision, compression, and aux tasks to cheaper models — cuts background token cost 85%+ without downgrading your main chat model."
   t085: "Set display.bell_on_complete: true in config.yaml to hear a bell when long tasks finish."
   t086: "Set display.streaming: true to see tokens appear in real time as the model generates."
   t087: "Set display.show_reasoning: true to watch the model's chain-of-thought reasoning."
