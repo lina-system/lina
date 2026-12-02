@@ -29,17 +29,17 @@ pub(in crate::serve) async fn sender(app: Arc<App>, vapid: Vapid) {
         .build()
         .expect("the push client builds");
     // Before the first read, so a change appended between that read and the wait still wakes the sender.
-    let mut wake = app.store.subscribe();
+    let mut wake = app.services.store.subscribe();
     let mut cursor = None;
     let mut retry_at = None;
     loop {
         let due = match cursor {
             // At start, and after a failed first read: everything up to the cursor is swept.
             None => {
-                cursor = read(app.store.last_event().await);
+                cursor = read(app.services.store.last_event().await);
                 cursor.is_some()
             }
-            Some(after) => match read(app.store.events_after(after).await) {
+            Some(after) => match read(app.services.store.events_after(after).await) {
                 Some(events) => {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
@@ -79,7 +79,8 @@ fn host(endpoint: &str) -> String {
 /// gets nothing more until the next sweep. True when something is still owed.
 async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
     let Some(owed) = read(
-        app.store
+        app.services
+            .store
             .shared(async |transaction| work::push_owed(transaction).await)
             .await,
     ) else {
@@ -95,7 +96,8 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
         let recorded = match message::post(client, vapid, owed).await {
             Ok(status) if status.is_success() => {
                 let shown = (!owed.close).then_some(owed.message.as_str());
-                app.store
+                app.services
+                    .store
                     .shared(async |transaction| {
                         work::push_shown(transaction, device, &owed.tag, shown).await
                     })
@@ -103,7 +105,8 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
             }
             Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => {
                 stopped = Some(device);
-                app.store
+                app.services
+                    .store
                     .shared(async |transaction| work::push_gone(transaction, device).await)
                     .await
             }

@@ -104,6 +104,7 @@ async fn sign_in(
 
 async fn ask(app: &App, name: String, ask: Ask<'_>) -> Result<Response, Refusal> {
     let asked = app
+        .services
         .store
         .shared(async |transaction| work::machine_ask(transaction, &name, ask).await)
         .await

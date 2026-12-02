@@ -1,6 +1,6 @@
 """Abstract base for provider transports.
-A transport owns one api_mode's data path (convert_messages -> convert_tools -> build_kwargs
--> normalize_response), NOT client construction, streaming, credentials, caching, interrupts
+A transport owns one api_mode's data path (convert_messages -> build_kwargs ->
+normalize_response), NOT client construction, streaming, credentials, caching, interrupts
 or retries — those stay on AIAgent."""
 
 from abc import ABC, abstractmethod
@@ -24,10 +24,6 @@ class ProviderTransport(ABC):
     @abstractmethod
     def convert_messages(self, messages: list[dict[str, Any]], **kwargs) -> Any:
         """Convert OpenAI-format messages to the provider-native structure (e.g. (system, messages) for Anthropic)."""
-
-    @abstractmethod
-    def convert_tools(self, tools: list[dict[str, Any]]) -> Any:
-        """Convert OpenAI-format tool definitions to provider-native format."""
 
     @abstractmethod
     def build_kwargs(

@@ -29,7 +29,7 @@ COMPACTION_MARK = "compaction"
 ATTEMPT_MARK = "compaction.attempt"
 
 # The v1 sets list only values this module emits. Later versions may add request-scope truncation kinds.
-_KINDS = frozenset({"summarize", "micro_summarize", "prune_tool_results", "provider_native"})
+_KINDS = frozenset({"summarize", "micro_summarize", "prune_tool_results"})
 _SCOPES = frozenset({"history", "provider"})
 _METHODS = frozenset({
     "llm_summary", "aux_fallback_main", "deterministic_fallback", "deterministic_prune", "provider", "none",
@@ -223,14 +223,6 @@ def prune_payload(
     )
 
 
-def provider_native_payload(*, session_id: str, compression_count: Any = None) -> dict[str, Any]:
-    """A compaction the provider ran on its own thread and Hermes only observed."""
-    return _payload(
-        kind="provider_native", scope="provider", official=False, trigger="provider", outcome="committed",
-        method="provider", failure_class="none", session_id=session_id, compression_count=_int(compression_count),
-    )
-
-
 def fire_post_compaction(
     *, session_id: str, old_session_id: str = "", kind: str | None, reason: str | None,
     before_tokens: int | None, after_tokens: int | None, messages_removed: int | None,
@@ -327,13 +319,3 @@ def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned:
             tokens_after=estimate_messages_tokens_rough(pruned), messages=len(pruned),
             tool_results_pruned=tool_results_pruned,
         ), turn_session_id=turn_session_id, require_target_session_id=session_id)
-
-
-def publish_provider_native(agent: Any) -> None:
-    """Publish one provider-native compaction Hermes observed but did not run."""
-    if _publishes_for(agent):
-        _publish(
-            provider_native_payload, session_id=getattr(agent, "session_id", None) or "",
-            compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", None),
-            turn_session_id=_turn_session_id(agent),
-        )

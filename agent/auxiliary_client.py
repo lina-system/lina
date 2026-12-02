@@ -248,7 +248,6 @@ def _capture_aux_cancel_check() -> Optional[Callable[[], Any]]:
     is_set = getattr(getattr(_aux_interrupt_protection, "cancel_event", None), "is_set", None)
     if callable(is_set):
         return is_set
-    # Return the callable itself so attempt-local decision objects keep begin_timeout_cleanup().
     check = getattr(_aux_interrupt_protection, "cancel_check", None)
     return check if callable(check) else None
 
@@ -263,7 +262,7 @@ def _captured_aux_cancel_requested(cancel_check: Callable[[], Any]) -> bool:
 
 
 class _AuxiliaryCancellationDecision:
-    """Atomically choose explicit cancellation or provider timeout per attempt."""
+    """Latch an explicit cancellation per attempt."""
 
     def __init__(self, source_cancel_check: Callable[[], Any]) -> None:
         self._source_cancel_check = source_cancel_check
@@ -275,14 +274,6 @@ class _AuxiliaryCancellationDecision:
             if self._outcome == "active" and _captured_aux_cancel_requested(self._source_cancel_check):
                 self._outcome = "cancelled"
             return self._outcome == "cancelled"
-
-    def begin_timeout_cleanup(self) -> bool:
-        """Return whether timeout won and destructive cleanup is permitted."""
-        with self._lock:
-            if self._outcome == "active":
-                cancelled = _captured_aux_cancel_requested(self._source_cancel_check)
-                self._outcome = "cancelled" if cancelled else "timed_out"
-            return self._outcome == "timed_out"
 
 
 # Forward-progress hooks for streamed aux calls: a fixed host deadline kills a SLOW model
@@ -466,14 +457,6 @@ def _client_declares(client_obj: Any, flag: str) -> bool:
     try:
         return bool(getattr(client_obj, flag, False))
     except Exception:
-        return False
-
-
-def _safe_isinstance(obj: Any, maybe_type: Any) -> bool:
-    """Return False instead of raising when a patched symbol is not a type."""
-    try:
-        return isinstance(obj, maybe_type)
-    except TypeError:
         return False
 
 
@@ -959,44 +942,6 @@ def _scoped_key_env(name: str) -> str:
         return (get_secret(name) or "").strip()
     except UnscopedSecretError:
         return (os.getenv(name) or "").strip()
-
-
-class _ChatShim:
-    """Exposes ``client.chat.completions.create()`` over a sync or async adapter."""
-
-    def __init__(self, adapter: Any):
-        self.completions = adapter
-
-
-class _AsyncCompletionsAdapter:
-    """Async adapter: runs the sync adapter's ``create`` via asyncio.to_thread()."""
-
-    def __init__(self, sync_adapter: Any):
-        self._sync = sync_adapter
-
-    async def create(self, **kwargs) -> Any:
-        import asyncio
-        return await asyncio.to_thread(self._sync.create, **kwargs)
-
-
-class _AsyncAuxiliaryClientBase:
-    """Async-compatible wrapper matching AsyncOpenAI.chat.completions.create().
-
-    Mirrors ``_real_client`` (when the sync wrapper has one) so cache eviction by
-    leaf OpenAI client drops this async entry too instead of reusing a closed transport.
-    """
-
-    def __init__(self, sync_wrapper: Any):
-        self.chat = _ChatShim(_AsyncCompletionsAdapter(sync_wrapper.chat.completions))
-        self.api_key = sync_wrapper.api_key
-        self.base_url = sync_wrapper.base_url
-        if hasattr(sync_wrapper, "_real_client"):
-            # Mirror the sync wrapper's _real_client so cache eviction by leaf OpenAI client (e.g.
-            # _close_client_on_timeout in #23482) drops this async entry too. Without this, sync and async
-            # cache entries diverge on poisoning: the sync entry is evicted but the async entry keeps
-            # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
-            # until the gateway restarts.
-            self._real_client = sync_wrapper._real_client
 
 
 def _read_nous_auth() -> Optional[dict]:
@@ -3311,14 +3256,6 @@ def _route_client(req: _ResolveRequest, client_obj: Any, final_model_str: Option
     if req.async_mode:
         return _to_async_client(client_obj, final_model_str, is_vision=req.is_vision)
     return client_obj, final_model_str
-
-
-def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], unavailable_msg: str, *args: Any) -> _ResolveResult:
-    """Route ``client`` on ``req.model or default``; warn and return (None, None) when the provider produced no client."""
-    if client is None:
-        logger.warning(unavailable_msg, *args)
-        return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
 
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:

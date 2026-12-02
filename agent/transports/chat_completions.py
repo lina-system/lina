@@ -565,10 +565,6 @@ class ChatCompletionsTransport(ProviderTransport):
             return messages
         return [m if s is None else s for m, s in sanitized_pairs]
 
-    def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Tools are already in OpenAI format — identity."""
-        return tools
-
     def build_kwargs(
         self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, **params,
     ) -> dict[str, Any]:

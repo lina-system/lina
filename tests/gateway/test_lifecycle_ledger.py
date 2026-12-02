@@ -207,7 +207,7 @@ def test_mark_exited_leaves_pid_none_sentinel_alone(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# read_prior_exit_label (container-boot annotation)
+# read_prior_exit_label
 # ---------------------------------------------------------------------------
 
 
