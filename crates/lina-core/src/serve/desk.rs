@@ -88,7 +88,7 @@ fn invalid_commit() -> Refusal {
     Refusal::new(
         StatusCode::BAD_REQUEST,
         "invalid_commit",
-        "a commit is 4 to 64 hex digits",
+        "a commit is 40 or 64 hex digits",
     )
 }
 
@@ -158,7 +158,7 @@ fn file_path(value: Option<String>) -> Result<String, Refusal> {
 fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
     value
         .filter(|commit| {
-            (4..=64).contains(&commit.len())
+            matches!(commit.len(), 40 | 64)
                 && commit
                     .bytes()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -319,7 +319,7 @@ async fn restore(
         .read(&repo, Some(&commit), &path)
         .await
         .map_err(refused)?;
-    let message = format!("Restore {path} to {}", &commit[..commit.len().min(12)]);
+    let message = format!("Restore {path} to {}", &commit[..12]);
     let restored = forge
         .commit(&repo, &[(path, bytes)], &device.author(), &message)
         .await
