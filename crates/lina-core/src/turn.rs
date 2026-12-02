@@ -76,10 +76,10 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
     ORDER BY turns.seq, messages.message_id";
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
-/// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that points. A turn's
-/// row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns of a conversation
-/// run one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while
-/// the owner's message of a waiting turn is stored early and does not count.
+/// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
+/// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
+/// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
+/// `message_id`, while the owner's message of a waiting turn is stored early and does not count.
 const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
