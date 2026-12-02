@@ -141,7 +141,10 @@ impl Servers {
     pub(crate) fn register(&self, tools: &mut Tools) {
         for (server, listed) in &self.live {
             for (name, tool) in listed {
-                tools.register(name.clone(), entry(server, tool));
+                tools.register(
+                    name.clone(),
+                    crate::web::guard(&tool.name, entry(server, tool)),
+                );
             }
         }
     }

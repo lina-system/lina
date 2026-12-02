@@ -34,7 +34,7 @@ pub(super) async fn post_raw(core: &Core, agent: &str, message: &str) -> String 
 }
 
 /// The tool results of a request body, `(tool_call_id, content parsed)` in order.
-fn parsed(body: &Value) -> Vec<(String, Value)> {
+pub(super) fn parsed(body: &Value) -> Vec<(String, Value)> {
     body["messages"]
         .as_array()
         .unwrap()
@@ -50,7 +50,7 @@ fn parsed(body: &Value) -> Vec<(String, Value)> {
 }
 
 /// The names of the tools a request offers.
-fn offered(body: &Value) -> Vec<&str> {
+pub(super) fn offered(body: &Value) -> Vec<&str> {
     body["tools"]
         .as_array()
         .unwrap()
@@ -348,7 +348,7 @@ fn connection(
 }
 
 /// The method, the headers (names in lower case) and the body of the next request, or none at the end of the connection.
-fn read_request(
+pub(super) fn read_request(
     reader: &mut BufReader<TcpStream>,
 ) -> Option<(String, BTreeMap<String, String>, Vec<u8>)> {
     let mut line = String::new();
@@ -376,7 +376,7 @@ fn read_request(
     Some((method, headers, body))
 }
 
-fn respond(
+pub(super) fn respond(
     socket: &mut TcpStream,
     status: u16,
     content_type: &str,
@@ -398,7 +398,7 @@ fn event(message: &Value) -> String {
     format!("event: message\ndata: {message}\n\n")
 }
 
-fn content(text: &str) -> Value {
+pub(super) fn content(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}]})
 }
 
