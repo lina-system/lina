@@ -6,6 +6,7 @@ pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod schedule_set;
 mod search_files;
 mod terminal;
 
@@ -22,6 +23,7 @@ use uuid::Uuid;
 pub use terminal::Shells;
 
 use crate::ask::Question;
+use crate::store::AgentId;
 use crate::turn::Services;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
@@ -70,6 +72,7 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub agent: &'a AgentId,
     pub conversation: Uuid,
     pub services: &'a Services,
     pub workdir: Option<PathBuf>,
@@ -102,6 +105,7 @@ impl Tools {
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        schedule_set::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
