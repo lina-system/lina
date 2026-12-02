@@ -154,6 +154,8 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub struct Services {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// Where the Desk's inbox is checked out for the agents' file tools; None when the core has no forge.
+    pub inbox: Option<PathBuf>,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,

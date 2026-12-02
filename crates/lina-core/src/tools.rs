@@ -57,6 +57,17 @@ pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
 const NOT_RUN: &str = "Not run: the person sent a message while this reply's calls were running, so this call was not \
                        started. Read their message first, then call the tool again if it is still needed.";
 
+/// The sentence read_file and search_files end their descriptions with when the core has a forge. The folder is fixed
+/// for a core, so the definitions stay the same on every request of a conversation.
+fn desk_inbox(services: &Services) -> String {
+    services.inbox.as_ref().map_or_else(String::new, |inbox| {
+        format!(
+            " The Desk's inbox, where the person leaves files for the agents, is the folder {}.",
+            inbox.display()
+        )
+    })
+}
+
 /// The question a call puts to the person before it runs, from its parsed argument object.
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
 

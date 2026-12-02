@@ -72,12 +72,16 @@ fn forge_error(error: &dyn std::fmt::Display) -> Refusal {
     )
 }
 
-/// Commits the files of the proven runs at once and then every TICK, so a commit that failed is tried again.
+/// Checks out the inbox for the agents' file tools, then commits the files of the proven runs at once and every TICK,
+/// so a commit that failed is tried again.
 pub(super) async fn committing(app: Arc<App>) {
     let forge = app
         .forge
         .as_ref()
         .expect("the core commits only to a forge");
+    if let Err(error) = forge.check_out_inbox().await {
+        eprintln!("lina-core: checking out the inbox: {error}");
+    }
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
