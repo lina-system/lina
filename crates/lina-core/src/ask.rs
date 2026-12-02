@@ -27,10 +27,12 @@ const WITHDRAWN: &str =
 pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
     Approval { target: String, summary: String },
-    /// A question in words with the choices offered; no choices for a free-form answer.
+    /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
+    /// `choices` when the call names one.
     Clarify {
         question: String,
         choices: Vec<String>,
+        recommend: Option<String>,
     },
 }
 
@@ -138,6 +140,7 @@ impl Questions {
         conversation: Uuid,
         question: String,
         choices: Vec<String>,
+        recommend: Option<String>,
         frames: &UnboundedSender<Frame>,
     ) -> String {
         let request_id = Uuid::new_v4().simple().to_string();
@@ -155,6 +158,7 @@ impl Questions {
                 request_id,
                 question,
                 choices,
+                recommend,
             },
         );
         answered.await.expect(WITHDRAWN)

@@ -11,6 +11,7 @@ use crate::support;
 use serde_json::{Value, json};
 
 use super::stop::{probing, runs};
+use super::terminal::{core_at, home, in_scratch};
 use super::{
     Frame, alpha, data, events, frames, history, log, read, results, said, send, stored, whole,
 };
@@ -170,12 +171,11 @@ async fn a_message_sent_while_the_final_answer_streams_opens_the_next_turn_at_on
 async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     let database = support::database("talk_steer_calls");
     alpha(&database);
-    let (release, marker) = (
-        absent("talk_steer_calls_release"),
-        absent("talk_steer_calls_marker"),
-    );
-    // terminal writes everywhere, so the second call runs after the first has ended.
-    let next = json!({"command": format!("echo ran > '{}'", marker.display())});
+    let release = absent("talk_steer_calls_release");
+    let home = home("talk_steer_calls");
+    // A terminal call never runs beside another, so the second waits for the first to end. It writes in its scratch
+    // folder, as without Landlock the core asks the person about a write anywhere else.
+    let next = json!({"command": r#"echo ran > "$TMPDIR/marker""#});
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
             waits("call_wait", &release),
@@ -183,7 +183,7 @@ async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
         ]),
         Reply::Stream(vec!["Reading your message.".into()], None),
     ]);
-    let core = Core::start(&database, &magpie);
+    let core = core_at(&database, &magpie, &home);
     let mut first = send(&core, "alpha", "Run both.").await;
     let mut first_body = String::new();
     read(&mut first, &mut first_body, Some("event: tool.started")).await;
@@ -198,7 +198,8 @@ async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     assert_eq!(events(&first), TURN);
     assert_eq!(data(&first, "tool.started")[0]["call_id"], "call_wait");
     assert_eq!(events(&second), ["talk.started", "done"]);
-    assert!(!marker.exists());
+    // The first call made the scratch folder.
+    assert!(!in_scratch(&home, "marker").unwrap().exists());
     let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
     let answered = results(&magpie.requests()[1].body);

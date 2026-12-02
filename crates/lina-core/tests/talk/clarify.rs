@@ -42,6 +42,7 @@ async fn a_clarify_call_asks_the_person_and_their_answer_is_its_result() {
     let request = data(&asked, "clarify.request")[0];
     assert_eq!(request["question"], "Which day?");
     assert_eq!(request["choices"], json!(["Monday", "Friday"]));
+    assert!(request.get("recommend").is_none());
     let api = core.agents.strip_suffix("/agents").unwrap();
     let id = request["request_id"].as_str().unwrap();
     let answered = client()
@@ -141,4 +142,76 @@ async fn a_stop_while_the_question_is_open_withdraws_it_from_the_next_request() 
         .await
         .unwrap();
     assert_eq!(answered.status(), 404);
+}
+
+#[tokio::test]
+async fn a_clarify_call_sends_its_recommendation() {
+    let database = support::database("talk_clarify_recommend");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            Vec::new(),
+            vec![call(
+                "call_clarify",
+                "clarify",
+                r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
+            )],
+        ),
+        Reply::Stream(vec!["Friday it is.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut stream = send(&core, "alpha", "Book the meeting.").await;
+    let mut body = String::new();
+
+    read(&mut stream, &mut body, Some("clarify.request")).await;
+
+    let asked = frames(&body);
+    let request = data(&asked, "clarify.request")[0];
+    assert_eq!(request["question"], "Which day?");
+    assert_eq!(request["choices"], json!(["Monday", "Friday"]));
+    assert_eq!(request["recommend"], "Friday");
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let id = request["request_id"].as_str().unwrap();
+    let answered = client()
+        .post(format!("{api}/clarify/{id}"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"answer": "Friday"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    read(&mut stream, &mut body, None).await;
+
+    assert_eq!(
+        result(&magpie),
+        json!({"question": "Which day?", "answer": "Friday"})
+    );
+}
+
+#[tokio::test]
+async fn a_recommend_that_is_not_a_choice_asks_nobody() {
+    let database = support::database("talk_clarify_recommend_refused");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            Vec::new(),
+            vec![call(
+                "call_clarify",
+                "clarify",
+                r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Sunday"}"#,
+            )],
+        ),
+        Reply::Stream(vec!["I will pick.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Choose.").await;
+
+    let events = events(&frames);
+    assert!(!events.contains(&"clarify.request"));
+    assert_eq!(events[events.len() - 2..], ["run.completed", "done"]);
+    assert_eq!(
+        result(&magpie)["error"],
+        "recommend must be one of the choices, or be left out."
+    );
 }
