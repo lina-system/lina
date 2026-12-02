@@ -37,7 +37,6 @@ _EXIT_REASON_EXPLANATIONS: dict[str, str] = {
     "partial_stream_recovery": "explainer.exit.partial_stream_recovery",
     "fallback_prior_turn_content": "explainer.exit.fallback_prior_turn_content",
     "redirect_restart_limit_exceeded": "explainer.exit.redirect_restart_limit_exceeded",
-    "rebuilt_restart_limit_exceeded": "explainer.exit.rebuilt_restart_limit_exceeded",
     "budget_exhausted": "explainer.exit.budget_exhausted",
     "ollama_runtime_context_too_small": "explainer.exit.ollama_runtime_context_too_small",
     "pending_tool_result": "explainer.exit.pending_tool_result",

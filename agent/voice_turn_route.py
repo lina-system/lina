@@ -23,13 +23,12 @@ logger = logging.getLogger(__name__)
 
 TASK = "voice_chat"
 
-# Agent fields the route swap touches outside the ``_primary_runtime``-shaped snapshot. The
+# Agent fields the route swap touches outside the runtime snapshot. The
 # reasoning-rejection flags are facts about one route: the voice model starts without the main
 # model's and leaves its own behind (a learned floor is remembered per route instead).
 _REJECTION_FIELDS = ("_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected")
 _EXTRA_FIELDS = (
-    "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
-    "_rate_limit_backoff_count", "_config_context_length",
+    "_config_context_length",
     *_REJECTION_FIELDS,
 )
 
@@ -196,7 +195,6 @@ def end_voice_turn_route(agent: Any) -> None:
                 remember_reasoning_floor(agent.provider, agent.base_url, {"model": agent.model}, None)
             _reinstall(agent, state)
     except Exception:
-        logger.warning("Voice turn route restore failed; the next turn re-resolves the main runtime",
-                       exc_info=True)
-        agent._fallback_activated = True  # restore_primary_runtime takes it from here
+        logger.warning("Voice turn route restore failed; the agent stays on %s/%s",
+                       agent.provider, agent.model, exc_info=True)
     agent.reasoning_config = state["reasoning_config"]

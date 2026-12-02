@@ -1,8 +1,7 @@
-"""Bind a provider route onto a live agent in place, and put the primary route back.
+"""Bind a provider route onto a live agent in place, and put the recorded route back.
 
-``bind_route_entry`` is the fallback chain's swap (client, compressor, reasoning,
-extra_body) shared with per-turn routes such as the voice-chat model; ``reinstall_primary_runtime``
-is the inverse that ``restore_primary_runtime`` runs once its gates pass.
+``bind_route_entry`` swaps a per-turn route such as the voice-chat model onto the agent (client,
+compressor, reasoning, extra_body); ``reinstall_runtime_snapshot`` is the inverse.
 """
 
 from __future__ import annotations
@@ -15,15 +14,33 @@ from utils import base_url_host_matches
 logger = logging.getLogger(__name__)
 
 
+def resolve_entry_api_key(entry: dict[str, Any] | None) -> str | None:
+    """API key for one route entry: inline ``api_key``, else ``key_env``.
+
+    Mirrors the custom-provider convention (``api_key_env`` accepted as alias); None when neither
+    yields a value so ``resolve_provider_client`` falls through to standard credential resolution.
+    ``key_env`` goes through ``agent.secret_scope.get_secret``, not raw ``os.getenv``: in a
+    multiplexed gateway a bare env read ignores the active profile's scope and can return another
+    profile's credential.
+    """
+    if not isinstance(entry, dict):
+        return None
+    if inline := str(entry.get("api_key") or "").strip():
+        return inline
+    if key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip():
+        from agent.secret_scope import get_secret
+        return (get_secret(key_env) or "").strip() or None
+    return None
+
+
 def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str) -> Optional[tuple[str, str]]:
-    """Swap ``agent`` onto ``entry`` (a fallback-chain-shaped dict). Returns ``(old_model,
-    old_provider)``, or None when the provider has no usable client. Sets ``_fallback_activated``
-    so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap."""
+    """Swap ``agent`` onto ``entry`` (a ``{provider, model, base_url?, api_key?}`` dict). Returns
+    ``(old_model, old_provider)``, or None when the provider has no usable client; raises on a
+    failed swap."""
     from agent.auxiliary_client import resolve_provider_client
     from agent.chat_completion_helpers import (
         _fallback_api_mode_hint, _fallback_api_mode_resolved, _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
     )
-    from hermes_cli.fallback_config import resolve_entry_api_key
     # Pass the entry's base_url/api_key so custom endpoints (Ollama Cloud) resolve instead
     # of falling through to OpenRouter defaults.
     base_url_hint = (entry.get("base_url") or "").strip() or None
@@ -48,7 +65,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         try:
             from hermes_cli.model_normalize import normalize_model_for_provider
             model = normalize_model_for_provider(model, provider)
-        except Exception as norm_err:  # health: allow BLE001 -- moved verbatim from try_activate_fallback; a bad catalog entry keeps the raw id
+        except Exception as norm_err:  # health: allow BLE001 -- a bad catalog entry keeps the raw id
             logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
         base_url = str(client.base_url)
         from hermes_cli.providers import is_actual_route
@@ -63,11 +80,10 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._config_context_length = None
     agent.model, agent.provider, agent.requested_provider = model, provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
-    # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
+    # reasoning_content echo opt-in travels with the active provider; reinstall_runtime_snapshot reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
-    agent._fallback_activated = True
 
     if provider == "moa":
         from agent.moa_loop import bind_moa_runtime
@@ -86,9 +102,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 
 
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
-    """Put ``agent`` on the runtime recorded in ``rt`` (a ``_primary_runtime``-shaped snapshot):
-    identity, client, caching flags, compressor, reasoning and prompt identity. Fallback
-    bookkeeping is the caller's. Raises on failure."""
+    """Put ``agent`` on the runtime recorded in ``rt`` (a ``_build_primary_runtime_snapshot`` record):
+    identity, client, caching flags, compressor, reasoning and prompt identity. Raises on failure."""
     from agent.agent_runtime_helpers import (
         _apply_primary_runtime_fields, _rebuild_primary_client, _restore_runtime_capabilities,
     )
@@ -104,7 +119,7 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],
         provider=rt["compressor_provider"], api_mode=rt.get("compressor_api_mode", ""),
     )
-    # Same rule as fallback activation: refresh an existing verdict only; never-probed sessions stay lazy.
+    # Same rule as a route bind: refresh an existing verdict only; never-probed sessions stay lazy.
     if getattr(agent, "_compression_feasibility_checked", False) is True:
         from agent.conversation_compression import revalidate_compression_feasibility
         revalidate_compression_feasibility(agent)
@@ -119,10 +134,3 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     # (prefix cache match).
     rewrite_prompt_model_identity(agent, rt["model"], rt["provider"])
 
-
-def reinstall_primary_runtime(agent: Any, rt: dict[str, Any]) -> None:
-    """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
-    reinstall_runtime_snapshot(agent, rt)
-    agent._fallback_activated = False
-    agent._fallback_index = 0
-    agent._rate_limit_backoff_count = 0

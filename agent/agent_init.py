@@ -23,7 +23,6 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.agent_init_fallback import _fallback_entries, _init_fallback_chain, recompute_init_fallback_api_mode
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget
@@ -35,7 +34,6 @@ from agent.model_metadata import (
 )
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
-from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import resolve_memory_provider
@@ -573,13 +571,9 @@ def _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout) -> dict
     return client_kwargs
 
 
-def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[dict[str, Any]]:
-    """OpenAI-client kwargs via the centralized provider router (no explicit creds).
-
-    Falls through to the init-time fallback chain, then raises with the missing-key /
-    no-provider diagnostic. ``None`` when the chain landed on a MoA preset: the facade is
-    already bound and there is no OpenAI client to construct.
-    """
+def _routed_client_kwargs(agent, _provider_timeout) -> dict[str, Any]:
+    """OpenAI-client kwargs via the centralized provider router (no explicit creds); raises
+    with the missing-key / no-provider diagnostic when nothing resolves."""
     from agent.auxiliary_client import resolve_provider_client
     _routed_client, _ = resolve_provider_client(
         agent.provider or "auto", model=agent.model)
@@ -589,54 +583,9 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
         if is_actual_route(effective_provider):
             agent.provider = normalize_provider(effective_provider)
         return _client_kwargs_from_routed(_routed_client, _provider_timeout)
-    # No credentials: try the fallback chain BEFORE failing; only explicitly named providers keep
-    # the missing-key diagnostic.
     _explicit = (agent.provider or "").strip().lower()
-    _refused_entries = []
-    for _fb in _fallback_entries(fallback_model):
-        _fb_provider = str(_fb["provider"])
-        try:
-            from hermes_cli.fallback_config import resolve_entry_api_key
-            _fb_explicit_key = resolve_entry_api_key(_fb)
-            _fb_client, _fb_model = resolve_provider_client(
-                _fb["provider"], model=_fb["model"],
-                explicit_base_url=_fb.get("base_url"), explicit_api_key=_fb_explicit_key,
-            )
-        except Exception as _fb_exc:
-            logger.debug("Init-time fallback entry %s failed: %s", _fb_provider, _fb_exc)
-            # A bare exception (``KeyError()``) stringifies empty; name its type instead.
-            _refused_entries.append((_fb_provider, str(_fb_exc) or type(_fb_exc).__name__))
-            continue
-        if _fb_client is None:
-            # The router returns None when no credentials are usable for the entry — a skip
-            # that leaves no trace otherwise, hiding key-less fallback entries from the log.
-            logger.debug(
-                "Init-time fallback entry %s resolved no usable credentials", _fb_provider
-            )
-            _refused_entries.append((_fb_provider, "no usable credentials"))
-            continue
-        agent._fallback_activated = True
-        if _fb_provider.strip().lower() == "moa":
-            # The chokepoint handed back the preset's aggregator client, which only proves the
-            # preset resolves and its aggregator has credentials. A MoA entry means the preset
-            # itself (same as ``provider: moa`` in config), so bind the facade, not the aggregator.
-            from agent.moa_loop import bind_moa_runtime
-            bind_moa_runtime(agent, _fb["model"])
-            return None
-        agent.provider = agent.requested_provider = _fb["provider"]
-        agent.model = _fb_model or _fb["model"]
-        recompute_init_fallback_api_mode(agent, _fb_client)
-        return _client_kwargs_from_routed(_fb_client, _provider_timeout)
-    if _refused_entries:
-        # Neutral wording: the explicit-provider branch below raises the provider-specific
-        # missing-credentials message, not the generic "No LLM provider configured" one.
-        logger.warning(
-            "Init-time provider resolution failed: primary %r unresolvable (no usable credentials); "
-            "fallback entries refused: %s",
-            agent.provider, "; ".join(f"{_p} ({_r})" for _p, _r in _refused_entries),
-        )
     if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
-        # Explicit non-OpenRouter provider with no creds and no usable fallback: fail fast.
+        # Explicit non-OpenRouter provider with no creds: fail fast.
         from agent.auxiliary_unavailable import ProviderNotConfiguredError, missing_provider_credentials_message
         raise ProviderNotConfiguredError(missing_provider_credentials_message(_explicit))
     from hermes_constants import profile_cli_selector
@@ -681,16 +630,12 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
         logger.debug("custom-provider TLS resolution skipped", exc_info=True)
 
 
-def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout):
+def _init_openai_client(agent, api_key, base_url, _provider_timeout):
     """OpenAI-wire client: resolve kwargs, apply header/TLS policy, construct."""
     if api_key and base_url:
         client_kwargs = _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout)
     else:
-        client_kwargs = _routed_client_kwargs(agent, fallback_model, _provider_timeout)
-        if client_kwargs is None:  # init-time fallback bound the MoA facade
-            if not agent.quiet_mode:
-                print(f"🤖 AI Agent initialized with MoA preset: {agent.model}")
-            return
+        client_kwargs = _routed_client_kwargs(agent, _provider_timeout)
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
@@ -713,13 +658,13 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
         raise RuntimeError(f"Failed to initialize OpenAI client: {e}")
 
 
-def _build_client(agent, api_key, base_url, fallback_model):
+def _build_client(agent, api_key, base_url):
     # LLM client per wire mode. One provider/model timeout up front so every path applies it.
     _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)
     if agent.provider == "moa":
         _init_moa_client(agent, api_key)
     else:
-        _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
+        _init_openai_client(agent, api_key, base_url, _provider_timeout)
 
 
 def _lazy_headers(module: str, name: str, pass_base: bool = False):
@@ -1757,7 +1702,7 @@ def init_agent(
     load_soul_identity: bool = False, skip_memory: bool = False,
     skip_background_review: bool = False, session_db=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-    fallback_model: dict[str, Any] | None = None, checkpoints_enabled: bool = False,
+    checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
@@ -1770,7 +1715,6 @@ def init_agent(
         skip_context_files = skip_memory = skip_background_review = True
         load_soul_identity = False
         prefill_messages = []
-        fallback_model = {}
     _install_safe_stdio()
 
     _params = locals()
@@ -1819,7 +1763,7 @@ def init_agent(
     # Early config readers must reach the file handlers on first initialization.
     _setup_logging(agent)
 
-    # reasoning_content echo opt-in; switch_model / fallback / restore keep it in sync.
+    # reasoning_content echo opt-in; switch_model keeps it in sync.
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     agent.request_overrides = dict(request_overrides or {})
     agent.prefill_messages = prefill_messages or []  # Prefilled conversation turns
@@ -1831,8 +1775,7 @@ def init_agent(
     _init_prompt_cache_config(agent)
     _init_turn_state(agent, run_budget_seconds)
     _set_defaults(agent, _STREAM_STATE)
-    _build_client(agent, api_key, base_url, fallback_model)
-    _init_fallback_chain(agent, fallback_model)
+    _build_client(agent, api_key, base_url)
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
     _init_session_state(
         agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
@@ -1870,7 +1813,6 @@ def init_agent(
     _init_usage_state(agent)
     _clamp_compressor_to_ollama_num_ctx(agent)
     _emit_compression_summary(agent, cs)
-    _snapshot_primary_runtime(agent)
 
 
 __all__ = ["init_agent"]

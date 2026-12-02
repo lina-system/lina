@@ -437,13 +437,11 @@ def apply_retry_restarts(
 ) -> RetryRestartVerdict:
     """Consume the ``TurnRetryState`` restart flags after the retry loop, in the original
     priority order. Refunds the iteration budget/count for restarts that produced no valid
-    assistant item; ``restart_with_rebuilt_messages`` is the single consumer that clears
-    ``_preflight_compression_blocked`` so the fallback gets a fresh preflight (#84733).
+    assistant item.
 
-    The two refunding restart paths (redirect and rebuilt-for-fallback) are bounded by
-    ``max_retries`` via ``restart_count`` (restarts since the last response) so a runaway
-    interrupt/redirect that keeps re-arming a restart flag cannot refund the budget
-    forever and hold the turn lease indefinitely."""
+    The redirect restart is bounded by ``max_retries`` via ``restart_count`` (restarts since
+    the last response) so a runaway interrupt/redirect that keeps re-arming the flag cannot
+    refund the budget forever and hold the turn lease indefinitely."""
 
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _should_skip_model_call_for_reference_handoff
@@ -514,29 +512,6 @@ def apply_retry_restarts(
         # like the prologue, AFTER the handoff guard (it may re-append this turn's
         # ask). A stale anchor injects prefetch into a historical row.
         current_turn_user_idx = _reanchor(agent, messages, user_message)
-        return _verdict("continue")
-
-    if _retry.restart_with_rebuilt_messages:
-        restart_count += 1
-        if restart_count > max_retries:
-            # A stall/failure keeps re-escalating to the fallback chain: stop refunding the
-            # iteration budget and re-issuing, or a runaway turn holds the turn lease
-            # indefinitely (rebuilt restarts previously had no bound).
-            _turn_exit_reason = "rebuilt_restart_limit_exceeded"
-            logger.warning(
-                "Rebuilt-message restart limit (%s) exceeded; ending turn instead of "
-                "refunding the iteration budget indefinitely.",
-                max_retries,
-            )
-            return _verdict("break")
-        # A stall/failure escalated to the fallback chain: re-issue against the
-        # active fallback provider, refunding budget/count for the stalled attempt.
-        api_call_count -= 1
-        agent.iteration_budget.refund()
-        _retry.restart_with_rebuilt_messages = False
-        # Failover shrank the compressor window: clear the preflight block so
-        # preflight re-runs before the first fallback call (single consumer).
-        _preflight_compression_blocked = False
         return _verdict("continue")
 
     if _retry.restart_with_length_continuation:

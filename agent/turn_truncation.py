@@ -1,7 +1,6 @@
 """Truncation recovery (``finish_reason == "length"``) for the conversation turn loop.
 
-Handles thinking-budget exhaustion, repetition-dominated truncation, content-filter stream
-stalls escalated to the fallback chain, text continuation nudges (up to 4, with the ceiling
+Handles thinking-budget exhaustion, repetition-dominated truncation, text continuation nudges (up to 4, with the ceiling
 exit that drops the fragment trail), truncated tool-call retries with max_tokens boosts, and
 the final roll-back. Nothing here imports ``agent.conversation_loop`` at module level
 (cycle); loop-internal helpers are imported lazily so tests patching them keep working.
@@ -261,46 +260,6 @@ def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tu
     return None
 
 
-def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[TruncationVerdict]:
-    """Content-filter stream stall → fallback. ``_content_filter_terminated`` is
-    content-deterministic, so escalate before retrying the primary; without a fallback
-    fall through to normal continuation (best-effort, may loop)."""
-    agent = st.agent
-    if not (
-        getattr(st.response, "_content_filter_terminated", False)
-        and agent._fallback_index < len(agent._fallback_chain)
-    ):
-        return None
-    agent._vprint(
-        f"{agent.log_prefix}🛡️  Content filter terminated stream — activating fallback provider...",
-        force=True, diagnostic=True,
-    )
-    agent._emit_diagnostic_status("Content filter terminated stream; switching to fallback...")
-    if agent._try_activate_fallback():
-        # Roll partial content back to the last clean turn so the fallback gets a
-        # coherent continuation point; unmark survivors (their text left the partial).
-        if st.truncated_response_parts:
-            st.messages = agent._get_messages_up_to_last_assistant(st.messages)
-        for _frag in st.messages:
-            if isinstance(_frag, dict):
-                _frag.pop("_length_continuation_fragment", None)
-                _frag.pop("_length_continuation_nudge", None)
-        agent._session_messages = st.messages
-        st.length_continue_retries = 0
-        st.truncated_response_parts = []
-        st.retry_count = 0
-        st.compression_attempts = 0
-        _retry.primary_recovery_attempted = False
-        _retry.restart_with_rebuilt_messages = True
-        return st.done("break")
-    agent._vprint(
-        f"{agent.log_prefix}⚠️  No fallback provider configured — retrying with same provider "
-        f"(may re-hit filter)...",
-        force=True, diagnostic=True,
-    )
-    return None
-
-
 def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -> TruncationVerdict:
     """Text truncation (no tool calls): append the fragment + a continuation nudge (up to
     4), then the ceiling exit that drops the fragment trail and keeps the stitched partial.
@@ -438,8 +397,7 @@ def recover_from_truncation(
     compression_attempts: int,
 ) -> TruncationVerdict:
     """Recover from a truncated response. Order is load-bearing: thinking exhaustion and
-    repetition abort BEFORE any continuation; a content-filter stall escalates to the
-    fallback chain BEFORE the primary is retried; text continuation (no tool calls) then
+    repetition abort BEFORE any continuation; text continuation (no tool calls) then
     truncated tool-call retry; finally roll back to the last complete assistant turn."""
     st = _Trunc(
         agent=agent, response=response, finish_reason=finish_reason,
@@ -508,9 +466,6 @@ def recover_from_truncation(
         return st.end_turn(user_response, error)
 
     if agent.api_mode in _CONTINUABLE_MODES:
-        cf = _content_filter_fallback(st, _retry)
-        if cf is not None:
-            return cf
         if _trunc_msg is not None:
             if not _trunc_has_tool_calls:
                 return _continue_text(st, _retry, _trunc_msg)
@@ -527,28 +482,16 @@ def recover_from_truncation(
     return st.end_turn(_FIRST_TRUNCATED_FINAL, cleanup=False, failed=True)
 
 
-@dataclass
-class RefusalVerdict:
-    """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
-    restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``). ``active_system_prompt``
-    is the possibly re-synced system prompt."""
-
-    action: str
-    result: Optional[dict[str, Any]]
-    active_system_prompt: Any
-
-
 def handle_content_policy_refusal(
-    agent: Any, response: Any, _retry: TurnRetryState, *, thinking_spinner: Any,
-    messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
+    agent: Any, response: Any, *, thinking_spinner: Any,
+    messages: list[dict[str, Any]], api_kwargs: Any,
     conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
-) -> RefusalVerdict:
+) -> dict[str, Any]:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
-    Deterministic for the unchanged prompt — never retried: one configured-fallback try,
-    else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+    Deterministic for the unchanged prompt — never retried: returns the typed content-policy
+    result (the explanation may live only in the reasoning channel)."""
+    from agent.conversation_loop import _content_policy_blocked_result
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
@@ -572,12 +515,6 @@ def handle_content_policy_refusal(
     )
     stop_thinking_spinner(agent, thinking_spinner)
 
-    if agent._has_pending_fallback():
-        agent._buffer_diagnostic_status("⚠️ Model declined to respond (safety refusal) — trying fallback...")
-    if agent._try_activate_fallback():
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        return RefusalVerdict("break", None, active_system_prompt)
-
     agent._flush_status_buffer()
     _refusal_log = _refusal_text[:500] + "..." if len(_refusal_text) > 500 else _refusal_text
     # native_stop_reason tells an Anthropic classifier refusal (``refusal``) apart from other
@@ -596,7 +533,7 @@ def handle_content_policy_refusal(
     )
     agent._cleanup_task_resources(effective_task_id)
     agent._persist_session(messages, conversation_history)
-    return RefusalVerdict("return", _content_policy_blocked_result(
+    return _content_policy_blocked_result(
         messages, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
-    ), active_system_prompt)
+    )

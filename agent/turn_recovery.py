@@ -61,7 +61,7 @@ def _plines(agent: Any, *lines: str) -> None:
 
 
 def _blines(agent: Any, *lines: str) -> None:
-    """``_buffer_vprint`` each line (surfaces only if every retry+fallback exhausts)."""
+    """``_buffer_vprint`` each line (surfaces only if every retry exhausts)."""
     for line in lines:
         agent._buffer_vprint(line)
 
@@ -258,7 +258,7 @@ def recover_before_classification(
     _err_status = getattr(api_error, "status_code", None)
     # 4xx-only gate: 5xx/timeouts are transient and take the retry path.
     _status_ok = _err_status is None or (400 <= int(_err_status) < 500)
-    # Guarded PER MODEL, not by a turn-global flag: in a fallback chain the next model can reject
+    # Guarded PER MODEL, not by a turn-global flag: after a model switch the next model can reject
     # images too, and a turn-wide flag would skip its recovery and fail the turn.
     _model_key = _provider_model_key(agent)
     _rejected = agent._image_rejecting_models
@@ -807,7 +807,7 @@ def nonretryable_client_error_result(
     api_call_count: int, approx_tokens: int, provider: Any, base_url: Any, model: Any,
     delivered: str = "",
 ) -> dict[str, Any]:
-    """Terminal path for a non-retryable 4xx once fallback is exhausted: debug dump, flush
+    """Terminal path for a non-retryable 4xx: debug dump, flush
     the retry trace, print auth / billing / content-policy / TLS guidance, persist (skipped
     for likely context-overflow 400s so the failure does not grow the session), build result."""
     # Result/guidance helpers stay in the loop module (tests import + patch them there).
@@ -864,11 +864,7 @@ def nonretryable_client_error_result(
     # Content-policy blocks: the provider refused this prompt, so recovery is a rephrase
     # or another model, not key/retry advice.
     if classified.reason == FailoverReason.content_policy_blocked:
-        _vlines(
-            agent,
-            f"   💡 {CONTENT_POLICY_NEXT_STEPS}",
-            "      To route future blocks to another provider automatically: hermes fallback add",
-        )
+        _vlines(agent, f"   💡 {CONTENT_POLICY_NEXT_STEPS}")
     # TLS certificate failures are environment problems — name the knobs for each cause.
     if classified.reason == FailoverReason.ssl_cert_verification:
         _vlines(
@@ -948,7 +944,7 @@ def max_retries_exhausted_result(
     conversation_history: Any, api_call_count: int, approx_tokens: int, provider: Any,
     base_url: Any, model: Any, delivered: str = "",
 ) -> dict[str, Any]:
-    """Terminal path once retries, transport recovery and fallback all failed: flush the
+    """Terminal path once retries and transport recovery failed: flush the
     trace, emit the billing / rate-limit / generic status, print stream-drop or thinking-timeout
     guidance (the latter wins), persist, build the result with ``failure_reason`` /
     ``failure_retryable`` / ``billing_block``."""
@@ -1092,7 +1088,7 @@ def log_api_error_attempt(
 ) -> tuple[str, str, Any, Any, Any]:
     """Log one failed API attempt (warning + buffered retry trace, OpenRouter "no tool
     endpoints" hint, bare-404 missing-vendor-prefix hint); the buffer only surfaces if every
-    retry+fallback exhausts. Returns ``(error_type, error_msg, provider, base_url, model)``.
+    retry exhausts. Returns ``(error_type, error_msg, provider, base_url, model)``.
 
     ``retryable=False`` (the classifier's verdict, e.g. a 401 on a static-key route) is
     named on the line: a bare ``attempt 1/3`` promises a second attempt that never comes
@@ -1284,10 +1280,9 @@ def compute_error_backoff(
 def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> bool:
     """True when an attended session on the free model meets a cooldown longer than a person
     sits through. The free tier's pause is service-wide: a 600 s retry met a second 429 while its
-    1069 s window ran, so the caller ends the attempt cycle now (fallback, or the reset time and
-    the sign-in / model doors). Every other provider, and every unattended run (cron, messaging,
-    ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time, and
-    ``fallback.min_switch_reset_seconds`` relies on that wait."""
+    1069 s window ran, so the caller ends the attempt cycle now (the reset time and the sign-in /
+    model doors). Every other provider, and every unattended run (cron, messaging,
+    ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time."""
     from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
@@ -1415,7 +1410,6 @@ _OVERFLOW_REASONS = frozenset({
 _RATE_LIMIT_REASONS = frozenset({
     FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit,
 })
-_TRANSPORT_FAILURE_REASONS = frozenset({FailoverReason.timeout, FailoverReason.overloaded})
 
 
 _LONG_CONTEXT_TIER_CAP = 200000
@@ -1443,25 +1437,6 @@ def _cap_long_context_tier(agent: Any) -> int:
             f"{old_ctx:,} → {_LONG_CONTEXT_TIER_CAP:,} tokens"
         )
     return old_ctx
-
-
-def _eager_fallback_status(classified: Any, is_upstream: bool, is_transport_failure: bool) -> str:
-    """Status line announcing an eager fallback switch."""
-    if is_upstream:
-        _upstream_name = (classified.error_context or {}).get("upstream_provider", "aggregator")
-        return f"⚠️ Upstream {_upstream_name} rate-limited — switching to fallback model..."
-    if classified.reason == FailoverReason.billing:
-        if classified.billing_unverified:
-            # Ambiguous body — don't assert billing.
-            return (
-                "⚠️ Provider reported usage/credit exhaustion "
-                "(unverified — may be a content-filter rejection) "
-                "— switching to fallback provider..."
-            )
-        return "⚠️ Billing or credits exhausted — switching to fallback provider..."
-    if is_transport_failure:
-        return "⚠️ Provider unreachable — switching to fallback provider..."
-    return "⚠️ Rate limited — switching to fallback provider..."
 
 
 def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context: Any, classified: Any = None) -> bool:
@@ -1511,11 +1486,9 @@ def route_classified_error(
 ) -> ClassifiedErrorVerdict:
     """Ordered (load-bearing) recovery steps between classification and overflow handling:
     compaction-disabled overflow → terminal error (output-cap errors exempt); Anthropic
-    long-context tier 429 → cap at 200k and compress; eager fallback for rate-limit/billing
-    (immediately) and transport failures (after 1 retry); persistent 401/403 → fallback
-    chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
+    long-context tier 429 → cap at 200k and compress; genuine Nous 429 → cross-session
+    breaker + re-enter the loop exactly once."""
     from agent.conversation_compression import conversation_history_after_compression
-    from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough
 
     _provider_overflow_recovery_pending = False
@@ -1534,13 +1507,6 @@ def route_classified_error(
             is_rate_limited=is_rate_limited, wrapped_output_cap_budget=_wrapped_output_cap_budget,
             is_zai_coding_overload=_is_zai_coding_overload,
         )
-
-    def _fallback_break() -> ClassifiedErrorVerdict:
-        nonlocal active_system_prompt, retry_count, compression_attempts
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        retry_count = 0
-        compression_attempts = 0
-        return _verdict("break")
 
     # ``compression.enabled: false`` forbids every automatic trigger, incl. these
     # overflow recovery paths; error out. Output-cap errors exempt.
@@ -1603,53 +1569,21 @@ def route_classified_error(
                 return _verdict("break")
         # Compression exhausted or didn't help: fall through to normal error handling.
 
-    # Eager fallback: rate-limit/billing switch immediately (primary won't recover in
-    # the retry window); transport errors get 1 retry first.
     is_rate_limited = classified.reason in _RATE_LIMIT_REASONS
-    # Some relays wrap upstream output-cap 400s as 429 (rate_limit). Only the max_tokens
-    # clamp fixes it. Parsed once; gates the eager-fallback exemption and overflow entry.
     # Relay-wrapped output-cap errors: some gateways wrap an upstream "[400]: max_tokens (...) exceeds
     # model's maximum output tokens (...)" as HTTP 429, which classifies as rate_limit. The failure is a
-    # deterministic request-shape problem — falling back to another provider (or burning generic retries)
-    # can't fix it, but the output-cap clamp below can, in one retry (#72281). Parse once here; the result
-    # gates both the eager-fallback exemption and the widened is_context_length_error entry, and is reused
-    # as available_out inside the handler.
+    # deterministic request-shape problem — generic retries can't fix it, but the output-cap clamp
+    # can, in one retry (#72281). Parse once here; the result gates the widened
+    # is_context_length_error entry, and is reused as available_out inside the handler.
     _wrapped_output_cap_budget = (
         parse_available_output_tokens_from_error(error_msg)
         if classified.reason == FailoverReason.rate_limit else None
     )
-    _is_transport_failure = classified.reason in _TRANSPORT_FAILURE_REASONS
     # Z.AI overload 429s classify `overloaded`, which `is_rate_limited` excludes. Detect
     # directly so the long backoff runs, and raise the ceiling to reach it.
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
-    _should_fallback = (
-        (is_rate_limited and _wrapped_output_cap_budget is None)
-        or (_is_transport_failure and retry_count >= 2)
-    ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
-    if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
-        _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
-        agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
-        reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-        if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
-            return _fallback_break()
-
-    # A 401/403 surviving credential refresh means a broken credential or endpoint:
-    # escalate to the fallback chain once; False -> terminal handling.
-    if (
-        classified.is_auth
-        and not _retry.auth_failover_attempted
-        and agent._fallback_index < len(agent._fallback_chain)
-    ):
-        _retry.auth_failover_attempted = True
-        agent._buffer_diagnostic_status(
-            "🔐 Authentication failed and could not be refreshed — "
-            "switching to fallback provider..."
-        )
-        if agent._try_activate_fallback(reason=classified.reason):
-            return _fallback_break()
-
     # Nous Portal: a genuine account-level 429 is recorded to a shared file so ALL
     # sessions back off; is_genuine_nous_rate_limit excludes upstream 429s.
     if (

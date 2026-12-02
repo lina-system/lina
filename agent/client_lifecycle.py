@@ -600,7 +600,7 @@ class ClientLifecycleMixin:
         latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
         runtime provider's config lookup instead.
         """
-        if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
+        if self.api_mode != "chat_completions":
             return False
         resolved = self._resolve_env_credentials()
         if resolved is None:

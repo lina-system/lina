@@ -99,13 +99,7 @@ def perform_api_call(
             metadata={
                 "api_mode": agent.api_mode,
                 "api_request_id": api_request_id,
-                "call_role": (
-                    "delegated"
-                    if getattr(agent, "is_subagent", False)
-                    else "fallback"
-                    if int(getattr(agent, "_fallback_index", 0) or 0) > 0
-                    else "primary"
-                ),
+                "call_role": "delegated" if getattr(agent, "is_subagent", False) else "primary",
                 "retry_count": retry_count,
             },
             defer_logical_completion=True,
@@ -205,8 +199,8 @@ def handle_api_interrupt(
 
 @dataclass
 class NousRateGuardVerdict:
-    """``action``: ``"fallthrough"`` (no active limit — make the call), ``"break"``
-    (fallback armed on ``_retry``) or ``"return"`` (``result``: no fallback available)."""
+    """``action``: ``"fallthrough"`` (no active limit — make the call) or ``"return"``
+    (``result``: the rate-limit failure)."""
 
     action: str
     active_system_prompt: Any
@@ -221,7 +215,6 @@ def nous_rate_limit_guard(
 ) -> NousRateGuardVerdict:
     """Skip the call if another session recorded a Nous Portal rate limit: every attempt (incl.
     SDK retries) counts against RPH. Never lets the guard itself break the agent loop."""
-    from agent.conversation_loop import _arm_fallback_restart
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> NousRateGuardVerdict:
         return NousRateGuardVerdict(
@@ -251,19 +244,12 @@ def nous_rate_limit_guard(
                         reset=anon_auth.friendly_wait(_nous_remaining))
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
-                agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
+                agent._buffer_vprint(f"⏳ {_nous_msg}")
                 agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
-                if agent._try_activate_fallback():
-                    active_system_prompt = _arm_fallback_restart(
-                        agent, api_messages, active_system_prompt, _retry)
-                    retry_count = 0
-                    compression_attempts = 0
-                    return _verdict("break")
-                # No fallback — surface the buffered rate-limit context that led here.
+                # Surface the buffered rate-limit context that led here.
                 agent._flush_status_buffer()
                 agent._persist_session(messages, conversation_history)
-                # The free tier's sentence already says what to do (wait, or sign in); the
-                # fallback-provider advice is for an install that runs its own providers.
+                # The free tier's sentence already says what to do (wait, or sign in).
                 return _verdict("return", stamp_failure({
                     "final_response": (f"⏳ {_nous_msg}" if _anonymous
                                        else f"⏳ {_nous_msg}\n\n{site_copy('nous_rate_limit')}"),

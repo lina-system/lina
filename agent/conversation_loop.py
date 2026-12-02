@@ -1178,54 +1178,6 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
-    """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
-    over the ``[static prefix, volatile tail]`` list would drop both cache_control
-    breakpoints). Returns False when the shape cannot be safely patched."""
-    content = system_message.get("content")
-    if not isinstance(content, list) or not content or not all(
-        isinstance(part, dict) and part.get("type") == "text" for part in content
-    ):
-        return False
-    if len(content) == 1:
-        content[0]["text"] = effective
-        return True
-    if len(content) == 2:
-        head = content[0].get("text") or ""
-        if head and effective.startswith(head) and effective[len(head):]:
-            content[1]["text"] = effective[len(head):]
-            return True
-    return False
-
-
-def _sync_failover_system_message(agent, api_messages, active_system_prompt):
-    """Refresh the in-flight system message after a provider failover: ``api_messages`` were
-    built pre-failover and are reused each retry. Returns the new ``active_system_prompt``."""
-    sp = getattr(agent, "_cached_system_prompt", None)
-    if not isinstance(sp, str) or not sp:
-        return active_system_prompt
-    if not getattr(agent, "_owner_taste_allowed", False):
-        from agent.system_prompt import strip_core_tastes_from_prompt
-
-        sp = strip_core_tastes_from_prompt(sp)
-    if api_messages and api_messages[0].get("role") == "system":
-        effective = (sp + "\n\n" + agent.ephemeral_system_prompt).strip() if agent.ephemeral_system_prompt else sp
-        if not _rewrite_system_content_blocks(api_messages[0], effective):
-            api_messages[0]["content"] = effective
-    return sp
-
-
-def _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry):
-    """After a successful fallback activation: sync the system message and arm
-    ``restart_with_rebuilt_messages``. Callers also zero ``retry_count`` /
-    ``compression_attempts`` and ``break`` the retry loop."""
-    active_system_prompt = _sync_failover_system_message(
-        agent, api_messages, active_system_prompt)
-    _retry.primary_recovery_attempted = False
-    _retry.restart_with_rebuilt_messages = True
-    return active_system_prompt
-
-
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
     """Rebuild ``_cached_system_prompt_static`` when caching becomes active (#72626): sessions
     restored under a cache-off primary would otherwise fall back to the legacy layout after

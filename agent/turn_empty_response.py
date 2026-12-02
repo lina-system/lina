@@ -3,7 +3,7 @@
 Runs when the model returned no visible text after ``<think>`` blocks. Ladder order is
 load-bearing: partial-stream recovery → reuse prior turn content (housekeeping tools only)
 → one post-tool-call nudge → thinking-only prefill continuation (×2) → empty-response
-retries (budgeted, deterministic-empty short-circuit) → fallback provider → terminal
+retries (budgeted, deterministic-empty short-circuit) → terminal
 ``(empty)`` sentinel. Nothing here imports ``agent.conversation_loop`` at module level.
 """
 
@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.turn_context_compaction import _refund_api_call
 from agent.turn_recovery import interruptible_backoff_sleep
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -30,8 +29,8 @@ class EmptyResponseVerdict:
     """Outcome of ``recover_empty_response``.
 
     ``action``: ``"break"`` (turn is done — ``final_response`` is set), ``"continue"``
-    (re-enter the OUTER turn loop: a nudge/prefill row was appended, a retry wait
-    elapsed, or a fallback was activated and preflight must re-run), ``"return"``
+    (re-enter the OUTER turn loop: a nudge/prefill row was appended or a retry wait
+    elapsed), ``"return"``
     (interrupted during a retry wait — return ``result``) or ``"fallthrough"``
     (unreachable: every path exits; kept for the contract)."""
 
@@ -96,7 +95,7 @@ def _retry_empty(
 
 
 def _terminal_empty(agent: Any, assistant_message: Any, finish_reason: str, messages: Any) -> str:
-    """Retries and fallback exhausted: persist the ``(empty)`` sentinel row and return the
+    """Retries exhausted: persist the ``(empty)`` sentinel row and return the
     delivery text. Reasoning is never copied into the delivery text here — the persisted row
     keeps the sentinel so later "continue" turns don't replay it and loop on empties."""
     _streak_cost = _empty_guard.streak_cost_usd(agent)
@@ -115,16 +114,12 @@ def _terminal_empty(agent: Any, assistant_message: Any, finish_reason: str, mess
 
     if not reasoning_text:
         logger.warning(
-            "Empty response (no content or reasoning) after %d retries. No fallback available. "
+            "Empty response (no content or reasoning) after %d retries. "
             "model=%s provider=%s",
             agent._empty_content_retries, agent.model,
             agent.provider,
         )
-        agent._emit_diagnostic_status(
-            "❌ Model returned no content after all retries"
-            + (" and fallback attempts." if agent._fallback_chain else
-               ". No fallback providers configured.")
-        )
+        agent._emit_diagnostic_status("❌ Model returned no content after all retries.")
         return "(empty)"
 
     logger.warning(
@@ -174,7 +169,7 @@ def recover_empty_response(
     """Recover from a final response with no visible content (see module docstring for
     the ladder). Role alternation is preserved: the post-tool nudge appends the empty
     assistant row BEFORE the user-level hint (APIs reject tool→user)."""
-    from agent.conversation_loop import _EMPTY_TOOL_RESPONSE_NUDGE, _sync_failover_system_message
+    from agent.conversation_loop import _EMPTY_TOOL_RESPONSE_NUDGE
 
     _turn_exit_reason = turn_exit_reason
     _preflight_compression_blocked = preflight_compression_blocked
@@ -188,7 +183,7 @@ def recover_empty_response(
         )
 
     # Partial stream recovery: content streamed before the connection died becomes the
-    # final response instead of fallback or retries.
+    # final response instead of retries.
     _partial_streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
     if agent._has_content_after_think_block(_partial_streamed):
         _turn_exit_reason = "partial_stream_recovery"
@@ -286,29 +281,6 @@ def recover_empty_response(
             "⚠️ Model is repeatedly returning empty content — skipping further retries "
             "to avoid repeat charges"
         )
-
-    # Exhausted retries — try the next provider in the chain before "(empty)".
-    if _truly_empty and agent._fallback_chain:
-        logger.warning(
-            "Empty response after %d retries — attempting fallback (model=%s, provider=%s)",
-            agent._empty_content_retries, agent.model, agent.provider,
-        )
-        agent._buffer_diagnostic_status("⚠️ Model returning empty responses — " "switching to fallback provider...")
-        if agent._try_activate_fallback():
-            active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
-            agent._empty_content_retries = 0
-            agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
-            logger.info(
-                "Fallback activated after empty responses: now using %s on %s",
-                agent.model, agent.provider,
-            )
-            # OUTER loop: `continue` re-runs preflight against the fallback's window;
-            # `break` would end the turn without calling the fallback.
-            _preflight_compression_blocked = False
-            # The fallback hop is a provider switch, not a model turn: refund the empty
-            # call so a mid-turn fallback doesn't eat the iteration budget (#77305).
-            api_call_count = _refund_api_call(agent, api_call_count)
-            return _verdict("continue")
 
     _turn_exit_reason = "empty_response_exhausted"
     final_response = _terminal_empty(agent, assistant_message, finish_reason, messages)

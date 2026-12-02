@@ -134,7 +134,6 @@ _EXIT_REASON_FAILURES: tuple[tuple[str, str, bool, bool], ...] = (
     ("ollama_runtime_context_too_small", "context_overflow", False, True),
     # Advisory: the loop ends these as an incomplete (not failed) turn with an explainer.
     ("redirect_restart_limit_exceeded", "loop_error", True, False),
-    ("rebuilt_restart_limit_exceeded", "loop_error", True, False),
 )
 
 
@@ -195,7 +194,7 @@ _NEXT_STEPS_LOOP = (
     "If it happens again, run `hermes doctor` and share the error details."
 )
 
-# Lead sentence per classifier reason once retries and fallback are exhausted.
+# Lead sentence per classifier reason once retries are exhausted.
 _EXHAUSTED_LEADS: dict[str, str] = {
     FailoverReason.rate_limit.value: "{label} rate-limited every one of {attempts} attempts",
     FailoverReason.upstream_rate_limit.value: "{label} rate-limited every one of {attempts} attempts",
@@ -383,8 +382,7 @@ _ONE_OFF_COPY: dict[str, str] = {
         "produce a summary. Send `continue` to keep going, or raise `max_iterations` in your config."
     ),
     "nous_rate_limit": (
-        "Wait for the reset and send /retry, or switch models with /model. To avoid waits, add "
-        "a backup provider with `hermes fallback add`."
+        "Wait for the reset and send /retry, or switch models with /model."
     ),
 }
 _SITE_COPY: dict[str, str] = {**_FAILURE_CODE_COPY, **_ONE_OFF_COPY}
@@ -398,10 +396,10 @@ def site_copy(code: str, **fields: Any) -> str:
 
 def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, reset_seconds: Optional[float] = None,
                    error: Any = None) -> str:
-    """Chat copy once retries + fallback are exhausted (``max_retries_exhausted_result``). A rate
+    """Chat copy once retries are exhausted (``max_retries_exhausted_result``). A rate
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
-    so neither waiting nor a backup provider helps."""
+    so waiting does not help."""
     if isinstance(error, StreamLifetimeExceeded):
         return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "
@@ -416,10 +414,7 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
                      "Send /retry after that, or switch models with /model.")
     else:
         situation = f"it looks temporarily unavailable. {_NEXT_STEPS_RETRY}"
-    return (
-        f"{lead} — {situation} To avoid this in future, "
-        f"add a backup provider with `hermes fallback add`.\n\nProvider said: {summary}"
-    )
+    return f"{lead} — {situation}\n\nProvider said: {summary}"
 
 
 def limit_reset_copy(resets_at: float, now: Optional[float] = None) -> str:

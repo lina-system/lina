@@ -37,17 +37,12 @@ class TurnRetryState:
     primary_recovery_attempted: bool = False
     # Credit-limited 402 ("can only afford N tokens") already retried with a lowered output cap.
     affordable_402_clamp_attempted: bool = False
-    # Persistent 401/403 already escalated to the fallback chain once this attempt.
-    auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False
     restart_with_length_continuation: bool = False
-    # A fallback activation (incl. content-filter stream stalls) rolled partial content
-    # off ``messages``; re-issue the call against the new provider.
-    restart_with_rebuilt_messages: bool = False
     # A user correction cancelled the in-flight request: append a role-safe checkpoint +
     # user message, rebuild the payload, and retry the same logical iteration.
     restart_with_redirected_messages: bool = False

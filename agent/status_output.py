@@ -240,26 +240,8 @@ class StatusOutputMixin:
         if buf:
             buf.clear()
 
-    def _emit_pending_fallback_notice(self) -> None:
-        """Surface the one-shot fallback-switch notice on successful recovery: a provider switch is durable
-        state operators must see, unlike the retry chatter ``_clear_status_buffer`` drops. Emitted once, then
-        cleared; on terminal failure the buffered switch line is flushed instead (``_flush_status_buffer``)."""
-        notice = getattr(self, "_pending_fallback_notice", None)
-        if not notice:
-            return
-        # Clear before emitting so a (swallowed) callback error can't leave a stale re-emit.
-        self._pending_fallback_notice = None
-        for item in notice if isinstance(notice, list) else [notice]:
-            try:
-                self._emit_diagnostic_status(item)
-            except Exception:
-                # One surface failure must not hide later switches from the same chain.
-                continue
-
     def _flush_status_buffer(self) -> None:
         """Emit buffered retry messages — call on terminal failure so the user sees what was tried."""
-        # The buffered trace already carries the switch line; drop the one-shot notice.
-        self._pending_fallback_notice = None
         buf = getattr(self, "_retry_status_buffer", None)
         if not buf:
             return

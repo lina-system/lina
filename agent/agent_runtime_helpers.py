@@ -30,7 +30,6 @@ from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_messag
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.turn_context import drop_stale_api_content
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 
@@ -846,8 +845,8 @@ def strip_think_blocks(agent, content: str) -> str:
 
 
 def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
-    """Copy the identity/transport fields of a ``_primary_runtime`` snapshot onto ``agent``
-    (shared by transport recovery and turn-start restore; the caller rebuilds the client)."""
+    """Copy the identity/transport fields of a runtime snapshot onto ``agent`` (the caller
+    rebuilds the client)."""
     agent.model = rt["model"]
     agent.provider = rt["provider"]
     agent.requested_provider = rt.get("requested_provider", agent.provider)
@@ -863,14 +862,14 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
 
 
 def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
-    """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / OpenAI wire)."""
+    """Rebuild the client from a runtime snapshot's ``client_kwargs`` (MoA facade / OpenAI wire)."""
     if (agent.provider or "").strip().lower() == "moa":
         # MoA has empty client_kwargs; rebuild via the shared facade factory so the
         # reference_callback relay survives recovery.
         from agent.moa_loop import build_moa_facade
         agent.client = build_moa_facade(agent, agent.model)
         # MoA is a virtual chat-completions provider. It never has real OpenAI client kwargs; restoring it
-        # after a fallback must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
+        # must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
         # factory so the restored facade keeps the reference_callback relay wired at init — a bare
         # MoAClient() would silently stop emitting moa.reference/moa.aggregating display events (#53802).
     else:
@@ -880,10 +879,10 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
 def try_recover_primary_transport(
     agent, api_error: Exception, *, retry_count: int, max_retries: int,
 ) -> bool:
-    """Rebuild the primary client once and retry after ``max_retries`` exhaust on a transient
+    """Rebuild the active client once and retry after ``max_retries`` exhaust on a transient
     transport error. Skipped for aggregators (OpenRouter, Nous) that manage retries server-side."""
     error_type = type(api_error).__name__
-    if agent._fallback_activated or error_type not in _TRANSIENT_TRANSPORT_ERRORS or agent._is_openrouter_url():
+    if error_type not in _TRANSIENT_TRANSPORT_ERRORS or agent._is_openrouter_url():
         return False
     # Portal traffic rides aggregator retry infra.
     if (agent.provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}:
@@ -899,9 +898,7 @@ def try_recover_primary_transport(
         if getattr(agent, "client", None) is not None:
             with contextlib.suppress(Exception):
                 agent._retire_shared_openai_client(agent.client, reason="primary_recovery")
-        rt = agent._primary_runtime
-        _apply_primary_runtime_fields(agent, rt)
-        _rebuild_primary_client(agent, rt, reason="primary_recovery")
+        _rebuild_primary_client(agent, {"client_kwargs": agent._client_kwargs}, reason="primary_recovery")
         wait_time = min(3 + retry_count, 8)
         agent._vprint(
             f"{agent.log_prefix}🔁 Transient {error_type} on {agent.provider} — "
@@ -980,52 +977,6 @@ def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
         agent.runtime_capabilities = dict(raw)
     elif "runtime_capabilities" in rt:
         logger.warning("Ignoring malformed runtime capabilities snapshot")
-
-
-def restore_primary_runtime(agent) -> bool:
-    """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
-    (long-lived CLI agents and the gateway's cached agents)."""
-    if not agent._fallback_activated:
-        # Reset the index even without activation: a failed _try_activate_fallback() can strand
-        # _fallback_index past the chain end and silently block future fallbacks (#20465).
-        agent._fallback_index = 0
-        return False
-    rt = agent._primary_runtime
-    primary_provider = str((rt or {}).get("provider") or "").strip().lower()
-    primary_model = str((rt or {}).get("model") or "").strip()
-    from agent.fallback_cooldown import _is_entitlement_rejected
-    from hermes_cli.chat_catalog import is_known_non_chat_model
-    if primary_model and (
-        _is_entitlement_rejected(agent, primary_provider, primary_model)
-        or is_known_non_chat_model(primary_model)
-    ):
-        # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
-        # that was never verified and re-fail every turn. Stay on the fallback.
-        return False
-    if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
-        return False  # primary still in rate-limit cooldown, stay on fallback
-    fallback_route = getattr(agent, "_provider_fallback_route", None)
-    if not (isinstance(fallback_route, (list, tuple)) and len(fallback_route) == 2):
-        fallback_route = (getattr(agent, "model", ""), getattr(agent, "provider", ""))
-    previous_model, previous_provider = (str(v or "unknown") for v in fallback_route)
-    provider_fallback_active = bool(getattr(agent, "_provider_fallback_active", False))
-    try:
-        from agent.route_binding import reinstall_primary_runtime
-        reinstall_primary_runtime(agent, rt)
-        logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
-        agent._provider_fallback_active = False
-        agent._provider_fallback_route = None
-        if provider_fallback_active:
-            # Notification surfaces are best-effort and must never undo a successful restore.
-            with contextlib.suppress(Exception):
-                agent._emit_diagnostic_status(
-                    f"✅ Primary model restored: {agent.model} via {agent.provider}; "
-                    f"fallback {previous_model} via {previous_provider} is no longer active."
-                )
-        return True
-    except Exception as e:
-        logger.warning("Failed to restore primary runtime: %s", e)
-        return False
 
 
 # Transient transport failures worth one more attempt with a rebuilt client / connection pool.
@@ -1669,7 +1620,7 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     # Re-read reasoning_echo so the flag reflects the new primary model (see _reasoning_echo_opt_in).
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
-    # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
+    # the old provider's URL pairs the wrong host and persists. Fail loud.
     # Same-provider re-select (credential refresh) may keep the URL.
     if base_url:
         agent.base_url = base_url
@@ -1764,22 +1715,8 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
     revalidate_compression_feasibility(agent)
 
 
-def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
-    """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
-    agent._fallback_activated = False
-    agent._provider_fallback_active = False
-    agent._provider_fallback_route = None
-    agent._fallback_index = 0
-    # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;
-    # otherwise a failed turn silently re-activates the provider the user just rejected.
-    fallback_chain = list(getattr(agent, "_fallback_chain", []) or [])
-    if old_norm and new_norm and old_norm != new_norm:
-        fallback_chain = [
-            entry for entry in fallback_chain
-            if (entry.get("provider") or "").strip().lower() not in {old_norm, new_norm}
-        ]
-    agent._fallback_chain = fallback_chain
-    agent._fallback_model = fallback_chain[0] if fallback_chain else None
+def _finish_switch(agent, new_provider) -> None:
+    """Post-switch bookkeeping: request_overrides."""
     # Apply the switched-to provider's request_overrides (custom_providers extra_body).
     try:
         _apply_switched_provider_request_overrides(agent, new_provider)
@@ -1807,9 +1744,8 @@ def switch_model(
     agent, new_model, new_provider, api_key='', base_url='', api_mode='', capabilities=None
 ):
     """Switch the model/provider in-place for a live agent (rebuild clients, caching flags,
-    compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
-    the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
-    snapshot and re-raises (callers catch)."""
+    compressor). A failed swap/rebuild rolls back to the pre-switch snapshot and re-raises
+    (callers catch)."""
     old_model = agent.model
     old_provider = agent.provider
     old_norm = (old_provider or "").strip().lower()
@@ -1855,8 +1791,7 @@ def switch_model(
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak
     _reset_stale_streak(agent)
-    agent._primary_runtime = _build_primary_runtime_snapshot(agent)
-    _finish_switch(agent, new_provider, old_norm, new_norm)
+    _finish_switch(agent, new_provider)
     logger.info(
         "Model switched in-place: %s (%s) -> %s (%s)",
         old_model, old_provider, new_model, new_provider,
@@ -3133,7 +3068,6 @@ __all__ = [
     "prompt_caching_disabled_from_config",
     "repair_message_sequence",
     "repair_tool_call",
-    "restore_primary_runtime",
     "sanitize_api_messages",
     "sanitize_tool_call_arguments",
     "strip_think_blocks",

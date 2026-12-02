@@ -57,12 +57,7 @@ def install_served_model_capture(agent: Any, client: Any) -> None:
 
 
 def result_model_fields(agent: Any) -> dict[str, Optional[str]]:
-    """``requested_model`` / ``served_model`` for the turn result: the proxy header when the
-    last response carried one, else Hermes' own fallback route (primary → active model)."""
+    """``requested_model`` / ``served_model`` for the turn result: ``served_model`` is the proxy
+    header when the last response carried one."""
     served = getattr(agent, "last_served_model", None)
-    requested = agent.model
-    if not served and getattr(agent, "_fallback_activated", False):
-        primary = str((getattr(agent, "_primary_runtime", None) or {}).get("model") or "").strip()
-        if primary and primary != agent.model:
-            requested, served = primary, agent.model
-    return {"requested_model": requested, "served_model": served or None}
+    return {"requested_model": agent.model, "served_model": served or None}
