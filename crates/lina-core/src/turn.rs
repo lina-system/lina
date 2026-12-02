@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
+use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -114,6 +115,8 @@ pub struct Services {
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Questions,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
     pub store: Store,
 }
 

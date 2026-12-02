@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 
 use crate::ask::Questions;
+use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
@@ -39,6 +40,8 @@ pub struct Core {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     pub model: Magpie,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -115,6 +118,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             home: core.home,
             model: core.model,
             questions: Questions::default(),
+            servers: core.servers,
             store: core.store,
         },
         stops: broadcast::Sender::new(talk::STOPS),

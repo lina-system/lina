@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
 
+use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
 use lina_core::serve::Core;
@@ -112,11 +113,13 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
         model,
+        servers,
         store,
         ticket_life: flags.ticket_life,
         token,
