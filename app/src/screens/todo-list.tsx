@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { finalItems, type Item } from "../api/client";
+import type { Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
 import { cardOf, type Card } from "../model/card";
 import type { FinishedRow, GoalLine, TodoGroup, TodoRow } from "../model/items";
@@ -23,7 +23,7 @@ export function openChat(agent: string, card?: string): void {
 function useCards(): (item: Item) => Card {
   const { model, store } = useApp();
   const actions = useActions();
-  const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? [])];
+  const rows = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
@@ -95,6 +95,7 @@ export function TodoListScreen() {
  */
 function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void }) {
   const { model } = useApp();
+  const actions = useActions();
   const name = agentName(model, row.keeper);
   const question = row.kind === "question";
   return (
@@ -110,6 +111,7 @@ function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; 
           <AgentMark id={row.keeper} />
         </button>
       </div>
+      <ErrorLine line={actions.cardError(row.id)} />
       {open && !question ? (
         <div class="decision-panel" data-testid="todo-open">
           {row.note ? <p class="box-text">{row.note}</p> : null}
