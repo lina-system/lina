@@ -18,7 +18,9 @@ before any tool runs. A call id the conversation already has is not run again: o
 result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
 touches. A call still running at the limit, 60 seconds unless `lina-core serve --tool-limit <seconds>` sets another, is
 ended there; its result is an error that says it timed out, with what the call had so far. A question to the person is
-asked before the call starts, so its wait is not counted. One transaction stores every result as a row with role
+asked before the call starts, so its wait is not counted. When a message from the person waits to steer the turn
+([talk.md](talk.md#a-message-while-a-turn-runs)), the calls that have started finish under the limit, and each call
+that has not started gets an error result that says it was not run, with no question and no tool frame. One transaction stores every result as a row with role
 `tool`, its `tool_call_id`, `tool_name` and the result's JSON as content, in the order of the reply, and sets each
 staged call `done`. The next request is read from the
 store again, so it carries both. A result over its tool's budget, or the largest results of a round over 200,000
