@@ -1,6 +1,8 @@
 //! The forge, where a run's files are kept (lina#1472). A proven run's files are staged in the core's data folder
 //! (crate::artifacts) until [`drive`] commits them under the goal's folder of the area's repository; the forge copy is
-//! then the original, the row keeps the commit, and the staged copy goes. Every write to the forge is [`Forge::commit`].
+//! then the original, the row keeps the repository and the commit, and the staged copy goes. When a goal with no area
+//! gets one (lina#1408), [`drive`] moves its files from the inbox repository to the area's. Every write to the forge is
+//! [`Forge::commit`].
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +14,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::artifacts;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Transaction};
 use crate::turn;
 use crate::work::RunId;
 
@@ -32,14 +34,22 @@ pub enum ForgeError {
     Io(#[from] io::Error),
 }
 
+/// What one commit does to a folder.
+pub enum Change<'a> {
+    /// Writes each `(name, bytes)` to `<folder>/<name>`.
+    Write(&'a [(String, Vec<u8>)]),
+    /// Takes the folder out of the tree.
+    Remove,
+}
+
 pub trait Forge: Sync {
-    /// Writes each `(name, bytes)` to `<folder>/<name>` on the default branch of `repo` in one commit, and returns the
-    /// commit that holds them. When the branch holds these bytes there already, it makes no commit and returns its head.
+    /// Makes the change to `folder` on the default branch of `repo` in one commit, and returns the commit. When the
+    /// change leaves the branch's tree as it is, it makes no commit and returns the branch's head.
     fn commit(
         &self,
         repo: &str,
         folder: &str,
-        files: &[(String, Vec<u8>)],
+        change: Change<'_>,
         message: &str,
     ) -> impl Future<Output = Result<String, ForgeError>> + Send;
 
@@ -139,7 +149,7 @@ impl Forge for Git {
         &self,
         repo: &str,
         folder: &str,
-        files: &[(String, Vec<u8>)],
+        change: Change<'_>,
         message: &str,
     ) -> Result<String, ForgeError> {
         let url = self.url(repo);
@@ -173,11 +183,28 @@ impl Forge for Git {
                 Some(head) => git(&dir, &["read-tree", head], None, index).await?,
                 None => git(&dir, &["read-tree", "--empty"], None, index).await?,
             };
-            for (name, bytes) in files {
-                let oid = line(&dir, &["hash-object", "-w", "--stdin"], Some(bytes), None).await?;
-                let entry = format!("100644,{oid},{folder}/{name}");
-                let args = ["update-index", "--add", "--cacheinfo", &entry];
-                git(&dir, &args, None, index).await?;
+            match change {
+                Change::Write(files) => {
+                    for (name, bytes) in files {
+                        let args = ["hash-object", "-w", "--stdin"];
+                        let oid = line(&dir, &args, Some(bytes), None).await?;
+                        let entry = format!("100644,{oid},{folder}/{name}");
+                        let args = ["update-index", "--add", "--cacheinfo", &entry];
+                        git(&dir, &args, None, index).await?;
+                    }
+                }
+                Change::Remove => {
+                    let args = [
+                        "rm",
+                        "-q",
+                        "-r",
+                        "--cached",
+                        "--ignore-unmatch",
+                        "--",
+                        folder,
+                    ];
+                    git(&dir, &args, None, index).await?;
+                }
             }
             let tree = line(&dir, &["write-tree"], None, index).await?;
             let mut args = vec!["commit-tree", &tree, "-m", message];
@@ -236,7 +263,33 @@ const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
     ORDER BY r.state_at";
 
 const COMMITTED: &str =
-    "UPDATE work.artifacts SET commit = $2 WHERE run_id = $1 AND commit IS NULL";
+    "UPDATE work.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+
+/// The newest committed file of each name of each goal whose area is not the repository that holds it, newest first:
+/// the goal, its area, the file's repository, commit, name and sha256. An older file of the same name is not moved; it
+/// stays readable at its commit.
+const MOVING: &str = "SELECT a.goal_id, g.area, a.repo, a.commit, a.name, a.sha256
+    FROM (SELECT DISTINCT ON (t.goal_id, a.name) t.goal_id, a.name, a.repo, a.commit, a.sha256, r.state_at
+          FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
+          WHERE r.state IN ('proven', 'accepted')
+          ORDER BY t.goal_id, a.name, r.state_at DESC) a
+    JOIN work.goals g USING (goal_id)
+    WHERE a.commit IS NOT NULL AND a.repo <> g.area
+    ORDER BY a.goal_id, a.repo, a.state_at DESC, a.name";
+
+/// The goal's rows in `$2` with these names and hashes now name `$4` of `$3`.
+const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
+    FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
+      AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
+
+/// A goal's files to move from one repository to its area's: each one's name, sha256 and commit, newest first.
+struct Moving {
+    goal: Uuid,
+    area: String,
+    from: String,
+    files: Vec<(String, Vec<u8>, String)>,
+}
 
 /// One run whose files wait for their commit, with the name and sha256 of each.
 struct Uncommitted {
@@ -293,6 +346,80 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
             );
         }
     }
+    let goals = match store
+        .shared(async |transaction| moving(transaction).await)
+        .await
+    {
+        Ok(goals) => goals,
+        Err(error) => return turn::report(&error),
+    };
+    for goal in &goals {
+        if let Err(error) = move_files(store, forge, goal).await {
+            eprintln!(
+                "lina-core: goal {}: the move to {}: {error}",
+                goal.goal, goal.area
+            );
+        }
+    }
+}
+
+async fn moving(transaction: &Transaction<'_>) -> Result<Vec<Moving>, StoreError> {
+    let mut goals: Vec<Moving> = Vec::new();
+    for row in transaction.query(MOVING, &[]).await? {
+        let (goal, from): (Uuid, String) = (row.get(0), row.get(2));
+        let file = (row.get(4), row.get(5), row.get(3));
+        match goals.last_mut() {
+            Some(last) if last.goal == goal && last.from == from => last.files.push(file),
+            _ => goals.push(Moving {
+                goal,
+                area: row.get(1),
+                from,
+                files: vec![file],
+            }),
+        }
+    }
+    Ok(goals)
+}
+
+/// Moves a goal's files in three steps, each safe to run again: one commit adds them under the goal's folder of the
+/// area's repository and names the commit they came from, one commit takes the folder out of the old repository's
+/// tree and names the new commit, and then the rows name the new commit. A move that stops between steps leaves every
+/// row naming a commit that holds its file, and the next pass finishes it with no second commit.
+async fn move_files(store: &Store, forge: &impl Forge, goal: &Moving) -> Result<(), CommitError> {
+    let folder = goal.goal.to_string();
+    let mut files = Vec::new();
+    for (name, _, commit) in &goal.files {
+        let bytes = forge
+            .read(&goal.from, commit, &path(goal.goal, name))
+            .await?;
+        files.push((name.clone(), bytes));
+    }
+    let source = &goal.files[0].2;
+    let message = format!("Move {folder} from {} {source}", goal.from);
+    let moved = forge
+        .commit(&goal.area, &folder, Change::Write(&files), &message)
+        .await?;
+    let message = format!("Move {folder} to {} {moved}", goal.area);
+    forge
+        .commit(&goal.from, &folder, Change::Remove, &message)
+        .await?;
+    let (names, hashes): (Vec<&String>, Vec<&Vec<u8>>) = goal
+        .files
+        .iter()
+        .map(|(name, sha256, _)| (name, sha256))
+        .unzip();
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    MOVED,
+                    &[&goal.goal, &goal.from, &goal.area, &moved, &names, &hashes],
+                )
+                .await?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -317,18 +444,14 @@ async fn commit(
         files.push((name.clone(), bytes));
     }
     let message = format!("{} (run {})", run.title, run.run.0);
+    let repo = repo(run.area.as_deref());
     let commit = forge
-        .commit(
-            repo(run.area.as_deref()),
-            &run.goal.to_string(),
-            &files,
-            &message,
-        )
+        .commit(repo, &run.goal.to_string(), Change::Write(&files), &message)
         .await?;
     store
         .shared(async |transaction| {
             transaction
-                .execute(COMMITTED, &[&run.run.0, &commit])
+                .execute(COMMITTED, &[&run.run.0, &repo, &commit])
                 .await?;
             Ok(())
         })
