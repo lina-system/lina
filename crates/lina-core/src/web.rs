@@ -1,5 +1,5 @@
-//! Web search and page extract through hosted MCP servers: the servers a home without an mcp.json starts with, and the
-//! refusal that keeps a credential out of a fetch.
+//! Web search and page extract through hosted MCP servers: the servers a home without an mcp.json is seeded with, and
+//! the refusal that keeps a credential out of a fetch.
 
 use std::fs::File;
 use std::io::{ErrorKind, Write};
@@ -17,6 +17,12 @@ const DEFAULT_SERVERS: &str = r#"{"mcpServers": {
 }}
 "#;
 
+/// The default servers as `(name, url)`, as [`DEFAULT_SERVERS`] writes them.
+const SEEDED: [(&str, &str); 2] = [
+    ("exa", "https://mcp.exa.ai/mcp"),
+    ("parallel", "https://search.parallel.ai/mcp"),
+];
+
 /// The names the default servers list their fetch tools under.
 const FETCH_TOOLS: [&str; 2] = ["web_fetch_exa", "web_fetch"];
 
@@ -32,6 +38,11 @@ pub fn seed(home: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the server of mcp.json named `name` with this url is one that [`seed`] writes.
+pub(crate) fn seeded(name: &str, url: Option<&str>) -> bool {
+    url.is_some_and(|url| SEEDED.contains(&(name, url)))
 }
 
 /// The entry of the tool its MCP server lists as `tool`; a fetch tool's refuses arguments that hold a credential before

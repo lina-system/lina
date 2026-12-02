@@ -14,8 +14,8 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, events, frames, gone, owner, post, read, results, send, states, stop, turns,
-    workdir,
+    alpha, client, events, frames, gone, owner, post, read, read_within, results, send, states,
+    stop, turns, workdir,
 };
 
 /// A fresh, empty folder of this test under the target's temporary directory.
@@ -503,4 +503,40 @@ async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
 
     gone(&shell).await;
     gone(&child).await;
+}
+
+/// A read that waits on an approval nobody gives fails the test within its limit, and its failure names the open
+/// approval with the command of its call (lina#1449).
+#[tokio::test]
+async fn a_read_stalled_on_an_unanswered_approval_fails_within_its_limit_and_names_it() {
+    let name = "talk_terminal_unanswered";
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        calls(
+            "call_rm",
+            r#"mkdir -p "$TMPDIR/kept" && rm -rf "$TMPDIR/kept""#,
+        ),
+        answers(),
+    ]);
+    let core = core_at(&database, &magpie, &home(name));
+    let mut stream = send(&core, "alpha", "Clean up.").await;
+    let limit = Duration::from_secs(5);
+    let started = Instant::now();
+
+    let failure = tokio::spawn(async move {
+        read_within(&mut stream, &mut String::new(), None, limit).await;
+    })
+    .await
+    .unwrap_err()
+    .into_panic();
+
+    assert!(started.elapsed() < limit * 2, "{:?}", started.elapsed());
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("the end of the stream")
+            && message.contains("event: approval.request")
+            && message.contains("rm -rf"),
+        "{message}"
+    );
 }
