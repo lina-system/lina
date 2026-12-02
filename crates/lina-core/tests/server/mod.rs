@@ -104,7 +104,13 @@ impl Core {
         Self::launch(database, magpie, &[], args)
     }
 
-    fn launch(database: &Database, magpie: &Magpie, vars: &[(&str, &str)], args: &[&str]) -> Self {
+    /// A core with these variables set and these arguments after `serve --listen`.
+    pub fn launch(
+        database: &Database,
+        magpie: &Magpie,
+        vars: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
         let mut child = command(database, magpie)
             .args(args)
             .envs(vars.iter().copied())

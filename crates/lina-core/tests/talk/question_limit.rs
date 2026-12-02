@@ -1,0 +1,228 @@
+//! A question nobody answers within `--question-limit` (lina#1429): its turn ends with one line that says the agent
+//! waits, the question stays as the person's to-do, and the answer, on the item or typed, starts a new turn.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::magpie::{Magpie, Reply, Request};
+use crate::server::{Core, TOKEN};
+use crate::support;
+use serde_json::{Value, json};
+
+use super::stop::runs;
+use super::{alpha, client, data, events, frames, log, post, read, results, send};
+
+const LIMIT: [&str; 2] = ["--question-limit", "1"];
+
+const WAITING: &str = "I am waiting for your answer to: Which day?";
+
+/// The model asks which day with a clarify call, then answers whatever comes next.
+fn clarifies() -> Magpie {
+    Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_clarify".into(),
+            "clarify".into(),
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        )]),
+        Reply::Stream(vec!["Friday it is.".into()], None),
+    ])
+}
+
+fn api(core: &Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+/// Sends a request with the session token: the response's status and JSON body.
+async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
+    let response = request
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+/// The person's open items.
+async fn on_person(core: &Core) -> Vec<Value> {
+    let url = format!("{}/work/items?on_person=true", api(core));
+    let (status, listed) = exchange(client().get(url)).await;
+    assert_eq!(status, 200);
+    listed["items"].as_array().unwrap().clone()
+}
+
+async fn item(core: &Core, id: &Value) -> Value {
+    let url = format!("{}/work/items/{}", api(core), id.as_str().unwrap());
+    let (status, item) = exchange(client().get(url)).await;
+    assert_eq!(status, 200);
+    item
+}
+
+async fn answer(core: &Core, id: &Value, body: Value) -> (u16, Value) {
+    let url = format!("{}/work/items/{}/answer", api(core), id.as_str().unwrap());
+    exchange(client().post(url).json(&body)).await
+}
+
+/// The requests magpie got, once it got `count`.
+async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let sent = magpie.requests();
+        if sent.len() >= count {
+            return sent;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "magpie got {} requests",
+            sent.len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The content of the last message a request carries, which must be the person's.
+fn last_said(request: &Request) -> String {
+    let last = request.body["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["role"], "user");
+    last["content"].as_str().unwrap().to_owned()
+}
+
+/// The turn that asked and was left unanswered, read whole; its question is the one open to-do.
+async fn left_unanswered(core: &Core) -> (Vec<super::Frame>, Value) {
+    let frames = post(core, "alpha", "Book the meeting.").await;
+    let todos = on_person(core).await;
+    assert_eq!(todos.len(), 1);
+    (frames, todos[0].clone())
+}
+
+#[tokio::test]
+async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo() {
+    let database = support::database("question_limit_ends");
+    alpha(&database);
+    let magpie = clarifies();
+    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+
+    let (frames, todo) = left_unanswered(&core).await;
+
+    let ended = events(&frames).join(" ");
+    assert!(
+        ended.ends_with(
+            "clarify.request message.started assistant.delta assistant.completed run.completed done"
+        ),
+        "{ended}"
+    );
+    assert_eq!(data(&frames, "assistant.completed")[0]["content"], WAITING);
+    assert_eq!(todo["kind"], "wait");
+    assert_eq!(todo["state"], "waiting");
+    assert_eq!(todo["title"], "Which day?");
+    assert_eq!(todo["owner"], "alpha");
+    assert_eq!(todo["wait"]["options"], json!(["Monday", "Friday"]));
+    let id = data(&frames, "clarify.request")[0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let late = client()
+        .post(format!("{}/clarify/{id}", api(&core)))
+        .json(&json!({"answer": "Friday"}));
+    assert_eq!(exchange(late).await.0, 404);
+    assert_eq!(magpie.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn answering_the_todo_starts_a_turn_that_carries_the_answer() {
+    let database = support::database("question_limit_answer");
+    alpha(&database);
+    let magpie = clarifies();
+    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let (_, todo) = left_unanswered(&core).await;
+
+    let (status, answered) = answer(&core, &todo["id"], json!({"option": "Friday"})).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(answered["items"][0]["id"], todo["id"]);
+    let sent = requests(&magpie, 2).await;
+    assert!(
+        last_said(&sent[1]).ends_with(r#"My answer to "Which day?": Friday"#),
+        "{}",
+        last_said(&sent[1])
+    );
+    let done = item(&core, &todo["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["wait"]["answer"], "Friday");
+    assert_eq!(done["wait"]["answered_by"], "person");
+}
+
+#[tokio::test]
+async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
+    let database = support::database("question_limit_typed");
+    alpha(&database);
+    let magpie = clarifies();
+    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let (_, todo) = left_unanswered(&core).await;
+
+    let typed = post(&core, "alpha", "Friday, please.").await;
+
+    let ended = events(&typed).join(" ");
+    assert!(ended.ends_with("run.completed done"), "{ended}");
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    assert!(last_said(&sent[1]).ends_with("\n\nFriday, please."));
+    let done = item(&core, &todo["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["wait"]["answer"], "Friday, please.");
+    assert_eq!(done["wait"]["answered_by"], "person");
+}
+
+#[tokio::test]
+async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
+    let database = support::database("question_limit_approval");
+    alpha(&database);
+    let log = log("question_limit_approval");
+    let arguments = json!({"approve": "Send the weekly report.", "log": log});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_probe".into(),
+            "probe".into(),
+            arguments.clone(),
+        )]),
+        Reply::Calls(vec![("call_again".into(), "probe".into(), arguments)]),
+        Reply::Stream(vec!["Sent.".into()], None),
+    ]);
+    let core = Core::launch(&database, &magpie, &[("LINA_CORE_PROBE", "1")], &LIMIT);
+    let before = now();
+    let mut stream = send(&core, "alpha", "Send the report.").await;
+    let mut body = String::new();
+    read(&mut stream, &mut body, None).await;
+    let after = now();
+
+    let frames = frames(&body);
+    let expires = data(&frames, "approval.request")[0]["expires_at"]
+        .as_f64()
+        .unwrap();
+    assert!(before + 0.5 < expires && expires < after + 1.5, "{expires}");
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1);
+    assert_eq!(todos[0]["title"], "Send the weekly report.");
+    assert_eq!(todos[0]["wait"]["options"], json!(["approve", "reject"]));
+    assert_eq!(runs(&log), 0);
+
+    let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
+
+    assert_eq!(status, 200);
+    let sent = requests(&magpie, 3).await;
+    assert_eq!(runs(&log), 1);
+    assert_eq!(
+        results(&sent[2].body).last().unwrap(),
+        &("call_again".to_owned(), r#"{"ran":true}"#.to_owned())
+    );
+}
