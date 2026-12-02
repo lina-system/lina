@@ -11,6 +11,14 @@ rename moves only the `agent:`, `heart:` and `honcho:` uids, so neither touches 
 keep it.
 
 Two functions of `crates/lina-core/src/point.rs` write them. `card(conversation, item)` inserts the card once.
-`report_save`, which the [`report` tool](tools/report.md) calls, writes in one transaction the `reports.report` row,
-its `reports.report_version` row, the pointing message, one `reports` event of kind `created` and one `talk` event.
-The report is read back as any other ([reports.md](reports.md)).
+`report_save` writes in one transaction the `reports.report` row, its `reports.report_version` row, the pointing
+message, one `reports` event of kind `created` and one `talk` event. The report is read back as any other
+([reports.md](reports.md)).
+
+Three callers write a card, each in the transaction of its change: the `goal_open` tool, the goal's one card in the
+turn's conversation ([goal.md](goal.md#what-the-person-sees)); the `wait_open` tool and the goal driver's to-dos, the
+to-do's card in the agent's app conversation. No task gets a card, and nothing else writes one. Only the
+[`report` tool](tools/report.md) calls `report_save`: the core writes no report of its own. A tool's pointing message
+in the turn's own conversation streams once its commit is done, as one more `message.started` with `ref` and its
+`assistant.completed` with no delta; a to-do card that `wait_open` writes from a goal's turn lands in the app
+conversation, not the turn's, and arrives there by its `talk` event.

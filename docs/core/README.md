@@ -52,10 +52,10 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
-- [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
+- [judge.md](judge.md): judging an ended run, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
-- [point.md](point.md): messages that point at a work item or a report, and their writer
+- [point.md](point.md): messages that point at a work item or a report, and who writes them
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [reports.md](reports.md): the view `work.reports` and the reads of reports

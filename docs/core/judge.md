@@ -1,12 +1,11 @@
 # Judging a run
 
-The core judges each run that ended (`checking`) and tells the person in the same transaction as the change. There is
-no outbox, no cursor and no second queue: a run still `checking` is the work left. A crash or a failed report leaves
-the run `checking`, and the next pass tries the change and its report again. The state guard of `run_check` and the
-one-card index (`messages_one_card`, [point.md](point.md)) make a repeated pass change nothing.
+The core judges each run that ended (`checking`) and writes no message. There is no outbox, no cursor and no second
+queue: a run still `checking` is the work left. A crash leaves the run `checking`, and the next pass judges it again.
+The state guard of `run_check` makes a repeated pass change nothing.
 
 `judge::drive` judges every `checking` run when the core starts and then every 10 seconds. The runner's end route
-also judges its run at once, so a report does not wait for the tick.
+also judges its run at once, so its task does not wait for the tick.
 
 ## The memo
 
@@ -28,9 +27,9 @@ A task of kind code is not judged here; it waits for the forge check of a later 
 The judgement's cause starts with the end's own cause (`exit`, `timeout`, `stopped`), for example
 `timeout: RESULT.md is missing or does not parse`. The core never takes `done` as success without the files.
 
-A proven run writes, in the same transaction: a card for the task in the owner's app conversation (one short message
-that the app draws from the item, so it changes in place), and a report in the goal's conversation with the memo's
-text and the list of files.
+A proven run writes no message. `run_check` makes its task `done` and touches the goal in the same transaction, so the
+goal's one item counts one more task proven and its `since` moves ([goal.md](goal.md#what-the-person-sees)). The memo
+and the files stay with the run, and the task's item lists them.
 
 ## Files
 
