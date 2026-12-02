@@ -108,7 +108,6 @@ class TestMakeAgentCheckpointsFallback:
                 "base_url": "https://api.openai.com/v1",
                 "api_key": "token",
                 "api_mode": "chat_completions",
-                "credential_pool": None,
             },
         )
         monkeypatch.setattr("run_agent.AIAgent", fake_agent)

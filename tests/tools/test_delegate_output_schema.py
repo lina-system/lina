@@ -119,7 +119,6 @@ class _StubChild:
 
     tool_progress_callback = None
     _delegate_saved_tool_names: list = []
-    _credential_pool = None
     _subagent_id = None  # skip registry
     _delegate_depth = 1
     _parent_subagent_id = None

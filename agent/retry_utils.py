@@ -64,8 +64,8 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
     return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
-# Free-text "reset" grammars providers put in error bodies, tried in order. One table so the
-# conversation loop's error context and the credential pool's cooldown agree on the same wait.
+# Free-text "reset" grammars providers put in error bodies, tried in order. One table so every
+# reader agrees on the same wait.
 _QUOTA_RESET_DELAY_RE = re.compile(r"quotaResetDelay[:\s\"]+(\d+(?:\.\d+)?)(ms|s)", re.IGNORECASE)
 # "Resets in 4hr 5min" (weekly usage limits), "resets in 2 hours 5 minutes", "resets in 30s".
 _RESETS_IN_RE = re.compile(
@@ -90,7 +90,7 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     return float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
 
 
-# An explicit "retry after N s" wins over "resets in ..." (the credential pool's precedence):
+# An explicit "retry after N s" wins over "resets in ...":
 # a body carrying both describes a short throttle inside a long quota window, and the
 # shorter explicit wait is the one the provider actually asks for.
 RETRY_DELAY_PATTERNS = (

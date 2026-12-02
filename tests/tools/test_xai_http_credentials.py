@@ -87,7 +87,6 @@ def _write_auth_store(tmp_path, monkeypatch, suppressed):
     (tmp_path / "auth.json").write_text(json.dumps({
         "version": 1,
         "providers": {},
-        "credential_pool": {},
         "suppressed_sources": suppressed,
     }), encoding="utf-8")
 

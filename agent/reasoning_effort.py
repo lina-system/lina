@@ -131,23 +131,12 @@ def clamp_effort(
     return max(below, key=EFFORT_LADDER.index) if below else min(candidates, key=EFFORT_LADDER.index)
 
 
-def route_supported_efforts(
-    provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
-) -> tuple[str, ...]:
-    """Levels the (provider, model) route's ENTRY clamp accepts: the widest OpenAI-compatible
-    vocabulary (narrower providers clamp again downstream, never upward)."""
-    return OPENAI_COMPAT_WIRE_EFFORTS
-
-
-def effort_display_label(
-    effort: Optional[str], provider: Optional[str] = None, model: Optional[str] = None,
-    api_mode: Optional[str] = None,
-) -> str:
+def effort_display_label(effort: Optional[str]) -> str:
     """Picker / ``/reasoning`` status label for a ladder level: the level itself when the route sends
     it verbatim, else ``"<level> (sends <clamped> on this route)"`` so a Hermes-internal step such as
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
-    clamped = clamp_effort(requested, route_supported_efforts(provider, model, api_mode))
+    clamped = clamp_effort(requested, OPENAI_COMPAT_WIRE_EFFORTS)
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
 
 

@@ -343,18 +343,7 @@ def test_fallback_runtime_resolves_the_fallback_entry_model(monkeypatch, tmp_pat
     assert runtime["base_url"] == "https://opencode.ai/zen/go/v1"
 
 
-def _quota_auth_error():
-    from hermes_cli.auth import CODEX_RATE_LIMITED_CODE, AuthError
-    return AuthError(
-        "Provider quota exhausted (429); retry after 1839s. Credentials are still valid.",
-        provider="nous",
-        code=CODEX_RATE_LIMITED_CODE,
-        relogin_required=False,
-    )
-
-
 @pytest.mark.parametrize(("exc_factory", "expected", "absent"), [
-    (_quota_auth_error, "quota exhausted", "auth failed"),
     (lambda: __import__("hermes_cli.auth", fromlist=["AuthError"]).AuthError(
         "no key", provider="nous", code="missing_api_key"), "Primary auth failed", "quota exhausted"),
 ])
@@ -382,46 +371,6 @@ def test_fallback_runtime_labels_quota_outage_and_bad_credentials_distinctly(mon
     assert printed
     assert expected in printed[-1]
     assert absent not in printed[-1]
-
-
-def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_path):
-    """Kanban workers need this flag: a quota wall at startup is not a worker failure (#117482)."""
-    from hermes_cli.auth import AuthError
-    from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
-
-    home = tmp_path / "hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("cli._cprint", lambda *a, **k: None, raising=False)
-
-    def _raise_quota(**kw):
-        raise _quota_auth_error()
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _raise_quota)
-
-    quota_shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
-    quota_shell.model = "gpt-x"
-    quota_shell.requested_provider = "nous"
-    quota_shell._explicit_api_key = None
-    quota_shell._explicit_base_url = None
-    quota_shell._fallback_model = []
-    quota_shell.tool_progress_mode = "off"
-    assert quota_shell._ensure_runtime_credentials() is False
-    assert quota_shell._credentials_rate_limited is True
-
-    def _raise_missing(**kw):
-        raise AuthError("no key", provider="nous", code="missing_api_key")
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _raise_missing)
-    bad_shell = CLIAgentSetupMixin.__new__(CLIAgentSetupMixin)
-    bad_shell.model = "gpt-x"
-    bad_shell.requested_provider = "nous"
-    bad_shell._explicit_api_key = None
-    bad_shell._explicit_base_url = None
-    bad_shell._fallback_model = []
-    bad_shell.tool_progress_mode = "off"
-    assert bad_shell._ensure_runtime_credentials() is False
-    assert bad_shell._credentials_rate_limited is False
 
 
 def test_model_flow_nous_does_not_restore_stale_custom_api_key(tmp_path, monkeypatch):

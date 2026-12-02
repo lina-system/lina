@@ -2189,7 +2189,6 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "provider": runtime.get("provider"),
         "requested_provider": runtime.get("requested_provider"),
         "api_mode": runtime.get("api_mode"),
-        "credential_pool": runtime.get("credential_pool"),
         "request_overrides": runtime.get("request_overrides")}
 
 
@@ -2315,17 +2314,6 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     if not override_dict:
         return base_dict
     return _deep_merge(base_dict, override_dict)
-
-
-def _credential_pool_for_provider(provider: Optional[str]):
-    """Return the live credential pool for a provider id (e.g. ``custom:hyper``)."""
-    if not provider or not str(provider).strip():
-        return None
-    try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip()).get("credential_pool")
-    except Exception:
-        logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
-        return None
 
 
 def _event_media_type_at(event, index: int) -> str:

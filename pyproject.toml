@@ -32,7 +32,7 @@ dependencies = [
   # without a written justification.
   #
   # Scope rule: only packages used by EVERY hermes session belong here.
-  # Anything that's provider-specific (`anthropic`, `firecrawl-py`,
+  # Anything that's provider-specific (`firecrawl-py`,
   # `exa-py`, `fal-client`, `edge-tts`, `parallel-web`) belongs in an
   # extra and gets prepared through PM when the
   # user picks that backend. Smaller `dependencies` = smaller blast
@@ -210,9 +210,6 @@ dependencies = [
 uvloop = [
   "uvloop>=0.15.1,<0.24; sys_platform != 'win32' and sys_platform != 'cygwin' and sys_platform != 'android' and platform_python_implementation != 'PyPy'",
 ]
-# Native Anthropic provider — only needed when provider=anthropic (not via
-# OpenRouter or other aggregators).
-anthropic = ["anthropic==0.125.0"] # CVE-2026-34450, CVE-2026-34452
 # Web search backends — each only loaded when the user picks it as their
 # search provider (configured via `hermes tools` or config.yaml).
 exa = ["exa-py==2.26.0"]
@@ -403,9 +400,6 @@ otlp = [
   "opentelemetry-sdk==1.45.1",
   "opentelemetry-exporter-otlp-proto-http==1.45.1",
 ]
-bedrock = ["boto3==1.43.115"]
-vertex = ["google-auth==2.62.0"]
-azure-identity = ["azure-identity==1.26.0"]
 termux = [
   # Baseline Android / Termux path for reliable fresh installs.
   "python-telegram-bot[webhooks]==22.8",
@@ -469,10 +463,10 @@ all = [
   # release breaks every fresh install.
   #
   # Removed from [all] on 2026-05-12 (covered by lazy-install):
-  #   anthropic, exa, firecrawl, parallel-web, edge-tts,
+  #   exa, firecrawl, parallel-web, edge-tts,
   #   modal, daytona, vercel, messaging (telegram/discord/slack),
   #   slack, honcho, voice (faster-whisper),
-  #   bedrock, tts-premium (elevenlabs)
+  #   tts-premium (elevenlabs)
   "hermes-agent[cron]",
   "hermes-agent[pty]",
   "hermes-agent[mcp]",
@@ -497,12 +491,10 @@ dev = [
   "ruff==0.15.22",
   "setuptools==83.0.0",
 ] # starlette: CVE-2026-48710; setuptools: 83 (torch >=2.13 requires setuptools 83)
-# Native launcher and provider-catalog E2E dependencies belong in the test
-# environment, not the core runtime. Keep the Anthropic SDK at the same
-# reviewed version as the optional runtime extra above.
+# The native launcher's test dependency belongs in the test environment, not
+# the core runtime.
 test = [
   "distlib==0.4.4; sys_platform == 'win32'",
-  "anthropic==0.125.0",
 ]
 
 [build-system]
@@ -626,7 +618,6 @@ include = [
 hermes_cli = [
   "observability/schemas/*.json",
   "data/*.json",
-  "local_runtime/*.json",
   "process_supervisor.sh",
   "worker/*.json",
   "work/*.sql",

@@ -1,6 +1,5 @@
 """Tests for named custom provider and 'main' alias resolution in auxiliary_client."""
 
-import json
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -114,39 +113,6 @@ class TestResolveProviderClientNamedCustom:
 
 
         # no-key-required should be used
-
-    def test_providers_dict_uses_durable_pool_when_no_inline_key(self, tmp_path):
-        """Titles/compression/vision must read credential_pool.<key>, not a placeholder."""
-        _write_config(tmp_path, {
-            "providers": {
-                "b-ai": {
-                    "name": "B.AI",
-                    "base_url": "https://api.b.ai/v1",
-                },
-            },
-        })
-        auth_path = tmp_path / ".hermes" / "auth.json"
-        auth_path.write_text(json.dumps({
-            "version": 1,
-            "providers": {},
-            "credential_pool": {
-                "b-ai": [
-                    {
-                        "id": "k1",
-                        "label": "primary",
-                        "auth_type": "api_key",
-                        "priority": 0,
-                        "source": "manual",
-                        "access_token": "sk-real-b-ai-pool-key-12345",
-                    }
-                ]
-            },
-        }))
-        from agent.auxiliary_client import resolve_provider_client
-        client, _model = resolve_provider_client("b-ai", "b-ai-model")
-        assert client is not None
-        assert "api.b.ai" in str(client.base_url)
-        assert client.api_key == "sk-real-b-ai-pool-key-12345"
 
 
 class TestResolveProviderClientModelNormalization:
@@ -292,14 +258,14 @@ class TestCustomProviderAliasCollision:
         # Built-in kimi-coding points at api.moonshot.ai
         assert "moonshot" in base_url or "kimi" in base_url, f"unexpected base_url {base_url!r}"
 
-    @pytest.mark.parametrize("provider", ["llamacpp", "custom:llamacpp"])
-    def test_named_llamacpp_wins_over_local_server_alias(self, tmp_path, provider):
-        """A ``providers:`` entry whose name is also a local-server alias (``llamacpp``) resolves to
+    @pytest.mark.parametrize("provider", ["vllm", "custom:vllm"])
+    def test_named_vllm_wins_over_local_server_alias(self, tmp_path, provider):
+        """A ``providers:`` entry whose name is also a local-server alias (``vllm``) resolves to
         its configured base_url, not to the alias's generic ``custom`` branch (#115990)."""
         _write_config(tmp_path, {
             "model": {"provider": "openrouter", "default": "anthropic/claude-sonnet-4.6"},
             "providers": {
-                "llamacpp": {
+                "vllm": {
                     "base_url": "http://127.0.0.1:8081/v1",
                     "model": "local-model",
                 },

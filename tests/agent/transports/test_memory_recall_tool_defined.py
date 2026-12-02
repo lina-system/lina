@@ -5,7 +5,7 @@ reject it (Chat Completions tool_calls). Builds the request body, no network."""
 from agent.memory_manager import MemoryManager
 from agent.memory_manager_tools import inject_memory_provider_tools
 from agent.memory_provider import MemoryProvider
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 from agent.turn_context import recall_tool_rows
 
 
@@ -49,7 +49,7 @@ def test_every_tool_call_in_the_history_names_a_defined_tool():
     messages = [{"role": "system", "content": "You help with the garden."},
                 {"role": "user", "content": "when do tomatoes go out?"}]
     messages += recall_tool_rows(agent, "- tomatoes go out after the last frost", len(messages))
-    kwargs = get_transport("chat_completions").build_kwargs("m", messages, agent.tools, base_url="https://example.invalid/v1")
+    kwargs = ChatCompletionsTransport().build_kwargs("m", messages, agent.tools, base_url="https://example.invalid/v1")
     defined, called = _names(kwargs)
     assert called == {"memory_recall"}
     assert called <= defined

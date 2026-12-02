@@ -30,15 +30,14 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
-from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.transports.chat_completions import ChatCompletionsTransport, is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.turn_context import substitute_api_content
-# Remote endpoints must never be fingerprinted: the probe waterfall is only valid for local/LM-Studio/Ollama
-# boxes. Non-Ollama remotes (sglang, vLLM, OpenAI-compat) expose Ollama-compat endpoints that can
-# misidentify and, without an api_key, return 401 on every leg (issue #89863).
+# Remote endpoints must never be fingerprinted: the probe waterfall is only valid for local boxes.
+# Remotes (sglang, vLLM, OpenAI-compat) can misidentify and, without an api_key, return 401 on
+# every leg (issue #89863).
 from agent.model_metadata import is_local_endpoint
 from agent.message_content import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, stamp_message_timestamp
@@ -48,7 +47,6 @@ from agent.message_sanitization import (
 )
 from agent.reasoning_summaries import (
     append_streamed_reasoning_detail, separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
-from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from tools.terminal_tool_lifecycle import is_persistent_env
@@ -557,6 +555,11 @@ def _touch_stale_kill_activity(agent, elapsed: float) -> None:
         logger.debug("stale activity touch failed", exc_info=True)
 
 
+def stale_giveup() -> int:
+    """Consecutive stale attempts after which calls fail at once; 0 turns the breaker off."""
+    return env_int("HERMES_STREAM_STALE_GIVEUP", 5)
+
+
 def _check_stale_giveup(agent) -> None:
     """Raise immediately when the consecutive-stale streak is past the
     give-up threshold — no network attempt, no stale-timeout wait."""
@@ -676,12 +679,10 @@ def should_use_direct_api_call(agent) -> bool:
     thread pools that wedge before the socket opens when the request is pushed onto
     yet another daemon worker. Running inline drops the deepest layer; interrupts
     still work because the inline path registers ``agent._active_request_abort``,
-    which ``interrupt()`` invokes cross-thread (#72227). Native/MoA keep
-    their workers: cancellation and client ownership differ.
+    which ``interrupt()`` invokes cross-thread (#72227). MoA keeps its
+    worker: cancellation and client ownership differ.
     """
     if getattr(agent, "provider", None) == "moa":
-        return False
-    if getattr(agent, "api_mode", None) != "chat_completions":
         return False
     if getattr(agent, "platform", None) == "cron":
         return True
@@ -1094,13 +1095,12 @@ def _consume_ephemeral_max_output(agent):
 
 
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    transport = agent._get_transport()
+    transport = ChatCompletionsTransport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
 
     _is_qwen = agent._is_qwen_portal()
     _is_or = agent._is_openrouter_url()
     _host = agent._base_url_lower
-    _is_lmstudio = (agent.provider or "").strip().lower() == "lmstudio"
     _profile_endpoint = agent._reasoning_endpoint_profile() is not None
 
     # _fixed_temperature_for_model may return the OMIT_TEMPERATURE sentinel
@@ -1130,10 +1130,9 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
         max_tokens=agent.max_tokens, ephemeral_max_output_tokens=_ephemeral_out,
         max_tokens_param_fn=agent._max_tokens_param, reasoning_config=reasoning_config,
         request_overrides=request_overrides, session_id=getattr(agent, "session_id", None),
-        cache_scope_id=cache_scope_id, ollama_num_ctx=agent._ollama_num_ctx,
+        cache_scope_id=cache_scope_id,
         provider_preferences=_prefs or None, openrouter_min_coding_score=agent.openrouter_min_coding_score,
         supports_reasoning=agent._supports_reasoning_extra_body(),
-        lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
         qwen_session_metadata=_qwen_meta)
     if _profile:
         # Profiles handle per-provider quirks via hooks fed the context above.
@@ -1451,28 +1450,6 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     return "chat_completions"
 
 
-def _rebind_fallback_credential_pool(agent, fb_provider: str, fb_model: str) -> None:
-    """Rebind the credential pool when the provider changes (else rate_limit/billing/auth recovery
-    mutates the wrong credentials and overwrites the fallback's base_url). Same-provider pool: kept."""
-    existing_pool = getattr(agent, "_credential_pool", None)
-    if existing_pool is not None:
-        pool_provider = (getattr(existing_pool, "provider", "") or "").strip().lower()
-        if pool_provider and pool_provider != fb_provider:
-            logger.info(
-                "Fallback to %s/%s: clearing primary credential pool (pool_provider=%s) to prevent cross-provider contamination",
-                fb_provider, fb_model, pool_provider)
-            agent._credential_pool = agent._credential_pool_entry_id = None
-    if getattr(agent, "_credential_pool", None) is None:
-        try:
-            from agent.credential_pool import load_pool
-            fallback_pool = load_pool(fb_provider)
-            if fallback_pool and fallback_pool.has_credentials():
-                agent._credential_pool = fallback_pool
-                logger.info("Fallback to %s/%s: attached fallback credential pool", fb_provider, fb_model)
-        except Exception as exc:
-            logger.debug("Fallback to %s/%s: could not attach credential pool: %s", fb_provider, fb_model, exc)
-
-
 def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider) -> None:
     """A billing switch is a WARNING naming the profile, both models and the remedy: the gateway
     persists the turn as a transient failure otherwise, and nothing in the log says the paid
@@ -1501,23 +1478,6 @@ def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     return False
 
 
-def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
-    """True when every credential the candidate would use sits in an exhaustion cooldown longer
-    than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
-    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
-        try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(fb_provider)
-        except Exception:
-            return False
-    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
-        return False
-    until = pool.next_available_at(model=fb_model)
-    return until is None or until - time.time() > 600
-
-
 def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set) -> bool:
     """True when the entry is already unavailable, malformed, locally unusable, or resolves
     to the backend that just failed (falling back to it would loop the failure)."""
@@ -1529,9 +1489,6 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
     from agent.fallback_cooldown import _is_entitlement_rejected
     if _is_entitlement_rejected(agent, fb_provider, fb_model):
         logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
-        return True
-    if _candidate_pool_exhausted(agent, fb_provider, fb_model):
-        logger.warning("Fallback skip: %s/%s credential pool is exhausted (every entry in cooldown)", fb_provider, fb_model)
         return True
     local_skip_reason = _fallback_entry_unavailable_without_network(agent, fb)
     if local_skip_reason:
@@ -1785,7 +1742,7 @@ def _summary_text(agent, response) -> str:
         # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
         logger.warning("Iteration summary returned a router timeout shim; retrying")
         return ""
-    normalized = agent._get_transport().normalize_response(response)
+    normalized = ChatCompletionsTransport().normalize_response(response)
     if normalized.tool_calls:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
@@ -2038,7 +1995,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.provider_tool_in_flight = {"yes": False}
         # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
         self.last_chunk_time = {"t": time.time()}
-        self.prompt_progress = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale
         # detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
@@ -2096,9 +2052,9 @@ class _StreamingCall(StreamingWaitMonitor):
         with self.stream_attempt_lock:
             self.stream_attempt_state["current"] += 1
             attempt_id = int(self.stream_attempt_state["current"])
-        # Attempt-local: a dead attempt's prompt progress must not mask the next load notice, and
-        # its tool name (died before any text) must not label a later partial stub or retry.
-        self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
+        # Attempt-local: a dead attempt's tool name (died before any text) must not label a later
+        # partial stub or retry.
+        self.provider_tool_in_flight["yes"] = False
         self.result["partial_tool_names"] = []
         return attempt_id
 
@@ -2183,17 +2139,6 @@ class _StreamingCall(StreamingWaitMonitor):
                 diag["first_chunk_at"] = self.last_chunk_time["t"]
             # Delta-length estimate: ~3x cheaper than repr() per chunk.
             diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
-
-    def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
-        """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""
-        progress = prompt_progress(chunk) if llamacpp else None
-        if progress is None:
-            self._count_chunk(diag, chunk)
-            return False
-        self.last_chunk_time["t"] = now = time.time()
-        self.prompt_progress["progress"], self.prompt_progress["t"] = progress, now
-        self.agent._touch_activity("model reading the prompt")
-        return True
 
     @staticmethod
     def _chunk_identity(diag, chunk, model_name, response_id, upstream_provider) -> tuple:
@@ -2371,12 +2316,8 @@ class _StreamingCall(StreamingWaitMonitor):
         detail_watch = RunawayStreamWatch()
         runaway = None
 
-        llamacpp = _streams_llamacpp(self.agent)
-
         def _open_stream(next_api_kwargs: dict[str, Any]):
             timeout = _httpx.Timeout(connect=conn_cap, read=read_timeout, write=base_timeout, pool=conn_cap)
-            if llamacpp:
-                next_api_kwargs = with_prompt_progress(next_api_kwargs)
             return self._open_chat_stream({**next_api_kwargs, "stream": True, "timeout": timeout})
 
         def _flush_pending_stream_text():
@@ -2407,14 +2348,12 @@ class _StreamingCall(StreamingWaitMonitor):
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
-            is_progress = self._take_chunk(_diag, chunk, llamacpp)
+            self._count_chunk(_diag, chunk)
             if self.agent._interrupt_requested:
                 _close_half_read_stream("interrupt_stream_close_failed")
                 break
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
-                continue
-            if is_progress:
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
@@ -2695,10 +2634,7 @@ class _StreamingCall(StreamingWaitMonitor):
         """Flip to non-streaming for failures streaming itself cannot survive, or that
         re-streaming can only repeat: the provider rejecting streams outright, or a gateway answering
         with contentless SSE keepalive frames (a degraded gateway answers every
-        streaming request that way, so the retry must change channel to make progress).
-        llama-server stays on streaming: the router can't cancel a non-streamed request."""
-        if _streams_llamacpp(self.agent):
-            return
+        streaming request that way, so the retry must change channel to make progress)."""
         if _is_provider_stream_empty_frame_error(e):
             self.agent._disable_streaming = True
             logger.warning(
@@ -2816,14 +2752,9 @@ class _StreamingCall(StreamingWaitMonitor):
         """
         if getattr(self.agent, "_interrupt_requested", False):
             return False
-        if _streams_llamacpp(self.agent):
-            # Same error either way, and the router can't cancel this probe once its watchdog gives up.
-            return False
         status = _extract_status_code(e)
         if status is None or status < 500 or self.deltas_were_sent["yes"]:
             return False
-        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
-            return False  # replay handles chat-completions shapes only
         now = time.monotonic()
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:

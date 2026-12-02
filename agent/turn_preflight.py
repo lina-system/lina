@@ -1,7 +1,7 @@
 """Pre-API preflight compression gate and post-tool compression for the turn loop.
 
-Runs once per API call after the request pressure is measured: grow a managed llama.cpp
-window (last resort), or compress when over threshold (deferring on noisy estimates, in
+Runs once per API call after the request pressure is measured: compress when over
+threshold (deferring on noisy estimates, in
 failure cooldown, or while the review fork's first request is pending), handle the
 provider-proven overflow re-check fail-closed, and emit the deduped blocked/uncompressed
 overflow warnings. Nothing here imports ``agent.conversation_loop`` at module level
@@ -21,7 +21,7 @@ from agent.conversation_compression import (
 )
 from agent.turn_context import _review_fork_first_request_pending
 from agent.turn_context_compaction import (
-    _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
+    _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
 
@@ -65,10 +65,10 @@ def run_preflight_compression(
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
     over-reports; a lock/transient skip refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
-    closed (llama.cpp may silently truncate)."""
+    closed (a local server may silently truncate)."""
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
-        _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
+        _compression_deferred_result, _provider_overflow_exhausted_result,
         _should_skip_model_call_for_reference_handoff,
     )
 
@@ -101,15 +101,6 @@ def run_preflight_compression(
         and not _compression_cooldown
         and compressor.should_compress(request_pressure_tokens)
     ):
-        # Managed local runtime: grow the context window before compressing (last
-        # resort). Only for a llamacpp provider at the supervised base_url.
-        _grown_window = _maybe_grow_local_window(agent, compressor, request_pressure_tokens)
-        if _grown_window:
-            # Bigger window granted: recalibrate and skip compression this pass. Never
-            # reached the provider — refund like the compression path does.
-            _apply_grown_window(agent, compressor, _grown_window)
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            return _done("continue")
         if moa_prepared_request is not None:
             v.pending_moa_prepared_request = moa_prepared_request
         v.compression_attempts += 1
@@ -198,7 +189,7 @@ def run_preflight_compression(
         ))
     elif provider_overflow_preflight and v.compression_attempts >= max_compression_attempts:
         # All recovery passes consumed and still over threshold: fail closed —
-        # llama.cpp may silently truncate an oversized retry.
+        # A local server may silently truncate an oversized retry.
         return _done("return", _exhausted_result())
     elif _eligible and not defer_preflight(request_pressure_tokens) and _compression_cooldown:
         # Summary-LLM cooldown blocks compression: deduped warning only when over

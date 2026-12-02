@@ -86,20 +86,6 @@ def _blocked_compress_reason(
     return _reason
 
 
-def _apply_grown_window(agent: Any, compressor: Any, grown: int) -> None:
-    """A managed local runtime granted a bigger window: recalibrate the compressor."""
-    compressor.update_model(
-        agent.model, grown, base_url=getattr(agent, "base_url", "") or "",
-        api_key=getattr(agent, "api_key", "") or "",
-        provider=getattr(agent, "provider", "") or "",
-        api_mode=getattr(agent, "api_mode", "") or "",
-    )
-    agent._buffer_status(
-        f"📈 Context window grown to {grown // 1024}K "
-        f"(local model; conversation continues uncompressed)"
-    )
-
-
 def _refund_api_call(agent: Any, api_call_count: int) -> int:
     """Refund the call count and iteration budget for a pass that should not consume it:
     one that never reached the provider (preflight) or a provider-switch fallback hop."""
@@ -289,18 +275,6 @@ def _preflight_compression(
         _should_compress_now = _compressor.should_compress(_preflight_tokens)
         if not _should_compress_now:
             _compress_block_reason = _blocked_compress_reason(_compressor, _preflight_tokens)
-    if _should_compress_now:
-        # Managed local runtime: growing the window beats compressing (ladder order;
-        # same seam as _maybe_grow_local_window in the loop).
-        try:
-            from agent.conversation_loop import _maybe_grow_local_window
-
-            _grown = _maybe_grow_local_window(agent, _compressor, _preflight_tokens)
-        except Exception:
-            _grown = None
-        if _grown:
-            _apply_grown_window(agent, _compressor, _grown)
-            _should_compress_now = _compressor.should_compress(_preflight_tokens)
     if _should_compress_now:
         _run_preflight_passes(
             agent, out, _compressor, _preflight_tokens, system_message, effective_task_id

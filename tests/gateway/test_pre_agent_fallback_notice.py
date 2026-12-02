@@ -102,8 +102,7 @@ def test_model_override_fast_path_clears_stale_notice():
     runner._pre_agent_fallback_notice = "⚠️ Provider fallback: stale"
     override = {"model": "claude-sonnet-5", "provider": "anthropic", "api_key": "k", "base_url": "u"}
     runner._peek_session_state.return_value = SimpleNamespace(conversation=SimpleNamespace(model_override=override))
-    with patch("gateway.run._resolve_gateway_model", return_value="gpt-5.6-sol"), \
-         patch("gateway.run._credential_pool_for_provider", return_value=None):
+    with patch("gateway.run._resolve_gateway_model", return_value="gpt-5.6-sol"):
         model, runtime = runner._resolve_session_agent_runtime(session_key="test-session-key")
     assert (model, runtime["provider"]) == ("claude-sonnet-5", "anthropic")
     assert runner._pre_agent_fallback_notice is None

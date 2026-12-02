@@ -470,36 +470,6 @@ def _defer_close_after_timeout(child: Any, child_future: Any) -> None:
     _resweep_timer.daemon = True
     _resweep_timer.start()
 
-def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
-    """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
-    serve the child's endpoint: on a mixed same-provider pool the least-leased pick may target another host, so it is
-    released and an endpoint-matching entry is leased by id instead (#68237). Child work, so it runs in the child's
-    profile scope: a lease may refresh that profile's OAuth entries, and ``_swap_credential`` re-reads TLS/header
-    config for the bound endpoint."""
-    child_pool = getattr(child, "_credential_pool", None)
-    if child_pool is None:
-        return None, None
-    from agent.credential_pool import credential_pool_entry_serves_endpoint as _entry_serves_endpoint
-    from tools.delegate_tool_routes import child_profile_scope
-    base_url = getattr(child, "base_url", None)
-    with child_profile_scope(child):
-        leased_cred_id = child_pool.acquire_lease()
-        if leased_cred_id is not None:
-            with _quiet("Failed to bind child to leased credential: %s"):
-                # Resolve the leased entry by id: the pool is shared with the parent/siblings, so current() is a
-                # mutable cursor that may already point at someone else's pick.
-                leased_entry = next((e for e in child_pool.entries() if e.id == leased_cred_id), None)
-                if not _entry_serves_endpoint(leased_entry, base_url):
-                    child_pool.release_lease(leased_cred_id)
-                    leased_entry = next(
-                        (e for e in child_pool.entries() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
-                        None,
-                    )
-                    leased_cred_id = child_pool.acquire_lease(leased_entry.id) if leased_entry is not None else None
-                if leased_entry is not None and hasattr(child, "_swap_credential"):
-                    child._swap_credential(leased_entry)
-    return child_pool, leased_cred_id
-
 def _merge_late_steer(result: dict[str, Any], subagent_id: Optional[str], child: Any) -> None:
     """Linearization boundary for registry steering: from here the child cannot consume another steer. Closing under
     the registry lock either rejects a concurrent caller or drains every accepted exact text into the result before
@@ -1098,9 +1068,9 @@ class _ChildRun:
                 complete_kwargs["cost_usd"] = float(_cost_usd)
         _safe_progress(self.child_progress_cb, "subagent.complete", **redact_child_result(complete_kwargs, force=False))
 
-    def cleanup(self, *, heartbeat: _Heartbeat, child_pool: Any, leased_cred_id: Any, close_deferred: bool) -> None:
+    def cleanup(self, *, heartbeat: _Heartbeat, close_deferred: bool) -> None:
         """Finally-path teardown (idempotent, never raises). Order matters: stop heartbeat → drop registry entry →
-        release credential lease → restore the parent's process-global tool names → detach from the parent's
+        restore the parent's process-global tool names → detach from the parent's
         interrupt list → close the child (unless a timed-out worker still owns it) → pop the child's Relay scope if
         no turn is active."""
         child = self.child
@@ -1109,10 +1079,6 @@ class _ChildRun:
         # Safe even if the child was never registered (ID missing on test doubles).
         if self.subagent_id:
             _unregister_subagent(self.subagent_id, agent=child)
-
-        if child_pool is not None and leased_cred_id is not None:
-            with _quiet("Failed to release credential lease: %s"):
-                child_pool.release_lease(leased_cred_id)
 
         # Restore the parent's tool names so the process-global is correct for
         # any subsequent execute_code calls or other consumers.

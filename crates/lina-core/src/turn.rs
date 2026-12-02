@@ -5,7 +5,7 @@
 
 use std::error::Error as _;
 use std::iter;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -15,6 +15,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
@@ -312,7 +313,7 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
 pub async fn run(
     store: &Store,
     model: &impl Model,
-    home: &Path,
+    questions: &Questions,
     servers: &Servers,
     turn: Turn,
     frames: UnboundedSender<Frame>,
@@ -330,7 +331,7 @@ pub async fn run(
                     content: turn.content.clone(),
                 },
             );
-            answer(store, model, home, servers, &turn, &frames, &mut open).await
+            answer(store, model, questions, servers, &turn, &frames, &mut open).await
         } => Some(ended),
     };
     let failure = match ended {
@@ -372,7 +373,7 @@ pub async fn run(
 async fn answer(
     store: &Store,
     model: &impl Model,
-    home: &Path,
+    questions: &Questions,
     servers: &Servers,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
@@ -391,14 +392,15 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut tools = Tools::new(context.workdir.clone(), home.to_owned());
-    servers.register(&mut tools);
-    let mut round = Round::new(tools);
+    let mut round = Round::new(servers.tools(context.workdir.clone()));
     let mut said = Vec::new();
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
-            let halt = match round.take(store, turn, &mut reply, frames, open).await? {
+            let halt = match round
+                .take(store, questions, turn, &mut reply, frames, open)
+                .await?
+            {
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),

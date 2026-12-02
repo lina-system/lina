@@ -9,12 +9,12 @@ Applies on top of the root `AGENTS.md` (prompt-caching invariant, facade + sibli
 Construction runs `agent/agent_init.py::init_agent`; a turn is
 `agent/conversation_loop.py::run_conversation`, which `AIAgent.run_conversation` forwards to after
 taking the session turn lease (`turn_facade_lease.py`). `AIAgent.__init__` takes ~60 parameters
-(credentials, routing, callbacks, session context, budget, credential pool, ...) — read
+(credentials, routing, callbacks, session context, budget, ...) — read
 `run_agent.py` for the list; the subset you usually touch: `base_url`, `api_key`, `provider`,
-`api_mode` (`"chat_completions" | ...`), `model` (empty → resolved from
+`api_mode` (always `"chat_completions"`), `model` (empty → resolved from
 config/provider later), `max_iterations` (default 500, shared with subagents),
 `enabled_toolsets`/`disabled_toolsets`, `quiet_mode`, `save_trajectories`, `platform`
-(`"cli"`, `"telegram"`, ...), `session_id`, `skip_context_files`, `skip_memory`, `credential_pool`.
+(`"cli"`, `"telegram"`, ...), `session_id`, `skip_context_files`, `skip_memory`.
 `chat(message) -> str` is the simple interface; `run_conversation(user_message, system_message=None,
 conversation_history=None, task_id=None) -> dict` returns `final_response` + `messages`.
 
@@ -103,7 +103,7 @@ cache break — keep it the only one. Full detail:
   `_relay_sync_stream`, where `agent/auxiliary_hooks.py` emits `pre_auxiliary_call` /
   `post_auxiliary_call` (observer-only, fail-open, `aux_task` set); the main-loop
   `pre/post_api_request` events must NOT fire for aux calls (#79733).
-- Fallback models and credential pools are resolution-chain code: E2E them with real imports
+- Fallback models are resolution-chain code: E2E them with real imports
   against a temp `HERMES_HOME`, not mocks (root rubric).
 
 ## i18n (`agent/i18n.py` + `i18n_layers.py` + `i18n_languages.py`)

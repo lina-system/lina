@@ -50,7 +50,8 @@ def test_stream_holds_router_timeout_shim_until_judged(mock_close, mock_create, 
     response = agent._interruptible_streaming_api_call({})
 
     assert "".join(deltas) == expect_streamed
-    assert agent._get_transport().validate_response(response) is expect_valid
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    assert ChatCompletionsTransport().validate_response(response) is expect_valid
 
 
 def test_auxiliary_validation_rejects_router_timeout_shim():

@@ -20,11 +20,6 @@ def _fallback_entries(fallback_model) -> list[dict[str, Any]]:
 
 
 def _init_fallback_chain(agent, fallback_model):
-    # Stable pool-entry identity: OAuth refreshes can replace the token before a failed
-    # request is recovered, so the key value alone can't attribute the failure.
-    from agent.agent_runtime_helpers import sync_credential_pool_entry_id
-    sync_credential_pool_entry_id(agent)
-
     # Ordered backups tried when the primary is exhausted (legacy single-dict or list).
     agent._fallback_chain = _fallback_entries(fallback_model)
     agent._fallback_index = 0
@@ -43,8 +38,7 @@ def _init_fallback_chain(agent, fallback_model):
 def recompute_init_fallback_api_mode(agent, fb_client) -> None:
     """Give an init-time fallback its own api_mode instead of the unreachable primary's.
 
-    Otherwise a fallback inherits a primary api_mode its own profile does not serve
-    (``api_mode_for_model``) (#46527).
+    Otherwise a fallback inherits a primary api_mode its own profile does not serve (#46527).
     The per-turn path (``try_activate_fallback``) already recomputes via
     ``_fallback_api_mode_resolved``; this keeps init in agreement, and runs before the
     ``_primary_runtime`` snapshot so ``restore_primary_runtime`` replays the recomputed mode.
@@ -56,6 +50,3 @@ def recompute_init_fallback_api_mode(agent, fb_client) -> None:
             agent, agent.provider, agent.model, str(getattr(fb_client, "base_url", "") or ""))
     except Exception:
         logger.debug("Init-time fallback api_mode detection failed for %s", agent.provider, exc_info=True)
-        return
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()

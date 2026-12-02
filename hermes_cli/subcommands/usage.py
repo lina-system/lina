@@ -42,7 +42,7 @@ def cmd_usage(args: argparse.Namespace) -> int:
 
     provider = resolve_requested_provider(getattr(args, "provider", None))
     # No explicit key: the fetcher resolves the credential exactly as a session without a live agent
-    # would (singleton store, then credential pool) — it never adopts or refreshes anything else.
+    # would (singleton store) — it never adopts or refreshes anything else.
     snapshot = fetch_account_usage(provider)
     if snapshot is None:
         print(

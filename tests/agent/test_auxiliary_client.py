@@ -3,7 +3,6 @@
 import base64
 import json
 import logging
-import time
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, AsyncMock
 
@@ -29,9 +28,7 @@ from agent.auxiliary_client import (
     _try_payment_fallback,
     _try_openrouter,
     _OPENROUTER_MODEL,
-    OPENROUTER_BASE_URL,
     _resolve_task_provider_model,
-    _pool_runtime_base_url,
     _unwrap_data_envelope,
 )
 
@@ -432,26 +429,6 @@ class TestNormalizeAuxProvider:
             assert _normalize_aux_provider(alias) == canonical, alias
 
 
-class TestExplicitProviderRouting:
-    """Test explicit provider selection bypasses auto chain correctly."""
-
-    def test_try_openrouter_pool_exhausted_falls_back_to_env(self, monkeypatch):
-        """Pool present but exhausted → fall through to OPENROUTER_API_KEY env var."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-fallback")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(True, None)), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-
-            client, model = _try_openrouter()
-
-        assert client is mock_client
-        assert model == _OPENROUTER_MODEL
-        mock_openai.assert_called_once()
-        assert mock_openai.call_args.kwargs["api_key"] == "sk-or-env-fallback"
-        assert mock_openai.call_args.kwargs["base_url"] == OPENROUTER_BASE_URL
-
-
 class TestOpenRouterPaidLaneGuard:
     """Issue #75803: auxiliary auto-chain OpenRouter fallback must be
     configurable and never silently engage a PAID model."""
@@ -465,8 +442,7 @@ class TestOpenRouterPaidLaneGuard:
         covered by test_free_only_skips_paid_configured_model below.
         """
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
+        with patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             mock_client = MagicMock(name="openrouter_client")
             mock_openai.return_value = mock_client
@@ -477,8 +453,7 @@ class TestOpenRouterPaidLaneGuard:
     def test_free_only_skips_paid_configured_model(self, monkeypatch):
         """free_only=true + user-configured PAID model → OpenRouter skipped."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly",
+        with patch("hermes_cli.config.load_config_readonly",
                    return_value={"auxiliary": {"free_only": True,
                                                "openrouter_model": "google/gemini-3.6-flash"}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
@@ -490,8 +465,7 @@ class TestOpenRouterPaidLaneGuard:
     def test_free_only_allows_free_model(self, monkeypatch):
         """free_only=true + :free model → OpenRouter used with that model."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly",
+        with patch("hermes_cli.config.load_config_readonly",
                    return_value={"auxiliary": {"free_only": True,
                                               "openrouter_model": "nvidia/nemotron-3-ultra-550b-a55b:free"}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
@@ -504,8 +478,7 @@ class TestOpenRouterPaidLaneGuard:
     def test_configured_model_overrides_hardcoded_default(self, monkeypatch):
         """auxiliary.openrouter_model replaces _OPENROUTER_MODEL."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly",
+        with patch("hermes_cli.config.load_config_readonly",
                    return_value={"auxiliary": {"openrouter_model": "some/vendor-model"}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             mock_client = MagicMock(name="openrouter_client")
@@ -517,8 +490,7 @@ class TestOpenRouterPaidLaneGuard:
     def test_explicit_caller_model_respects_free_only(self, monkeypatch):
         """Auxiliary.<task>.model (explicit) is also gated by free_only."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
+        with patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             client, model = _try_openrouter(model="google/gemini-3.6-flash")
         assert client is None
@@ -528,8 +500,7 @@ class TestOpenRouterPaidLaneGuard:
     def test_resolver_forwards_explicit_free_model_to_gate(self, monkeypatch):
         """The concrete OpenRouter route gates the caller's model, not its default."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly",
+        with patch("hermes_cli.config.load_config_readonly",
                    return_value={"auxiliary": {"free_only": True}}), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             mock_client = MagicMock(name="openrouter_client")
@@ -543,8 +514,7 @@ class TestOpenRouterPaidLaneGuard:
 
     def test_free_only_gate_does_not_mark_openrouter_unhealthy(self, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly",
+        with patch("hermes_cli.config.load_config_readonly",
                    return_value={"auxiliary": {"free_only": True}}), \
              patch("agent.auxiliary_client._mark_provider_unhealthy") as mark_unhealthy:
             client, model = resolve_provider_client(
@@ -568,8 +538,7 @@ class TestOpenRouterPaidLaneGuard:
         _paid_cfg = {"auxiliary": {"openrouter_model": _paid_model}}
         _paid_lane_warned.discard(_paid_model)
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
+        with patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             mock_client = MagicMock(name="openrouter_client")
             mock_openai.return_value = mock_client
@@ -579,8 +548,7 @@ class TestOpenRouterPaidLaneGuard:
         assert model == _paid_model
         assert any("PAID lane engaged" in r.getMessage() for r in caplog.records)
         # Second call logs nothing new.
-        with patch("agent.auxiliary_client._select_pool_entry", return_value=(False, None)), \
-             patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
+        with patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
              patch("agent.auxiliary_client.OpenAI") as mock_openai:
             caplog.clear()
             with caplog.at_level(logging.WARNING, logger="agent.auxiliary_client"):
@@ -616,54 +584,7 @@ class TestGetTextAuxiliaryClient:
 class TestVisionClientFallback:
     """Vision client auto mode resolves known-good multimodal backends."""
 
-class TestAuxiliaryPoolAwareness:
-
-    def test_try_nous_refreshes_stale_pool_entry(self):
-        stale_token = _jwt_with_claims({
-            "scope": "inference:invoke",
-            "exp": int(time.time() - 60),
-        })
-        fresh_token = _jwt_with_claims({
-            "scope": "inference:invoke",
-            "exp": int(time.time() + 3600),
-        })
-
-        class _Entry:
-            def __init__(self, token):
-                self.access_token = "pooled-access-token"
-                self.agent_key = token
-                self.agent_key_expires_at = "2099-01-01T00:00:00+00:00"
-                self.scope = "inference:invoke"
-                self.inference_base_url = "https://inference.pool.example/v1"
-
-        class _Pool:
-            refreshed = False
-
-            def has_credentials(self):
-                return True
-
-            def select(self):
-                return _Entry(stale_token)
-
-            def try_refresh_current(self):
-                self.refreshed = True
-                return _Entry(fresh_token)
-
-        pool = _Pool()
-        with (
-            patch("agent.auxiliary_client.load_pool", return_value=pool),
-            patch("agent.auxiliary_client.OpenAI") as mock_openai,
-            patch("hermes_cli.models.get_nous_recommended_aux_model", return_value=None),
-        ):
-            from agent.auxiliary_client import _try_nous
-
-            client, model = _try_nous()
-
-        assert pool.refreshed is True
-        assert client is not None
-        assert model == _NOUS_MODEL
-        assert mock_openai.call_args.kwargs["api_key"] == fresh_token
-        assert mock_openai.call_args.kwargs["base_url"] == "https://inference.pool.example/v1"
+class TestAuxiliaryProviderRetries:
 
 
     def test_call_llm_retries_nous_after_401(self):
@@ -1382,13 +1303,6 @@ def test_resolve_api_key_provider_skips_unconfigured_copilot(monkeypatch):
         ),
     })
 
-    pool_selected = []
-
-    def mock_select_pool_entry(provider_id):
-        pool_selected.append(provider_id)
-        return False, None
-
-    monkeypatch.setattr("agent.auxiliary_client._select_pool_entry", mock_select_pool_entry)
     monkeypatch.setattr("hermes_cli.auth.PROVIDER_REGISTRY", fake_registry)
     monkeypatch.setattr(
         "hermes_cli.auth.is_provider_explicitly_configured",
@@ -1400,8 +1314,6 @@ def test_resolve_api_key_provider_skips_unconfigured_copilot(monkeypatch):
 
     assert client is None
     assert model is None
-    assert "copilot" not in pool_selected, \
-        "_select_pool_entry() should not be called for unconfigured copilot"
 
 
 # ---------------------------------------------------------------------------
@@ -2070,57 +1982,6 @@ class TestAuxiliaryAuthRefreshRetry:
         mock_refresh.assert_called_once_with("qwen-oauth")
 
 
-class TestAuxiliaryPoolRotationRetry:
-    def test_call_llm_rotates_explicit_provider_pool_on_429(self):
-        rate_err = Exception("usage limit reached")
-        rate_err.status_code = 429
-
-        stale_client = MagicMock()
-        stale_client.base_url = "https://openrouter.ai/api/v1"
-        stale_client.chat.completions.create.side_effect = [rate_err, rate_err]
-
-        fresh_client = MagicMock()
-        fresh_client.base_url = "https://openrouter.ai/api/v1"
-        fresh_client.chat.completions.create.return_value = _DummyResponse("rotated-sync")
-
-        class _Pool:
-            def __init__(self):
-                self.rotate_calls = []
-
-            def has_credentials(self):
-                return True
-
-            def try_refresh_current(self):
-                return None
-
-            def mark_exhausted_and_rotate(self, **kwargs):
-                self.rotate_calls.append(kwargs)
-                return SimpleNamespace(id="cred-b")
-
-        pool = _Pool()
-
-        with (
-            patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("openrouter", "gpt-5.4", None, None, None)),
-            patch("agent.auxiliary_client._get_cached_client", side_effect=[(stale_client, "gpt-5.4"), (fresh_client, "gpt-5.4")]),
-            patch("agent.auxiliary_client._refresh_provider_credentials", return_value=False),
-            patch("agent.auxiliary_client.load_pool", return_value=pool),
-            patch("agent.auxiliary_client._try_payment_fallback") as mock_fallback,
-        ):
-            resp = call_llm(
-                task="compression",
-                provider="openrouter",
-                model="gpt-5.4",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-
-        assert resp.choices[0].message.content == "rotated-sync"
-        assert stale_client.chat.completions.create.call_count == 2
-        assert fresh_client.chat.completions.create.call_count == 1
-        assert len(pool.rotate_calls) == 1
-        assert pool.rotate_calls[0]["status_code"] == 429
-        mock_fallback.assert_not_called()
-
-
 class TestAuxiliaryProviderProfileReasoning:
     """Auxiliary calls must reuse provider-profile reasoning wire shapes."""
 
@@ -2430,18 +2291,6 @@ class TestOpenRouterExplicitApiKey:
             )
 
 
-def test_pool_runtime_base_url_uses_nous_env_override(monkeypatch):
-    entry = SimpleNamespace(
-        provider="nous",
-        runtime_base_url="https://inference-api.nousresearch.com/v1",
-        inference_base_url="https://inference-api.nousresearch.com/v1",
-        base_url="https://inference-api.nousresearch.com/v1",
-    )
-    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://ai.wildebeest-newton.ts.net/v1")
-
-    assert _pool_runtime_base_url(entry) == "https://ai.wildebeest-newton.ts.net/v1"
-
-
 # ── Auxiliary unhealthy-provider TTL cache (issue #23570) ────────────────
 
 
@@ -2526,7 +2375,7 @@ class TestAuxUnhealthyCache:
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
 
         primary_client = MagicMock()
-        # base_url tells _recoverable_pool_provider() that this is OpenRouter
+        # base_url tells _recoverable_provider() that this is OpenRouter
         # (resolved_provider="auto" doesn't carry that information by itself).
         primary_client.base_url = "https://openrouter.ai/api/v1/"
         err = Exception("Payment Required: insufficient credits")

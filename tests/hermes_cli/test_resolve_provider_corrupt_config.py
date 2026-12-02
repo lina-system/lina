@@ -15,7 +15,6 @@ active config is corrupt. Explicit provider requests and valid-config
 env-sniff flows are untouched, and fixing the file in place clears the block.
 """
 
-import uuid
 
 import pytest
 
@@ -96,38 +95,6 @@ class TestResolveProviderCorruptConfig:
             resolve_provider("auto")
         assert excinfo.value.code == "corrupt_config"
         assert "config.yaml" in str(excinfo.value)
-
-    def test_corrupt_config_blocks_pool_probe_adoption(self, tmp_path, monkeypatch):
-        """Corrupt config + pool-only credential must NOT resolve to openrouter."""
-        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        _load_config_fresh()
-
-        from agent.credential_pool import (
-            AUTH_TYPE_API_KEY,
-            SOURCE_MANUAL,
-            PooledCredential,
-            load_pool,
-        )
-
-        pool = load_pool("openrouter")
-        pool.add_entry(
-            PooledCredential(
-                provider="openrouter",
-                id=uuid.uuid4().hex[:6],
-                label="api-key-1",
-                auth_type=AUTH_TYPE_API_KEY,
-                priority=0,
-                source=SOURCE_MANUAL,
-                access_token="sk-or-FAKEKEY123",
-                base_url="https://openrouter.ai/api/v1",
-            )
-        )
-
-        from hermes_cli.auth import AuthError, resolve_provider
-
-        with pytest.raises(AuthError) as excinfo:
-            resolve_provider("auto")
-        assert excinfo.value.code == "corrupt_config"
 
     def test_valid_config_env_sniff_keep_path_unbroken(self, tmp_path, monkeypatch):
         """KEEP: valid config that names no provider + env key still resolves."""

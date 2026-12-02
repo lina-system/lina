@@ -142,7 +142,7 @@ def handle_api_error(
         reason=classified.reason.value,
     )
 
-    _recovered, recovered_with_pool = recover_after_classification(
+    _recovered = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
         messages=messages, api_messages=api_messages,
     )
@@ -175,7 +175,7 @@ def handle_api_error(
 
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,
-        recovered_with_pool=recovered_with_pool, base_url=_base, model=_model, messages=messages,
+        base_url=_base, model=_model, messages=messages,
         api_messages=api_messages, system_message=system_message,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         retry_count=retry_count, max_retries=max_retries, compression_attempts=compression_attempts,
@@ -285,8 +285,8 @@ def settle_unrecovered_error(
             compression_attempts=compression_attempts, result=result,
         )
 
-    # ``FailoverReason.billing`` (402) is deliberately NOT excluded: pool rotation and
-    # eager fallback already gave up, so retrying only burns paid requests on a depleted
+    # ``FailoverReason.billing`` (402) is deliberately NOT excluded: eager fallback
+    # already gave up, so retrying only burns paid requests on a depleted
     # balance. Mirrors 401/403.
     is_local_validation_error = _is_local_validation_error(api_error)
     # ``recover_after_classification`` sets ``image_shrink_retry_attempted`` BEFORE it runs the shrink,
@@ -382,7 +382,6 @@ def settle_unrecovered_error(
             retry_count = 0
             # Fresh attempt cycle: re-open fallback state so a follow-on 429 can still
             # activate fallback_providers.
-            _retry.has_retried_429 = False
             agent._fallback_index = 0
             agent._fallback_activated = False
             return _verdict("continue")

@@ -1,9 +1,8 @@
 """Serializer-warning leak regression tests (#82xxx).
 
-The Anthropic SDK's streaming accumulator builds ``ParsedMessage`` snapshots
-whose content blocks (``ParsedTextBlock``) don't match the generic union
-pydantic expects at serialization time. ``model_dump()`` on those objects
-emits ``PydanticSerializationUnexpectedValue`` UserWarnings that leak
+SDK streaming accumulators build snapshots whose content blocks don't match
+the type pydantic expects at serialization time. ``model_dump()`` on those
+objects emits ``PydanticSerializationUnexpectedValue`` UserWarnings that leak
 straight into the user's terminal mid-response.
 
 Every Hermes serialization helper that dumps arbitrary SDK models must pass
@@ -13,49 +12,27 @@ tests pin that contract for each helper.
 
 import warnings
 
-import pytest
+from pydantic import BaseModel
 
-anthropic = pytest.importorskip("anthropic")
 
-from anthropic._models import build
-from anthropic.lib.streaming._messages import accumulate_event
-from anthropic.lib.streaming._types import ParsedMessageStopEvent
-from anthropic.types import (
-    Message,
-    RawContentBlockDeltaEvent,
-    RawContentBlockStartEvent,
-    RawMessageStartEvent,
-    Usage,
-)
+class TextBlock(BaseModel):
+    type: str
+    text: str
+
+
+class Message(BaseModel):
+    content: list[TextBlock]
+
+
+class MessageStopEvent(BaseModel):
+    type: str
+    message: Message
 
 
 def _accumulated_stop_event():
-    """Build a message_stop event exactly the way the SDK stream does."""
-    start = RawMessageStartEvent(
-        type="message_start",
-        message=Message(
-            id="msg_1",
-            content=[],
-            model="claude-x",
-            role="assistant",
-            stop_reason=None,
-            stop_sequence=None,
-            type="message",
-            usage=Usage(input_tokens=1, output_tokens=0),
-        ),
-    )
-    cb_start = RawContentBlockStartEvent(
-        type="content_block_start", index=0, content_block={"type": "text", "text": ""}
-    )
-    cb_delta = RawContentBlockDeltaEvent(
-        type="content_block_delta",
-        index=0,
-        delta={"type": "text_delta", "text": "hello"},
-    )
-    snapshot = None
-    for event in (start, cb_start, cb_delta):
-        snapshot = accumulate_event(event=event, current_snapshot=snapshot)
-    return build(ParsedMessageStopEvent, type="message_stop", message=snapshot), snapshot
+    """A message_stop event whose snapshot holds a block of the wrong type, as an SDK stream builds it."""
+    snapshot = Message.model_construct(content=[{"type": "text", "text": "hello"}])
+    return MessageStopEvent.model_construct(type="message_stop", message=snapshot), snapshot
 
 
 def _pydantic_warnings(recorded):

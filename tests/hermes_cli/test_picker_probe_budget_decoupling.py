@@ -19,13 +19,12 @@ def _no_builtin_catalog_fetches(monkeypatch):
     monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
-    monkeypatch.setattr("hermes_cli.models_local.fetch_ollama_local_models", lambda *_a, **_kw: None)
 
 
 def _slow_endpoint_rows(monkeypatch, **extra):
     """Rows for a current custom endpoint answering after 1.5s but within 5s."""
 
-    def _fake_live(_api_key, _api_url, _native_provider, _preserve, headers=None,
+    def _fake_live(_api_key, _api_url, headers=None,
                    timeout=5.0, api_mode=None, **_kw):
         return ["slow-discovered-model"] if timeout >= 5.0 else None
 
