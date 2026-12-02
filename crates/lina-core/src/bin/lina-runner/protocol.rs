@@ -115,8 +115,8 @@ impl Core {
         Ok(response.json().await?)
     }
 
-    /// Delivers the end report. Ok also when the core refused it as stale: the claim no longer holds the run, so the
-    /// report has nowhere to go.
+    /// Delivers the end report. Ok also when the core refused it: under a stale claim the report has nowhere to go,
+    /// and any other refusal would be the same on the next try. Then the lease runs out and the core loses the run.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         let response = self
             .client
@@ -129,7 +129,7 @@ impl Core {
             .send()
             .await?;
         match response.status() {
-            StatusCode::NO_CONTENT | StatusCode::CONFLICT => Ok(()),
+            status if status.is_success() || status.is_client_error() => Ok(()),
             status => Err(CallError::Status(status)),
         }
     }

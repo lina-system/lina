@@ -1,6 +1,7 @@
 # The runner protocol of a work machine (lina#1152, build 3 design on lina#1306). The Rust core serves it
 # (`lina-core serve`, crates/lina-core/src/serve/runner.rs) from the one work record. crates/lina-core/tests/runner.rs
-# drives both calls with scripted clients through the real `lina-core serve` (check W3).
+# drives both calls through the real `lina-core serve` (check W3), with scripted clients and with the real `lina-runner`
+# (crates/lina-core/src/bin/lina-runner), which is the client of this contract on a work machine.
 openapi: 3.0.3
 info:
   title: LINA runner API

@@ -15,6 +15,7 @@ use std::{env, fs, io};
 
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use drive::Limits;
@@ -68,6 +69,9 @@ struct Runner {
     limits: Limits,
     tools: Vec<(&'static Tool, PathBuf)>,
     held: HashMap<Uuid, (Uuid, Holding)>,
+    /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
+    /// never shares the folder with the tool that follows it.
+    drives: HashMap<Uuid, JoinHandle<()>>,
     ended: mpsc::UnboundedSender<(Uuid, Report)>,
 }
 
@@ -131,11 +135,16 @@ impl Runner {
         let (stop, stopped) = oneshot::channel();
         self.held.insert(run, (given.claim, Holding::Running(stop)));
         let (folder, limits, ended) = (self.folder.clone(), self.limits, self.ended.clone());
-        tokio::spawn(async move {
+        let before = self.drives.remove(&task);
+        let drive = tokio::spawn(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             if let Some(report) = drive::drive(&folder, given, tool, limits, stopped).await {
                 let _ = ended.send((run, report));
             }
         });
+        self.drives.insert(task, drive);
         eprintln!("lina-runner: took run {run} of task {task}");
     }
 
@@ -197,6 +206,7 @@ async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
         limits,
         tools: tools::found(),
         held: HashMap::new(),
+        drives: HashMap::new(),
         ended,
     };
     runner.serve(reports).await;
