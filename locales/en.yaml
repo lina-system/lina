@@ -1345,7 +1345,7 @@ cli:
     # picker
     effort_none: "none (disable reasoning)"
     effort_keep_current: "Keep current effort"
-    no_authenticated_providers: "No authenticated providers found."
+    no_authenticated_providers: "magpie listed no models. Run `hermes model` to point LINA at magpie."
     usage_switch: "switch model (this session)"
     usage_switch_global: "switch model and persist as default"
     usage_switch_once: "switch for the next turn only"
@@ -1368,7 +1368,6 @@ cli:
     moa_one_shot_queued: "MoA one-shot queued with preset {preset}; previous model will be restored after this turn."
     # model-id normalization notices (yellow)
     normalized_model: "Normalized model '{old}' to '{new}' for {provider}."
-    stripped_provider_prefix: "Stripped provider prefix from '{old}'; using '{new}' for {provider}."
     restored_from_session: "Model restored from session: {model}"
 
   single_query:
@@ -1811,7 +1810,7 @@ cli:
     empty_base_url: "⚠️  Provider resolver returned an empty base URL. Check your provider config or run: hermes setup"
     switching_to_fallback: "⚠️  {reason} — switching to fallback: {provider} / {model}"
     first_run_no_provider: "☤ No inference provider is configured yet — let's fix that."
-    first_run_pick_provider: "You'll pick a provider (Nous Portal OAuth is the fastest; no API key needed) and a model."
+    first_run_pick_provider: "You'll point LINA at magpie (URL + key) and pick a model."
     first_run_prompt: "Set up a provider now? [Y/n]:"
     first_run_skipped: "Skipped. Run 'hermes model' or 'hermes setup' any time."
     first_run_cancelled: "Setup cancelled. Run 'hermes model' any time."
@@ -2960,7 +2959,7 @@ tips:
   t081: "hermes webhook subscribe creates event-driven webhook routes with HMAC validation."
   t082: "Save money: hermes tools disables unused tools, hermes skills config trims skills down."
   t083: "/reasoning low or /reasoning minimal cuts thinking depth below the default (medium) — faster, cheaper responses."
-  t084: "hermes models routes vision, compression, and aux tasks to cheaper models — cuts background token cost 85%+ without downgrading your main chat model."
+  t084: "hermes config set auxiliary.<task>.model routes vision, compression, and aux tasks to cheaper models — cuts background token cost 85%+ without downgrading your main chat model."
   t085: "Set display.bell_on_complete: true in config.yaml to hear a bell when long tasks finish."
   t086: "Set display.streaming: true to see tokens appear in real time as the model generates."
   t087: "Set display.show_reasoning: true to watch the model's chain-of-thought reasoning."

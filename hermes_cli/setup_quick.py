@@ -1,5 +1,4 @@
-"""Streamlined setup flows: first-time quick setup,
-Blank Slate setup and the `--quick` missing-items pass. Names from setup.py are imported lazily
+"""Streamlined setup flows: Blank Slate setup and the `--quick` missing-items pass. Names from setup.py are imported lazily
 per function so test patches on ``hermes_cli.setup`` take effect."""
 
 import logging
@@ -24,91 +23,13 @@ def _blank_slate_done(config: dict, hermes_home, tools_line: str, *extra: str, i
     _print_setup_summary(config, hermes_home)
 
 
-def _reload_config_into(config: dict, *, dict_only: bool = False) -> None:
+def _reload_config_into(config: dict) -> None:
     """Re-sync the in-memory config dict from disk after a sub-flow that saved via its own
     load/save cycle, so a later save_config(config) can't clobber it."""
     from hermes_cli.setup import load_config
     refreshed = load_config()
-    if not dict_only or isinstance(refreshed, dict):
-        config.clear()
-        config.update(refreshed)
-
-
-def _run_nous_flow(config: dict, *, context: str, cancel_exc: tuple, cancel_lines: tuple, print_error) -> bool:
-    """Run ``_model_flow_nous`` (login, model pick, provider switch, Tool Gateway opt-in) — the
-    single source of truth shared with ``hermes model``. False when cancelled or failed (the
-    message is already printed)."""
-    from hermes_cli.setup import _info
-    try:
-        from hermes_cli.model_setup_flows import _model_flow_nous
-        _model_flow_nous(config)
-        return True
-    except cancel_exc:
-        # _login_nous raises SystemExit(130)/(1) on cancel/failure; the expired-session re-login
-        # path inside _model_flow_nous only catches Exception, so SystemExit would kill the CLI.
-        _info(*cancel_lines)
-    except Exception as exc:
-        logger.debug("_model_flow_nous error during %s: %s", context, exc)
-        print_error(exc)
-    return False
-
-
-def _quick_setup_nous_portal(config: dict) -> None:
-    """Quick Setup's Nous Portal step: OAuth login + model selection (provider set to "nous" by the save)."""
-    from hermes_cli.setup import _info, print_header, print_info, print_warning
-    print_header("Nous Portal", gap=True)
-    _info("One subscription, 300+ models, plus the Tool Gateway:",
-          "  web search, image generation, TTS, browser automation.",
-          "Sign up: https://portal.nousresearch.com/manage-subscription", None)
-
-    def _on_error(exc: Exception) -> None:
-        from hermes_cli.auth_error_copy import provider_setup_failure_lines
-        lead, *rest = provider_setup_failure_lines(exc, retry_command="hermes model")
-        print_warning(lead)
-        for line in rest:
-            print_info(line)
-
-    _run_nous_flow(config, context="quick setup", cancel_exc=(KeyboardInterrupt, EOFError),
-                   cancel_lines=(None, "Nous Portal setup cancelled."), print_error=_on_error)
-    # The wizard's later save_config(config) must not clobber the login/model save.
-    _reload_config_into(config)
-
-
-def _run_first_time_quick_setup(config: dict, hermes_home, is_existing: bool):
-    """Streamlined first-time setup via Nous Portal: OAuth, model, terminal & messaging;
-    everything else gets defaults."""
-    from hermes_cli.setup import (
-        _apply_default_agent_settings, _info, print_info, _print_setup_summary, print_success,
-        prompt_choice, save_config, setup_gateway, setup_terminal_backend
-    )
-    # Step 1: Nous Portal.
-    _quick_setup_nous_portal(config)
-
-    # Step 2: Terminal Backend; Step 3: defaults for everything else.
-    setup_terminal_backend(config)
-    _apply_default_agent_settings(config)
-    save_config(config)
-
-    # Step 4: Offer messaging gateway setup
-    print()
-    gateway_choice = prompt_choice("Connect a messaging platform? (Telegram)", [
-        "Set up messaging now (recommended)", "Skip — set up later with 'hermes setup gateway'",
-    ], 0)
-    if gateway_choice == 0:
-        setup_gateway(config)
-        save_config(config)
-    else:
-        # Messaging is optional; service persistence still requires explicit consent.
-        from hermes_cli.gateway_setup_service import ensure_gateway_service
-        ensure_gateway_service(context="setup", interactive=True, config=config)
-    print()
-    print_success("Setup complete! You're ready to go.")
-    _info(None, "  Configure all settings:    hermes setup")
-    if gateway_choice != 0:
-        print_info("  Connect Telegram:          hermes setup gateway")
-    _print_macos_fda_tip()
-    print()
-    _print_setup_summary(config, hermes_home)
+    config.clear()
+    config.update(refreshed)
 
 
 def _print_macos_fda_tip() -> None:
@@ -212,14 +133,14 @@ def _run_blank_slate_setup(config: dict, hermes_home, is_existing: bool):
     _info("Everything starts OFF. First we force-enable only what's required",
           "to run an agent, then you choose whether to stop there or walk",
           "through enabling more — opting in to exactly what you want.", "",
-          "Forced on: Provider & Model, File Operations, Terminal, Vision, Skills.",
+          "Forced on: Model (magpie), File Operations, Terminal, Vision, Skills.",
           "Everything else (web, browser, code exec, memory,",
           "delegation, cron, plugins, MCP, …) starts disabled. The",
           "essential `hermes-agent` skill is always kept so the agent",
           "can help you drive and configure Hermes itself.", None)
 
-    # Step 1: Provider & Model (REQUIRED — the agent cannot run without it)
-    print_header("Step 1 — Provider & Model (required)")
+    # Step 1: Model (REQUIRED — the agent cannot run without it)
+    print_header("Step 1 — Model (magpie, required)")
     setup_model_provider(config)
     save_config(config)
 

@@ -101,8 +101,8 @@ generic dialectic prewarm is skipped so it cannot shadow the first user
 message.
 
 **Off by default** — the rewrite adds one auxiliary-model call per dialectic
-cycle (not per pass). Select a fast, inexpensive model under `hermes model`
--> auxiliary models -> **Memory query rewrite**; its request timeout is
+cycle (not per pass). Pick a fast, inexpensive model with
+`hermes config set auxiliary.memory_query_rewrite.model <magpie model id>`; its request timeout is
 `auxiliary.memory_query_rewrite.timeout` in config.yaml (default 8s). The
 task and module (`plugins/memory/query_rewrite.py`) are provider-agnostic —
 any memory provider can reuse them. `dialecticCadence` still controls how

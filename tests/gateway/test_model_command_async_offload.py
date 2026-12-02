@@ -54,7 +54,7 @@ def _isolated_config(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Picker path  ->  list_picker_providers
+# Picker path  ->  list_authenticated_providers
 # --------------------------------------------------------------------------- #
 class _FakePickerResult:
     success = True
@@ -75,16 +75,16 @@ class _FakePickerAdapter:
 
 @pytest.mark.asyncio
 async def test_picker_path_runs_provider_listing_off_the_event_loop(_isolated_config, monkeypatch):
-    """#41289/#41304: ``list_picker_providers`` can fall through to a blocking HTTP fetch, so the
+    """#41289/#41304: ``list_authenticated_providers`` fetches magpie's /v1/models over HTTP, so the
     picker branch must run it on a worker thread — never on the gateway's event-loop thread."""
     listing_threads: list[int] = []
 
-    def _fake_list_picker_providers(**kwargs):
+    def _fake_list_providers(**kwargs):
         listing_threads.append(threading.get_ident())
         return [{"slug": "openrouter", "name": "OpenRouter", "is_current": True,
                  "models": ["gpt-x"], "total_models": 1}]
 
-    monkeypatch.setattr("hermes_cli.model_switch_providers.list_picker_providers", _fake_list_picker_providers)
+    monkeypatch.setattr("hermes_cli.model_switch.list_authenticated_providers", _fake_list_providers)
     runner = _make_runner()
     runner.adapters = {Platform.TELEGRAM: _FakePickerAdapter()}
     monkeypatch.setattr(runner, "_thread_metadata_for_source", lambda *a, **k: None, raising=False)
@@ -94,29 +94,7 @@ async def test_picker_path_runs_provider_listing_off_the_event_loop(_isolated_co
     assert await runner._handle_model_command(_make_event()) is None
     assert listing_threads, "listing never ran"
     assert threading.get_ident() not in listing_threads, (
-        "list_picker_providers ran inline on the event-loop thread"
+        "list_authenticated_providers ran inline on the event-loop thread"
     )
 
 
-@pytest.mark.asyncio
-async def test_picker_path_lists_cache_only_and_probes_only_the_current_custom_endpoint(_isolated_config, monkeypatch):
-    """#74003: the chat ``/model`` reply is a read path. The listing must ask for cache-only catalogs
-    and must not live-probe every saved custom endpoint (only the selected one), matching the GUI."""
-    seen: list[dict] = []
-
-    def _fake_list_picker_providers(**kwargs):
-        seen.append(kwargs)
-        return [{"slug": "openrouter", "name": "OpenRouter", "is_current": True,
-                 "models": ["gpt-x"], "total_models": 1}]
-
-    monkeypatch.setattr("hermes_cli.model_switch_providers.list_picker_providers", _fake_list_picker_providers)
-    runner = _make_runner()
-    runner.adapters = {Platform.TELEGRAM: _FakePickerAdapter()}
-    monkeypatch.setattr(runner, "_thread_metadata_for_source", lambda *a, **k: None, raising=False)
-    monkeypatch.setattr(runner, "_reply_anchor_for_event", lambda *a, **k: None, raising=False)
-
-    assert await runner._handle_model_command(_make_event()) is None
-    assert seen, "listing never ran"
-    flags = {k: seen[0].get(k) for k in ("non_blocking_catalogs", "probe_custom_providers", "probe_current_custom_provider")}
-    assert flags == {"non_blocking_catalogs": True, "probe_custom_providers": False,
-                     "probe_current_custom_provider": True}, flags

@@ -734,21 +734,7 @@ import logging
 import threading
 from datetime import datetime
 
-from hermes_cli.model_setup_flows import (
-    _model_flow_openrouter,
-    _model_flow_nous,
-    _model_flow_qwen_oauth,
-    _model_flow_custom,
-    _model_flow_named_custom,
-    _model_flow_kimi,
-    _model_flow_stepfun,
-    _model_flow_api_key_provider,
-    _model_flow_moa,
-    _model_flow_ai_gateway,
-    _model_flow_plugin_provider,
-    _is_profile_plugin_flow_provider,
-    _profile_model_setup_flow,
-)
+from hermes_cli.model_setup_flows import _model_flow_magpie
 logger = logging.getLogger(__name__)
 from hermes_cli.main_agent_cmds import (
     cmd_insights,
@@ -773,19 +759,7 @@ from hermes_cli.main_dashboard import (
 from hermes_cli.main_dashboard import (  # frozen updater surface: update_cmd*.py resolve these via _m()
     _respawn_dashboard_processes,
 )
-from hermes_cli.main_provider_setup import (
-    _GENERIC_API_KEY_PROVIDERS,
-    _aux_config_menu,
-    _build_provider_picker_rows,
-    _clear_stale_openai_base_url,
-    _is_profile_api_key_provider,
-    _model_choice_save_count,
-    _named_custom_provider_map,
-    _offer_reasoning_after_pick,
-    _prompt_main_reasoning_effort,
-    _prompt_provider_choice,
-    _remove_custom_provider,
-)
+from hermes_cli.main_provider_setup import _model_choice_save_count, _offer_reasoning_after_pick
 # Frozen external updater API: old in-memory siblings still import these names
 # after a checkout swap. Keep their inert shims separate from live launch helpers.
 from hermes_cli.old_updater_main import (
@@ -1645,7 +1619,7 @@ cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", fo
 
 
 def cmd_model(args):
-    """Select default model — starts with provider selection, then model picker."""
+    """Point LINA at magpie (URL + key) and pick a default model from its /v1/models."""
     _require_tty("model")
     if getattr(args, "refresh", False):
         try:
@@ -1659,208 +1633,26 @@ def cmd_model(args):
 
     with provider_setup_surface("cli_model"):
         run_setup_action_with_navigation(
-            "Model & Provider", lambda: select_provider_and_model(args=args), cancelled_message="No change.",
+            "Model", lambda: select_provider_and_model(args=args), cancelled_message="No change.",
         )
-
-
-# Provider id -> flow(config, current_model, args). Lambdas resolve the
-# _model_flow_* names at call time so test monkeypatches keep intercepting.
-# ``custom:*``, remove-custom and the generic API-key set are the fallthrough
-# branches in select_provider_and_model.
-_PROVIDER_MODEL_FLOWS = {
-    "openrouter": lambda c, m, a: _model_flow_openrouter(c, m),
-    "moa": lambda c, m, a: _model_flow_moa(c, m),
-    "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
-    "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
-    "custom": lambda c, m, a: _model_flow_custom(c),
-    "kimi-coding": lambda c, m, a: _model_flow_kimi(c, m),
-    "stepfun": lambda c, m, a: _model_flow_stepfun(c, m),
-}
-
-
-def _norm_base_url(url: str) -> str:
-    return str(url or "").strip().rstrip("/").lower()
-
-
-def _resolve_active_provider(config, model_cfg, effective_provider, custom_provider_map):
-    """Provider slug currently in effect (the picker's default row), or None.
-
-    Order: a saved custom provider whose base_url matches model.base_url →
-    the configured/env provider (named custom → canonical map key) → auto
-    detection. Unknown/unauthenticated providers warn and fall back to auto.
-    """
-    from hermes_cli.auth import AuthError, format_auth_error, resolve_provider
-    from hermes_cli.config import get_compatible_custom_providers, get_env_value
-    from hermes_cli.providers import custom_provider_aliases, resolve_provider_full
-
-    active = ""
-    if effective_provider == "custom" and isinstance(model_cfg, dict):
-        current_base = _norm_base_url(model_cfg.get("base_url", ""))
-        if current_base:
-            active = next(
-                (k for k, info in custom_provider_map.items()
-                 if _norm_base_url(info.get("base_url", "")) == current_base),
-                "",
-            )
-    if not active and effective_provider != "auto":
-        active_def = resolve_provider_full(
-            effective_provider,
-            config.get("providers"),
-            get_compatible_custom_providers(config),
-        )
-        if active_def is not None:
-            active = active_def.id
-            if active_def.source == "user-config":
-                requested = str(active or "").strip().lower()
-                active = next(
-                    (k for k, info in custom_provider_map.items()
-                     if requested in custom_provider_aliases(
-                         info.get("name", ""), info.get("provider_key", ""))),
-                    active,
-                )
-        else:
-            from hermes_cli.left_core_migration import provider_install_hint
-            hint = provider_install_hint(effective_provider) or ("Check 'hermes model' for available providers, or run "
-                                                                  "'hermes doctor' to diagnose config issues.")
-            print(f"Warning: Unknown provider '{effective_provider}'. {hint} Falling back to auto provider detection.")
-    if not active:
-        try:
-            active = resolve_provider("auto")
-        except AuthError as exc:
-            if exc.code == "no_provider_configured":
-                # The picker that is about to open IS the fix; a warning that says
-                # "run `hermes model`" from inside `hermes model` is circular.
-                print("No provider is set up yet — pick one below. (Nous Portal works without an API key.)")
-            elif effective_provider == "auto":
-                print(f"Warning: {format_auth_error(exc)} Falling back to auto provider detection.")
-            active = None  # no provider yet; default to first in list
-
-    # Detect custom endpoint
-    if active == "openrouter" and get_env_value("OPENAI_BASE_URL"):
-        active = "custom"
-    return active
-
-
-def _pick_provider(config, active, provider_labels, custom_provider_map):
-    """Provider picker (+ group member sub-picker) -> concrete slug, or None on cancel."""
-    # Group rows drill into a member sub-picker that resolves back to a
-    # concrete slug, so the flow dispatch is unchanged.
-    ordered, default_idx = _build_provider_picker_rows(
-        config, active, provider_labels, custom_provider_map
-    )
-    provider_idx = _prompt_provider_choice(
-        [label for _, label, _ in ordered],
-        default=default_idx,
-    )
-    if provider_idx is None or ordered[provider_idx][0] == "cancel":
-        return None
-    selected_key, group_label, selected_members = ordered[provider_idx]
-    if not selected_members:
-        return selected_key
-    # Default to the active member when it lives in this group. The group row
-    # carries the descriptive text, so member rows show only their short label.
-    member_idx = _prompt_provider_choice(
-        [provider_labels.get(m, m) for m in selected_members],
-        default=selected_members.index(active) if active in selected_members else 0,
-        title=f"Select {group_label.split(' ▸', 1)[0]} provider:",
-    )
-    return None if member_idx is None else selected_members[member_idx]
 
 
 def select_provider_and_model(args=None):
-    """Core provider selection + model picking logic.
-
-    Shared by ``cmd_model`` (``hermes model``) and the setup wizard
-    (``setup_model_provider`` in setup.py).  Handles the full flow:
-    provider picker, credential prompting, model selection, and config
-    persistence.
-    """
+    """Point LINA at magpie and pick a model: shared by ``cmd_model`` (``hermes model``) and the
+    setup wizard (``setup_model_provider`` in setup.py)."""
     from hermes_cli.config import load_config
+    from hermes_cli.observability.shared_metrics_setup import cli_provider_setup
 
     config = load_config()
     model_cfg = config.get("model")
-    current_model = model_cfg.get("default", "") if isinstance(model_cfg, dict) else model_cfg
-    current_model = current_model or "(not set)"
-
-    # Effective provider the same way the CLI resolves it at startup:
-    # config.yaml model.provider > env var > auto-detect
-    config_provider = model_cfg.get("provider") if isinstance(model_cfg, dict) else None
-    effective_provider = config_provider or os.getenv("HERMES_INFERENCE_PROVIDER") or "auto"
-
-    # User-defined custom providers from config.yaml: key → {name, base_url, api_key}
-    _custom_provider_map = _named_custom_provider_map(config)
-    active = _resolve_active_provider(config, model_cfg, effective_provider, _custom_provider_map)
-
-    from hermes_cli.models import _PROVIDER_LABELS
-
-    provider_labels = dict(_PROVIDER_LABELS)  # derive from canonical list
-    if active and active in _custom_provider_map:
-        active_label = _custom_provider_map[active]["name"]
-    else:
-        active_label = provider_labels.get(active, active) if active else "none"
-
+    current_model = (model_cfg.get("default", "") if isinstance(model_cfg, dict) else model_cfg) or ""
     print()
-    print(f"  Current model:    {current_model}")
-    print(f"  Active provider:  {active_label}")
+    print(f"  Current model:    {current_model or '(not set)'}")
     print()
-
-    selected_provider = _pick_provider(config, active, provider_labels, _custom_provider_map)
-    if selected_provider is None:
-        print("No change.")
-        return
-    if selected_provider == "aux-config":
-        _aux_config_menu()
-        return
-    if selected_provider == "reasoning":
-        # Effort for the CURRENT default model, no model change.
-        _prompt_main_reasoning_effort(current_model, active or "")
-        return
-
-    # Provider-specific setup + model selection. Flows resolve the
-    # _model_flow_* names at call time so test monkeypatches on
-    # hermes_cli.main keep intercepting.
     saves_before = _model_choice_save_count()
-    from hermes_cli.observability.shared_metrics_setup import cli_provider_setup
-    with cli_provider_setup(selected_provider):
-        # Bespoke core flow, else the profile's own (``model_setup_flow``), else the generic one.
-        flow = _PROVIDER_MODEL_FLOWS.get(selected_provider) or _profile_model_setup_flow(selected_provider)
-        if flow is None and _is_profile_plugin_flow_provider(selected_provider):
-            # Registered plugin profile with no bespoke flow: the generic one, keyed by its auth_type.
-            flow = lambda c, m, a: _model_flow_plugin_provider(c, selected_provider, m)
-        if flow is not None:
-            flow(config, current_model, args)
-        elif (
-            selected_provider.startswith("custom:")
-            or selected_provider in _custom_provider_map
-        ):
-            provider_info = _named_custom_provider_map(load_config()).get(selected_provider)
-            if provider_info is None:
-                print(
-                    "Warning: the selected saved custom provider is no longer available. "
-                    "It may have been removed from config.yaml. No change."
-                )
-                return
-            _model_flow_named_custom(config, provider_info)
-        elif selected_provider == "remove-custom":
-            _remove_custom_provider(config)
-        elif (
-            selected_provider in _GENERIC_API_KEY_PROVIDERS
-            or _is_profile_api_key_provider(selected_provider)
-        ):
-            _model_flow_api_key_provider(config, selected_provider, current_model)
-
+    with cli_provider_setup("magpie"):
+        _model_flow_magpie(config, current_model)
     _offer_reasoning_after_pick(current_model, saves_before)
-
-    # Post-switch cleanup: switching to a named provider (anything except
-    # "custom") leaves a stale OPENAI_BASE_URL in ~/.hermes/.env that poisons
-    # auxiliary clients using provider:auto — clear it proactively. (#5161)
-    if selected_provider not in {
-        "custom",
-        "cancel",
-        "remove-custom",
-    } and not selected_provider.startswith("custom:"):
-        _clear_stale_openai_base_url()
 
 
 def _detect_venv_python_processes(*, exclude_pids: set[int] | None = None) -> list[tuple[int, str, str]]:

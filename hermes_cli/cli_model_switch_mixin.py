@@ -77,13 +77,6 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     if is_foreign_provider_endpoint(provider, base_url):
         # The endpoint and its wire belong to the provider this chat left; resolve the stored one's own.
         base_url = api_mode = None
-    # A row's api_mode/base_url were written for whichever model the session last ran. OpenCode Zen/Go
-    # re-derive both, or a resumed session keeps another model's relay URL (#96066) — the CLI/oneshot
-    # twin of tui_gateway's _rederive_per_model_route.
-    from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-    if opencode_provider_family(provider) is not None:
-        api_mode = "chat_completions"
-        base_url = normalize_opencode_base_url(provider, api_mode, base_url) or None
     return stored_model, provider, base_url, api_mode, provider_changed
 
 
@@ -176,8 +169,6 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
-    if getattr(result, "usage_notice", ""):
-        _cprint(f"    ⚠ {result.usage_notice}")
 
 
 def _switch_model_from(
@@ -449,12 +440,6 @@ class CLIModelSwitchMixin:
             _adopt(native_id,
                    lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
             return changed
-
-        from hermes_cli.models import opencode_provider_family
-        if opencode_provider_family(resolved_provider) is not None:
-            from hermes_cli.models import normalize_opencode_model_id
-            _adopt(normalize_opencode_model_id(resolved_provider, current_model),
-                   lambda new: t("cli.model.stripped_provider_prefix", old=current_model, new=new, provider=resolved_provider))
 
         return changed
 
