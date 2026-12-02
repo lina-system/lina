@@ -27,6 +27,7 @@ eventsource-stream = "0.2.3"
 futures-util = "0.3.31"
 getrandom = "0.4.3"
 hkdf = "0.13.0"
+hmac = "0.13.0"
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "getrandom"] }
 regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
@@ -36,6 +37,7 @@ serde_norway = "0.9.42"
 sha2 = "0.10.9"
 # The digest generation of p256 and hkdf, whose SHA-256 Web Push derives its keys with; `sha2` above is the older one.
 sha2-0-11 = { package = "sha2", version = "0.11.2" }
+shlex = "2.0.1"
 subtle = "2.6.1"
 thiserror = "2.0.18"
 # One feature to a line, in name order: two changes that each add one do not meet on the same line.
@@ -61,5 +63,6 @@ libc = "0.2.191"
 [dev-dependencies]
 lina-core = { path = ".", features = ["test-tools"] }
 jsonschema = { version = "0.33.0", default-features = false }
+lina-mock-magpie = { path = "../lina-mock-magpie" }
 tokio = { version = "1.49.0", features = ["test-util"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }

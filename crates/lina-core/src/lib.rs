@@ -6,6 +6,7 @@ mod events;
 pub mod forge;
 mod frames;
 mod goal;
+pub mod hooks;
 pub mod judge;
 pub mod mcp;
 pub mod memo;

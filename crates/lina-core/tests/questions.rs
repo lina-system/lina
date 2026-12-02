@@ -2,11 +2,7 @@
 //! the real binary against a test store and a mock magpie, every streamed frame validated against `AgentTalkEvent` of
 //! docs/api/talk-client.yaml; and once in process, so tokio's clock can be paused while a question waits.
 
-#[expect(
-    dead_code,
-    reason = "these tests play calls and streams and read only request bodies"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "every core of these tests offers the probe")]
 mod server;
 mod support;
@@ -438,9 +434,11 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let servers = lina_core::mcp::Servers::start(&home).await;
+    let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         forge: None,
         home,
+        hooks,
         lease: Duration::from_secs(90),
         model,
         owner: lina_core::serve::Owner {
