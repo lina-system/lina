@@ -46,14 +46,11 @@ def _key(provider: str, base_url: Optional[str] = None) -> tuple[str, str, str]:
 
 
 def has_account_usage(provider: str) -> bool:
-    """Whether *provider* can report usage windows at all (a built-in fetcher or a plugin hook)."""
-    from agent.account_usage import _USAGE_FETCHERS
+    """Whether *provider* can report usage windows at all (a plugin hook)."""
     from providers import get_provider_profile
     from providers.base import ProviderProfile
 
     slug = str(provider or "").strip().lower()
-    if slug in _USAGE_FETCHERS:
-        return True
     profile = get_provider_profile(slug) if slug else None
     return profile is not None and type(profile).fetch_account_usage is not ProviderProfile.fetch_account_usage
 

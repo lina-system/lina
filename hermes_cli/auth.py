@@ -6,8 +6,7 @@
   only I/O primitives (cross-process flock, atomic 0o600 writes).
 - ``resolve_provider()`` picks the active provider via the documented priority chain.
 - ``OAUTH_PROVIDER_FLOWS`` maps each OAuth provider to its resolver/status builder; the flows live in
-  ``auth_nous``/``auth_qwen`` and are
-  re-imported here so ``hermes_cli.auth.<name>`` stays the public/patchable surface."""
+  ``auth_nous`` and are re-imported here so ``hermes_cli.auth.<name>`` stays the public/patchable surface."""
 
 from __future__ import annotations
 
@@ -27,20 +26,16 @@ from functools import partial
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
-from urllib.parse import urlparse
 
-from hermes_constants import LINA_HOME_DIRNAME, OPENROUTER_BASE_URL, hermes_home_key, secure_parent_dir
+from hermes_constants import LINA_HOME_DIRNAME, hermes_home_key, secure_parent_dir
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
-from hermes_cli.auth_zai_kimi import (
-    KIMI_CODE_BASE_URL, ZAI_ENDPOINTS, _resolve_kimi_base_url,
-    _resolve_zai_base_url, detect_zai_endpoint)
 from hermes_cli.auth_model_picker import (
     _prompt_model_selection, _save_model_choice)
 from hermes_cli.auth_device_flow import (
     _can_open_graphical_browser, _default_verify, _is_remote_session,
     _nous_device_auth_timeout_message, _offer_existing_oauth_credentials,
     _poll_device_token_generic, _poll_for_token, _print_device_code_instructions,
-    _print_login_success, _print_loopback_ssh_hint, _prompt_yes_no, _request_device_code,
+    _print_login_success, _prompt_yes_no, _request_device_code,
     _resolve_verify, _ssh_user_at_host)
 from hermes_cli.auth_oauth_grants import strip_cloned_single_use_oauth_grants
 from hermes_cli.auth_nous import (
@@ -58,20 +53,12 @@ from hermes_cli.auth_nous import (
     get_nous_session_validity, persist_nous_credentials, refresh_nous_oauth_from_state,
     resolve_nous_runtime_credentials, step_up_nous_billing_scope)
 from hermes_cli.guest_handoff import note_store_write
-from hermes_cli.auth_qwen import (
-    _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
-    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
-    resolve_qwen_runtime_credentials)
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
     DEFAULT_NOUS_SCOPE, NOUS_AUTH_PATH_INVOKE_JWT,
     ACCESS_TOKEN_REFRESH_SKEW_SECONDS, NOUS_INVOKE_JWT_MIN_TTL_SECONDS,
-    DEFAULT_QWEN_BASE_URL,
-    DEFAULT_OLLAMA_CLOUD_BASE_URL, DEFAULT_ACTUAL_BASE_URL, DEFAULT_ACTUAL_LOCAL_BASE_URL, STEPFUN_STEP_PLAN_INTL_BASE_URL,
-    STEPFUN_STEP_PLAN_CN_BASE_URL, QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-    LMSTUDIO_NOAUTH_PLACEHOLDER,
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, _nous_err, httpx)
+    LMSTUDIO_NOAUTH_PLACEHOLDER, AuthError, _nous_err, httpx)
 
 logger = logging.getLogger(__name__)
 
@@ -83,32 +70,6 @@ try:
     import msvcrt
 except Exception:
     msvcrt = None
-
-def is_actual_local_base_url(base_url: str) -> bool:
-    """Return True for Actual's loopback local API endpoint."""
-    try:
-        host = (urlparse(base_url or "").hostname or "").lower().rstrip(".")
-    except Exception:
-        return False
-    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
-
-
-def normalize_actual_base_url(base_url: str) -> str:
-    """Return Actual's OpenAI-compatible base URL (hosted api.actual.inc or the loopback local server;
-    both expose a /v1 surface for the selected OpenAI-compatible transport)."""
-    url = str(base_url or "").strip().rstrip("/")
-    if not url:
-        return DEFAULT_ACTUAL_BASE_URL
-    try:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower().rstrip(".")
-        path = parsed.path.rstrip("/")
-    except Exception:
-        return url
-    if path in {"", "/"} and (host == "api.actual.inc" or is_actual_local_base_url(url)):
-        return url + "/v1"
-    return url
-
 
 # ── Provider Registry ───────────────────────────────────────────────────────────────────────────────
 
@@ -136,55 +97,15 @@ def _api_key_provider(
         api_key_env_vars=api_key_env_vars, base_url_env_var=base_url_env_var)
 
 
-# Registry rows in priority order (resolve_provider() scans api_key rows in this order). A tuple
-# row is ``_api_key_provider(id, name, inference_base_url, api_key_env_vars[, base_url_env_var
-# [, auth_type]])``; OAuth / bespoke rows are full ``ProviderConfig`` objects.
-_REGISTRY_ROWS: tuple[Any, ...] = (
+# Built-in rows. magpie is the one model provider and arrives as a plugin row (auth_plugin_providers);
+# ``nous`` stays as the identity the hosted connectors, the relay and Web Access sign-in use.
+_REGISTRY_ROWS: tuple[ProviderConfig, ...] = (
     ProviderConfig(
         "nous", "Nous Portal", "oauth_device_code", portal_base_url=DEFAULT_NOUS_PORTAL_URL,
         inference_base_url=DEFAULT_NOUS_INFERENCE_URL, client_id=DEFAULT_NOUS_CLIENT_ID,
-        scope=DEFAULT_NOUS_SCOPE),
-    ProviderConfig("qwen-oauth", "Qwen OAuth", "oauth_external", inference_base_url=DEFAULT_QWEN_BASE_URL),
-    ("gemini", "Google AI Studio", "https://generativelanguage.googleapis.com/v1beta",
-     ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "GEMINI_BASE_URL"),
-    ("zai", "Z.AI / GLM", "https://api.z.ai/api/paas/v4",
-     ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "GLM_BASE_URL"),
-    # Legacy platform.moonshot.ai keys use this endpoint (OpenAI-compat); sk-kimi- (Kimi Code)
-    # keys are auto-redirected to api.kimi.com/coding by _resolve_kimi_base_url().
-    ("kimi-coding", "Kimi / Moonshot", "https://api.moonshot.ai/v1",
-     ("KIMI_API_KEY", "KIMI_CODING_API_KEY"), "KIMI_BASE_URL"),
-    ("kimi-coding-cn", "Kimi / Moonshot (China)", "https://api.moonshot.cn/v1", ("KIMI_CN_API_KEY",)),
-    ("stepfun", "StepFun Step Plan", STEPFUN_STEP_PLAN_INTL_BASE_URL, ("STEPFUN_API_KEY",), "STEPFUN_BASE_URL"),
-    ("arcee", "Arcee AI", "https://api.arcee.ai/api/v1", ("ARCEEAI_API_KEY",), "ARCEE_BASE_URL"),
-    ("gmi", "GMI Cloud", "https://api.gmi-serving.com/v1", ("GMI_API_KEY",), "GMI_BASE_URL"),
-    ("actual", "Actual Computer", DEFAULT_ACTUAL_BASE_URL, ("ACTUAL_API_KEY",), "ACTUAL_BASE_URL"),
-    ("minimax", "MiniMax", "https://api.minimax.io/anthropic", ("MINIMAX_API_KEY",), "MINIMAX_BASE_URL"),
-    ("alibaba", "Qwen Cloud", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-     ("DASHSCOPE_API_KEY",), "DASHSCOPE_BASE_URL"),
-    ("alibaba-coding-plan", "Alibaba Cloud (Coding Plan)", "https://coding-intl.dashscope.aliyuncs.com/v1",
-     ("ALIBABA_CODING_PLAN_API_KEY", "DASHSCOPE_API_KEY"), "ALIBABA_CODING_PLAN_BASE_URL"),
-    ("minimax-cn", "MiniMax (China)", "https://api.minimaxi.com/anthropic", ("MINIMAX_CN_API_KEY",),
-     "MINIMAX_CN_BASE_URL"),
-    ("deepseek", "DeepSeek", "https://api.deepseek.com/v1", ("DEEPSEEK_API_KEY",), "DEEPSEEK_BASE_URL"),
-    ("xai", "xAI", "https://api.x.ai/v1", ("XAI_API_KEY",), "XAI_BASE_URL"),
-    ("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", ("NVIDIA_API_KEY",), "NVIDIA_BASE_URL"),
-    ("ai-gateway", "Vercel AI Gateway", "https://ai-gateway.vercel.sh/v1", ("AI_GATEWAY_API_KEY",),
-     "AI_GATEWAY_BASE_URL"),
-    ("opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", ("OPENCODE_ZEN_API_KEY",),
-     "OPENCODE_ZEN_BASE_URL"),
-    # OpenCode Go mixes API surfaces by model (GLM/Kimi: OpenAI chat under /v1; MiniMax and
-    # Qwen 3.7: Anthropic Messages under /v1/messages). Keep the base at /v1; api_mode is per-model.
-    ("opencode-go", "OpenCode Go", "https://opencode.ai/zen/go/v1", ("OPENCODE_GO_API_KEY",),
-     "OPENCODE_GO_BASE_URL"),
-    ("kilocode", "Kilo Code", "https://api.kilo.ai/api/gateway", ("KILOCODE_API_KEY",), "KILOCODE_BASE_URL"),
-    ("huggingface", "Hugging Face", "https://router.huggingface.co/v1", ("HF_TOKEN",), "HF_BASE_URL"),
-    ("xiaomi", "Xiaomi MiMo", "https://api.xiaomimimo.com/v1", ("XIAOMI_API_KEY",), "XIAOMI_BASE_URL"),
-    ("tencent-tokenhub", "Tencent TokenHub", "https://tokenhub.tencentmaas.com/v1", ("TOKENHUB_API_KEY",),
-     "TOKENHUB_BASE_URL"),
-    ("ollama-cloud", "Ollama Cloud", DEFAULT_OLLAMA_CLOUD_BASE_URL, ("OLLAMA_API_KEY",), "OLLAMA_BASE_URL"))
+        scope=DEFAULT_NOUS_SCOPE),)
 from hermes_cli.auth_plugin_providers import PluginMirrorRegistry  # plugin rows mirrored on first read
-PROVIDER_REGISTRY: dict[str, ProviderConfig] = PluginMirrorRegistry(
-    (p.id, p) for p in (r if isinstance(r, ProviderConfig) else _api_key_provider(*r) for r in _REGISTRY_ROWS))
+PROVIDER_REGISTRY: dict[str, ProviderConfig] = PluginMirrorRegistry((p.id, p) for p in _REGISTRY_ROWS)
 # The rows above, before any plugin touches the dict.
 BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 
@@ -193,12 +114,11 @@ BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 # a plugin never observes a partially initialized auth module (CONTRACT: during discovery a plugin may
 # rely only on ``ProviderConfig`` and ``PROVIDER_REGISTRY`` from here — nothing defined below).
 from hermes_cli.config import (
-    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write)
+    atomic_config_replace, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write)
 
 # Plugin profiles (plugins/model-providers/<name>/) are mirrored into PROVIDER_REGISTRY with the
 # auth_type they declare; the mirror lives in the sibling so it can be re-run after discovery.
 from hermes_cli.auth_plugin_providers import (
-    canonical_registry_rows as _canonical_registry_rows,
     registry_lookup as _registry_lookup, sync_plugin_provider_registry)
 
 PROVIDER_REGISTRY.sync_before_first_read()  # not at import: listing providers reads config
@@ -241,46 +161,6 @@ def has_usable_secret(value: Any, *, min_length: int = 4) -> bool:
             and not _is_placeholder_shape(cleaned))
 
 
-# Known API-key prefixes per provider. Only listed providers get prefix validation; everyone else
-# is fail-open. Keeps an obviously malformed key in .env (truncated paste, wrong provider's key)
-# from silently producing opaque 401s.
-# See #93593.
-KNOWN_PROVIDER_KEY_PREFIXES: dict[str, tuple] = {
-    "openrouter": ("sk-or-",),  # all OpenRouter keys are sk-or-... (currently sk-or-v1-)
-}
-
-
-def _matches_key_prefix(provider_id: str, val: str) -> bool:
-    """True when *val* starts with one of *provider_id*'s declared key prefixes (False when the
-    provider declares none)."""
-    return val.startswith(KNOWN_PROVIDER_KEY_PREFIXES.get(provider_id, ()))
-
-
-def looks_like_openrouter_key(value: Any) -> bool:
-    """True when *value* carries an OpenRouter key prefix. OPENAI_API_KEY is a legacy home for an
-    OpenRouter key, so only a value shaped like one may be read as an OpenRouter credential: a real
-    OpenAI key must never be auto-routed to, or sent to, openrouter.ai."""
-    return _matches_key_prefix("openrouter", str(value or "").strip())
-
-
-def _usable_declared_secret(provider_id: str, value: Any, source: str) -> Optional[str]:
-    """*value* stripped when it is a usable, prefix-valid secret; None (after warning on a provable
-    prefix mismatch, so it never shadows a later credential source) otherwise. Providers without a
-    declared prefix are fail-open."""
-    val = str(value or "").strip()
-    if not has_usable_secret(val):
-        return None
-    prefixes = KNOWN_PROVIDER_KEY_PREFIXES.get(provider_id)
-    if prefixes and not _matches_key_prefix(provider_id, val):
-        logger.warning(
-            "Ignoring %s for provider %r: value does not match the expected key "
-            "prefix (%s). Falling back to the next credential source. Fix or "
-            "remove the malformed key to silence this warning.",
-            source, provider_id, " or ".join(prefixes))
-        return None
-    return val
-
-
 def _model_level_key_env(provider_id: str) -> str:
     """``model.key_env`` when config.yaml's main model targets *provider_id*, else ``""``.
 
@@ -315,14 +195,9 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
     # model.key_env → $HERMES_HOME/.env while keeping model.provider on the registry id, so the
     # pointer must be honored here or the UI-saved key is silently ignored (#106336).
     key_env = _model_level_key_env(provider_id)
-    if key_env:
-        val = _usable_declared_secret(provider_id, get_env_value_prefer_dotenv(key_env), key_env)
-        if val:
-            return val, key_env
-
-    for env_var in pconfig.api_key_env_vars:
-        val = _usable_declared_secret(provider_id, get_env_value_prefer_dotenv(env_var), env_var)
-        if val:
+    for env_var in ((key_env,) if key_env else ()) + tuple(pconfig.api_key_env_vars):
+        val = str(get_env_value_prefer_dotenv(env_var) or "").strip()
+        if has_usable_secret(val):
             return val, env_var
     return "", ""
 
@@ -654,6 +529,7 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         raw.setdefault("providers", {})
         if isinstance(raw.get("providers"), dict):
             _migrate_stale_nous_portal_url(raw["providers"])
+        _log_removed_provider_credentials(raw, auth_file)
         return raw
 
     if isinstance(raw, dict) and isinstance(raw.get("systems"), dict):  # legacy "systems" format
@@ -662,6 +538,17 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         return {**_empty_auth_store(), "providers": providers,
                 "active_provider": "nous" if providers else None}
     return _empty_auth_store()
+
+
+def _log_removed_provider_credentials(store: dict[str, Any], auth_file: Path) -> None:
+    """Credentials stored for a removed provider stay on disk and are ignored; say so once per load.
+    ``nous`` is the kept identity, not a model provider, so its block is not named."""
+    from hermes_cli.removed_routes import is_removed_provider
+    found = sorted({
+        str(pid) for section in (store.get("providers"), store.get("credential_pool")) if isinstance(section, dict)
+        for pid in section if pid != "nous" and is_removed_provider(pid)})
+    if found:
+        logger.info("auth: ignoring stored credentials for removed provider(s) %s in %s", ", ".join(found), auth_file)
 
 
 def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **dump_kwargs: Any) -> None:
@@ -815,7 +702,7 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
     normalized = (provider_id or "").strip().lower()
     if not normalized:
         return False
-    if normalized in {"auto", "openrouter", "custom", "moa"} or normalized.startswith("custom:"):
+    if normalized in {"auto", "custom", "moa"} or normalized.startswith("custom:"):
         return True
     try:
         resolve_provider(normalized)
@@ -958,19 +845,9 @@ def _env_secret(name: str) -> bool:
 
 
 def _explicit_env_credentials_present(normalized: str) -> bool:
-    """True when the user has pasted an explicit credential env var for *normalized*.
-
-    Falls back to the models.dev ``ProviderDef`` (same shape) for non-registry providers such as
-    openrouter."""
+    """True when the user has pasted an explicit credential env var for *normalized*."""
     pconfig = PROVIDER_REGISTRY.get(normalized)
-    if pconfig is None:
-        from hermes_cli.providers import get_provider
-        pconfig = get_provider(normalized)
-        if not pconfig:
-            return False
-    if pconfig.auth_type == "api_key":
-        return any(_env_secret(v) for v in pconfig.api_key_env_vars)
-    return False
+    return bool(pconfig and pconfig.auth_type == "api_key" and any(_env_secret(v) for v in pconfig.api_key_env_vars))
 
 
 # Ordered explicit-configuration checks: ``(check, best_effort)``. Best-effort checks treat an
@@ -1020,7 +897,7 @@ def clear_provider_auth(provider_id: Optional[str] = None) -> bool:
 
 def deactivate_provider() -> None:
     """Clear active_provider without deleting credentials: used when the user switches to a non-OAuth
-    provider (OpenRouter, custom) so auto-resolution doesn't keep picking the OAuth provider."""
+    provider (custom) so auto-resolution doesn't keep picking the OAuth provider."""
     with _auth_store_lock():
         auth_store = _load_auth_store()
         auth_store["active_provider"] = None
@@ -1030,56 +907,12 @@ def deactivate_provider() -> None:
 # ── Provider Resolution — picks which provider to use ───────────────────────────────────────────────
 
 
-def _refuse_env_adoption_if_config_corrupt() -> None:
-    """Refuse env-key auto-adoption of openrouter while config.yaml is corrupt.
-
-    A corrupt config loads as ``DEFAULT_CONFIG`` (no ``model.provider``), so the env sniff would
-    silently adopt the PAID openrouter provider over whatever the broken config really names.
-    Fires ONLY on the auto path and clears itself once the file parses again."""
-    try:
-        from hermes_cli.config_read_errors import get_active_config_parse_failure
-        err = get_active_config_parse_failure()
-        if not err:
-            return
-        path = get_config_path()
-    except Exception as e:
-        logger.debug("Could not probe config parse-failure state: %s", e)
-        return
-    raise AuthError(
-        f"config.yaml at {path} is corrupt ({err}) — refusing to auto-select "
-        f"an inference provider from environment keys. Fix the YAML (a backup "
-        f"was saved next to it) or run hermes setup.",
-        code="corrupt_config")
-
-
 # Provider aliases accepted by resolve_provider(). Plugin-declared aliases
 # (plugins/model-providers/<name>/) are layered on at call time; this hardcoded
 # table remains authoritative for existing names.
 _PROVIDER_ALIASES: dict[str, str] = {
-    "glm": "zai", "z-ai": "zai", "z.ai": "zai", "zhipu": "zai",
-    "google": "gemini", "google-gemini": "gemini", "google-ai-studio": "gemini",
-    "x-ai": "xai", "x.ai": "xai", "grok": "xai",
-    "kimi": "kimi-coding", "kimi-for-coding": "kimi-coding", "moonshot": "kimi-coding",
-    "kimi-cn": "kimi-coding-cn", "moonshot-cn": "kimi-coding-cn",
-    "step": "stepfun", "stepfun-coding-plan": "stepfun",
-    "arcee-ai": "arcee", "arceeai": "arcee",
-    "gmi-cloud": "gmi", "gmicloud": "gmi",
-    "actual-computer": "actual", "actualcomputer": "actual", "aci": "actual",
-    "minimax-china": "minimax-cn", "minimax_cn": "minimax-cn",
-    "alibaba_coding": "alibaba-coding-plan", "alibaba-coding": "alibaba-coding-plan",
-    "alibaba_coding_plan": "alibaba-coding-plan",
-    "aigateway": "ai-gateway", "vercel": "ai-gateway", "vercel-ai-gateway": "ai-gateway",
-    "opencode": "opencode-zen", "zen": "opencode-zen",
-    "qwen-portal": "qwen-oauth", "qwen-cli": "qwen-oauth", "qwen-oauth": "qwen-oauth",
-    "hf": "huggingface", "hugging-face": "huggingface", "huggingface-hub": "huggingface",
-    "mimo": "xiaomi", "xiaomi-mimo": "xiaomi",
-    "tencent": "tencent-tokenhub", "tokenhub": "tencent-tokenhub",
-    "tencent-cloud": "tencent-tokenhub", "tencentmaas": "tencent-tokenhub",
-    "go": "opencode-go", "opencode-go-sub": "opencode-go",
-    "kilo": "kilocode", "kilo-code": "kilocode", "kilo-gateway": "kilocode",
     # Local server aliases — route through the generic custom provider
-    "local": "custom", "vllm": "custom",
-    "ollama_cloud": "ollama-cloud"}
+    "local": "custom", "vllm": "custom"}
 
 
 def _plugin_aliases() -> dict[str, str]:
@@ -1095,56 +928,10 @@ def _plugin_aliases() -> dict[str, str]:
     return aliases
 
 
-def _scoped_key_env_reader() -> Callable[[str], str]:
-    """Scope-aware key reader for provider auto-detection.
-
-    Under multiplex a secondary profile's keys live only in its secret scope, not os.environ. Catch
-    ONLY ImportError: any other auxiliary_client failure must propagate rather than silently
-    falling back to os.getenv (a traceless fail-open)."""
-    try:
-        # Scope-aware key reads: under multiplex a secondary profile's API keys live only in its secret
-        # scope, not os.environ — a bare getenv here would find nothing and auto-resolution would report "No
-        # LLM provider configured" for every secondary profile (same class as #86905).
-        from agent.auxiliary_client import _scoped_key_env
-        return _scoped_key_env
-    except ImportError:
-        logger.warning(
-            "agent.auxiliary_client unavailable (%s); provider auto-detection "
-            "will read keys from the process environment only — under "
-            "multiplex, secondary profiles may report 'No LLM provider'.",
-            "import failed")
-        return lambda name: os.getenv(name) or ""
-
-
-def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
-    """True when an OpenRouter credential exists via env key."""
-    if has_usable_secret(scoped_key_env("OPENROUTER_API_KEY")):
-        return True
-    # OPENAI_API_KEY counts only when it holds an OpenRouter-shaped key (legacy home); a real OpenAI
-    # key is never shipped to OpenRouter.
-    legacy_key = scoped_key_env("OPENAI_API_KEY")
-    return has_usable_secret(legacy_key) and looks_like_openrouter_key(legacy_key)
-
-
-def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optional[str]:
-    """auth.json ``active_provider`` when it is a registry provider that reports logged in."""
-    try:
-        _maybe = _load_auth_store().get("active_provider")
-        if _maybe == "nous":
-            from hermes_cli.anon_auth import free_inference_active, has_guest
-            if has_guest() and (skip_free_tier or not free_inference_active()):
-                return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and get_auth_status(_maybe).get("logged_in"):
-            return _maybe
-    except Exception as e:
-        logger.debug("Could not pre-read active auth provider: %s", e)
-    return None
-
-
 def _config_model_provider() -> tuple[Any, Optional[str]]:
     """``(model_cfg, provider)`` from config.yaml when ``model.provider`` names a registry provider
     or a custom OpenAI-compatible endpoint (``custom``, ``custom:<name>``, ``vllm``/``local``).
-    A ``model.provider: openrouter`` pin and a bare ``providers:`` entry name are explicit intent too.
+    A bare ``providers:`` entry name is explicit intent too.
 
     The normal chat/gateway path resolves config.provider upstream in resolve_requested_provider();
     this is the safety net for the direct ``resolve_provider("auto")`` callers. A configured custom
@@ -1160,9 +947,7 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
         provider = _plugin_aliases().get(provider, provider)
         if provider == "custom" or provider.startswith("custom:"):
             return model_cfg, "custom"
-        # openrouter is absent from PROVIDER_REGISTRY on purpose, so it needs its own rung (#109397);
-        # a non-openrouter base_url under it is a deliberate mirror (#10622), not a contradiction.
-        if provider == "openrouter" or provider in PROVIDER_REGISTRY:
+        if provider in PROVIDER_REGISTRY:
             return model_cfg, provider
         # Bare ``providers:`` name (the ``custom:<name>`` intent spelled without the prefix); reuse the
         # runtime's own lookup so disabled / endpoint-less entries stay excluded.
@@ -1183,67 +968,25 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
         return None, None
 
 
-# A profile with ``ambient_credentials`` reads tokens commonly present for other purposes (repo/tool
-# access) that must not hijack inference, so it is never auto-selected from env.
-
-
 def _credential_profile(provider_id: str) -> Any:
     """The provider's registered profile (credential seams), or None."""
     from providers import get_provider_profile
     return get_provider_profile(provider_id)
 
 
-def _env_key_auto_detected(
-    scoped_key_env: Callable[[str], str], oauth_active: Optional[str]) -> Optional[str]:
-    """First registry api_key provider (registry order) with a usable env key, warning when it
-    preempts a logged-in OAuth provider so a stale key in ~/.hermes/.env never switches silently."""
-    from providers import list_providers
-
-    ambient = {p.name for p in list_providers() if p.ambient_credentials}  # never per-pid lookups: a miss walks the ladder
-    for pid, pconfig in _canonical_registry_rows():
-        if pconfig.auth_type != "api_key" or pid in ambient:
-            continue
-        for env_var in pconfig.api_key_env_vars:
-            if has_usable_secret(scoped_key_env(env_var)):
-                if oauth_active and oauth_active != pid:
-                    logger.warning(
-                        # An exported API key now wins over a logged-in OAuth provider (the #29285 fix).
-                        # Surface that so a user who deliberately uses OAuth but has a stale key in
-                        # ~/.hermes/.env isn't silently switched without knowing why.
-                        "Provider resolved to %r via %s, preempting your "
-                        "logged-in OAuth provider %r. If you meant to use the "
-                        "OAuth login, unset %s or set `model.provider` "
-                        "explicitly.",
-                        pid, env_var, oauth_active, env_var)
-                return pid
-    return None
-
-
 def resolve_provider(
     requested: Optional[str] = None,
     *,
     explicit_api_key: Optional[str] = None,
-    explicit_base_url: Optional[str] = None,
-    skip_free_tier: bool = False) -> str:
+    explicit_base_url: Optional[str] = None) -> str:
     """Determine which inference provider to use.
 
-    "auto" priority (explicit intent beats a stale OAuth login): 1. CLI api_key/base_url ->
-    "openrouter"; 2. config.yaml ``model.provider``; 3. OPENROUTER_API_KEY (or an sk-or- key in
-    OPENAI_API_KEY) -> "openrouter"; 4. provider env keys; 5. auth.json ``active_provider``;
-    6. Nous free tier when a claimed guest exists on the desktop's local backend (never created here);
-    7. AuthError(no_provider_configured).
-
-    ``skip_free_tier`` hides rungs 5-for-a-free-tier-identity and 6: the boot bootstrap asks
-    "what would carry inference if the free tier did not exist?" to decide whether a fresh identity
-    may become ``active_provider``.
-
-    1. 3. 4. 5. Provider-specific API keys (GLM, Kimi, MiniMax, ...) -> that provider 7. 8. Error (no
-    provider configured) See #29285.
-    """
+    "auto" is config.yaml ``model.provider`` (a registry provider or a custom endpoint), else magpie;
+    one-off CLI creds always mean magpie."""
     normalized = (requested or "auto").strip().lower()
     normalized = _plugin_aliases().get(normalized, normalized)
 
-    if normalized in ("openrouter", "custom") or _registry_lookup(normalized) is not None:
+    if normalized == "custom" or _registry_lookup(normalized) is not None:
         return normalized
     if normalized != "auto":
         from hermes_cli.auth_error_copy import unknown_provider_hint
@@ -1251,54 +994,9 @@ def resolve_provider(
         tail = (f"\n\n{hint}" if hint else " Check 'hermes model' for available providers, "
                 "or run 'hermes doctor' to diagnose config issues.")
         raise AuthError(f"Unknown provider '{normalized}'." + tail, code="invalid_provider")
-
-    if explicit_api_key or explicit_base_url:  # one-off CLI creds always mean openrouter/custom
-        return "openrouter"
-
-    _model_cfg, cfg_provider = _config_model_provider()
-    if cfg_provider:
-        return cfg_provider
-
-    _scoped_key_env = _scoped_key_env_reader()
-    if _openrouter_auto_detected(_scoped_key_env):
-        _refuse_env_adoption_if_config_corrupt()
-        return "openrouter"
-
-    # Determined up front so the env-key tier can warn when an exported key preempts it; the actual
-    # OAuth fallback still happens after the env-key tier.
-    _oauth_active = _logged_in_oauth_active_provider(skip_free_tier=skip_free_tier)
-    env_pid = _env_key_auto_detected(_scoped_key_env, _oauth_active)
-    if env_pid:
-        return env_pid
-
-    # Logged-in OAuth provider is a LAST-RESORT fallback (it used to sit above the env/config
-    # checks, so a stale login silently overrode explicit intent).
-    # Logged-in OAuth provider (auth.json `active_provider`) — a LAST-RESORT fallback, chosen only when the
-    # user expressed no other preference above. Demoted here so explicit intent always wins. See #29285.
-    if _oauth_active:
-        if isinstance(_model_cfg, dict) and _model_cfg and not _model_cfg.get("provider"):
-            logger.warning(
-                "Provider resolved to logged-in OAuth provider %r because "
-                "config.yaml `model` has no `provider` key. If you meant a "
-                "different provider, set `model.provider` explicitly.",
-                _oauth_active)
-        return _oauth_active
-
-    # Nous free tier, when this guest claimed the welcome trial and this is the desktop's local
-    # backend (``anon_auth.free_inference_active``). The rung never CREATES the identity:
-    # only the desktop's trial claim does (welcome_trial), so provider resolution stays free of network.
-    if not skip_free_tier:
-        try:
-            from hermes_cli.anon_auth import free_inference_active
-            if free_inference_active():
-                return "nous"
-        except Exception as exc:
-            logger.debug("free tier check during provider resolution skipped: %s", exc)
-    from hermes_constants import display_hermes_home
-    raise AuthError(
-        "Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, or type `/login` in chat. "
-        f"(Advanced: put an API key such as OPENROUTER_API_KEY in {display_hermes_home()}/.env.)",
-        code="no_provider_configured")
+    if explicit_api_key or explicit_base_url:
+        return "magpie"
+    return _config_model_provider()[1] or "magpie"
 
 
 # ── Timestamp / TTL helpers ─────────────────────────────────────────────────────────────────────────
@@ -1533,9 +1231,6 @@ class OAuthProviderFlow:
     resolve_fn: str
     status_fn: str
     terminal_refresh_codes: frozenset[str] = frozenset()  # retrying the same refresh token cannot succeed
-    # ``hermes logout`` with no active provider falls back to config.yaml ``model.provider`` only
-    # for providers whose credentials live in auth.json.
-    logout_from_config: bool = False
 
     def resolve(self, **kwargs: Any) -> dict[str, Any]:
         return globals()[self.resolve_fn](**kwargs)
@@ -1559,9 +1254,7 @@ _NOUS_AUTH_MISSING_CODES = frozenset({
 OAUTH_PROVIDER_FLOWS: dict[str, OAuthProviderFlow] = {
     "nous": OAuthProviderFlow(
         "nous", "resolve_nous_runtime_credentials", "get_nous_auth_status",
-        terminal_refresh_codes=_OAUTH_GRANT_DEAD_CODES | _NOUS_AUTH_MISSING_CODES, logout_from_config=True),
-    "qwen-oauth": OAuthProviderFlow(
-        "qwen-oauth", "resolve_qwen_runtime_credentials", "get_qwen_auth_status"),
+        terminal_refresh_codes=_OAUTH_GRANT_DEAD_CODES | _NOUS_AUTH_MISSING_CODES),
 }
 
 
@@ -1574,37 +1267,19 @@ _is_terminal_nous_refresh_error = partial(_is_terminal_refresh_error, provider="
 
 
 def _provider_env_base_url(pconfig: ProviderConfig) -> str:
-    if pconfig.id == "actual":
-        from hermes_cli.providers import normalize_provider
-
-        model = read_raw_config().get("model")
-        if isinstance(model, dict) and normalize_provider(str(model.get("provider") or "")) == "actual":
-            configured_url = str(model.get("base_url") or "").strip()
-            if configured_url:
-                return configured_url
     return os.getenv(pconfig.base_url_env_var, "").strip() if pconfig.base_url_env_var else ""
 
 
 def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for API-key providers (z.ai, Kimi, MiniMax)."""
+    """Status snapshot for API-key providers (magpie)."""
     pconfig = _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "api_key":
         return {"configured": False}
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
-    env_url = _provider_env_base_url(pconfig)
-    if provider_id in {"kimi-coding", "kimi-coding-cn"}:
-        base_url = _resolve_kimi_base_url(api_key, pconfig.inference_base_url, env_url)
-    else:
-        base_url = env_url or pconfig.inference_base_url
-    actual_local_noauth = False
-    if provider_id == "actual":
-        base_url = normalize_actual_base_url(base_url)
-        actual_local_noauth = not api_key and is_actual_local_base_url(base_url)
-    configured = bool(api_key) or actual_local_noauth
+    configured = bool(api_key)
     return {  # logged_in mirrors configured for compat with the OAuth status shape
-        "configured": configured, "provider": provider_id, "name": pconfig.name,
-        "key_source": key_source or ("local-offline" if actual_local_noauth else ""),
-        "base_url": base_url, "logged_in": configured}
+        "configured": configured, "provider": provider_id, "name": pconfig.name, "key_source": key_source,
+        "base_url": _provider_env_base_url(pconfig) or pconfig.inference_base_url, "logged_in": configured}
 
 
 def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
@@ -1630,19 +1305,6 @@ _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {"api_key": "get_api_key_provider_status"}
 
 
-def _default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:
-    return env_url.rstrip("/") if env_url else default
-
-
-# Providers whose runtime base URL is not simply env-override-or-registry-default:
-# ``(api_key, registry_default, env_override) -> base_url``.
-_API_KEY_BASE_URL_RESOLVERS: dict[str, Callable[[str, str, str], str]] = {
-    "kimi-coding": _resolve_kimi_base_url,
-    "kimi-coding-cn": _resolve_kimi_base_url,
-    "zai": _resolve_zai_base_url,
-    "actual": lambda *a: normalize_actual_base_url(_default_api_key_base_url(*a))}
-
-
 def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
     """Resolve API key and base URL for an API-key provider."""
     pconfig = _registry_lookup(provider_id)
@@ -1654,25 +1316,21 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
 
     env_url = _provider_env_base_url(pconfig)
-    resolve_url = _API_KEY_BASE_URL_RESOLVERS.get(provider_id, _default_api_key_base_url)
     profile = _credential_profile(provider_id)
     base_url = (profile.runtime_base_url(api_key=api_key, default=pconfig.inference_base_url, env_url=env_url)
                 if profile else None)
-    base_url = resolve_url(api_key, pconfig.inference_base_url, env_url) if base_url is None else base_url
+    if base_url is None:
+        base_url = env_url.rstrip("/") if env_url else pconfig.inference_base_url
     # An API-key provider must never hand back an empty base URL (a set-but-empty
     # <PROVIDER>_BASE_URL env override otherwise wedges chat inference).
     if not _nonempty_str(base_url):
         base_url = pconfig.inference_base_url
-
-    if not api_key and provider_id == "actual" and is_actual_local_base_url(base_url):
-        api_key = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER
-        key_source = key_source or "local-offline"
     return {
         "provider": provider_id, "api_key": api_key, "base_url": base_url.rstrip("/"),
         "source": key_source or "default"}
 
 
-# ── CLI Commands — login / logout ───────────────────────────────────────────────────────────────────
+# ── CLI Commands — logout ───────────────────────────────────────────────────────────────────
 
 def _update_config_for_provider(
     provider_id: str, inference_base_url: str, default_model: Optional[str] = None,
@@ -1722,64 +1380,13 @@ def _update_config_for_provider(
     return config_path
 
 
-def _get_config_provider() -> Optional[str]:
-    """Return model.provider from config.yaml, normalized, if present."""
-    try:
-        config = read_raw_config()
-    except Exception:
-        return None
-    model = config.get("model") if config else None
-    provider = model.get("provider") if isinstance(model, dict) else None
-    return (provider.strip().lower() or None) if isinstance(provider, str) else None
-
-
-def _should_reset_config_provider_on_logout(provider_id: Optional[str]) -> bool:
-    """True when logout should reset model.provider (a registry provider config.yaml selects)."""
-    normalized = (provider_id or "").strip().lower()
-    return normalized in PROVIDER_REGISTRY and _get_config_provider() == normalized
-
-
-def _logout_default_provider_from_config() -> Optional[str]:
-    """Fallback logout target when auth.json has no active provider but config.yaml still selects an
-    OAuth provider (e.g. nous) — otherwise logout said "No provider is currently logged in"
-    and never reset model.provider."""
-    provider = _get_config_provider()
-    flow = OAUTH_PROVIDER_FLOWS.get(provider or "")
-    return provider if flow and flow.logout_from_config else None
-
-
-def _reset_config_provider() -> Path:
-    """Reset config.yaml provider back to auto after logout."""
-    config_path = get_config_path()
-    if not config_exists(config_path):
-        return config_path
-    require_readable_config_before_write(config_path)
-    config = read_raw_config()
-    if not config:
-        return config_path
-    model = config.get("model")
-    if isinstance(model, dict):
-        model["provider"] = "auto"
-        if "base_url" in model:
-            model["base_url"] = OPENROUTER_BASE_URL
-    atomic_config_replace(config_path, config)
-    return config_path
-
-
-def login_command(args) -> None:
-    """Deprecated: use 'hermes model' or 'hermes setup' instead."""
-    print("The 'hermes login' command has been removed.\nUse 'hermes auth' to manage credentials,\n"
-          "'hermes model' to select a provider, or 'hermes setup' for full setup.")
-    raise SystemExit(0)
-
-
 def logout_command(args) -> None:
-    """Clear auth state for a provider."""
+    """Clear auth state for a provider (``hermes auth logout nous``)."""
     provider_id = getattr(args, "provider", None)
     if provider_id and not is_known_auth_provider(provider_id):
         print(f"Unknown provider: {provider_id}")
         raise SystemExit(1)
-    target = provider_id or get_active_provider() or _logout_default_provider_from_config()
+    target = provider_id or get_active_provider()
     if not target:
         print("No provider is currently logged in.")
         return
@@ -1789,21 +1396,12 @@ def logout_command(args) -> None:
             # Free tier is not a login; there is nothing to log out of and nothing is cleared.
             print(FREE_TIER_NOT_SIGNED_IN)
             return
-    should_reset_config = _should_reset_config_provider_on_logout(target)
     provider_name = get_auth_provider_display_name(target)
-    if not (clear_provider_auth(target) or should_reset_config):
+    if not clear_provider_auth(target):
         print(f"No auth state found for {provider_name}.")
         return
     if target == "nous":
         # A profile logout must not be re-adopted from the cross-profile store on the next boot.
         from hermes_cli.auth_nous import _clear_shared_nous_state
         _clear_shared_nous_state("logout")
-    if should_reset_config:
-        _reset_config_provider()
     print(f"Logged out of {provider_name}.")
-    if not should_reset_config:
-        print("Model provider configuration was unchanged.")
-    elif os.getenv("OPENROUTER_API_KEY"):
-        print("Hermes will use OpenRouter for inference.")
-    else:
-        print("Run `hermes model` or configure an API key to use Hermes.")

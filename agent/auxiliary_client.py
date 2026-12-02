@@ -1,10 +1,8 @@
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
-Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
-direct API-key providers → None. Vision auto chain: main
-provider (if a supported vision backend) → OpenRouter → Nous → custom.
-``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. HTTP 402 in
-call_llm() falls through the chain.
+Text auto chain: the main provider+model (an unset main provider is magpie), then the configured
+fallback policy → None. Vision auto chain: the main provider (if a supported vision backend), then
+``_VISION_AUTO_PROVIDER_ORDER``. HTTP 402 in call_llm() falls through the fallback chain.
 """
 
 import contextlib
@@ -123,7 +121,7 @@ from agent.auxiliary_health import (
 from agent.auxiliary_unavailable import (
     AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
     nous_credential_failure_detail, record_nous_credential_failure)
-from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key
+from hermes_constants import hermes_home_key
 from utils import base_url_host_matches, base_url_hostname, base_url_origin, env_float, is_truthy_value, model_forces_max_completion_tokens, normalize_proxy_env_vars
 
 logger = logging.getLogger(__name__)
@@ -784,10 +782,6 @@ def _resolve_provider_vision_default(provider: str) -> Optional[str]:
         return None
 
 
-# Endpoints that reject image input: vision auto-detect skips these to the aggregator chain
-# instead of returning a client that 404s (Kimi Coding Plan Anthropic wire has no image_in).
-_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding", "kimi-coding-cn"})
-
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
     "HTTP-Referer": "https://hermes-agent.nousresearch.com",
@@ -816,33 +810,9 @@ def _apply_user_default_headers(headers: dict | None) -> dict | None:
     return merged or headers
 
 
-def build_or_headers(or_config: dict | None = None) -> dict:
-    """OpenRouter headers, plus response-cache headers when enabled.
-
-    Precedence env > config > default: ``HERMES_OPENROUTER_CACHE`` overrides
-    ``openrouter.response_cache``; ``HERMES_OPENROUTER_CACHE_TTL`` (1-86400 s) overrides
-    ``openrouter.response_cache_ttl``. ``or_config=None`` reads from disk.
-    """
-    headers = dict(_OR_HEADERS_BASE)
-    if or_config is None:
-        try:
-            from hermes_cli.config import load_config_readonly
-            or_config = load_config_readonly().get("openrouter", {})
-        except Exception:
-            or_config = {}
-    env_cache = os.environ.get("HERMES_OPENROUTER_CACHE", "").strip().lower()
-    if not (env_cache in {"1", "true", "yes", "on"} if env_cache else or_config.get("response_cache", False)):
-        return headers
-    headers["X-OpenRouter-Cache"] = "true"
-    env_ttl = os.environ.get("HERMES_OPENROUTER_CACHE_TTL", "").strip()
-    if env_ttl:
-        if env_ttl.isdigit() and 1 <= int(env_ttl) <= 86400:
-            headers["X-OpenRouter-Cache-TTL"] = str(int(env_ttl))
-    else:
-        ttl = or_config.get("response_cache_ttl", 300)
-        if isinstance(ttl, (int, float)) and 1 <= ttl <= 86400:
-            headers["X-OpenRouter-Cache-TTL"] = str(int(ttl))
-    return headers
+def build_or_headers() -> dict:
+    """OpenRouter app-attribution headers for a route whose host is openrouter.ai."""
+    return dict(_OR_HEADERS_BASE)
 
 
 # NVIDIA NIM cloud billing attribution; host-gated because NVIDIA_BASE_URL may be a local NIM.
@@ -875,10 +845,6 @@ def _nous_extra_body() -> dict:
 # Set at resolve time — True if the auxiliary client points to Nous Portal
 auxiliary_is_nous: bool = False
 
-# _OPENROUTER_MODEL MUST stay a :free SKU (matching the free_only warning): this lane engages
-# silently, and a paid default meant spend the user never opted into. User-configured values
-# are honored untouched (_warn_paid_lane_once fires).
-_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 _NOUS_MODEL = "google/gemini-3.6-flash"
 _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 _AUTH_JSON_PATH = get_hermes_home() / "auth.json"
@@ -918,9 +884,6 @@ def _to_openai_base_url(base_url: str) -> str:
     registry default and saved native-route configs) → ``/v1beta/openai``, its chat-completions surface.
     """
     url = str(base_url or "").strip().rstrip("/")
-    if base_url_hostname(url) == "api.actual.inc":
-        from hermes_cli.auth import normalize_actual_base_url
-        return normalize_actual_base_url(url)
     if url.endswith("/anthropic/v1"):  # the versioned spelling the Messages client accepted
         url = url[: -len("/v1")]
     if url.endswith("/anthropic"):
@@ -1061,59 +1024,6 @@ def _creds_pair(creds: dict[str, Any]) -> Optional[tuple[str, str]]:
     return api_key, base_url
 
 
-def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
-    """Try each API-key provider in PROVIDER_REGISTRY order; (client, model) or (None, None)."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, resolve_api_key_provider_credentials
-    except ImportError:
-        logger.debug("Could not import PROVIDER_REGISTRY for API-key fallback")
-        return None, None
-    from hermes_cli.auth_plugin_providers import canonical_registry_rows
-    for provider_id, pconfig in canonical_registry_rows():
-        if pconfig.auth_type != "api_key":
-            continue
-        if _is_provider_unhealthy(provider_id):
-            logger.debug("Auxiliary api-key chain: %s is unhealthy, skipping", provider_id)
-            continue
-        from providers import get_provider_profile
-        if getattr(get_provider_profile(provider_id), "ambient_credentials", False):
-            # Explicit-config gate: ambient credentials (another tool's login) must not silently become aux fallback (#114740).
-            from hermes_cli.auth import is_provider_explicitly_configured
-            if not is_provider_explicitly_configured(provider_id):
-                continue
-        model = _get_aux_model_for_provider(provider_id) or None
-        if model is None:
-            continue  # skip provider if we don't know a valid aux model
-        creds = resolve_api_key_provider_credentials(provider_id)
-        api_key = str(creds.get("api_key", "")).strip()
-        if not api_key:
-            continue
-        raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-        via = ""
-        # The session's own endpoint wins for its provider: the key was issued for that gateway, and
-        # sending it to the registry default 401s, then quarantines the provider the main model is on.
-        runtime = _normalize_main_runtime(None)
-        if runtime.get("provider") == provider_id and runtime.get("base_url"):
-            raw_base_url = runtime["base_url"].rstrip("/")
-            if isinstance(runtime.get("api_key"), str) and runtime["api_key"]:
-                api_key = runtime["api_key"]
-            via = " (session endpoint)"
-        logger.debug("Auxiliary text client: %s (%s)%s", pconfig.name, model, via)
-        base_url = _to_openai_base_url(raw_base_url)
-        if base_url_host_matches(base_url, "api.kimi.com"):
-            headers = {"User-Agent": "claude-code/0.1.0"}
-        elif base_url_host_matches(base_url, "integrate.api.nvidia.com"):
-            headers = build_nvidia_nim_headers(base_url)
-        else:
-            headers = _route_client_headers(base_url, provider_id) or _profile_default_headers(provider_id)
-        extra = {"default_headers": headers} if headers else {}
-        merged = _apply_user_default_headers(extra.get("default_headers"))
-        if merged:
-            extra["default_headers"] = merged
-        return _create_openai_client(api_key=api_key, base_url=base_url, **extra), model
-    return None, None
-
-
 def _route_client_headers(base_url: str, provider: str, *, is_vision: bool = False) -> Optional[dict]:
     from agent.provider_route_hooks import route_answer
     headers = route_answer("client_headers", provider=provider or "", base_url=base_url, has_images=is_vision)
@@ -1155,84 +1065,6 @@ def _profile_default_headers(provider: str) -> Optional[dict]:
 
 
 # Provider resolution helpers
-
-_paid_lane_warned: set = set()
-
-
-def _is_free_model(model: Optional[str]) -> bool:
-    """True when ``model`` is a free SKU (``:free`` suffix or ``stealth/`` prefix) — naming-convention trust."""
-    if not model:
-        return False
-    normalized = str(model).strip()
-    return normalized.endswith(":free") or normalized.startswith("stealth/")
-
-
-def _aux_openrouter_settings() -> tuple[bool, str]:
-    """Read (free_only, openrouter_model) from config; (False, _OPENROUTER_MODEL) on failure."""
-    try:
-        from hermes_cli.config import cfg_get, load_config_readonly
-        cfg = load_config_readonly()
-        free_only = bool(cfg_get(cfg, "auxiliary", "free_only", default=False))
-        val = cfg_get(cfg, "auxiliary", "openrouter_model")
-        model = val.strip() if isinstance(val, str) and val.strip() else _OPENROUTER_MODEL
-        return free_only, model
-    except Exception:
-        return False, _OPENROUTER_MODEL
-
-
-def _warn_paid_lane_once(model: str) -> None:
-    """Log a WARNING the first time a non-free OpenRouter model is engaged."""
-    if model in _paid_lane_warned:
-        return
-    _paid_lane_warned.add(model)
-    logger.warning(
-        "Auxiliary client: PAID lane engaged for auxiliary task — OpenRouter fallback model %r is not "
-        "a :free SKU and may incur real spend. Set auxiliary.free_only: true to restrict auxiliary "
-        "fallbacks to free models, or auxiliary.openrouter_model to a :free model.", model,
-    )
-
-
-def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, model: str | None = None,
-                    explicit_base_url: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
-    free_only, cfg_model = _aux_openrouter_settings()
-    or_model = model or cfg_model
-    if free_only and not _is_free_model(or_model):
-        logger.warning(
-            "Auxiliary client: auxiliary.free_only is enabled but the OpenRouter fallback model %r is "
-            "not a :free SKU — skipping the OpenRouter fallback. Set auxiliary.openrouter_model to a "
-            ":free model (e.g. nvidia/nemotron-3-ultra-550b-a55b:free) or disable auxiliary.free_only.",
-            or_model,
-        )
-        return None, None
-    if not _is_free_model(or_model):
-        _warn_paid_lane_once(or_model)
-    # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) is
-    # authoritative over the canonical host (#121359).
-    override_url = (explicit_base_url or "").strip().rstrip("/")
-    or_key = explicit_api_key or _scoped_key_env("OPENROUTER_API_KEY")
-    if not or_key:
-        _mark_provider_unhealthy(
-            "openrouter", ttl=60, reason=_describe_openrouter_unavailable(or_model), level=logging.DEBUG)
-        return None, None
-    logger.debug("Auxiliary client: OpenRouter")
-    return _create_openai_client(
-        api_key=or_key, base_url=override_url or OPENROUTER_BASE_URL, default_headers=build_or_headers()
-    ), or_model
-
-
-def _describe_openrouter_unavailable(model: str | None = None) -> str:
-    """Return the policy or credential reason OpenRouter was unavailable."""
-    free_only, cfg_model = _aux_openrouter_settings()
-    or_model = model or cfg_model
-    if free_only and not _is_free_model(or_model):
-        return (
-            f"auxiliary.free_only rejected non-free model {or_model!r}; "
-            "the request was skipped before provider availability checks"
-        )
-    if not _scoped_key_env("OPENROUTER_API_KEY"):
-        return "OPENROUTER_API_KEY not set"
-    return "no usable OpenRouter credentials found"
-
 
 def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
     nous = _read_nous_auth()
@@ -1824,8 +1656,7 @@ def _normalize_main_runtime(main_runtime: Optional[dict[str, Any]]) -> dict[str,
 def _get_provider_chain() -> list[tuple]:
     """Ordered provider detection chain, built at call time so ``_try_*`` patches are picked up."""
     return [
-        ("openrouter", _try_openrouter), ("nous", _try_nous),
-        ("local/custom", _try_custom_endpoint), ("api-key", _resolve_api_key_provider),
+        ("nous", _try_nous), ("local/custom", _try_custom_endpoint),
     ]
 
 
@@ -1837,7 +1668,7 @@ _aux_unhealthy_logged_at: dict[Any, float] = {}
 _aux_unhealthy_reason: dict[Any, str] = {}
 # resolved_provider / explicit-config names → chain labels.
 _AUX_UNHEALTHY_LABEL_ALIASES = {
-    "openrouter": "openrouter", "nous": "nous", "custom": "local/custom",
+    "nous": "nous", "custom": "local/custom",
     "local/custom": "local/custom",
 }
 
@@ -2236,9 +2067,7 @@ def _evict_cached_client_instance(target: Any) -> bool:
 
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
 _PROVIDER_BY_HOST = (
-    ("openrouter.ai", "openrouter"),
     ("inference-api.nousresearch.com", "nous"),
-    ("api.kimi.com", "kimi-coding"),
 )
 _AUTH_REFRESH_PROVIDER_BY_HOST = (
     ("inference-api.nousresearch.com", "nous"),
@@ -2723,8 +2552,8 @@ def _try_payment_fallback(
     """Try the auto-detection chain after a payment/credit or connection error, skipping the failed
     provider (and the main-provider path when it maps to the same backend). Returns (client, model, label) or (None, None, "")."""
     skip = failed_provider.lower().strip()
-    # The SESSION's provider decides whether discovery is allowed: a live `/model qwen-oauth` session
-    # over a persisted ``provider: auto`` is a selection, so the disk value alone is not the answer.
+    # The SESSION's provider decides whether discovery is allowed: a live `/model` session over a
+    # persisted ``provider: auto`` is a selection, so the disk value alone is not the answer.
     main_provider = _normalize_main_runtime(main_runtime).get("provider") or _read_main_provider()
     if not _discovery_chain_allowed(main_provider, task):
         return None, None, ""
@@ -2793,7 +2622,7 @@ def _try_main_agent_model_fallback(
     if not main_provider or not main_model or main_provider.lower() in {"auto", ""}:
         return None, None, ""
     if task == "vision" and (
-            main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
+            not _main_model_supports_vision(main_provider, main_model)):
         # Same capability gate as the auto-route (_vision_main_provider_client): handing an image to a
         # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
@@ -3038,6 +2867,8 @@ def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[st
     """Step-1 target: (provider, model, base_url, api_key, api_mode) of the main runtime, after the
     fast-model opt-in and the MoA aggregator substitution."""
     main_provider = str(runtime.get("provider", "") or _read_main_provider() or "")
+    if main_provider in {"auto", ""}:  # "auto" is magpie: aux runs on the main magpie route
+        main_provider = "magpie"
     main_model = str(runtime.get("model") or _read_main_model() or "")
     runtime_base_url = str(runtime.get("base_url") or "")
     runtime_api_key = runtime.get("api_key", "")
@@ -3112,8 +2943,7 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
     """The built-in discovery chain is a convenience for installs with NO selected main provider.
     Once the user picked one, every auxiliary route must be a provider they configured (main,
     ``auxiliary.<task>``, ``fallback_providers``); guessing "whatever else is logged in" bills an
-    account they never pointed this session at (Qwen OAuth session with a dead token → every
-    compression silently charged to a Nous Portal balance)."""
+    account they never pointed this session at."""
     if (main_provider or "").strip().lower() in {"", "auto"}:
         return True
     logger.warning(
@@ -3124,7 +2954,7 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
 
 
 def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
-    """Step 3: hardcoded aggregator/fallback chain, skipping unhealthy providers."""
+    """Step 3: the custom-endpoint fallback chain, skipping unhealthy providers."""
     tried = []
     for label, try_fn in _get_provider_chain():
         candidate_base_url = _custom_health_base_url(label)
@@ -3143,7 +2973,7 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
         tried.append(label)
     logger.warning("Auxiliary auto-detect: no provider available (tried: %s). "
                    "Compression, summarization, and memory flush will not work. "
-                   "Set OPENROUTER_API_KEY or configure a local model in config.yaml.", ", ".join(tried))
+                   "Point LINA at magpie with `hermes model`.", ", ".join(tried))
     return None, None, ""
 
 
@@ -3151,10 +2981,9 @@ def _resolve_auto_route(
     main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None
 ) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
-    main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
-    per-task overrides still win); (2) configured fallback policy — task chain, then the main agent's
-    top-level chain; (3) OpenRouter → Nous → custom → API-key providers, only with no policy
-    and no working main client."""
+    main model, regardless of provider type ("auto" means "my main model for side tasks too", and an
+    unset main provider is magpie; explicit per-task overrides still win); (2) configured fallback
+    policy — task chain, then the main agent's top-level chain."""
     global auxiliary_is_nous
     auxiliary_is_nous = False  # Reset — _try_nous() will set True if it wins
     runtime = _normalize_main_runtime(main_runtime)
@@ -3281,31 +3110,6 @@ def _log_once_debug(seen: set, key: Any, msg: str, *args: Any) -> None:
         logger.debug(msg, *args)
 
 
-def _is_actual_auxiliary_route(req: _ResolveRequest, base_url: str) -> bool:
-    from hermes_cli.auth import normalize_actual_base_url
-    from hermes_cli.providers import is_actual_route
-    from hermes_cli.route_identity import normalize_route_base_url
-
-    if is_actual_route(req.provider, base_url):
-        return True
-    runtime = _normalize_main_runtime(req.main_runtime)
-    return bool(
-        base_url
-        and is_actual_route(runtime.get("provider", ""), runtime.get("base_url", ""))
-        and normalize_route_base_url(normalize_actual_base_url(base_url))
-        == normalize_route_base_url(
-            normalize_actual_base_url(runtime.get("base_url", ""))
-        )
-    )
-
-
-def _tag_actual_route(req: _ResolveRequest, client_obj: Any, base_url_str: str = "") -> Any:
-    """Tag a client on the Actual route with its effective provider; other clients pass through."""
-    if _is_actual_auxiliary_route(req, base_url_str):
-        client_obj._hermes_aux_effective_provider = "actual"
-    return client_obj
-
-
 def _route_client(req: _ResolveRequest, client_obj: Any, final_model_str: Optional[str]) -> _ResolveResult:
     """Return (client, model), converting to the async wrapper when ``req.async_mode``."""
     if req.async_mode:
@@ -3327,11 +3131,11 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     if client is None:
         return None, None
     model = req.model
-    # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
+    # A vendor-prefixed model override won't work on a provider with bare ids (e.g. a local
     # server); drop it for the provider's default.
     if model and "/" in model and resolved and "/" not in resolved:
-        logger.debug("Dropping OpenRouter-format model %r for non-OpenRouter "
-                     "auxiliary provider (using %r instead)", model, resolved)
+        logger.debug("Dropping vendor-prefixed model %r for an auxiliary provider with bare ids "
+                     "(using %r instead)", model, resolved)
         model = None
     routed_client, routed_model = _route_client(req, client, model or resolved)
     if routed_client is not None and effective_provider:
@@ -3341,17 +3145,6 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
             logger.debug("Auxiliary client %s cannot retain effective provider %s",
                          type(routed_client).__name__, effective_provider)
     return routed_client, routed_model
-
-
-def _resolve_openrouter_branch(req: _ResolveRequest) -> _ResolveResult:
-    """OpenRouter."""
-    client, default = _try_openrouter(explicit_api_key=req.explicit_api_key, model=req.model,
-                                      explicit_base_url=req.explicit_base_url)
-    if client is None:
-        logger.warning("resolve_provider_client: openrouter requested but %s",
-                       _describe_openrouter_unavailable(model=req.model))
-        return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
 
 
 def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -3401,9 +3194,6 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
     if custom_base and custom_key:
-        if _is_actual_auxiliary_route(req, custom_base):
-            from hermes_cli.auth import normalize_actual_base_url
-            custom_base = normalize_actual_base_url(custom_base)
         final_model = _normalize_resolved_model(
             model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
         )
@@ -3415,15 +3205,10 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
-        client = _tag_actual_route(req, client, custom_base)
         return _route_client(req, client, final_model)
-    # Try custom first, then API-key providers.
-    for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
-        client, default = try_fn()
-        if client is not None:
-            final_model = _normalize_resolved_model(model or default, provider)
-            client = _tag_actual_route(req, client, str(getattr(client, "base_url", "") or ""))
-            return _route_client(req, client, final_model)
+    client, default = _try_custom_endpoint()
+    if client is not None:
+        return _route_client(req, client, _normalize_resolved_model(model or default, provider))
     logger.warning("resolve_provider_client: custom/main requested but no endpoint credentials found")
     return None, None
 
@@ -3466,12 +3251,7 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         logger.warning("resolve_provider_client: named custom provider %r has no resolvable "
                        "api_key — request will be sent with placeholder no-key-required "
                        "and will 401 on auth-required endpoints", custom_entry.get("name") or provider)
-    # Actual's wire protocol takes precedence over persisted task/provider modes.
     entry_api_mode = (req.api_mode or custom_entry.get("api_mode") or "").strip()
-    if _is_actual_auxiliary_route(req, custom_base):
-        from hermes_cli.auth import normalize_actual_base_url
-        custom_base = normalize_actual_base_url(custom_base)
-        entry_api_mode = "chat_completions"
     if not custom_base:
         logger.warning("resolve_provider_client: named custom provider %r has no base_url", provider)
         return None, None
@@ -3494,7 +3274,6 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
     logger.debug("resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
                  provider, final_model, entry_api_mode or "chat_completions")
     client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
-    client = _tag_actual_route(req, client, custom_base)
     return _route_client(req, client, final_model)
 
 
@@ -3533,21 +3312,13 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
     if req.explicit_base_url:
         raw_base_url = req.explicit_base_url.strip().rstrip("/")
-    if provider == "actual":
-        with contextlib.suppress(Exception):
-            from hermes_cli.auth import (
-                ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, is_actual_local_base_url, normalize_actual_base_url
-            )
-            raw_base_url = normalize_actual_base_url(raw_base_url)
-            if not api_key and is_actual_local_base_url(raw_base_url):
-                api_key = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER
     if not api_key:
         logger.debug("resolve_provider_client: provider %s has no API key configured (tried: %s)",
                      provider, ", ".join(pconfig.api_key_env_vars))
         return None, None
     base_url = _to_openai_base_url(raw_base_url)
     # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
-    if req.explicit_base_url and provider != "actual":
+    if req.explicit_base_url:
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
     final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
     # Consulted before the built-in OpenAI client so a registered native transport wins (#112384).
@@ -3557,7 +3328,6 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         return _route_client(req, profile_client, final_model)
     headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
-    client = _tag_actual_route(req, client, raw_base_url)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return _route_client(req, client, final_model)
 
@@ -3595,7 +3365,6 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
 # providers → PROVIDER_REGISTRY (order preserved from the original if-chain).
 _EXPLICIT_PROVIDER_BRANCHES: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {
     "auto": _resolve_auto_branch,
-    "openrouter": _resolve_openrouter_branch,
     "nous": _resolve_nous_branch,
     "custom": _resolve_custom_branch,
 }
@@ -3691,7 +3460,7 @@ def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str
     )
 
 
-_VISION_AUTO_PROVIDER_ORDER = ("openrouter", "nous", "deepinfra")
+_VISION_AUTO_PROVIDER_ORDER = ("nous",)
 
 
 def _main_model_supports_vision(provider: str, model: Optional[str]) -> bool:
@@ -3712,20 +3481,9 @@ def _normalize_vision_provider(provider: Optional[str]) -> str:
     return _normalize_aux_provider(provider)
 
 
-def _deepinfra_strict_vision_backend(model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
-    """DeepInfra vision: default model is discovered live via default_vision_model() so no hardcoded id can rot."""
-    vision_model = model or _resolve_provider_vision_default("deepinfra")
-    if not vision_model:
-        logger.debug("Vision auto-detect: deepinfra catalog unreachable or returned no vision-tagged models — skipping")
-        return None, None
-    return resolve_provider_client("deepinfra", vision_model, is_vision=True)
-
-
 # Strict (explicitly requested) vision backends by normalized provider name.
 _STRICT_VISION_BACKENDS: dict[str, Callable[[Optional[str]], tuple[Optional[Any], Optional[str]]]] = {
-    "openrouter": lambda model: _try_openrouter(model=model),
     "nous": lambda model: resolve_provider_client("nous", model, is_vision=True),
-    "deepinfra": _deepinfra_strict_vision_backend,
     "custom": lambda model: _try_custom_endpoint(),
 }
 
@@ -3736,7 +3494,7 @@ def _resolve_strict_vision_backend(provider: str, model: Optional[str] = None) -
 
 
 def get_available_vision_backends() -> list[str]:
-    """Available vision backends in auto-selection order (active provider → OpenRouter → Nous → DeepInfra).
+    """Available vision backends in auto-selection order (active provider, then ``_VISION_AUTO_PROVIDER_ORDER``).
 
     Single source of truth for setup, tool gating, and runtime auto-routing.
     """
@@ -3786,9 +3544,6 @@ def _vision_main_provider_client(
             return None, None
         logger.info("Vision auto-detect: using main provider %s (%s)", main_provider, default_model or resolved_model or main_model)
         return sync_client, default_model
-    if main_provider in _PROVIDERS_WITHOUT_VISION:  # endpoint rejects image input entirely
-        logger.debug("Vision auto-detect: skipping main provider %s (no vision support) — falling through to aggregator chain", main_provider)
-        return None, None
     if not _main_model_supports_vision(main_provider, vision_model):
         # Known text-only model. Log only the provider name (CodeQL clear-text-logging FPs).
         logger.debug(
@@ -3821,7 +3576,7 @@ def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
     async_mode: bool,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
+    """Auto-detect order: 1. main provider + model, 2. ``_VISION_AUTO_PROVIDER_ORDER``, 3. stop."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
     main_model = str(runtime.get("model") or _read_main_model())
     if main_provider.strip().lower() == "moa":
@@ -3844,11 +3599,6 @@ def _vision_auto_route(
             return _finalize_vision_client(candidate, sync_client, default_model, resolved_model, async_mode)
     logger.debug("Auxiliary vision client: none available")
     return None, None, None
-
-
-# ZAI vision must use the OpenAI-compatible endpoint: the Anthropic wire rejects max_tokens on
-# multimodal calls (error 1210).
-_ZAI_OPENAI_VISION_URLS = ("https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4")
 
 
 def resolve_vision_provider_client(
@@ -3880,16 +3630,6 @@ def resolve_vision_provider_client(
     if requested in _VISION_AUTO_PROVIDER_ORDER:
         sync_client, default_model = _resolve_strict_vision_backend(requested, resolved_model)
         return _finalize_vision_client(requested, sync_client, default_model, resolved_model, async_mode)
-    if requested == "zai":
-        for _zai_url in _ZAI_OPENAI_VISION_URLS:
-            client, final_model = _get_cached_client(
-                requested, resolved_model, async_mode, base_url=_zai_url,
-                api_key=resolved_api_key or None, api_mode="chat_completions", main_runtime=runtime,
-                is_vision=True,
-            )
-            if client is not None:
-                return _finalize_vision_client(requested, client, final_model, resolved_model, async_mode)
-        # Fallback: try without explicit base_url (old behavior)
     client, final_model = _get_cached_client(
         raw_requested, resolved_model, async_mode, api_mode=resolved_api_mode, main_runtime=runtime, is_vision=True,
     )
@@ -3906,7 +3646,7 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
     it, and newer OpenAI-family models (by ``model`` name: custom endpoints fronting gpt-5.x) need max_completion_tokens."""
     from agent.provider_route_hooks import route_answer
     _custom_base = _current_custom_base_url()
-    direct_openai_family = not _scoped_key_env("OPENROUTER_API_KEY") and _read_nous_auth() is None and (
+    direct_openai_family = _read_nous_auth() is None and (
         base_url_hostname(_custom_base) == "api.openai.com"
         or route_answer("max_tokens_param", base_url=_custom_base, model=model or "") == "max_completion_tokens")
     if direct_openai_family or model_forces_max_completion_tokens(model):
@@ -4296,7 +4036,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"nous", "qwen-oauth"}
+        return (name in {"nous"}
                 or _profile_credentials_bypass_custom(name))
 
 
@@ -4672,9 +4412,6 @@ def _contains_profile_reasoning_fields(value: Any) -> bool:
 _NOUS_PROVIDER_NAMES = frozenset({"nous", "nous-portal", "nousresearch"})
 
 
-_NVIDIA_PROVIDER_NAMES = {"nvidia", "nvidia-nim", "nim", "build-nvidia", "nemotron"}
-
-
 def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effective_base: str, task: Optional[str]) -> bool:
     """Whether an explicit max_tokens is forwarded on this route.
 
@@ -4682,10 +4419,8 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
     quirks). Forward only where mandatory or honored: NVIDIA NIM (empty choices[] when omitted); MoA reference slots; OpenRouter (budgets the FULL window when omitted → 402 on low credit).
     """
     return (
-        provider_norm in _NVIDIA_PROVIDER_NAMES
-        or base_url_host_matches(effective_base, "integrate.api.nvidia.com")
+        base_url_host_matches(effective_base, "integrate.api.nvidia.com")
         or str(task) == "moa_reference"
-        or provider_norm == "openrouter"
         or base_url_host_matches(effective_base, "openrouter.ai")
     )
 
@@ -5457,7 +5192,7 @@ def _resolve_call_client(
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth auth).
             _explicit = (resolved_provider or "").strip().lower()
-            if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
+            if _explicit and _explicit not in {"auto", "custom"}:
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
                 if fb_client is None:
