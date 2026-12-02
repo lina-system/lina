@@ -18,12 +18,8 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8\xff";
 const CACHE: &str = "private, max-age=3600";
 
-fn unknown_avatar() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_avatar",
-        "no picture for this agent",
-    )
+fn unknown_avatar(message: &'static str) -> Refusal {
+    Refusal::new(StatusCode::NOT_FOUND, "unknown_avatar", message)
 }
 
 pub(super) async fn read(
@@ -32,7 +28,7 @@ pub(super) async fn read(
     headers: &HeaderMap,
 ) -> Result<Response, Refusal> {
     if !is_name(&agent) {
-        return Err(unknown_avatar());
+        return Err(unknown_avatar("no picture for this agent"));
     }
     let agents = app
         .services
@@ -41,14 +37,29 @@ pub(super) async fn read(
         .await
         .map_err(Refusal::store)?;
     if agents.iter().all(|known| known.id != agent) {
-        return Err(unknown_avatar());
+        return Err(unknown_avatar("no picture for this agent"));
     }
     let home = app.services.home.clone();
-    let (media, bytes) = tokio::task::spawn_blocking(move || stored(&home, &agent))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(unknown_avatar)?;
+    let found = tokio::task::spawn_blocking(move || stored(&home, &agent)).await;
+    serve(headers, found.ok().flatten(), "no picture for this agent")
+}
+
+pub(super) async fn person(app: &App, headers: &HeaderMap) -> Result<Response, Refusal> {
+    let home = app.services.home.clone();
+    let found = tokio::task::spawn_blocking(move || stored_in(&home.join("person"))).await;
+    serve(headers, found.ok().flatten(), "no picture for the person")
+}
+
+pub(super) fn has_picture(home: &Path) -> bool {
+    stored_in(&home.join("person")).is_some()
+}
+
+fn serve(
+    headers: &HeaderMap,
+    found: Option<(&'static str, Vec<u8>)>,
+    missing: &'static str,
+) -> Result<Response, Refusal> {
+    let (media, bytes) = found.ok_or_else(|| unknown_avatar(missing))?;
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     let etag = format!("\"{:016x}\"", hasher.finish());
@@ -94,14 +105,19 @@ fn stored(home: &Path, agent: &str) -> Option<(&'static str, Vec<u8>)> {
     if !assets.starts_with(&profile) {
         return None;
     }
+    stored_in(&assets)
+}
+
+fn stored_in(folder: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let folder = folder.canonicalize().ok()?;
     // is_file follows a link, so a FIFO or a directory is passed over and never opened.
     let file = ["avatar.png", "avatar.jpg"]
-        .map(|name| assets.join(name))
+        .map(|name| folder.join(name))
         .into_iter()
         .find(|file| file.is_file())?
         .canonicalize()
         .ok()?;
-    if !file.starts_with(&assets) {
+    if !file.starts_with(&folder) {
         return None;
     }
     let mut bytes = Vec::new();

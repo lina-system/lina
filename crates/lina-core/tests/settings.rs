@@ -6,10 +6,6 @@
 use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "these tests start the core only behind the gate")]
 mod server;
-#[expect(
-    dead_code,
-    reason = "these tests write revisions through the record, not as the store's owner"
-)]
 mod support;
 
 use std::fs;
@@ -160,11 +156,21 @@ async fn revise(store: &Store, patch: &Value) -> String {
     let written = store
         .shared(async |transaction| {
             let newest = work::settings_revision(transaction, None).await?.unwrap();
-            work::settings_write(transaction, &newest.etag(), SettingsEdit::Patch(patch), &by).await
+            work::settings_write(
+                transaction,
+                &newest.etag(),
+                SettingsEdit::Patch(patch),
+                &by,
+                false,
+            )
+            .await
         })
         .await
         .unwrap();
-    let SettingsWrite::Written { revision, changes } = written else {
+    let SettingsWrite::Written {
+        revision, changes, ..
+    } = written
+    else {
         panic!("the record refused {patch}");
     };
     assert_ne!(changes, Vec::<Value>::new());
@@ -356,4 +362,147 @@ async fn a_change_from_a_device_that_is_not_the_owner_s_is_refused_and_writes_no
     }
     assert_eq!(revisions(&store).await, 1);
     assert_eq!(appended(&store, &before).await, []);
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a picture of the person";
+
+fn person_set(database: &Database, args: &[&str]) -> process::Output {
+    process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .arg("person")
+        .arg("set")
+        .args(args)
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_settings_read_names_the_front_agent_and_the_person() {
+    let database = support::database("settings_person");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    database.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    database.lina_core(&["agent", "set", "ghost"]);
+    let magpie = Magpie::start(Vec::new());
+    let core = start(&database, &magpie, "settings_person");
+    let owner = App {
+        core: &core,
+        from: Some(OWNER_ADDRESS),
+    };
+
+    let unset = owner.read().await;
+    assert!(unset.body.get("front_agent").is_none(), "{}", unset.body);
+    assert!(unset.body.get("person_name").is_none(), "{}", unset.body);
+    assert!(unset.body.get("person_picture").is_none(), "{}", unset.body);
+
+    let set = person_set(&database, &["--front-agent", "alpha", "--name", "Ada"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let named = owner.read().await;
+    assert_eq!(named.body["front_agent"], "alpha");
+    assert_eq!(named.body["person_name"], "Ada");
+    assert!(named.body.get("person_picture").is_none(), "{}", named.body);
+
+    let renamed = person_set(&database, &["--name", "Ada Lovelace"]);
+    assert!(
+        renamed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&renamed.stderr)
+    );
+    assert_eq!(owner.read().await.body["front_agent"], "alpha");
+    let moved = person_set(&database, &["--front-agent", "beta"]);
+    assert!(
+        moved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    let kept = owner.read().await;
+    assert_eq!(kept.body["front_agent"], "beta");
+    assert_eq!(kept.body["person_name"], "Ada Lovelace");
+
+    for id in ["ghost", "nobody"] {
+        let refused = person_set(&database, &["--front-agent", id, "--name", "Other"]);
+        assert!(!refused.status.success(), "{id}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(&format!("no agent has the id {id}")),
+            "{stderr}"
+        );
+        let still = owner.read().await;
+        assert_eq!(still.body["front_agent"], "beta", "{id}");
+        assert_eq!(still.body["person_name"], "Ada Lovelace", "{id}");
+    }
+
+    let folder = core.home.join("person");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(core.home.join("elsewhere.png"), PNG).unwrap();
+    std::os::unix::fs::symlink(core.home.join("elsewhere.png"), folder.join("avatar.png")).unwrap();
+    assert!(owner.read().await.body.get("person_picture").is_none());
+    let linked = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "{}/person/avatar",
+            core.agents.strip_suffix("/agents").unwrap()
+        ))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(linked.status(), 404);
+    assert_eq!(
+        linked.json::<Value>().await.unwrap()["error"]["code"],
+        "unknown_avatar"
+    );
+    fs::remove_file(folder.join("avatar.png")).unwrap();
+
+    fs::write(folder.join("avatar.png"), PNG).unwrap();
+    let shown = owner.read().await;
+    assert_eq!(shown.body["person_picture"], true);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let picture = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("{base}/person/avatar"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(picture.status(), 200);
+    assert_eq!(picture.headers()["content-type"], "image/png");
+    assert_eq!(picture.headers()["cache-control"], "private, max-age=3600");
+    let etag = picture.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(picture.bytes().await.unwrap(), PNG);
+    let again = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("{base}/person/avatar"))
+        .header("x-hermes-session-token", TOKEN)
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 304);
+
+    let patched = owner
+        .patch(
+            shown.etag.as_deref(),
+            &json!({"worker": {"default_runner": "claude"}}),
+        )
+        .await;
+    assert_eq!(patched.status, 200, "{}", patched.body);
+    let after = owner.read().await;
+    assert_eq!(after.body["front_agent"], "beta");
+    assert_eq!(after.body["person_name"], "Ada Lovelace");
+    assert_eq!(after.body["person_picture"], true);
+    let in_settings = owner
+        .patch(after.etag.as_deref(), &json!({"front_agent": "alpha"}))
+        .await;
+    assert_refused(&in_settings, 422, "invalid_settings");
+    assert_eq!(owner.read().await.body["front_agent"], "beta");
 }
