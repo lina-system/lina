@@ -2,6 +2,8 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use crate::magpie::Magpie;
 use crate::support::Database;
@@ -13,6 +15,7 @@ pub const KEY: &str = "synthetic-magpie-key";
 pub struct Core {
     child: Child,
     pub agents: String,
+    stderr: Arc<Mutex<Vec<String>>>,
 }
 
 /// `lina-core serve` against this database and magpie, with nothing set on where its output goes.
@@ -48,14 +51,27 @@ impl Core {
             .args(args)
             .envs(vars.iter().copied())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // Read to its end, so a core that logs much never stops on a full pipe; a failing test still shows the lines.
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let lines = Arc::clone(&stderr);
+        let pipe = child.stderr.take().unwrap();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                lines.lock().unwrap().push(line);
+            }
+        });
         // The line comes after the bind, so the port accepts from here on.
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        Self::listening(child, &line)
+        let mut core = Self::listening(child, &line);
+        core.stderr = stderr;
+        core
     }
 
     /// The core `child`, which printed `line` first.
@@ -68,7 +84,14 @@ impl Core {
         Self {
             child,
             agents: format!("http://{address}/api/lina/agents"),
+            stderr: Arc::default(),
         }
+    }
+
+    /// The lines the core wrote to its stderr so far.
+    #[allow(dead_code, reason = "only the tests of the MCP client read the log")]
+    pub fn stderr(&self) -> Vec<String> {
+        self.stderr.lock().unwrap().clone()
     }
 }
 

@@ -9,6 +9,12 @@ publish = false
 # `cargo test` builds the binary with it and every other build leaves it out.
 test-tools = []
 
+# The stdio MCP server of tests/talk/mcp.rs; the test-tools feature keeps it out of every build but `cargo test`.
+[[bin]]
+name = "mcp-fixture"
+path = "tests/fixtures/mcp_server.rs"
+required-features = ["test-tools"]
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22.1"
@@ -29,7 +35,9 @@ subtle = "2.6.1"
 thiserror = "2.0.18"
 # One feature to a line, in name order: two changes that each add one do not meet on the same line.
 tokio = { version = "1.49.0", features = [
+    "io-util",
     "macros",
+    "process",
     "rt-multi-thread",
     "sync",
     "time",
