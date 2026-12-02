@@ -72,6 +72,9 @@ so the locks of that transaction go at once. A schedule's turn is a turn of the 
 way. One transaction then ends the turn: its staged calls
 become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
 every later request tells the model that the call may have run. A staged call that only reads gets no row and so
-leaves later requests. Rows the turn had already stored stay, and later requests carry them: the owner's message,
+leaves later requests. A core killed while a turn runs leaves the same rows: at the next start
+`memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as `interrupted`, sets its staged
+calls to `unknown`, and writes the same `outcome_unknown` row for each of them that may have had an effect; a call
+that only reads gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the owner's message,
 and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.

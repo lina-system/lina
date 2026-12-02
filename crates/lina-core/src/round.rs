@@ -17,9 +17,11 @@ use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
 use crate::turn::{Reply, Services, Turn, insert_reply, send, stored, uid};
 
+/// A staged call says whether it may have an effect, so the recovery of a core that died while it ran writes the
+/// outcome_unknown row the stop writes (memory.recover_turns, migration 0064).
 const STAGE: &str =
-    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state)
-    VALUES ($1, $2, $3, $4, 'staged') ON CONFLICT DO NOTHING";
+    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes)
+    VALUES ($1, $2, $3, $4, 'staged', $5, $6) ON CONFLICT DO NOTHING";
 
 /// A call staged before: its state, and the result of its first tool row.
 const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
@@ -126,6 +128,12 @@ impl Round {
         calls.retain(|(call, arguments, _)| seen.insert((call.name.clone(), canonical(arguments))));
         reply.calls = calls.iter().map(|(call, ..)| call.clone()).collect();
 
+        let writes: Vec<bool> = calls
+            .iter()
+            .map(|(call, arguments, answer)| {
+                answer.is_none() && self.tools.writes(&call.name, arguments)
+            })
+            .collect();
         let reply = &*reply;
         let conversation = turn.conversation.to_string();
         let earlier = services
@@ -133,11 +141,18 @@ impl Round {
             .scoped(&turn.agent, async |transaction| {
                 insert_reply(transaction, turn, reply).await?;
                 let mut earlier = Vec::with_capacity(reply.calls.len());
-                for call in &reply.calls {
+                for (call, writes) in reply.calls.iter().zip(&writes) {
                     let staged = transaction
                         .execute(
                             STAGE,
-                            &[&turn.conversation, &call.id, &turn.agent.as_str(), &turn.id],
+                            &[
+                                &turn.conversation,
+                                &call.id,
+                                &turn.agent.as_str(),
+                                &turn.id,
+                                &call.name,
+                                writes,
+                            ],
                         )
                         .await?;
                     if staged == 1 {
