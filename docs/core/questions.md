@@ -15,7 +15,8 @@ nobody answered in time is the person's to-do in the work record ([When nobody a
 ## How a call asks
 
 Each tool says which of its calls ask, and what: an approval, with a target and a summary, or a clarify question,
-with the choices it offers or none for a free-form answer. In a round ([tools.md](tools.md#the-tool-round)), after
+with the choices it offers or none for a free-form answer, and `recommend` when the call names one of the choices.
+In a round ([tools.md](tools.md#the-tool-round)), after
 the calls are staged and before any of them runs, the core puts each question to the person, one at a time and in
 the order of the reply. The turn's stream carries `approval.request` or `clarify.request`
 ([`docs/api/talk-client.yaml`](../api/talk-client.yaml)), and the turn waits for the answer up to the question

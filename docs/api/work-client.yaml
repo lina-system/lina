@@ -1,6 +1,6 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a wait on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports and GET /reports/{id}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -303,6 +303,53 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: "`unknown_report`: no report has this id, or it has no such version."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /runs/{run}/artifacts/{name}:
+    servers:
+      - url: /api/lina
+    get:
+      operationId: getRunArtifact
+      summary: The bytes of one file a run uploaded; the one read path of a run's files.
+      description: >
+        `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's memo named in
+        `artifacts`; a report of the run lists those names.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_artifact`: the run uploaded no file of this name."
           content:
             application/json:
               schema:

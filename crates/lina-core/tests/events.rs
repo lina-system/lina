@@ -312,3 +312,61 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
         assert_eq!(batch["cursor"], json!((ended + 1).to_string()));
     }
 }
+
+/// The report id a turn's frames point at.
+fn pointed_report(body: &str) -> String {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .find_map(|data| data["message"]["ref"]["id"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no message points in {body}"))
+}
+
+#[tokio::test]
+async fn a_report_is_one_reports_event_among_its_turns_talk_events() {
+    let database = support::database("events_report");
+    alpha(&database);
+    let plan = json!({
+        "title": "Plan for the calendar move",
+        "summary": "Three steps move the calendar to the new server.",
+        "body": "# Plan\n\n1. Copy.\n2. Check.\n3. Switch.",
+        "line": "Read the plan and tell me yes or no.",
+    });
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_report".into(), "report".into(), plan)]),
+        Reply::Stream(vec!["Done.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut socket = connect(&core, None).await;
+    let tail = next(&mut socket).await;
+    assert_eq!(tail["events"], json!([]));
+
+    let report = pointed_report(&post(&core, "Write the plan.").await);
+
+    // The pointing message and the turn's end each append one talk event.
+    let mut events: Vec<Value> = Vec::new();
+    while events
+        .iter()
+        .filter(|event| event["source"] == "talk")
+        .count()
+        < 2
+    {
+        let batch = next_change(&mut socket).await;
+        events.extend(batch["events"].as_array().unwrap().iter().cloned());
+    }
+    let changes: Vec<Value> = events
+        .iter()
+        .map(|event| json!([event["source"], event["kind"], event["id"]]))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            json!(["reports", "created", report]),
+            json!(["talk", "message", "alpha"]),
+            json!(["talk", "message", "alpha"]),
+        ]
+    );
+
+    let mut missed = connect(&core, tail["cursor"].as_str()).await;
+    assert_eq!(next(&mut missed).await["events"], json!(events));
+}

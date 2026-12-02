@@ -27,7 +27,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewWait, Reading, TaskId, TaskKind, WaitId};
+use lina_core::work::{
+    self, GoalId, NewRun, NewTask, NewWait, Reading, StartedBy, TaskId, TaskKind, WaitId,
+};
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, RequestBuilder};
@@ -196,8 +198,8 @@ impl Answer {
         let schema = &content
             .get(media)
             .unwrap_or_else(|| panic!("{file}: {operation} {} declares no {media}", self.status))["schema"];
-        // A picture is bytes, not JSON, so its declared media type is all there is to check.
-        if media.starts_with("image/") {
+        // A picture or a file is bytes, not JSON, so its declared media type is all there is to check.
+        if media.starts_with("image/") || media == "application/octet-stream" {
             return self;
         }
         let instances = match media {
@@ -515,7 +517,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     agents(&database);
     let store = store(&database).await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
-    plan(&store, goal, &[task("Book the train", None)]).await;
+    let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
     let open_wait = wait(&store, "alpha", Some(goal), "Which day suits you?").await;
     store::report(
         &store,
@@ -559,6 +561,35 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         b"\x89PNG\r\n\x1a\n a picture",
     )
     .unwrap();
+    // A run of that task holds one uploaded file.
+    let run = store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "book it",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            work::run_queue(transaction, book, new).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let sha256 = lina_core::artifacts::sha256(b"the notes");
+    let staged = lina_core::artifacts::blob(&home, run, &sha256);
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::write(&staged, b"the notes").unwrap();
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'notes.md', $2, 9)",
+                    &[&run.0, &sha256.as_slice()],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     fs::create_dir_all(home.join("status")).unwrap();
     fs::write(
         home.join("status/backup.json"),
@@ -723,6 +754,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /reports/{id}",
             succeeds: Call::to("/reports/rep_000000000001"),
             fails: Some(Call::to("/reports/rep_0000000000ff")),
+        },
+        Row {
+            file: "work",
+            operation: "GET /runs/{run}/artifacts/{name}",
+            succeeds: Call::to(format!("/runs/{}/artifacts/notes.md", run.0)),
+            fails: Some(Call::to(format!("/runs/{}/artifacts/none.md", run.0))),
         },
         Row {
             file: "settings",

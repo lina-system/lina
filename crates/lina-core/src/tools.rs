@@ -2,15 +2,22 @@
 
 mod budget;
 mod checklist;
+mod checkpoint;
 mod clarify;
 pub(crate) mod file_policy;
+mod fuzzy;
 pub mod guard;
+mod patch;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod report;
 mod schedule_set;
 mod search_files;
 mod terminal;
+mod v4a;
+mod write_file;
+mod write_policy;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -27,7 +34,9 @@ pub use terminal::{Shells, end_terminals};
 
 use crate::ask::Question;
 use crate::frames::Frame;
+use crate::store::AgentId;
 use crate::turn::{Services, Turn};
+use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
 /// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
@@ -80,6 +89,7 @@ pub enum Progress {
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
+    pub agent: &'a AgentId,
     /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
     pub conversation: Uuid,
     /// The turn's frames, where an MCP call asks the person a server's questions.
@@ -114,14 +124,22 @@ impl Tools {
     /// name order.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        checklist::register(&mut tools, needs);
+        // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
+        let checkpoint = Arc::new(Checkpoint::new(
+            needs.workdir.clone(),
+            needs.services.home.clone(),
+        ));
+        checklist::register(&mut tools);
         clarify::register(&mut tools);
+        patch::register(&mut tools, needs, &checkpoint);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        report::register(&mut tools, needs);
         schedule_set::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
+        write_file::register(&mut tools, needs, checkpoint);
         // The servers' tools go in after the core's own.
         needs.services.servers.register(&mut tools, needs).await;
         tools
