@@ -1,7 +1,8 @@
 //! The Streamable HTTP transport: each message is a POST, and its answer is one JSON body or an event stream that
 //! carries the response, and before it any requests of the server, which go to that POST's call, and any notice that
 //! its tool list changed. The session id the
-//! server gives at initialize, and the protocol version it settles on, go on every later request.
+//! server gives at initialize, and the protocol version it settles on, go on every later request. With OAuth on, each
+//! POST carries the stored access token, and one the server refuses is replaced once before the POST is sent again.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,9 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Client, Response};
+use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 
+use super::oauth::{self, OAuth};
 use super::{Asked, LIST_CHANGED, PROTOCOL, hand, is_response, outcome, unasked};
 
 const SESSION: &str = "mcp-session-id";
@@ -27,6 +29,8 @@ pub struct Http {
     next: AtomicU64,
     /// Set when the server says its tool list changed.
     changed: Arc<AtomicBool>,
+    /// The stored sign-in, for a server with `auth: "oauth"`; boxed, as most servers have none.
+    oauth: Option<Box<OAuth>>,
 }
 
 fn show(error: reqwest::Error) -> String {
@@ -37,6 +41,7 @@ impl Http {
     pub fn new(
         url: &str,
         headers: &BTreeMap<String, String>,
+        oauth: Option<OAuth>,
         changed: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let mut map = HeaderMap::new();
@@ -55,10 +60,39 @@ impl Http {
             version: Mutex::new(None),
             next: AtomicU64::new(1),
             changed,
+            oauth: oauth.map(Box::new),
         })
     }
 
+    /// The tokens it holds now, for the server to mask.
+    pub fn secrets(&self) -> Vec<String> {
+        self.oauth
+            .as_deref()
+            .map(OAuth::secrets)
+            .unwrap_or_default()
+    }
+
+    /// Sends one message and returns its answer when the server took it. With OAuth on, a refused token is replaced
+    /// and the message sent once more; a second refusal means the stored sign-in is no good.
     async fn post(&self, body: &Value) -> Result<Response, String> {
+        let Some(oauth) = &self.oauth else {
+            return accepted(self.send(body, None).await?);
+        };
+        let bearer = oauth.bearer();
+        let response = self.send(body, Some(&bearer)).await?;
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return accepted(response);
+        }
+        oauth.refused(&self.client, &bearer).await?;
+        let response = self.send(body, Some(&oauth.bearer())).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            return Err(oauth::REFUSED.to_owned());
+        }
+        accepted(response)
+    }
+
+    /// One POST of the message with the session's headers, and this access token when given.
+    async fn send(&self, body: &Value, bearer: Option<&str>) -> Result<Response, String> {
         let mut request = self
             .client
             .post(&self.url)
@@ -70,11 +104,10 @@ impl Http {
                 request = request.header(header, value);
             }
         }
-        let response = request.send().await.map_err(show)?;
-        if !response.status().is_success() {
-            return Err(format!("HTTP {}", response.status()));
+        if let Some(bearer) = bearer {
+            request = request.bearer_auth(bearer);
         }
-        Ok(response)
+        request.send().await.map_err(show)
     }
 
     pub async fn request(
@@ -149,6 +182,14 @@ impl Http {
         }
         Err("the event stream ended without a response".to_owned())
     }
+}
+
+/// The answer of a POST the server took, or its HTTP status as the error.
+fn accepted(response: Response) -> Result<Response, String> {
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    Ok(response)
 }
 
 /// The response to request `id` in one body, which is a message or a batch.
