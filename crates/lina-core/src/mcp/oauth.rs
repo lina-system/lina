@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -20,6 +20,9 @@ use uuid::Uuid;
 /// Why a request failed once the server refused the stored token and no other one could be had.
 pub const REFUSED: &str =
     "it needs a sign-in: the server refused the stored token and it could not be refreshed";
+
+/// How long one refresh may take.
+const REFRESH_LIMIT: Duration = Duration::from_secs(30);
 
 type Object = Map<String, Value>;
 
@@ -105,7 +108,16 @@ impl OAuth {
             return Ok(());
         }
         let refreshed = async {
-            let tokens = self.refresh(client, &stored).await?;
+            // Bounded here, since no caller's timeout reaches this task: an endpoint that never answers must not hold
+            // the lock for good.
+            let tokens = tokio::time::timeout(REFRESH_LIMIT, self.refresh(client, &stored))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "the token endpoint did not answer within {}s",
+                        REFRESH_LIMIT.as_secs()
+                    )
+                })??;
             self.store(&tokens)
                 .map_err(|error| format!("the new token could not be stored: {error}"))?;
             Ok::<_, String>(tokens)

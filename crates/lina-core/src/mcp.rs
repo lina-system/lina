@@ -788,8 +788,11 @@ impl Server {
         tokio::pin!(response, timer);
         let timed_out = || format!("the call timed out after {}s", self.timeout.as_secs_f64());
         let answer = loop {
+            // In this order: once the deadline has passed, a request the server queued does not win over it.
             tokio::select! {
+                biased;
                 answer = &mut response => break answer,
+                () = &mut timer => break Err(timed_out()),
                 Some(request) = requests.recv() => {
                     let asked = tokio::time::Instant::now();
                     let reply = self.answer(&request, asker).await;
@@ -802,7 +805,6 @@ impl Server {
                     let deadline = timer.deadline() + waited;
                     timer.as_mut().reset(deadline);
                 }
-                () = &mut timer => break Err(timed_out()),
             }
         };
         match answer {

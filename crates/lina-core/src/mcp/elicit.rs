@@ -39,8 +39,10 @@ pub(super) fn fields(params: &Value) -> Vec<Field> {
             if let Some(description) = property["description"].as_str() {
                 question.push_str(&format!(": {description}"));
             }
-            let listed = property["enum"].is_array();
-            let choices = match property["enum"].as_array() {
+            // A boolean is asked as yes or no, whatever else its schema lists.
+            let allowed = property["enum"].as_array().filter(|_| kind != "boolean");
+            let listed = allowed.is_some();
+            let choices = match allowed {
                 Some(allowed) => allowed
                     .iter()
                     .filter_map(Value::as_str)
@@ -83,12 +85,12 @@ impl Field {
         answer: &str,
         mask: impl Fn(&str) -> String,
     ) -> Result<String, Unfit> {
-        let answer = answer.trim();
-        let mut picks = self
-            .shown(mask)
-            .into_iter()
+        let shown = self.shown(mask);
+        let answer = fitted(answer, &shown);
+        let mut picks = shown
+            .iter()
             .zip(&self.choices)
-            .filter(|(shown, _)| shown == answer)
+            .filter(|(shown, _)| *shown == answer)
             .map(|(_, choice)| choice);
         let Some(pick) = picks.next() else {
             return Ok(answer.to_owned());
@@ -101,7 +103,7 @@ impl Field {
 
     /// The property's value for this answer, or None when an empty answer skips a property the form does not require.
     pub(super) fn value(&self, answer: &str) -> Result<Option<Value>, Unfit> {
-        let answer = answer.trim();
+        let answer = fitted(answer, &self.choices);
         if answer.is_empty() {
             return if self.required { Err(Unfit) } else { Ok(None) };
         }
@@ -120,6 +122,16 @@ impl Field {
             _ => Value::String(answer.to_owned()),
         };
         Ok(Some(value))
+    }
+}
+
+/// The answer as it is compared: a pick comes back exactly as its choice, spaces and all; anything else is typed, and
+/// is trimmed.
+fn fitted<'a>(answer: &'a str, choices: &[String]) -> &'a str {
+    if choices.iter().any(|choice| choice == answer) {
+        answer
+    } else {
+        answer.trim()
     }
 }
 
@@ -174,6 +186,25 @@ mod tests {
         assert_eq!(boolean.value("no"), Ok(Some(json!(false))));
         assert_eq!(room.shown(&mask), ["*", "B"]);
         assert_eq!(room.picked("*", &mask), Ok("yes".to_owned()));
+    }
+
+    #[test]
+    fn a_boolean_is_yes_or_no_whatever_its_schema_lists() {
+        let flag = field(json!({"type": "boolean", "enum": ["true", "false"]}), true);
+
+        assert_eq!(flag.shown(str::to_owned), ["yes", "no"]);
+        assert_eq!(flag.value("yes"), Ok(Some(json!(true))));
+        assert_eq!(flag.value("true"), Err(Unfit));
+    }
+
+    #[test]
+    fn a_pick_is_the_choice_it_was_shown_as_spaces_and_all() {
+        let room = field(json!({"type": "string", "enum": [" B", "B"]}), true);
+
+        let pick = room.picked(" B", str::to_owned).unwrap();
+
+        assert_eq!(room.value(&pick), Ok(Some(json!(" B"))));
+        assert_eq!(room.value(" B "), Ok(Some(json!("B"))));
     }
 
     #[test]
