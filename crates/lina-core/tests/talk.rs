@@ -1,6 +1,8 @@
 //! The talk route of `lina-core serve` (lina#1114): the real binary against a test store and a mock magpie, every
 //! streamed frame validated against `AgentTalkEvent` of docs/api/talk-client.yaml.
 
+#[cfg(target_os = "macos")]
+mod macos;
 mod magpie;
 mod server;
 mod support;

@@ -1,6 +1,8 @@
 //! read_file: a page of a file the policy granted. Every line a private key block touches is masked
 //! while the whole file is scanned, and the page is redacted before it enters the result.
 
+mod macos;
+
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
@@ -12,6 +14,8 @@ use serde_json::{Value, json};
 use super::file_policy::{self, Grant, Identity};
 use super::{Entry, Sharing};
 use crate::redact::{self, KeyBlocks, KeyLine};
+#[cfg(target_os = "macos")]
+use macos::open_granted;
 
 const MAX_CHARS: usize = 100_000;
 const MAX_LINES: u64 = 2000;
@@ -172,11 +176,6 @@ fn open_granted(grant: &Grant) -> Result<File, Value> {
         return Err(changed());
     }
     File::open(fd_path).map_err(|_| json!({"error":"Failed to open authorized file."}))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_granted(_: &Grant) -> Result<File, Value> {
-    Err(json!({"error":"Pinned local file reads are unavailable on this platform."}))
 }
 
 fn blank(size: u64) -> Value {
