@@ -54,7 +54,7 @@ struct App {
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
-    questions: Questions,
+    questions: Arc<Questions>,
     servers: Servers,
     /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
     /// it is queued, so the stop path takes no lock.
@@ -121,7 +121,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         home: core.home,
         model: core.model,
         push_key: local::push::public_key(),
-        questions: Questions::default(),
+        questions: Arc::default(),
         servers: core.servers,
         stops: broadcast::Sender::new(talk::STOPS),
         store: core.store,
