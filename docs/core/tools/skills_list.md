@@ -1,0 +1,17 @@
+# `skills_list`
+
+`skills_list` takes no arguments and returns `{"skills": [{"name", "description"}, ...]}` in name order, the
+descriptions whole. A skill is a folder that holds a `SKILL.md`, found anywhere under two folders, highest first: the
+agent's own `LINA_HOME/profiles/<agent>/skills`, then the library `LINA_HOME/skills`. A folder whose name starts with
+`.` and a symlinked folder are passed over, a skill's own folders hold no further skills, and a missing folder holds
+none. The name is the frontmatter's `name`, else the folder's name; the description is the frontmatter's
+`description`, else empty. Frontmatter is the YAML between a first line `---` and the next `---` line, and one that
+does not parse counts as none. A name the agent's folder holds hides the library's skill of that name; a name two
+folders of the same tier share is left out, as [`skill_view`](skill_view.md) refuses it. The folders are read on every
+call.
+
+The system prompt does not list skills, so it stays as the conversation was created. When a turn starts, the core
+stores one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one
+line and cut to 60 characters, every skill no earlier such row of the conversation listed; the first turn lists them
+all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the row as stored,
+and the history leaves it out.

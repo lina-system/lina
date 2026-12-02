@@ -64,6 +64,47 @@ pub fn end_group(group: Pid) {
     let _ = kill_process_group(group, Signal::KILL);
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn started(pid: i32) -> Option<String> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    parsed_stat(&stat).map(|(_, started)| started)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn started(pid: i32) -> Option<String> {
+    let listed = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Ends each group whose leader still has the recorded start time, or whose leader is already gone. A live process
+/// with a different start time has reused the id and is left alone. It blocks.
+pub fn end_recorded(groups: &[(i32, String)]) {
+    thread::scope(|scope| {
+        for (group, started_at) in groups {
+            let group = *group;
+            let started_at = started_at.clone();
+            scope.spawn(move || end_if_same(group, &started_at));
+        }
+    });
+}
+
+fn end_if_same(group: i32, started_at: &str) {
+    match started(group) {
+        Some(now) if now == started_at => {}
+        Some(_) => return,
+        // On Linux the shell dies with the core, and a child can remain in its group.
+        None => {}
+    }
+    if let Some(pid) = Pid::from_raw(group) {
+        end_group(pid);
+    }
+}
+
 /// Asks, in the shell between fork and exec, for SIGKILL when the core dies, so a crash leaves no shell behind. The
 /// request is tied to the thread that forked, a runtime worker that lives as long as the core; a core that died before
 /// it was made is seen as a new parent. Processes the shell starts do not inherit it.
@@ -105,8 +146,20 @@ fn descendants(root: i32, processes: &[Process]) -> Vec<Process> {
     found
 }
 
-/// The processes of the machine, from /proc: in `/proc/<pid>/stat` the parent is field 4 and the start time field 22,
+/// The parent pid and the start time in `/proc/<pid>/stat`: the parent is field 4 and the start time field 22,
 /// counted after the last `)`, as the command's name may hold any byte.
+#[cfg(target_os = "linux")]
+fn parsed_stat(stat: &[u8]) -> Option<(i32, String)> {
+    let after = stat.rsplit(|byte| *byte == b')').next()?;
+    let fields: Vec<&[u8]> = after
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let parent = std::str::from_utf8(fields.get(1)?).ok()?.parse().ok()?;
+    let started = String::from_utf8_lossy(fields.get(19)?).into_owned();
+    Some((parent, started))
+}
+
 #[cfg(target_os = "linux")]
 fn processes() -> Vec<Process> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -116,13 +169,7 @@ fn processes() -> Vec<Process> {
         .filter_map(|entry| {
             let pid: i32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
             let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-            let after = stat.rsplit(|byte| *byte == b')').next()?;
-            let fields: Vec<&[u8]> = after
-                .split(u8::is_ascii_whitespace)
-                .filter(|field| !field.is_empty())
-                .collect();
-            let parent = std::str::from_utf8(fields.get(1)?).ok()?.parse().ok()?;
-            let started = String::from_utf8_lossy(fields.get(19)?).into_owned();
+            let (parent, started) = parsed_stat(&stat)?;
             Some((pid, parent, started))
         })
         .collect()

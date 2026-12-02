@@ -16,6 +16,8 @@ mod report;
 mod routine_set;
 mod search;
 mod search_files;
+mod skill_view;
+mod skills_list;
 pub(crate) mod terminal;
 mod v4a;
 mod write_file;
@@ -32,7 +34,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-pub use terminal::{Shells, end_terminals};
+pub use terminal::{Shells, end_recorded, end_terminals};
 
 use crate::ask::Question;
 use crate::frames::Frame;
@@ -40,12 +42,12 @@ use crate::store::AgentId;
 use crate::turn::{Services, Turn};
 use checkpoint::Checkpoint;
 
-/// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
-/// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
-/// string. A result's `images` member, a list of data URLs, is not part of its text: the round stores each as an
-/// image part.
+/// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
+/// where it leaves what it has so far, and the call's id, to the result object. It never fails: a refusal is an
+/// object with an "error" string. A result's `images` member, a list of data URLs, is not part of its text: the
+/// round stores each as an image part.
 pub type Body =
-    Box<dyn Fn(Value, Option<String>, Sofar) -> BoxFuture<'static, Value> + Send + Sync>;
+    Box<dyn Fn(Value, Option<String>, Sofar, String) -> BoxFuture<'static, Value> + Send + Sync>;
 
 /// What a call has when the round ends it at the limit: a body with something to keep leaves here how to read it, and
 /// the timed-out result carries that object's members.
@@ -142,6 +144,8 @@ impl Tools {
         routine_set::register(&mut tools, needs);
         search::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
+        skill_view::register(&mut tools, needs);
+        skills_list::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         write_file::register(&mut tools, needs, checkpoint);
         // The servers' tools go in after the core's own.
@@ -183,18 +187,18 @@ impl Tools {
     /// Once `steered`, no further run starts: a steer kills nothing, and the calls it kept from starting say so.
     pub async fn run(
         &self,
-        calls: &[(&str, &Value, Option<String>)],
+        calls: &[(&str, &Value, Option<String>, &str)],
         steered: impl Fn() -> bool,
         progress: impl Fn(usize, Progress),
     ) -> Vec<Value> {
         let checked: Vec<Result<&Entry, Value>> = calls
             .iter()
-            .map(|(name, arguments, _)| self.check(name, arguments))
+            .map(|(name, arguments, _, _)| self.check(name, arguments))
             .collect();
         let sharing: Vec<Sharing> = checked
             .iter()
             .zip(calls)
-            .map(|(checked, (_, arguments, _))| match checked {
+            .map(|(checked, (_, arguments, _, _))| match checked {
                 Ok(entry) => (entry.sharing)(arguments),
                 Err(_) => Sharing {
                     paths: Vec::new(),
@@ -216,6 +220,7 @@ impl Tools {
                         calls[index].1.clone(),
                         calls[index].2.clone(),
                         sofar.clone(),
+                        calls[index].3.to_owned(),
                     ),
                     Err(refusal) => Box::pin(future::ready(refusal.clone())),
                 };
@@ -343,7 +348,7 @@ mod tests {
     async fn calls_on_different_paths_run_together_and_answer_in_order() {
         let barrier = Arc::new(Barrier::new(2));
         let mut tools = Tools::new(home(), LIMIT);
-        let body: Body = Box::new(move |args, _, _| {
+        let body: Body = Box::new(move |args, _, _, _| {
             let barrier = barrier.clone();
             Box::pin(async move {
                 barrier.wait().await;
@@ -353,7 +358,7 @@ mod tests {
         tools.register("wait", entry(false, None, body));
         let (a, b) = (json!({"path": "/srv/a"}), json!({"path": "/srv/b"}));
 
-        let calls = [("wait", &a, None), ("wait", &b, None)];
+        let calls = [("wait", &a, None, "a"), ("wait", &b, None, "b")];
         let results = tokio::time::timeout(
             Duration::from_secs(5),
             tools.run(&calls, || false, |_, _| {}),
@@ -370,7 +375,7 @@ mod tests {
         let mut tools = Tools::new(home(), LIMIT);
         for (name, writes) in [("write", true), ("read", false)] {
             let log = log.clone();
-            let body: Body = Box::new(move |args, _, _| {
+            let body: Body = Box::new(move |args, _, _, _| {
                 let log = log.clone();
                 Box::pin(async move {
                     log.lock().unwrap().push(format!("start {name}"));
@@ -385,7 +390,10 @@ mod tests {
 
         tools
             .run(
-                &[("write", &dir, None), ("read", &file, None)],
+                &[
+                    ("write", &dir, None, "write"),
+                    ("read", &file, None, "read"),
+                ],
                 || false,
                 |_, _| {},
             )
@@ -408,7 +416,7 @@ mod tests {
     #[test]
     fn a_result_over_its_budget_is_saved_and_shortened() {
         let mut tools = Tools::new(home(), LIMIT);
-        let body: Body = Box::new(|args, _, _| Box::pin(future::ready(args)));
+        let body: Body = Box::new(|args, _, _, _| Box::pin(future::ready(args)));
         tools.register("big", entry(false, Some(1_000), body));
         let text = "é line\n".repeat(300);
 

@@ -66,7 +66,8 @@ sends the server no answer to a request it left open.
   a time: a second call's form waits for the first.
 - The answer is `{"action": "decline"}` when an answer is empty for a required property or does not fit its type or
   its choices, when the elicitation is not a form (URL mode), and when nobody can see the question: the turn's stream
-  is closed, or closes while the question waits.
+  is closed, or closes while the question waits. A form's question also ends at the question limit
+  ([questions.md](questions.md#when-nobody-answers)); the form is declined and no to-do is made.
 - `ping` gets an empty result. Every other request, `sampling/createMessage` among them, gets the JSON-RPC error
   -32601 `<method> is not supported`, and the call goes on.
 
