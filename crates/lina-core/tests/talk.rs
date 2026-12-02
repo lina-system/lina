@@ -88,9 +88,20 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
+/// The longest a test waits for one thing a stream should bring, so a turn that waits on nobody fails the test in
+/// minutes, not at the CI job's limit.
+const WAIT: Duration = Duration::from_secs(90);
+
 /// Posts a message and reads the whole response: its frames, each valid against the contract and numbered in turn.
 async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
-    frames(&send(core, agent, message).await.text().await.unwrap())
+    frames(&whole(send(core, agent, message).await).await)
+}
+
+/// The whole body of a streamed response.
+async fn whole(mut response: reqwest::Response) -> String {
+    let mut body = String::new();
+    read(&mut response, &mut body, None).await;
+    body
 }
 
 /// Posts a message and returns its accepted stream, unread.
@@ -112,14 +123,50 @@ async fn talk(core: &Core, agent: &str, request: Value) -> reqwest::Response {
     response
 }
 
-/// Reads more of a streamed response into `body`: until it holds `until`, or to its end.
+/// Reads more of a streamed response into `body`: until it holds `until`, or to its end, within [`WAIT`].
 async fn read(response: &mut reqwest::Response, body: &mut String, until: Option<&str>) {
+    read_within(response, body, until, WAIT).await;
+}
+
+/// [`read`] that fails the test after `wait`.
+async fn read_within(
+    response: &mut reqwest::Response,
+    body: &mut String,
+    until: Option<&str>,
+    wait: Duration,
+) {
+    let deadline = Instant::now() + wait;
+    let awaited = until.map_or_else(
+        || "the end of the stream".to_owned(),
+        |until| format!("{until:?}"),
+    );
     while until.is_none_or(|until| !body.contains(until)) {
-        let Some(chunk) = response.chunk().await.unwrap() else {
+        if !more(response, body, deadline, &awaited).await {
             break;
-        };
-        body.push_str(&String::from_utf8_lossy(&chunk));
+        }
     }
+}
+
+/// Reads the next chunk of a streamed response into `body`, false at its end. Past `deadline` it fails the test with
+/// what it waited for and the last frame the stream sent, which is the approval or question a stalled turn waits on.
+async fn more(
+    response: &mut reqwest::Response,
+    body: &mut String,
+    deadline: Instant,
+    awaited: &str,
+) -> bool {
+    let Ok(chunk) = tokio::time::timeout_at(deadline.into(), response.chunk()).await else {
+        let last = body
+            .rsplit("\n\n")
+            .find(|block| !block.trim().is_empty() && !block.starts_with(':'))
+            .unwrap_or("none");
+        panic!("waited in vain for {awaited}; the stream's last frame: {last}");
+    };
+    let Some(chunk) = chunk.unwrap() else {
+        return false;
+    };
+    body.push_str(&String::from_utf8_lossy(&chunk));
+    true
 }
 
 /// The frames of a whole response body, each valid against the contract and numbered in turn.
