@@ -46,3 +46,13 @@ async def test_verbose_args_render_in_a_code_block_on_markdown_platforms(monkeyp
     plain_text = await _progress_text(monkeypatch, tmp_path, ProgressCaptureAdapter)
     assert '```\n{"code": "x = a_b\nprint(**kw)"}\n```' in md_text, md_text
     assert '{"code": "x = a_b\\nprint(**kw)"}' in plain_text and "```" not in plain_text, plain_text
+
+
+def test_streamed_verbose_args_share_the_code_block_and_skip_it_for_embedded_fences():
+    """verbose_tool_args_text renders the same block; args holding ``` anywhere stay plain
+    JSON, since Slack/Discord would end the block there and render the rest as markup."""
+    from agent.display import verbose_tool_args_text
+    out = verbose_tool_args_text({"code": "a\nb"}, 0, True)
+    assert out.endswith('```\n{"code": "a\nb"}\n```'), out
+    nested = verbose_tool_args_text({"code": "see ```**k**``` x"}, 0, True)
+    assert nested.endswith('{"code": "see ```**k**``` x"}'), nested
