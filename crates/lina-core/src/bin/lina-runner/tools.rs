@@ -85,7 +85,8 @@ fn executable(path: &Path) -> bool {
 
 /// The tools whose binary is on the runner's PATH, in table order, each with that binary. PATH is the only place
 /// looked in, as when the system starts a command: the runner is one binary on a machine with no Python, so it cannot
-/// ask hermes_platform's resolver, and it keeps no folder table of its own beside that one.
+/// ask hermes_platform's resolver, and it keeps no folder table of its own beside that one. A tool installed in a
+/// user folder is found when that folder is on the PATH the runner is started with.
 pub fn found() -> Vec<(&'static Tool, PathBuf)> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())

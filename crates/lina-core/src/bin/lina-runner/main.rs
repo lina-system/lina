@@ -136,6 +136,7 @@ impl Runner {
         self.held.insert(run, (given.claim, Holding::Running(stop)));
         let (folder, limits, ended) = (self.folder.clone(), self.limits, self.ended.clone());
         let before = self.drives.remove(&task);
+        self.drives.retain(|_, drive| !drive.is_finished());
         let drive = tokio::spawn(async move {
             if let Some(before) = before {
                 let _ = before.await;
@@ -199,12 +200,16 @@ fn parse(args: &[String]) -> Option<(PathBuf, Limits)> {
 async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let (ended, reports) = mpsc::unbounded_channel();
+    let tools = tools::found();
+    let names: Vec<&str> = tools.iter().map(|(tool, _)| tool.name).collect();
+    // A runner with no tool takes no run, so it says which it found.
+    eprintln!("lina-runner: tools on PATH: {}", names.join(" "));
     let runner = Runner {
         folder: folder.to_owned(),
         core: Core::new(&state.core, state.token)?,
         room: state.room,
         limits,
-        tools: tools::found(),
+        tools,
         held: HashMap::new(),
         drives: HashMap::new(),
         ended,
