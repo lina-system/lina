@@ -164,9 +164,6 @@ def _plugin_registry_lookup(env_type: str, fn_name: str, default, *args):
         return default
     try:
         import agent.terminal_env_registry as reg
-        from tools.environments.discovery import discover_environment_providers
-
-        discover_environment_providers()
 
         return getattr(reg, fn_name)(env_type, *args)
     except Exception:

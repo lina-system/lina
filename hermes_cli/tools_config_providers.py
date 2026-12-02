@@ -514,8 +514,8 @@ IMAGEGEN_BACKENDS = model_catalogs()
 
 
 def _plugin_model_catalog(registry_module: str, plugin_name: str):
-    """``(catalog_dict, default_model_id)`` for a plugin provider; ``catalog_dict`` is shaped like the legacy
-    ``FAL_MODELS`` table so the picker path is shared. ``({}, None)`` if unregistered or no models."""
+    """``(catalog_dict, default_model_id)`` for a plugin provider; ``catalog_dict`` is ``{model_id: metadata}``
+    so the picker path is shared. ``({}, None)`` if unregistered or no models."""
     registry = _plugin_registry(registry_module)
     try:  # a missing registry / unknown provider surfaces as AttributeError here — same ({}, None) outcome
         provider = registry.get_provider(plugin_name)

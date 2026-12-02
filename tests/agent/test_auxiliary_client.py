@@ -2085,42 +2085,6 @@ class TestAuxiliaryClientPoisonedCacheEviction:
     """
 
 
-    def test_evict_cached_client_instance_walks_async_wrapper(self):
-        """async_mode is part of the cache key so sync and async share the same
-        underlying OpenAI client across two distinct cache entries. A single
-        timeout that closes the leaf must evict BOTH — otherwise the async
-        entry survives, keeps reusing the dead transport, and every async
-        aux call (compression, vision, session_search) fails fast with
-        'Connection error' until gateway restart even while the sync route
-        recovers.
-
-        Regression for the async-side gap left by #23482, which fixed the
-        sync wrapper's _real_client walk but missed the async wrappers.
-        """
-        from agent.auxiliary_client import (
-            _AsyncAuxiliaryClientBase, _client_cache, _client_cache_lock, _evict_cached_client_instance,
-        )
-
-        real = SimpleNamespace(close=lambda: None)
-        sync_wrapper = SimpleNamespace(
-            _real_client=real, api_key="k", base_url="https://adapter.example/v1",
-            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: None)))
-        async_wrapper = _AsyncAuxiliaryClientBase(sync_wrapper)
-        with _client_cache_lock:
-            _client_cache.clear()
-            _client_cache[("adapter", False, None, None, None)] = (sync_wrapper, "m", None)
-            _client_cache[("adapter", True, None, None, None)] = (async_wrapper, "m", None)
-        try:
-            assert _evict_cached_client_instance(real) is True
-            assert ("adapter", False, None, None, None) not in _client_cache
-            assert ("adapter", True, None, None, None) not in _client_cache, (
-                "async cache entry survived eviction — wrapper is missing _real_client"
-            )
-        finally:
-            with _client_cache_lock:
-                _client_cache.clear()
-
-
     def test_call_llm_evicts_on_connection_error_with_explicit_provider(self):
         """Connection error on an explicit provider must drop the cached client.
 

@@ -555,8 +555,8 @@ def _s6_supervised_gateway_run(argv: list) -> bool:
 
     ``_maybe_redirect_run_to_s6_supervision`` turns it into a start of the supervised slot for the
     current profile, and it is the image's own CMD. Following the sticky ``active_profile`` there
-    started that profile's named slot on every container boot: the one the boot reconciler just
-    registered down, because a started named slot is a second gateway beside the multiplexer.
+    started that profile's named slot on every container boot, and a started named slot is a second
+    gateway beside the multiplexer.
     ``--no-supervise`` keeps the foreground run, which follows ``active_profile`` as before (#22502).
     """
     words = [a for a in argv if not a.startswith("-")]

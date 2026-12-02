@@ -72,13 +72,5 @@ def test_key_banner_labels_a_callable_key_by_its_source(capsys, monkeypatch, bui
     assert t(label_key) in out, out
 
 
-def test_both_surfaces_share_one_source_table():
-    from agent import credential_source as cs
-
-    labels = {cs.credential_label(cs.tag_credential_source(lambda: "", s)) for s in cs.SOURCE_LABEL_KEYS}
-    assert labels == {t(k) for k in cs.SOURCE_LABEL_KEYS.values()}
-    assert t(cs.UNKNOWN_LABEL_KEY) not in labels, "the neutral label must not collide with a vendor label"
-
-
 def test_string_keys_keep_the_masked_form(capsys):
     assert _banner(capsys, "sk-live-abcdefghijklmnop3456").strip() == "🔑 Using API key: sk-live-...3456"

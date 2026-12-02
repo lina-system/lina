@@ -24,8 +24,7 @@ def owner(tmp_path):
 
 def test_every_canonical_verb_has_a_declared_contract(owner):
     """Each name the authority answers is a ``METHODS`` (shared with the sidecar) or
-    ``CANONICAL_METHODS`` declaration, so it is rendered into the generated TypeScript and
-    OpenRPC; and no canonical declaration outlives its handler."""
+    ``CANONICAL_METHODS`` declaration; and no canonical declaration outlives its handler."""
     from gateway.session_sources import rpc_handlers
     connection, _ = owner
     served = set(connection.handlers()) | set(GROUP_METHODS) | {'profiles.list'}

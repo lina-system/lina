@@ -13,7 +13,7 @@ Judged per changed path, base -> head:
   ``MAX_BYTES``, whether added, modified or renamed with edits;
 * a newly added text file over ``MAX_BYTES``. Edits to existing text files are not judged here:
   the code-health FILE_LINES ratchet already caps their growth, and the repo has legitimate
-  generated or vendored text files over the limit (``uv.lock``, lockfiles, the OpenRPC contract).
+  generated or vendored text files over the limit (``uv.lock``, lockfiles).
 
 Content the base tree already holds (a pure rename, a copy, a revert to a tracked version) adds no
 bytes to the pack and is never judged. Paths listed in
