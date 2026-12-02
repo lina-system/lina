@@ -12,6 +12,8 @@ mod support;
 mod checklist;
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/images.rs"]
+mod images;
 #[path = "talk/mcp.rs"]
 mod mcp;
 #[path = "talk/parts.rs"]
@@ -22,6 +24,8 @@ mod patch;
 mod queue;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/references.rs"]
+mod references;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]

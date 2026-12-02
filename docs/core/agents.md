@@ -1,18 +1,20 @@
 # Agents
 
-Migrations `0034_core_turns.sql`, `0035_agent_roster.sql` and `0038_agent_workdir.sql` add the settings of
-`memory.agents`.
+Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`, `0038_agent_workdir.sql` and
+`0063_agent_context_window.sql` add the settings of `memory.agents`.
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty` and `workdir` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `reviewer` (default false) marks an agent that only gives verdicts on runs. `lina_app` reads its own agent's row and cannot write it |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `specialty`, `workdir` and `context_window` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `reviewer` (default false) marks an agent that only gives verdicts on runs. `lina_app` reads its own agent's row and cannot write it |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
 [--display-name <text>] [--specialty <text>] [--workdir <absolute path>]` writes or updates one agent row with the
 owner's connection string. A flag that is not given keeps the stored value. A time zone that `pg_timezone_names`
 does not list is refused. `display_name` is the name the agent goes by (its id when empty) and `specialty` its
 field; both default to empty. `workdir` is the agent's working directory, the only base of a relative path its
-tools read; it must be absolute, and NULL, the default, means a relative path is refused.
+tools read; it must be absolute, and NULL, the default, means a relative path is refused. `context_window` is the
+context window of the agent's model in tokens, 200000 by default; the references of one message may hold half of it
+([talk.md](talk.md#references-in-a-message)). No flag sets it.
 For example:
 
 ```sh
