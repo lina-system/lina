@@ -408,8 +408,9 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
 
     Only an ``AuthError`` from the primary (missing/expired credentials, exhausted quota)
     walks ``get_fallback_chain(config)`` in order and returns the first entry that resolves — the single
-    resolution-time walker shared by the gateway and oneshot. ``ValueError``/other errors are genuine
-    misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
+    resolution-time walker shared by the gateway and oneshot. An unknown or removed provider
+    (``AuthError`` code ``invalid_provider``), a ``ValueError`` and other errors are misconfiguration and
+    propagate unchanged, so a typo or a removed route fails at start instead of being silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
     ``model`` is the model the caller must send.
@@ -419,6 +420,8 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
         return resolve_runtime_provider(requested=requested, target_model=target_model,
                                         explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
     except AuthError as primary_exc:
+        if primary_exc.code == "invalid_provider":
+            raise
         from hermes_cli.fallback_config import effective_runtime_provider, get_fallback_chain, resolve_entry_api_key
         for entry in get_fallback_chain(config):
             provider = (entry.get("provider") or "").strip().lower()
