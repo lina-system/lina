@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::frames::Frame;
+use crate::mcp::Servers;
 use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -312,6 +313,7 @@ pub async fn run(
     store: &Store,
     model: &impl Model,
     home: &Path,
+    servers: &Servers,
     turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
@@ -328,7 +330,7 @@ pub async fn run(
                     content: turn.content.clone(),
                 },
             );
-            answer(store, model, home, &turn, &frames, &mut open).await
+            answer(store, model, home, servers, &turn, &frames, &mut open).await
         } => Some(ended),
     };
     let failure = match ended {
@@ -371,6 +373,7 @@ async fn answer(
     store: &Store,
     model: &impl Model,
     home: &Path,
+    servers: &Servers,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<Call>,
@@ -388,7 +391,9 @@ async fn answer(
         })
         .await
         .map_err(stored)?;
-    let mut round = Round::new(Tools::new(context.workdir.clone(), home.to_owned()));
+    let mut tools = Tools::new(context.workdir.clone(), home.to_owned());
+    servers.register(&mut tools);
+    let mut round = Round::new(tools);
     let mut said = Vec::new();
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;

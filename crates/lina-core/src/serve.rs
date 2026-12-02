@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::frames::{Envelope, Frame};
+use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tick;
@@ -62,6 +63,8 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    servers: Servers,
 }
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
@@ -124,6 +127,7 @@ pub async fn serve(
     model: Magpie,
     token: String,
     home: PathBuf,
+    servers: Servers,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
@@ -132,6 +136,7 @@ pub async fn serve(
         waiting: Mutex::default(),
         stops: broadcast::Sender::new(STOPS),
         home,
+        servers,
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
@@ -306,7 +311,16 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         };
         drop(waiting);
         let stop = stopped(stops, turn.agent.clone());
-        turn::run(&app.store, &app.model, &app.home, turn, frames, stop).await;
+        turn::run(
+            &app.store,
+            &app.model,
+            &app.home,
+            &app.servers,
+            turn,
+            frames,
+            stop,
+        )
+        .await;
     }
 }
 
