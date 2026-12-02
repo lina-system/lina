@@ -66,10 +66,7 @@ fn repositories(forge: &Path, names: &[&str]) -> Git {
             &["init", "--quiet", "--bare", &format!("{name}.git")],
         );
     }
-    Git {
-        url: format!("file://{}/{{repo}}.git", forge.display()),
-        scratch: forge.join("scratch"),
-    }
+    Git::new(&format!("file://{}/{{repo}}.git", forge.display()), forge)
 }
 
 /// The commits on the default branch of a repository of the forge, newest first; none while the branch is unborn.
@@ -398,7 +395,7 @@ async fn placed(store: &Store, run: RunId) -> Vec<(String, String, String)> {
 async fn readable(store: &Store, forge: &Git, goal: GoalId, run: RunId) {
     for ((name, repo, commit), (_, bytes)) in placed(store, run).await.into_iter().zip(FILES) {
         let path = forge::path(goal.0, &name);
-        let read = forge.read(&repo, &commit, &path).await.unwrap();
+        let read = forge.read(&repo, Some(&commit), &path).await.unwrap();
         assert_eq!(read, bytes, "{name} at {repo} {commit}");
     }
 }
