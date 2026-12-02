@@ -40,7 +40,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/CoreError"
   /push/subscriptions:
     post:
       operationId: savePushSubscription
@@ -235,6 +235,13 @@ components:
         tag:
           type: string
     Error:
+      type: object
+      description: Served by the Python relay until it goes; the core answers CoreError.
+      required: [detail]
+      properties:
+        detail:
+          type: string
+    CoreError:
       type: object
       description: Every refusal of the core, on every path of this file (build 5 contract design, open point 8).
       required: [error]
