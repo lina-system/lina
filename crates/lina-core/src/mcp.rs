@@ -1,5 +1,5 @@
-//! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens, and their tools
-//! as entries of each turn's table. A server that fails to start is logged and skipped. A conversation is offered the
+//! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens (the seeded web
+//! servers by the first new conversation instead), and their tools as entries of each turn's table. A server that fails to start is logged and skipped. A conversation is offered the
 //! same tool definitions for as long as the core runs; a server that says its tools changed is listed again for the
 //! next new conversation. The values of a server's env and headers never leave the client: every string it logs or
 //! hands to the model has them masked. A write-capable tool of an untrusted server, and a call that takes a
@@ -13,7 +13,7 @@ mod oauth;
 mod stdio;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -204,6 +204,11 @@ type Offer = Vec<(Arc<Server>, Vec<Named>)>;
 
 /// The servers that started, shared by every turn.
 pub struct Servers {
+    home: PathBuf,
+    /// The seeded web servers of the file, not yet connected: the first new conversation connects them, so that
+    /// starting the core calls no outside service. Emptied only once they are connected, so a turn stopped while
+    /// they connect leaves them to the next. Locked only while `latest` is.
+    seeded: tokio::sync::Mutex<Vec<(String, Config)>>,
     /// What each conversation so far was offered at its first turn, kept until the core restarts, so a conversation's
     /// tool definitions never change. Never held across an await: a turn of a conversation that holds an offer does
     /// not wait while a server lists its tools again.
@@ -214,43 +219,22 @@ pub struct Servers {
 }
 
 impl Servers {
-    /// Starts every server of the file at once and keeps the ones that came up.
+    /// Starts every server of the file but the seeded web ones at once and keeps the ones that came up.
     pub async fn start(home: &Path) -> Self {
-        let configs = read(&home.join("mcp.json"));
-        let started = future::join_all(configs.into_iter().map(|(name, config)| async move {
-            let secrets = secrets(&config);
-            let changed = Arc::new(AtomicBool::new(false));
-            let connected = async {
-                let costs = costs(&config)?;
-                let (transport, listed) = connect(home, &name, &config, &secrets, &changed).await?;
-                Ok::<_, String>((costs, transport, listed))
-            };
-            match connected.await {
-                Ok((costs, transport, listed)) => {
-                    let server = Server {
-                        timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
-                        connect_timeout: seconds(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT),
-                        changed,
-                        untrusted: untrusted(&name, config.trust.as_ref()),
-                        costs,
-                        spent: Mutex::default(),
-                        name,
-                        secrets,
-                        transport,
-                    };
-                    Some((Arc::new(server), listed))
-                }
-                Err(reason) => {
-                    eprintln!(
-                        "lina-core: mcp server '{name}' did not start: {}",
-                        mask(&secrets, &reason)
-                    );
-                    None
-                }
-            }
-        }))
+        let (seeded, configs): (Vec<_>, Vec<_>) = read(&home.join("mcp.json"))
+            .into_iter()
+            .partition(|(name, config)| {
+                config.command.is_none() && crate::web::seeded(name, config.url.as_deref())
+            });
+        let started = future::join_all(
+            configs
+                .iter()
+                .map(|(name, config)| launch(home, name.clone(), config)),
+        )
         .await;
         Self {
+            home: home.to_owned(),
+            seeded: tokio::sync::Mutex::new(seeded),
             held: Mutex::default(),
             latest: tokio::sync::Mutex::new(Arc::new(named(started.into_iter().flatten()))),
         }
@@ -283,6 +267,27 @@ impl Servers {
             return Arc::clone(offer);
         }
         let mut latest = self.latest.lock().await;
+        let mut seeded = self.seeded.lock().await;
+        if !seeded.is_empty() {
+            let connected = future::join_all(
+                seeded
+                    .iter()
+                    .map(|(name, config)| launch(&self.home, name.clone(), config)),
+            )
+            .await;
+            seeded.clear();
+            let mut listed: Vec<_> = latest
+                .iter()
+                .map(|(server, named)| {
+                    let tools = named.iter().map(|(_, tool)| tool.clone()).collect();
+                    (Arc::clone(server), tools)
+                })
+                .chain(connected.into_iter().flatten())
+                .collect();
+            // The file's order, which names the servers' tools.
+            listed.sort_by(|(one, _), (other, _)| one.name.cmp(&other.name));
+            *latest = Arc::new(named(listed));
+        }
         if latest
             .iter()
             .any(|(server, _)| server.changed.load(Ordering::Relaxed))
@@ -320,6 +325,40 @@ impl Servers {
 
     fn held(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<Offer>>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Connects one server of the file; one that fails is logged and left out.
+async fn launch(home: &Path, name: String, config: &Config) -> Option<(Arc<Server>, Vec<Listed>)> {
+    let secrets = secrets(config);
+    let changed = Arc::new(AtomicBool::new(false));
+    let connected = async {
+        let costs = costs(config)?;
+        let (transport, listed) = connect(home, &name, config, &secrets, &changed).await?;
+        Ok::<_, String>((costs, transport, listed))
+    };
+    match connected.await {
+        Ok((costs, transport, listed)) => {
+            let server = Server {
+                timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
+                connect_timeout: seconds(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT),
+                changed,
+                untrusted: untrusted(&name, config.trust.as_ref()),
+                costs,
+                spent: Mutex::default(),
+                name,
+                secrets,
+                transport,
+            };
+            Some((Arc::new(server), listed))
+        }
+        Err(reason) => {
+            eprintln!(
+                "lina-core: mcp server '{name}' did not start: {}",
+                mask(&secrets, &reason)
+            );
+            None
+        }
     }
 }
 
