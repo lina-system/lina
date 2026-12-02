@@ -309,8 +309,10 @@ assistant rows with text of complete and interrupted turns, never a tool row.
 `POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
 `interrupted`; it answers 204 at once, whether or not a turn was running. The handler takes no lock and makes no
 store call: it tells the turns of that agent, and each ends itself. A stopped turn is dropped where it waits, on the
-model's stream, on a running tool or on a store statement, so a tool it was running ends with it, and a connection
-whose transaction did not end is closed, never used again. One transaction then ends the turn: its staged calls
+model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
+whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
+so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
+way. One transaction then ends the turn: its staged calls
 become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
 every later request tells the model that the call may have run. A staged call that only reads gets no row and so
 leaves later requests. Rows the turn had already stored stay, and later requests carry them: the owner's message,
