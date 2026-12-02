@@ -1,5 +1,6 @@
-//! goal_tell: points the person's words in this turn at one of the agent's goals, whose session reads them once, at
-//! its next step or its next wake. It writes no message: the person's own row carries the pointer.
+//! goal_tell: points the person's words in this turn at one of the agent's goals, whose session reads them at its next
+//! step or its next wake, and again if that turn failed or was interrupted. It writes no message: the person's own row
+//! carries the pointer.
 
 use serde_json::json;
 use uuid::Uuid;
