@@ -177,7 +177,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         turn::run(
             &app.store,
             &app.model,
-            &app.home,
+            &app.questions,
             &app.servers,
             turn,
             frames,

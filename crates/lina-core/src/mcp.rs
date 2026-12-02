@@ -7,7 +7,7 @@ mod http;
 mod stdio;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,8 +91,9 @@ struct Server {
 type Named = (String, Listed);
 
 /// The servers that started, shared by every turn.
-#[derive(Default)]
 pub struct Servers {
+    /// The LINA home, where the core's own tools save a result too large to read whole.
+    home: PathBuf,
     live: Vec<(Arc<Server>, Vec<Named>)>,
 }
 
@@ -135,16 +136,21 @@ impl Servers {
                 (server, named)
             })
             .collect();
-        Self { live }
+        Self {
+            home: home.to_owned(),
+            live,
+        }
     }
 
-    /// Adds the tools of every live server to a turn's table.
-    pub fn register(&self, tools: &mut Tools) {
+    /// The table of one turn: the core's own tools and those of every live server.
+    pub fn tools(&self, workdir: Option<PathBuf>) -> Tools {
+        let mut tools = Tools::new(workdir, self.home.clone());
         for (server, listed) in &self.live {
             for (name, tool) in listed {
                 tools.register(name.clone(), entry(server, tool));
             }
         }
+        tools
     }
 }
 
@@ -346,7 +352,9 @@ fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
             writes: true,
         }),
         budget: Some(BUDGET),
-        body: Box::new(move |arguments| {
+        // The trust gate that asks before an untrusted server's call runs is lina#1252.
+        ask: Box::new(|_| None),
+        body: Box::new(move |arguments, _| {
             let (server, name) = (Arc::clone(&server), name.clone());
             Box::pin(async move { server.call(&name, arguments).await })
         }),

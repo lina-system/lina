@@ -52,8 +52,6 @@ const FILES: [(&str, &str); 6] = [
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
 const NOT_YET: &[(&str, &str, u32)] = &[
-    ("approval", "GET /approvals", 1093),
-    ("approval", "POST /approvals/{request_id}", 1093),
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
     ("board", "POST /work/items", 1367),
@@ -288,6 +286,32 @@ async fn talk(core: &Core, agent: &str, message: &str) {
     answer.conforms("talk", "POST /agents/{agent}/talk");
 }
 
+/// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
+/// client that left does not stop it.
+async fn asked(core: &Core, agent: &str, event: &str) -> Value {
+    let mut response = client()
+        .post(url(core, &format!("/agents/{agent}/talk")))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Ask me."}))
+        .send()
+        .await
+        .unwrap();
+    let mut body = String::new();
+    loop {
+        // Only the frames that arrived whole.
+        let whole = body.rsplit_once("\n\n").map_or("", |(whole, _)| whole);
+        if let Some(frame) = frames(whole)
+            .into_iter()
+            .find(|frame| frame["event"] == event)
+        {
+            return frame["data"].clone();
+        }
+        let chunk = response.chunk().await.unwrap();
+        let chunk = chunk.unwrap_or_else(|| panic!("the turn of {agent} ended with no {event}"));
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
 /// alpha and beta, each with a name and a specialty.
 fn agents(database: &Database) {
     for (id, name, specialty) in [
@@ -486,16 +510,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         })
         .await
         .unwrap();
-    // The talk row consumes the stream; each magpie read after it takes the next reply, the model check two.
-    let magpie = Magpie::start(vec![
-        Reply::Stream(vec!["Hello.".into()], None),
-        magpie_reads::quotas(),
-        magpie_reads::usage(),
-        magpie_reads::models(),
-        magpie_reads::models(),
-        magpie_reads::quotas(),
-    ]);
-
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
     fs::create_dir_all(&output).unwrap();
@@ -515,13 +529,45 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     )
     .unwrap();
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
+    // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
+    // until its row answers it. The talk row consumes the stream; each magpie read after it takes the next reply, the
+    // model check two. The question rows come last: an answered turn goes back to the model, for one of the two
+    // streams at the end.
+    database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
+    let log = output.join("probe");
+    let probe = |id: &str, question: Value| {
+        let mut arguments = question;
+        arguments["log"] = json!(log);
+        Reply::Calls(vec![(id.into(), "probe".into(), arguments)])
+    };
+    let stream = || Reply::Stream(vec!["Hello.".into()], None);
+    let magpie = Magpie::start(vec![
+        probe("call_approval", json!({"approve": "Send the report."})),
+        probe(
+            "call_clarify",
+            json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
+        ),
+        stream(),
+        magpie_reads::quotas(),
+        magpie_reads::usage(),
+        magpie_reads::models(),
+        magpie_reads::models(),
+        magpie_reads::quotas(),
+        stream(),
+        stream(),
+    ]);
     let child = server::command(&database, &magpie)
+        .env("LINA_CORE_PROBE", "1")
         .env("LINA_HOME", &home)
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
     let core = Core::listening(child, &first_line(&stdout));
+    let approval = asked(&core, "beta", "approval.request").await;
+    let decision = json!({"decision": "approve", "content_version": approval["content_version"]});
+    let clarify = asked(&core, "gamma", "clarify.request").await;
+    let answer = json!({"answer": "Friday"});
 
     let rows = [
         Row {
@@ -656,6 +702,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/settings/models",
             succeeds: Call::to("/work/settings/models"),
             fails: None,
+        },
+        Row {
+            file: "approval",
+            operation: "GET /approvals",
+            succeeds: Call::to("/approvals"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "approval",
+            operation: "POST /approvals/{request_id}",
+            succeeds: Call::with(
+                format!("/approvals/{}", approval["request_id"].as_str().unwrap()),
+                decision.clone(),
+            ),
+            fails: Some(Call::with("/approvals/nothing", decision)),
+        },
+        Row {
+            file: "approval",
+            operation: "POST /clarify/{request_id}",
+            succeeds: Call::with(
+                format!("/clarify/{}", clarify["request_id"].as_str().unwrap()),
+                answer.clone(),
+            ),
+            fails: Some(Call::with("/clarify/nothing", answer)),
         },
     ];
 
