@@ -150,7 +150,7 @@ for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT T
 done
 # Native build toolchain (Windows arm64 has no wheels for every pinned C extension, so
 # `uv sync` inside a PM test compiles ruamel-yaml-clib and friends). The MSVC developer
-# environment is exported by scripts/build/windows-deps.ps1 into the job env; without
+# environment is exported into the job env; without
 # INCLUDE/LIB/VSINSTALLDIR the build backend reports "Visual C++ 14.0 or greater is
 # required". These describe compiler locations, not credentials.
 for _tool_var in INCLUDE LIB LIBPATH VSINSTALLDIR VCINSTALLDIR VCToolsInstallDir VCToolsVersion \
