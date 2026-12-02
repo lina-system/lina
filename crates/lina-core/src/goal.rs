@@ -1,6 +1,7 @@
 //! The goal session (build 3 design on lina#1306): one goal, one conversation of kind `goal`. A turn there stands alone
 //! on a digest rendered from the rows, and what the person said about the goal elsewhere reaches it once, through a
-//! note. A step of the person's own conversation gets a note too, when the agent's goals changed since its last.
+//! note, or again when the turn that carried it failed or was interrupted. A step of the person's own conversation gets
+//! a note too, when the agent's goals changed since its last.
 
 use std::collections::HashMap;
 
@@ -48,19 +49,48 @@ const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
     WHERE t.goal_id = $1
     ORDER BY t.n, r.attempt";
 
-/// The person's words pointed at the goal from another conversation that its session has not read, oldest first. They
-/// are marked told in the same statement, so each is delivered once.
-const SAID: &str = "WITH told AS (
-        UPDATE memory.messages SET native = native || jsonb_build_object('told', true)
-        WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND native #>> '{ref,id}' = $2
-          AND conversation_id <> $3 AND NOT coalesce(native ? 'told', false)
-        RETURNING message_id, content)
-    SELECT content FROM told ORDER BY message_id";
+/// The person's words of agent `$1` pointed at the goal `$2` from another conversation than the goal's own, `$3`, that
+/// its session may not have read: never told, or told by a turn of the goal's conversation that ended in one of the
+/// `states`. `told` names that turn; ids compare as text, so a `told` that is no id names none.
+macro_rules! undelivered {
+    ($states:literal) => {
+        concat!(
+            "messages.agent_id = $1 AND messages.role = 'user' AND messages.speaker = 'owner'
+          AND messages.native #>> '{ref,id}' = $2 AND messages.conversation_id <> $3
+          AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM memory.turns
+              WHERE turns.conversation_id = $3::uuid AND turns.turn_id::text = messages.native ->> 'told'
+                AND turns.state IN (",
+            $states,
+            ")))"
+        )
+    };
+}
 
-/// Whether [`SAID`] would read any word; it marks none.
-const UNTOLD: &str = "SELECT EXISTS (SELECT FROM memory.messages
-        WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND native #>> '{ref,id}' = $2
-          AND conversation_id <> $3 AND NOT coalesce(native ? 'told', false))";
+/// The person's undelivered words on the goal, oldest first, marked told by the turn `$4` that carries them. A turn
+/// that holds them (queued, running or complete) keeps them from every other.
+const SAID: &str = concat!(
+    "WITH told AS (
+        UPDATE memory.messages SET native = native || jsonb_build_object('told', $4::uuid)
+        WHERE ",
+    undelivered!("'failed', 'interrupted'"),
+    "
+        RETURNING message_id, content)
+    SELECT content FROM told ORDER BY message_id"
+);
+
+/// Whether [`SAID`] would read a word the driver wakes the session for; it marks none. An interrupted turn's words
+/// wait for the next turn, since the person's stop and a restart of the core both leave `interrupted`, and a stop must
+/// not wake the goal again. Words a failed turn carried wake it only until its conversation's last `$4` turns all
+/// failed or were interrupted.
+const UNTOLD: &str = concat!(
+    "SELECT EXISTS (SELECT FROM memory.messages WHERE ",
+    undelivered!("'failed'"),
+    "
+          AND (NOT (messages.native ? 'told')
+               OR (SELECT count(*) FROM (SELECT turns.state FROM memory.turns WHERE turns.conversation_id = $3::uuid
+                                        ORDER BY turns.seq DESC LIMIT $4) AS last
+                   WHERE last.state IN ('failed', 'interrupted')) < $4))"
+);
 
 /// The agent's goals as the work view shows them.
 const GOALS: &str = "SELECT item_id, title, state, detail, line FROM work.items
@@ -149,13 +179,18 @@ pub(crate) async fn chat(
     ))
 }
 
-/// Renders the digest from the rows and marks the person's pointed words it carries as told.
-pub async fn digest(transaction: &Transaction<'_>, goal: &Goal) -> Result<String, StoreError> {
+/// Renders the digest of the goal's queued turn `turn` from the rows and marks the person's pointed words it carries as
+/// told by that turn.
+pub async fn digest(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+) -> Result<String, StoreError> {
     let record = transaction.query_one(RECORD, &[&goal.id.0]).await?;
     let tasks = transaction.query(TASKS, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
     let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
-    let said = said(transaction, goal).await?;
+    let said = said(transaction, goal, turn).await?;
     let (direction, reading): (&str, &str) = (record.get(0), record.get(1));
     let mut lines = vec![
         format!("Goal: {}", goal.title),
@@ -210,7 +245,7 @@ pub async fn admit_wake(
         Uuid::new_v4(),
     )
     .await?;
-    let digest = digest(transaction, goal).await?;
+    let digest = digest(transaction, goal, turn.id).await?;
     turn.content = turn::insert_message(
         transaction,
         &turn,
@@ -237,7 +272,7 @@ pub async fn admit_words(
     item: Option<Uuid>,
 ) -> Result<Turn, StoreError> {
     let mut turn = turn::queue_turn(transaction, &goal.agent, row, goal.conversation, id).await?;
-    let digest = digest(transaction, goal).await?;
+    let digest = digest(transaction, goal, turn.id).await?;
     let timezone = row.get("timezone");
     // The digest goes first, so the request reads it before the person's words.
     turn::insert_message(
@@ -306,7 +341,7 @@ async fn heard(
     let Some(goal) = of_conversation(transaction, turn.conversation).await? else {
         return Ok(None);
     };
-    let said = said(transaction, &goal).await?;
+    let said = said(transaction, &goal, turn.id).await?;
     if said.is_empty() {
         return Ok(None);
     }
@@ -378,8 +413,12 @@ fn live_line(row: &Row, id: Uuid) -> String {
     live
 }
 
-/// Reads the person's untold words on the goal and marks them told.
-async fn said(transaction: &Transaction<'_>, goal: &Goal) -> Result<Vec<String>, StoreError> {
+/// Reads the person's undelivered words on the goal and marks them told by `turn`, the goal turn that carries them.
+async fn said(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+) -> Result<Vec<String>, StoreError> {
     let rows = transaction
         .query(
             SAID,
@@ -387,6 +426,7 @@ async fn said(transaction: &Transaction<'_>, goal: &Goal) -> Result<Vec<String>,
                 &goal.agent.as_str(),
                 &goal.id.0.to_string(),
                 &goal.conversation.to_string(),
+                &turn,
             ],
         )
         .await?;
@@ -396,7 +436,7 @@ async fn said(transaction: &Transaction<'_>, goal: &Goal) -> Result<Vec<String>,
         .collect())
 }
 
-/// Whether the person said something about the goal elsewhere that its session has not read.
+/// Whether the person said something about the goal elsewhere that its session has not read, within [`LIMITS`] `tries`.
 pub(crate) async fn untold(transaction: &Transaction<'_>, goal: &Goal) -> Result<bool, StoreError> {
     let row = transaction
         .query_one(
@@ -405,6 +445,7 @@ pub(crate) async fn untold(transaction: &Transaction<'_>, goal: &Goal) -> Result
                 &goal.agent.as_str(),
                 &goal.id.0.to_string(),
                 &goal.conversation.to_string(),
+                &LIMITS.tries,
             ],
         )
         .await?;

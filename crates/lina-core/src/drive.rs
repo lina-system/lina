@@ -90,6 +90,8 @@ pub(crate) struct Limits {
     pub runs: i64,
     /// Wakes of one goal's session since it last opened.
     pub wakes: i32,
+    /// Wakes in a row for the person's words that did not complete, before the driver stops waking for them.
+    pub tries: i64,
 }
 
 pub(crate) const LIMITS: Limits = Limits {
@@ -98,6 +100,7 @@ pub(crate) const LIMITS: Limits = Limits {
     follow_ups: 1,
     runs: 40,
     wakes: 60,
+    tries: 3,
 };
 
 /// The run a new run of the same task follows.
@@ -202,7 +205,8 @@ async fn drive(
         .await?
         .get(0);
     // The person's word is the one rule a stopped goal gets, so it can resume it: what they said about it elsewhere,
-    // or an answer to its to-do, through the record or in the chat.
+    // or an answer to its to-do, through the record or in the chat. Words whose turn failed come again, but this wake
+    // counts none, so `tries` bounds it.
     if !pending && goal::untold(transaction, goal).await? {
         return Ok(Some(goal::admit_wake(transaction, goal, &row, SAID).await?));
     }

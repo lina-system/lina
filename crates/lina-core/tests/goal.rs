@@ -3,7 +3,8 @@
 //! tasks; a run the core rejects is followed up once by a rule, and after that the session asks the person; a usage
 //! limit leaves its run waiting for the reset, and a retry waits for room under the live limit; a goal is done only
 //! when every run has a verdict, and the core writes no message for it; and the person's words reach a goal's session
-//! once, at its next wake or its next step, while the conversation's own steps carry one note on the goals.
+//! once, at its next wake or its next step, again after a wake that failed (three in a row at most) or at the next turn
+//! after the person stopped the one that carried them, while the conversation's own steps carry one note on the goals.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -279,6 +280,22 @@ async fn settled(store: &Store, conversation: Uuid) -> bool {
     .await
 }
 
+/// The conversation's turns in order, each as (id, state).
+async fn turns(store: &Store, conversation: Uuid) -> Vec<(String, String)> {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT turn_id::text, state FROM memory.turns WHERE conversation_id = $1 ORDER BY seq",
+                    &[&conversation],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        })
+        .await
+        .unwrap()
+}
+
 /// alpha's messages from the person, oldest first, each as (conversation, native).
 async fn persons(store: &Store) -> Vec<(String, Value)> {
     store
@@ -369,6 +386,17 @@ async fn talk(core: &Core, message: &str) -> Vec<(String, Value)> {
             ))
         })
         .collect()
+}
+
+/// Stops every turn of alpha, as the person's stop does.
+async fn stop(core: &Core) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 /// A scripted runner: the machine's token on the core's runner paths.
@@ -1510,7 +1538,8 @@ async fn the_persons_words_reach_an_existing_goal() {
         first.contains("Why you are woken: the person said something about this goal"),
         "{first}"
     );
-    assert_eq!(persons(&store).await[0].1["told"], true);
+    let [(carried, _)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
+    assert_eq!(persons(&store).await[0].1["told"], carried);
     until("the goal turn did not end", async || {
         settled(&store, conversation).await
     })
@@ -1521,6 +1550,196 @@ async fn the_persons_words_reach_an_existing_goal() {
     assert_eq!(magpie.requests().len(), 3);
     let still = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     assert_eq!(still.since, queued.since);
+}
+
+#[tokio::test]
+async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
+    let (database, store) = store("goal_tell_failed").await;
+    let (goal, conversation, _) = one_task(&store).await;
+    let words = "Also give me each vendor's delivery time.";
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call("goal_tell", json!({"goal": goal.0.to_string()})),
+            ),
+            ("app", text("I passed that on to the goal.")),
+            ("goal", failed()),
+            ("goal", failed()),
+            ("goal", failed()),
+            ("goal", text("Delivery times go into the next brief.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+    talk(&core, words).await;
+
+    // The first wake's three attempts fail, so its turn fails, and the next wake carries the words again.
+    until("the goal session was not woken again", async || {
+        asked(&magpie, "goal").len() == 4
+    })
+    .await;
+    let digest = messages(&asked(&magpie, "goal")[3]);
+    let first = content(&digest[0]);
+    assert!(
+        first.contains(&format!("The person said about this goal:\n- {words}")),
+        "{first}"
+    );
+    assert!(
+        first.contains("Why you are woken: the person said something about this goal"),
+        "{first}"
+    );
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&magpie, "goal").len(), 4);
+    let turns = turns(&store, conversation).await;
+    let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
+    assert_eq!(states, ["failed", "complete"]);
+    assert_eq!(persons(&store).await[0].1["told"], turns[1].0);
+}
+
+#[tokio::test]
+async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
+    let (database, store) = store("goal_tell_tries").await;
+    let (goal, conversation, _) = one_task(&store).await;
+    let (delivery, berlin) = (
+        "Also give me each vendor's delivery time.",
+        "Only vendors that deliver to Berlin.",
+    );
+    let tell = || call("goal_tell", json!({"goal": goal.0.to_string()}));
+    let mut replies = vec![("app", tell()), ("app", text("I passed that on."))];
+    replies.extend((0..9).map(|_| ("goal", failed())));
+    replies.extend([
+        ("app", tell()),
+        ("app", text("I passed that on too.")),
+        ("goal", text("Both go into the next brief.")),
+    ]);
+    let magpie = Magpie::keyed(session, replies);
+    let core = Core::start(&database, &magpie);
+    reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+    talk(&core, delivery).await;
+
+    // Three wakes in a row fail, three attempts each, six seconds of waits apart.
+    for requests in [3, 6, 9] {
+        until("the goal session was not woken", async || {
+            asked(&magpie, "goal").len() >= requests
+        })
+        .await;
+    }
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    // Past the driver's gap and one more failed turn, the driver woke the session no more for those words.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(asked(&magpie, "goal").len(), 9);
+    let states: Vec<String> = turns(&store, conversation)
+        .await
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    assert_eq!(states, ["failed", "failed", "failed"]);
+
+    // The person's next word wakes the session, and its digest carries both.
+    talk(&core, berlin).await;
+    until("the goal session was not woken again", async || {
+        asked(&magpie, "goal").len() == 10
+    })
+    .await;
+    let digest = messages(&asked(&magpie, "goal")[9]);
+    let first = content(&digest[0]);
+    assert!(
+        first.contains(&format!(
+            "The person said about this goal:\n- {delivery}\n- {berlin}"
+        )),
+        "{first}"
+    );
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    let turns = turns(&store, conversation).await;
+    let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
+    assert_eq!(states, ["failed", "failed", "failed", "complete"]);
+    let told: Vec<Value> = persons(&store)
+        .await
+        .into_iter()
+        .map(|(_, native)| native["told"].clone())
+        .collect();
+    assert_eq!(told, [json!(turns[3].0), json!(turns[3].0)]);
+}
+
+#[tokio::test]
+async fn a_stopped_goal_turn_leaves_the_persons_words_to_the_next() {
+    let (database, store) = store("goal_tell_stop").await;
+    let (goal, conversation, _) = one_task(&store).await;
+    let (delivery, berlin) = (
+        "Also give me each vendor's delivery time.",
+        "Only vendors that deliver to Berlin.",
+    );
+    let tell = || call("goal_tell", json!({"goal": goal.0.to_string()}));
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("app", tell()),
+            ("app", text("I passed that on.")),
+            ("goal", Reply::Hold(vec!["Reading the ".to_owned()])),
+            ("app", tell()),
+            ("app", text("I passed that on too.")),
+            ("goal", text("Both go into the next brief.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+    talk(&core, delivery).await;
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+    stop(&core).await;
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+
+    // The person stopped the turn that carried the words, so the driver does not wake the session again for them.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&magpie, "goal").len(), 1);
+    let [(stopped, state)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
+    assert_eq!(state, "interrupted");
+    assert_eq!(persons(&store).await[0].1["told"], stopped);
+
+    // The next wake, for the person's next word, carries both.
+    talk(&core, berlin).await;
+    until("the goal session was not woken again", async || {
+        asked(&magpie, "goal").len() == 2
+    })
+    .await;
+    let digest = messages(&asked(&magpie, "goal")[1]);
+    let first = content(&digest[0]);
+    assert!(
+        first.contains(&format!(
+            "The person said about this goal:\n- {delivery}\n- {berlin}"
+        )),
+        "{first}"
+    );
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    let turns = turns(&store, conversation).await;
+    let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
+    assert_eq!(states, ["interrupted", "complete"]);
+    let told: Vec<Value> = persons(&store)
+        .await
+        .into_iter()
+        .map(|(_, native)| native["told"].clone())
+        .collect();
+    assert_eq!(told, [json!(turns[1].0), json!(turns[1].0)]);
 }
 
 #[tokio::test]
@@ -1630,7 +1849,8 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
         note.ends_with(&format!("The person said about this goal:\n- {words}")),
         "{note}"
     );
-    assert_eq!(persons(&store).await[0].1["told"], true);
+    let [(carried, _)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
+    assert_eq!(persons(&store).await[0].1["told"], carried);
     let planned = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     assert!(planned.since > woken.since);
     // The words were told within the turn, so no wake follows for them.

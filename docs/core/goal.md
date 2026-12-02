@@ -34,8 +34,18 @@ points at the item. The history of that conversation (`GET` on the same path) ne
 
 A message of the person in the app conversation points at a goal when it carries `native.ref = {kind: item, id:
 <goal>}`: the item talk path stores it so, and `goal_tell` sets it on the person's latest message of the turn. Such
-words reach the goal's session once. The digest or the note that renders them sets `native.told` on the row in the
-same transaction, so no later turn reads them again.
+words reach the goal's session through the digest or the note that renders them, which sets `native.told` on the row in
+the same transaction to the id of the goal turn that carries them, so no later turn reads them again while that turn
+is queued, running or complete. When that turn failed or was interrupted (the person stopped it, or a restart of the
+core cut it off), the session may never have read them, so the next digest or note carries them again and names its
+own turn.
+
+The driver wakes the session (rule 2) for words never told, and for words whose turn failed at most `tries` times in a
+row: once the goal conversation's last `tries` turns all failed or were interrupted, it wakes no more for them. Words
+of an interrupted turn wake nothing, since the person's stop and a restart leave the same state and a stop must not
+start the session again. The session's next turn for any other reason (new words of the person, an answer, a rule 6
+wake, the person's message in the goal's conversation) carries them. For a stopped goal, such words wait for that turn,
+and nothing tells the person their words did not get through; they see their own turns fail on the same model.
 
 ## The one appended note
 
@@ -61,7 +71,7 @@ goal's transaction is reported and the pass goes on with the next goal.
 | Rule | When | Action |
 | --- | --- | --- |
 | 1. Agent | the core does not serve the goal's agent | skip the goal |
-| 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
+| 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal and open one to-do for the person (`limit:<goal>`) with its card |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
@@ -82,6 +92,7 @@ session is queued or running, since that turn's digest was written when it was a
 | `follow_ups` | 1 | runs the core queues by itself after its own rejection, since the last run it did not queue |
 | `runs` | 40 | runs of one goal since it last opened |
 | `wakes` | 60 | wakes of one goal's session; resuming the goal starts a fresh count |
+| `tries` | 3 | wakes in a row for the person's words that did not complete, before the driver stops waking for them |
 
 A run's brief is the task's brief, or a retry's, then the person's answers on the task, then for a follow-up the
 rejection's cause and the run's result. A run lost with its machine is queued again by the lease rule
