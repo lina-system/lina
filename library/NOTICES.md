@@ -2,6 +2,8 @@
 
 The skills under `skills/` are made from paperthin and pstack. Each is under the MIT licence. Its notice follows in full.
 
+The skill named paperthin was dropped. It only forwarded a request to `re0-workflow`. `poteto-mode` is now `follow-playbook`. `poteto-help` is now `which-skill`.
+
 ## paperthin
 
 ```text
