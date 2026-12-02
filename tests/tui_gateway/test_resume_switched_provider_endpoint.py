@@ -23,16 +23,16 @@ def test_resume_drops_previous_providers_endpoint(tmp_path, row_origin):
     if row_origin == "gateway_model_switch":
         db.update_session_meta("s1", json.dumps({"model": "openai/gpt-6-luna", "provider": "nous", **NOUS_ROUTE}),
                                "openai/gpt-6-luna")
-        db.update_session_model("s1", "gpt-6-luna-900k", provider="deepseek")
+        db.update_session_model("s1", "gpt-6-luna-900k", provider="magpie")
     else:
-        db.update_session_meta("s1", json.dumps({"model": "gpt-6-luna-900k", "provider": "deepseek", **NOUS_ROUTE}),
+        db.update_session_meta("s1", json.dumps({"model": "gpt-6-luna-900k", "provider": "magpie", **NOUS_ROUTE}),
                                "gpt-6-luna-900k")
     row = db.get_session("s1")
 
     desktop = _stored_session_runtime_overrides(row)["model_override"]
-    assert (desktop["provider"], desktop["base_url"], desktop["api_mode"]) == ("deepseek", None, None)
+    assert (desktop["provider"], desktop["base_url"], desktop["api_mode"]) == ("magpie", None, None)
     assert stored_session_route(row, current_model="openai/gpt-6-luna", current_provider="nous") == (
-        "gpt-6-luna-900k", "deepseek", None, None, True)
+        "gpt-6-luna-900k", "magpie", None, None, True)
 
 
 def test_resume_honors_gateway_runtime_over_first_call_billing_provider():

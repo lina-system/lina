@@ -1102,7 +1102,7 @@ class TestProviderSwitchClearsBaseUrl:
             "custom_providers": [{"name": "mylab", "base_url": "http://10.0.0.5:8000/v1", "api_key": "k"}]}))
 
     @pytest.mark.parametrize("target, seed_route", [
-        ("deepseek", ROUTE),                     # the reporter's switch: both route keys are stale
+        ("magpie", ROUTE),                       # the reporter's switch: both route keys are stale
         ("mylab", ROUTE),                        # named custom entry has its own endpoint
         ("anthropic", {"api_mode": "chat_completions"}),  # wire mode alone is old-route state
     ])
@@ -1122,7 +1122,7 @@ class TestProviderSwitchClearsBaseUrl:
         ("model.provider", "openrouter", {"provider": "opencode-go", **ROUTE}),  # route IS the target's
         ("model.provider", "mylab", {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1"}),
         ("model.provider", "custom", {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
-        ("model.provider", "deepseek", {"provider": "opencode-go", "base_url": "http://proxy.internal:8080/v1"}),
+        ("model.provider", "magpie", {"provider": "opencode-go", "base_url": "http://proxy.internal:8080/v1"}),
     ])
     def test_route_that_belongs_to_target_is_kept(self, _isolated_hermes_home, capsys, key, target, seed):
         self._seed(_isolated_hermes_home, {**seed, "default": "m"})
