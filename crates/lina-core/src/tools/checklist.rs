@@ -57,7 +57,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         entry(Checklist {
             store: needs.services.store.clone(),
             agent: needs.turn.agent.clone(),
-            conversation: needs.turn.conversation.to_string(),
+            conversation: needs.conversation.to_string(),
             items: Mutex::new(None),
         }),
     );
@@ -99,7 +99,7 @@ fn entry(list: Checklist) -> Entry {
         }),
         budget: None,
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _| {
+        body: Box::new(move |args, _, _| {
             let list = list.clone();
             Box::pin(async move { list.call(&args).await })
         }),

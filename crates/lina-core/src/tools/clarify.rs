@@ -39,7 +39,7 @@ fn entry() -> Entry {
             let (question, choices) = parse(args).ok()?;
             Some(Question::Clarify { question, choices })
         }),
-        body: Box::new(|args, answer| {
+        body: Box::new(|args, answer, _| {
             let result = match parse(&args) {
                 Ok((question, _)) => json!({"question": question, "answer": answer}),
                 Err(reason) => json!({"error": reason}),
