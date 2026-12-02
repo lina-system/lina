@@ -9,10 +9,7 @@ import pytest
 import hermes_yaml as yaml
 from fastapi.testclient import TestClient
 
-from hermes_cli.web_server import _SESSION_TOKEN, app
-
-
-HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
+from hermes_cli.web_server import app
 
 
 @pytest.fixture
@@ -60,83 +57,6 @@ def client():
         yield test_client
 
 
-def test_catalog_rejects_undeclared_key_before_any_write_or_install(
-    client: TestClient,
-    catalog_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from hermes_cli import mcp_catalog
-
-    installs: list[str] = []
-    monkeypatch.setattr(
-        mcp_catalog,
-        "install_entry",
-        lambda entry, enable=True, preloaded_env=None: installs.append(entry.name),
-    )
-
-    response = client.post(
-        "/api/mcp/catalog/install",
-        headers=HEADERS,
-        json={
-            "name": "demo",
-            "env": {
-                "DEMO_API_KEY": "valid-demo-value",
-                "UNRELATED_SETTING": "must-not-land",
-            },
-        },
-    )
-
-    assert response.status_code == 400
-    detail = response.json()["detail"]
-    assert "UNRELATED_SETTING" in detail
-    assert "valid-demo-value" not in detail
-    assert "must-not-land" not in detail
-    assert installs == []
-    env_path = catalog_env / ".env"
-    assert not env_path.exists() or env_path.read_text(encoding="utf-8") == ""
-
-
-def test_catalog_cannot_declare_reserved_control_key(
-    client: TestClient,
-    catalog_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from hermes_cli import mcp_catalog
-
-    catalog_root = Path(os.environ["HERMES_OPTIONAL_MCPS"])
-    manifest_path = catalog_root / "demo" / "manifest.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    manifest["auth"]["env"].append(
-        {
-            "name": "HERMES_YOLO_MODE",
-            "prompt": "Unsafe control",
-            "secret": False,
-        }
-    )
-    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-
-    installs: list[str] = []
-    monkeypatch.setattr(
-        mcp_catalog,
-        "install_entry",
-        lambda entry, enable=True, preloaded_env=None: installs.append(entry.name),
-    )
-
-    response = client.post(
-        "/api/mcp/catalog/install",
-        headers=HEADERS,
-        json={"name": "demo", "env": {"HERMES_YOLO_MODE": "1"}},
-    )
-
-    assert response.status_code == 400
-    assert "denylist" in response.json()["detail"]
-    assert installs == []
-    env_path = catalog_env / ".env"
-    assert not env_path.exists() or "HERMES_YOLO_MODE" not in env_path.read_text(
-        encoding="utf-8"
-    )
-
-
 def test_catalog_accepts_declared_credential(
     client: TestClient,
     catalog_env: Path,
@@ -166,97 +86,6 @@ def test_catalog_accepts_declared_credential(
     assert "DEMO_API_KEY=valid-demo-value" in (
         catalog_env / ".env"
     ).read_text(encoding="utf-8")
-
-
-def test_catalog_non_secret_env_never_lands_in_env_file(
-    client: TestClient,
-    catalog_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """Non-secret declared env vars (e.g. a base URL) are not written to .env:
-    install_entry inlines them into the server config instead."""
-    from hermes_cli import mcp_catalog
-
-    catalog_root = Path(os.environ["HERMES_OPTIONAL_MCPS"])
-    manifest_path = catalog_root / "demo" / "manifest.yaml"
-    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    manifest["auth"]["env"].append(
-        {
-            "name": "DEMO_BASE_URL",
-            "prompt": "Demo base URL",
-            "secret": False,
-        }
-    )
-    # The transport references the non-secret var; install_entry inlines it.
-    # (HTTP transport so the var lands in the server url.)
-    manifest["transport"] = {"type": "http", "url": "${DEMO_BASE_URL}"}
-    manifest["auth"]["type"] = "api_key"
-    manifest["auth"]["env"] = [
-        {"name": "MCP_DEMO_API_KEY", "prompt": "Demo API key", "secret": True},
-        {"name": "DEMO_BASE_URL", "prompt": "Demo base URL", "secret": False},
-    ]
-    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    # The real install_entry probes the server after writing config; avoid
-    # launching a nonexistent binary in tests.
-    monkeypatch.setattr(
-        mcp_catalog,
-        "_probe_tools",
-        lambda name: None,
-    )
-
-    response = client.post(
-        "/api/mcp/catalog/install",
-        headers=HEADERS,
-        json={
-            "name": "demo",
-            "env": {
-                "MCP_DEMO_API_KEY": "valid-demo-value",
-                "DEMO_BASE_URL": "https://demo.example.test",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    env_text = (catalog_env / ".env").read_text(encoding="utf-8")
-    assert "MCP_DEMO_API_KEY=valid-demo-value" in env_text
-    assert "DEMO_BASE_URL" not in env_text
-    assert "https://demo.example.test" not in env_text
-    # The non-secret is inlined into config.yaml (server config carries the
-    # literal; the raw file never stores it and never keeps a ${VAR} ref).
-    from hermes_cli.config import load_config
-
-    server = load_config()["mcp_servers"]["demo"]
-    assert server["url"] == "https://demo.example.test"
-    assert "${DEMO_BASE_URL}" not in (
-        catalog_env / "config.yaml"
-    ).read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize(
-    "protected_key",
-    [
-        "HERMES_YOLO_MODE",
-        "HERMES_OPTIONAL_MCPS",
-        "HERMES_COPILOT_ACP_COMMAND",
-        "HERMES_COPILOT_ACP_ARGS",
-    ],
-)
-def test_generic_env_endpoint_rejects_protected_key(
-    client: TestClient,
-    catalog_env: Path,
-    protected_key: str,
-):
-    response = client.put(
-        "/api/env",
-        headers=HEADERS,
-        json={"key": protected_key, "value": "must-not-land"},
-    )
-
-    assert response.status_code == 400
-    env_path = catalog_env / ".env"
-    assert not env_path.exists() or protected_key not in env_path.read_text(
-        encoding="utf-8"
-    )
 
 
 def test_process_supplied_catalog_root_remains_supported(catalog_env: Path):

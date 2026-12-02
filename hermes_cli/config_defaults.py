@@ -949,8 +949,8 @@ DEFAULT_CONFIG = {
     },
     "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
     "dashboard": {
-        # theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"; app_dist: lina-app build at /app/
-        "theme": "default", "app_dist": "", "host": "127.0.0.1", "port": 9119,  # host/port: `lina services` web
+        # app_dist: lina-app build at /app/
+        "app_dist": "", "host": "127.0.0.1", "port": 9119,  # host/port: `lina services` web
         # app_label: one line naming this install on the /app/ page ("" = none); app_label_kind: "real" | "test"
         "app_label": "", "app_label_kind": "",
         # Process-isolation rollout controls. Read via the raw config loader, so tui_gateway.server
@@ -959,11 +959,6 @@ DEFAULT_CONFIG = {
         "compute_host_impl": "python",
         "compute_host_heartbeat_secs": 15,
         "compute_host_respawn_max": 3,
-        # Token/cost analytics surfaces are hidden by default: the numbers are a local LOWER-BOUND
-        # estimate, not billing — only successful main-agent responses with a response.usage count;
-        # auxiliary calls, retries, fallbacks and cache writes are missed, so the total can be
-        # 10x-100x under the provider bill.
-        "show_token_analytics": False,
         # IPs / bounded CIDRs of reverse proxies trusted to supply X-Forwarded-Proto/-For. Loopback
         # always trusted; wildcards and /0 rejected (spoofing guard).
         "trusted_proxies": [],
@@ -984,8 +979,8 @@ DEFAULT_CONFIG = {
         # end_reason='startup_orphan_reap'; otherwise they stay phantom "active" forever.
         # Messaging-gateway and live sessions are never touched; swept rows stay resumable.
         # The ws-orphan grace timer above is in-process, so a gateway restart (update, crash, systemd)
-        # leaves disconnected sessions ``ended_at IS NULL`` forever — phantom "active" rows in /resume and
-        # dashboards. See #65194.
+        # leaves disconnected sessions ``ended_at IS NULL`` forever — phantom "active" rows in /resume.
+        # See #65194.
         "startup_orphan_sweep": True,
         # OAuth gate (engaged when --host is set and --insecure is not), read by the Nous Portal
         # plugin. Env HERMES_DASHBOARD_OAUTH_CLIENT_ID / HERMES_DASHBOARD_PORTAL_URL win when

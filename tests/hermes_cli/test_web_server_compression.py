@@ -13,7 +13,7 @@ import json
 import httpx
 import pytest
 from fastapi import FastAPI, WebSocket
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
@@ -89,29 +89,19 @@ def test_streams_and_encoded_bodies_pass_untouched(small_app):
 
 @pytest.fixture
 def dashboard(tmp_path, monkeypatch):
-    """The real server app over a scratch dashboard build and a scratch app build."""
-    dist = tmp_path / "dashboard_dist"
-    (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<html><head></head><body>" + "Dashboard " * 200 + "</body></html>",
-                                     encoding="utf-8")
-    (dist / "assets" / "index-abc123.js").write_text(SCRIPT, encoding="utf-8")
-    (dist / "site.webmanifest").write_text(json.dumps({"name": "x" * 2000}), encoding="utf-8")
+    """The real server app over a scratch app build."""
     app_dist = tmp_path / "lina-app"
     (app_dist / "assets").mkdir(parents=True)
     (app_dist / "index.html").write_text("<html><head></head><body>" + "App " * 400 + "</body></html>",
                                          encoding="utf-8")
     (app_dist / "assets" / "index-def456.js").write_text(SCRIPT, encoding="utf-8")
     (app_dist / "manifest.webmanifest").write_text(json.dumps({"name": "y" * 2000}), encoding="utf-8")
-    monkeypatch.setattr(web_server.app.state, "web_dist", dist, raising=False)
     monkeypatch.setenv("LINA_APP_DIST", str(app_dist))
     return TestClient(web_server.app)
 
 
 def test_the_server_gzips_its_json_pages_and_assets(dashboard):
-    schema = _raw(dashboard, "/api/config/schema", **{web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
-    assert schema.status_code == 200 and schema.headers["content-encoding"] == "gzip"
-    assert json.loads(gzip.decompress(schema.raw_body))
-    for path in ("/", "/app/", "/assets/index-abc123.js", "/app/assets/index-def456.js"):
+    for path in ("/app/", "/app/assets/index-def456.js"):
         r = _raw(dashboard, path)
         assert r.status_code == 200 and r.headers["content-encoding"] == "gzip", path
         assert len(r.raw_body) < len(gzip.decompress(r.raw_body)), path
@@ -124,10 +114,7 @@ def test_the_server_sends_a_small_reply_as_it_is(dashboard):
 
 
 def test_hashed_assets_live_a_year_and_files_without_a_hash_are_revalidated(dashboard):
-    for path in ("/assets/index-abc123.js", "/app/assets/index-def456.js"):
-        assert dashboard.get(path).headers["cache-control"] == _IMMUTABLE_ASSET_CACHE_CONTROL, path
-    for path in ("/", "/app/"):
-        assert "no-store" in dashboard.get(path).headers["cache-control"], path
-    for path in ("/site.webmanifest", "/app/manifest.webmanifest"):
-        r = dashboard.get(path)
-        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    assert dashboard.get("/app/assets/index-def456.js").headers["cache-control"] == _IMMUTABLE_ASSET_CACHE_CONTROL
+    assert "no-store" in dashboard.get("/app/").headers["cache-control"]
+    r = dashboard.get("/app/manifest.webmanifest")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"

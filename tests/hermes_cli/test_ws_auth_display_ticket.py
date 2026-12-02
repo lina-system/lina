@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import web_server
-import hermes_cli.web_server_chat as _web_server_chat
+import hermes_cli.web_server_ws_auth as _ws_auth
 from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests, mint_ticket
 
 
@@ -32,6 +32,6 @@ def test_display_ticket_is_refused_as_a_gateway_login(gated_state):
     ticket = mint_ticket(user_id="display:v", provider="bot-desktop",
                          extra={"hermes_home": "/srv/hermes/bot-a", "viewer_id": "v"})
     ws = _ws(ticket)
-    reason, _credential = _web_server_chat._ws_auth_reason(ws)
+    reason, _credential = _ws_auth._ws_auth_reason(ws)
     assert reason == "ticket_invalid"
     assert not hasattr(ws, "_hermes_auth_identity")

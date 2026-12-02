@@ -66,7 +66,7 @@ class Fakes:
         monkeypatch.setattr(lina_deps, "lina_root", lambda: work.root)
         from hermes_cli.worker import hub
         monkeypatch.setattr(hub.Hub, "meta", lambda _hub, job, live=False: self.live.get(job["id"], {"state": "running"}))
-        from hermes_cli import lina_board_devices, lina_devices
+        from hermes_cli import lina_board_devices
         names = ["build-a", "here"]
         monkeypatch.setattr(lina_board_devices, "for_device",
                             lambda dev, root: _Contact(lambda: self.probes[names.index(dev.name)]))
@@ -488,10 +488,10 @@ def test_every_route_is_behind_the_dashboard_auth_gate(fakes, client):
 
 
 def test_run_states_are_the_work_api_s_five_and_both_schemas_agree():
-    """A worker run's state is one of lina#112's five (``work_api.WORK_STATES``, the one list), and the two client
+    """A worker run's state is one of lina#112's five (``kanban_work.WORK_STATES``, the one list), and the two client
     schemas carry that same enum, so the run cards and the work cards cannot drift apart."""
     from hermes_cli.worker.board import work_state
-    from plugins.kanban.dashboard.work_api import WORK_STATES
+    from hermes_cli.web_routers.kanban_work import WORK_STATES
 
     jobs = [{"state": s, "verdict": v} for s in ("new", "queued", "running", "done", "review", "failed", "stalled",
                                                   "unknown", "done_empty", "cancelled")

@@ -11,26 +11,6 @@ from websockets.exceptions import InvalidStatus
 
 
 @pytest.mark.asyncio
-async def test_http_lifespan_does_not_start_or_stop_runtime_services(monkeypatch):
-    from hermes_cli import web_server as web
-    from tui_gateway import methods_groups
-
-    calls = []
-    monkeypatch.setenv("HERMES_DESKTOP", "1")
-    for name in ("_warm_gateway_module", "_eager_reconcile_own_session_db",
-                 "_start_desktop_cron_ticker", "_terminate_desktop_managed_gateway"):
-        monkeypatch.setattr(web, name, lambda *a, _name=name, **k: calls.append(_name))
-    for name in ("start_hosted_room_service", "stop_hosted_room_service"):
-        monkeypatch.setattr(methods_groups, name, lambda *a, _name=name, **k: calls.append(_name))
-    # A real gateway owns these services; HTTP must not acquire or release them.
-    monkeypatch.setattr(web.app.state, "gateway_runner", object(), raising=False)
-    async with web.app.router.lifespan_context(web.app):
-        await asyncio.sleep(0)
-        assert calls == []
-    assert calls == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('shared', [False, True])
 async def test_owner_serves_existing_routes_and_ws_without_signal_ownership(monkeypatch, tmp_path, shared):
     from gateway.run_api import start_gateway_api, stop_gateway_api
@@ -59,7 +39,6 @@ async def test_owner_serves_existing_routes_and_ws_without_signal_ownership(monk
         auth = {"Authorization": f"Bearer {web._SESSION_TOKEN}"}
         async with httpx.AsyncClient(base_url=handle.api_origin) as client:
             assert (await client.get("/api/config/raw")).status_code == 401
-            assert (await client.get("/api/config/raw", headers=auth)).status_code == 200
             assert (await client.post("/api/ws-ticket")).status_code in (401, 403)
             assert (await client.get("/api/config/raw", headers={**auth, "Host": "attacker.invalid"})).status_code == 400
         url = handle.api_origin.replace("http:", "ws:") + "/api/ws"

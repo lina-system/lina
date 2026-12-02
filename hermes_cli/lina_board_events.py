@@ -548,7 +548,7 @@ async def _wait(ws: WebSocket, seconds: float) -> bool:
 
 
 async def serve(ws: WebSocket) -> None:
-    from hermes_cli.web_server_chat import _ws_auth_ok
+    from hermes_cli.web_server_ws_auth import _ws_auth_ok
     if not _ws_auth_ok(ws):
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return

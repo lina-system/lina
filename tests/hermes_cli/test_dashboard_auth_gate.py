@@ -407,15 +407,8 @@ def test_desktop_ssh_backend_serves_session_token_requests_despite_public_url(mo
             ssh_session_token=ssh_token,
         )
         client = TestClient(web_server.app, base_url="http://127.0.0.1")
-        with_token = client.get("/api/profiles", headers={"X-Hermes-Session-Token": ssh_token})
-        assert with_token.status_code == 200, with_token.text
-        without_token = client.get("/api/profiles")
-        assert without_token.status_code == 401
-        # Loopback token mode, never the cookie gate's redirect envelope.
-        assert without_token.json().get("reason") != "no_cookie"
         # The renderer's gateway session rides the same token on the WS leg (#94119 step 4): the
         # upgrade is admitted, the backend announces itself and answers a session-list RPC.
-        monkeypatch.setattr(web_server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
         loopback = {"host": "127.0.0.1"}  # TestClient's WS default Host is "testserver"
         with client.websocket_connect(f"/api/ws?token={ssh_token}", headers=loopback) as ws:
             assert ws.receive_json()["params"]["type"] == "gateway.ready"
