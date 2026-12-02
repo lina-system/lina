@@ -16,6 +16,8 @@ mod clarify;
 mod compress;
 #[path = "talk/compress_order.rs"]
 mod compress_order;
+#[path = "talk/desk_inbox.rs"]
+mod desk_inbox;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/mcp.rs"]
