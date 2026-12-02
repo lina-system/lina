@@ -1,6 +1,7 @@
 mod agent;
 mod machine_invite;
 mod migrate;
+mod person;
 mod schedule_set;
 
 use std::error::Error as _;
@@ -25,6 +26,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
+       lina-core person set [--front-agent <id>] [--name <text>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
@@ -49,6 +51,8 @@ enum Error {
     OwnerDsn,
     #[error("could not connect to the store")]
     Connect,
+    #[error("no agent has the id {0}")]
+    NoAgent(String),
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
     #[error("{0} must be set")]
@@ -280,6 +284,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
+        }
+        ["person", "set", flags @ ..] => {
+            let set = person::Set::parse(flags)?;
+            person::set(&mut owner_client().await?, &set).await
         }
         ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
