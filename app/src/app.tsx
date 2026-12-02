@@ -15,7 +15,7 @@ import { AgentCard, AgentTalk, TalkHead, TalkNameLine, TalkPreview, talkRowName 
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
-import { reportKey, SETTINGS_HISTORY } from "./api/client";
+import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
 import { BackIcon, BellIcon, CalendarIcon, DoneIcon, GearIcon, GoalIcon, InboxIcon, MenuIcon, ReportIcon } from "./ui/icons";
 import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
@@ -80,10 +80,19 @@ export function titleOf(route: Route, model: Model, store: Store): string {
   }
 }
 
+/**
+ * An item's page: its record, its conversation's rows for the story (the item it follows, its to-dos, however old,
+ * lina-app#96) once the record names the conversation, and a task's reports.
+ */
+function itemWants(id: string, store: Store, reports: boolean): Want {
+  const item = store.get("item", id);
+  return [["item", id], ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(reports && item?.kind === "task" ? ([["reports", id]] as const) : [])];
+}
+
 function wantsFor(route: Route, store: Store): Want {
   if (WORK_ONLY) {
     // Item and goal pages read the record; everything else is in the first-refresh lists.
-    return route.name === "goal" || route.name === "item" ? [["item", route.id]] : [];
+    return route.name === "goal" || route.name === "item" ? itemWants(route.id, store, false) : [];
   }
   switch (route.name) {
     case "talk":
@@ -92,13 +101,11 @@ function wantsFor(route: Route, store: Store): Want {
       return route.goal ? wantsFor({ name: "goal", id: route.goal }, store) : [];
     case "goal":
     case "item":
-      return [["item", route.id]];
+      return itemWants(route.id, store, true);
     case "todos": {
       // A detail in the to-do list's panel reads what its own page does (lina-app#295): a task's is its card page, whose
       // reports stand as cards. The record says which it is, so a task's reports are asked once it is read.
-      if (route.panel?.kind !== "detail") return [];
-      const id = route.panel.id;
-      return store.get("item", id)?.kind === "task" ? [["item", id], ["reports", id]] : [["item", id]];
+      return route.panel?.kind === "detail" ? itemWants(route.panel.id, store, true) : [];
     }
     case "card":
       // The card's own row, and the reports that belong to it stand in its detail as cards (lina-app#50).

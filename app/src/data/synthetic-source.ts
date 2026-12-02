@@ -6,10 +6,14 @@ import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, se
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ReportImage, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 
-/** The rows an `items` read answers with: the open rows, or for `final:<limit>` the newest `limit` closed ones. */
+/**
+ * The rows an `items` read answers with: the open rows, for `final:<limit>` the newest `limit` closed ones, for
+ * `conversation:<id>` every row of that conversation.
+ */
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   const closed = (row: Item) => row.state === "done" || row.state === "dropped";
   if (id === undefined) return { items: rows.filter((row) => !closed(row)) };
+  if (id.startsWith("conversation:")) return { items: rows.filter((row) => row.conversation_id === id.slice("conversation:".length)) };
   const limit = Number(id.split(":")[1]);
   return { items: rows.filter(closed).sort((a, b) => b.since - a.since).slice(0, limit) };
 }

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { finalItems } from "../api/client";
+import { conversationItems, finalItems } from "../api/client";
 import { wholeTitle } from "../model";
 import { story } from "../model/story";
 import { href } from "../router";
@@ -30,7 +30,9 @@ export function StoryBoxes({ id }: { id: string }) {
   const { model, store, now } = useApp();
   const item = store.get("item", id);
   if (!item) return null;
-  const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? [])];
+  // The lists' rows and the item's whole conversation: an earlier task or a to-do older than the lists' final page.
+  const conversation = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
+  const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? []), ...conversation];
   // A row in both lists counts once.
   const { follows, check, history, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
   // A why with an issue reference shows no sentence, by the rule a row's line reads (lina-app#231).
