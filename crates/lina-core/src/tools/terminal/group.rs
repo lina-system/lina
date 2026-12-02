@@ -1,10 +1,10 @@
-//! Ending a command that still runs: its whole process group, then each descendant that left the group.
+//! Ending a command: its whole process group, and when it still runs, each descendant that left the group.
 
 use std::collections::HashMap;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
 use tokio::process::Child;
 
 /// How long the group has to end on SIGTERM before SIGKILL.
@@ -28,10 +28,7 @@ pub fn end(mut child: Child) {
     };
     // Once the shell dies its children move to another parent, so they are found before the first signal.
     let descendants = descendants(shell, &processes());
-    // An empty group answers ESRCH, and macOS answers EPERM for a group of zombies: both mean nothing is left to end.
-    let _ = kill_process_group(group, Signal::TERM);
-    thread::sleep(GRACE);
-    let _ = kill_process_group(group, Signal::KILL);
+    end_group(group);
     let running = processes();
     for (descendant, _, started) in &descendants {
         let same = running
@@ -47,6 +44,24 @@ pub fn end(mut child: Child) {
         }
         thread::sleep(REAP_STEP);
     }
+}
+
+/// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. Called for a shell
+/// that exited, the group's id stays its own while any process is left in the group, and a check every REAP_STEP stops
+/// the signals once none is.
+pub fn end_group(group: Pid) {
+    // An empty group answers ESRCH, and macOS answers EPERM for a group of zombies: both mean nothing is left to end.
+    if kill_process_group(group, Signal::TERM).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + GRACE;
+    while Instant::now() < deadline {
+        thread::sleep(REAP_STEP);
+        if test_kill_process_group(group).is_err() {
+            return;
+        }
+    }
+    let _ = kill_process_group(group, Signal::KILL);
 }
 
 /// Every process below `root` in `processes`.
