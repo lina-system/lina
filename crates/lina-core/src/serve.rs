@@ -142,6 +142,7 @@ impl IntoResponse for Refusal {
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let vapid = push::Vapid::from_env();
+    let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
         forge: core.forge,
         lease: core.lease,
@@ -149,6 +150,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             home: core.home,
+            inbox,
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),

@@ -5,6 +5,7 @@
 use uuid::Uuid;
 
 use super::{Claim, RunId, lock};
+use crate::forge;
 use crate::store::{StoreError, Transaction};
 
 /// Only while the run is running and, when a claim is named, held by it; a second upload of a name replaces the row.
@@ -19,6 +20,24 @@ const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, g.area
     WHERE a.run_id = $1 AND a.name = $2";
 
 const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
+
+/// The rows of a name of a goal's runs whose repository is $1 ($4 for a goal with no area), oldest run first: nothing
+/// moves `not_before` from the time the run was queued.
+const LOOKUP: &str = "SELECT a.run_id, t.task_id, t.goal_id, a.commit, r.state = 'accepted'
+    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
+    JOIN work.goals g USING (goal_id)
+    WHERE coalesce(g.area, $4) = $1 AND t.goal_id = $2 AND a.name = $3
+    ORDER BY r.not_before, r.run_id";
+
+/// A run that wrote a file of the Desk.
+pub struct Touch {
+    pub run: Uuid,
+    pub task: Uuid,
+    pub goal: Uuid,
+    /// The forge commit that holds the file; None while it is only staged.
+    pub commit: Option<String>,
+    pub accepted: bool,
+}
 
 /// One file of a run, and where its bytes are.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +78,27 @@ pub async fn areas(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreEr
         .await?
         .iter()
         .map(|row| row.get(0))
+        .collect())
+}
+
+/// The runs of `goal` that wrote the file `name` to the repository `repo`, oldest first.
+pub async fn artifact_lookup(
+    transaction: &Transaction<'_>,
+    repo: &str,
+    goal: Uuid,
+    name: &str,
+) -> Result<Vec<Touch>, StoreError> {
+    Ok(transaction
+        .query(LOOKUP, &[&repo, &goal, &name, &forge::INBOX])
+        .await?
+        .iter()
+        .map(|row| Touch {
+            run: row.get(0),
+            task: row.get(1),
+            goal: row.get(2),
+            commit: row.get(3),
+            accepted: row.get(4),
+        })
         .collect())
 }
 
