@@ -17,8 +17,7 @@ stall on first launch. Baking turns that into a warm read:
   in-place rebuilds rmtree the tree, and asserted coverage means no
   cache-miss write can target them;
 * the runtime's sys.pycache_prefix redirect is dropped when the baked
-  marker is present (the prefix relocates READS too — see
-  scripts/build/launcher_wrapper.py), so imports read the source-
+  marker is present (the prefix relocates READS too), so imports read the source-
   adjacent baked pycs, which is Python's default multi-root lookup:
   payload modules read theirs; plugin/user modules keep caching beside
   their own sources under HERMES_HOME.

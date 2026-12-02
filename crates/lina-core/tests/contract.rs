@@ -574,7 +574,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "talk",
             operation: "POST /agents/{agent}/talk/stop",
             succeeds: Call::to("/agents/alpha/talk/stop"),
-            // A stop with nothing to stop is still a 204, so with the token it cannot fail.
+            // It takes any agent and no body, so with the token it cannot fail.
             fails: None,
         },
         Row {
@@ -886,7 +886,7 @@ async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
 }
 
 #[tokio::test]
-async fn a_wait_on_a_task_moves_the_task_s_time() {
+async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
     let database = support::database("contract_task_since");
     agents(&database);
     let store = store(&database).await;
@@ -928,6 +928,7 @@ async fn a_wait_on_a_task_moves_the_task_s_time() {
     let read = item(&core, planned.0).await;
 
     assert_eq!(read["state"], "waiting");
+    assert_eq!(read["detail"], json!(["person: Which class?"]));
     assert_eq!(read["since"], item(&core, asked.0).await["since"]);
 }
 
