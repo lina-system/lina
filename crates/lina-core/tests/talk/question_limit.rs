@@ -226,3 +226,59 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
         &("call_again".to_owned(), r#"{"ran":true}"#.to_owned())
     );
 }
+
+/// The person's one open to-do, once there is one.
+async fn opened(core: &Core) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let [todo] = &on_person(core).await[..] {
+            return todo.clone();
+        }
+        assert!(Instant::now() < deadline, "no to-do opened");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
+    let database = support::database("question_limit_kept");
+    alpha(&database);
+    let log = log("question_limit_kept");
+    let arguments = json!({"approve": "Send the weekly report.", "log": log});
+    let probe = |id: &str| (id.to_owned(), "probe".to_owned(), arguments.clone());
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![probe("call_probe")]),
+        Reply::Calls(vec![
+            probe("call_again"),
+            (
+                "call_clarify".into(),
+                "clarify".into(),
+                json!({"question": "Which day?"}),
+            ),
+        ]),
+        Reply::Calls(vec![probe("call_third")]),
+        Reply::Stream(vec!["Sent.".into()], None),
+    ]);
+    let core = Core::launch(&database, &magpie, &[("LINA_CORE_PROBE", "1")], &LIMIT);
+    post(&core, "alpha", "Send the report.").await;
+    let approval = opened(&core).await;
+    assert_eq!(
+        answer(&core, &approval["id"], json!({"option": "approve"}))
+            .await
+            .0,
+        200
+    );
+    let question = opened(&core).await;
+    assert_eq!(question["title"], "Which day?");
+    assert_eq!(runs(&log), 0);
+
+    let (status, _) = answer(&core, &question["id"], json!({"text": "Friday"})).await;
+
+    assert_eq!(status, 200);
+    let sent = requests(&magpie, 4).await;
+    assert_eq!(runs(&log), 1);
+    assert_eq!(
+        results(&sent[3].body).last().unwrap(),
+        &("call_third".to_owned(), r#"{"ran":true}"#.to_owned())
+    );
+}
