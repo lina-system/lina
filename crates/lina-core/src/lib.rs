@@ -1,5 +1,6 @@
 mod events;
 mod frames;
+pub mod mcp;
 pub mod model;
 mod prompt;
 mod redact;
