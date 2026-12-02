@@ -201,13 +201,17 @@ impl Round {
         }
 
         let steered = || services.steers.waits(turn.conversation);
-        // No call runs once the person steered, so no hook hears it and none asks.
-        let (mut replies, todo) = if steered() {
-            (vec![None; calls.len()], None)
-        } else {
+        // No call runs once the person steered, so no hook hears it and none asks. A hook takes time, so a message
+        // may arrive while it runs: the steer is looked for again before any question opens.
+        let asks = !steered() && {
             hooked(&services.hooks, at, &mut calls).await;
+            !steered()
+        };
+        let (mut replies, todo) = if asks {
             self.ask(&services.questions, turn, frames, &mut calls, open)
                 .await
+        } else {
+            (vec![None; calls.len()], None)
         };
         // A question left unanswered ends the turn, so no call of the round runs.
         if todo.is_some() {
