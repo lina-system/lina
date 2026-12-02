@@ -21,7 +21,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use super::{App, Refusal};
-use crate::frames::{Envelope, Frame};
+use crate::frames::{Delivery, Envelope, Frame};
+use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::tick;
 use crate::turn::{self, Admission, History, Turn};
@@ -39,6 +40,9 @@ const TICK: Duration = Duration::from_secs(10);
 #[derive(Default, Deserialize)]
 struct TalkRequest {
     message: Option<String>,
+    /// Queue the message behind the running turn instead of steering it.
+    #[serde(default)]
+    after_this: bool,
 }
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
@@ -80,7 +84,8 @@ async fn talk(
     if message.chars().count() > MAX_CHARS {
         return Err(too_long());
     }
-    let (receiver, envelope) = enqueue(&app, AgentId::new(agent), words).await?;
+    let (receiver, envelope) =
+        enqueue(&app, AgentId::new(agent), words, request.after_this).await?;
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
@@ -107,30 +112,67 @@ async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusC
     StatusCode::NO_CONTENT
 }
 
-/// Admits a turn and queues it behind the earlier turns of its conversation, starting the conversation's task when it
-/// has none. The lock is held from before the admission to the push, so a queue's order is `seq` order.
+/// Settles a message: it answers the question open in its conversation, steers the turn that runs there, or is
+/// admitted as a turn and queued behind the earlier turns of its conversation, starting the conversation's task when it
+/// has none; 'after this' only queues. The lock is held from before the admission to the push, so a queue's order is
+/// `seq` order and a steer is pushed only while the task lives that takes it.
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
     words: &str,
+    after_this: bool,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     // First, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
     let mut waiting = app.waiting.lock().await;
-    let turn = match turn::admit(&app.services.store, &agent, words)
+    let conversation = turn::conversation(&app.services.store, &agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    let session_id = conversation.to_string();
+    let started = |message_id, delivery| Frame::TalkStarted {
+        agent: agent.as_str().to_owned(),
+        session_id: session_id.clone(),
+        message_id,
+        delivery,
+    };
+    let (frames, receiver) = mpsc::unbounded_channel();
+    if !after_this && app.services.questions.say(conversation, words) {
+        // The answer is the call's result, not a message, so the stream names no message and no turn.
+        turn::send(&frames, started(None, Some(Delivery::Answered)));
+        turn::send(&frames, Frame::Done);
+        let envelope = Envelope::new(session_id.clone(), Uuid::new_v4().to_string());
+        return Ok((receiver, envelope));
+    }
+    let alive = waiting.contains_key(&conversation);
+    if !after_this && alive {
+        let steer = Steer {
+            agent: agent.clone(),
+            id: Uuid::new_v4(),
+            words: words.to_owned(),
+            frames,
+            stops,
+        };
+        let message = turn::opening(&agent, steer.id);
+        turn::send(
+            &steer.frames,
+            started(Some(message), Some(Delivery::Steered)),
+        );
+        let envelope = Envelope::new(session_id.clone(), steer.id.to_string());
+        app.services.steers.push(conversation, steer);
+        return Ok((receiver, envelope));
+    }
+    let id = Uuid::new_v4();
+    let turn = match turn::admit(&app.services.store, &agent, id, words)
         .await
         .map_err(Refusal::store)?
     {
         Admission::Admitted(turn) => turn,
         Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
     };
-    let envelope = Envelope::new(turn.conversation.to_string(), turn.id.to_string());
-    let (frames, receiver) = mpsc::unbounded_channel();
-    let _ = frames.send(Frame::TalkStarted {
-        agent: turn.agent.as_str().to_owned(),
-        session_id: turn.conversation.to_string(),
-        message_id: turn.message.clone(),
-    });
+    let delivery = alive.then_some(Delivery::Queued);
+    turn::send(&frames, started(Some(turn.message.clone()), delivery));
+    let envelope = Envelope::new(session_id.clone(), id.to_string());
     push(app, &mut waiting, (turn, frames, stops));
     Ok((receiver, envelope))
 }
@@ -162,20 +204,45 @@ pub(super) async fn schedules(app: Arc<App>) {
     }
 }
 
-/// Runs a conversation's turns one at a time, in `seq` order. It finds its queue empty and removes it under the lock
-/// admission holds until its push, so a turn admitted as the task ends finds no entry and starts a new task.
+/// Runs a conversation's turns one at a time, in `seq` order; when none is left, the first steer no turn took opens
+/// the next, and the steers after it join that turn at its first step. It finds both empty and removes its entry under
+/// the lock admission holds until its push, so a message that arrives as the task ends finds no entry and starts a new
+/// task.
 async fn work(app: Arc<App>, conversation: Uuid) {
     loop {
         let mut waiting = app.waiting.lock().await;
-        let next = waiting.get_mut(&conversation).and_then(VecDeque::pop_front);
-        let Some((turn, frames, stops)) = next else {
-            waiting.remove(&conversation);
-            return;
+        let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
+            Some(next) => next,
+            None => match app.services.steers.pop(conversation) {
+                Some(steer) => match open(&app, steer).await {
+                    Some(next) => next,
+                    None => continue,
+                },
+                None => {
+                    waiting.remove(&conversation);
+                    return;
+                }
+            },
         };
         drop(waiting);
+        let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
         turn::run(&app.services, turn, frames, stop).await;
     }
+}
+
+/// Admits the turn a steer opens, under the id its stream named. One that cannot open a turn ends its stream with
+/// the error.
+async fn open(app: &App, steer: Steer) -> Option<Waiting> {
+    let admitted = turn::admit(&app.services.store, &steer.agent, steer.id, &steer.words).await;
+    let message = match admitted {
+        Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
+        Ok(Admission::UnknownAgent) => format!("no agent {}", steer.agent.as_str()),
+        Err(error) => turn::stored(error),
+    };
+    turn::send(&steer.frames, Frame::Error { message });
+    turn::send(&steer.frames, Frame::Done);
+    None
 }
 
 /// Resolves when the agent is stopped, so a stop ends the running turn and, as the task reaches each, every turn that

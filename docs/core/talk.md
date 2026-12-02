@@ -19,11 +19,47 @@ prompt plus the stored messages of the conversation up to the turn's own, in ord
 of a complete or interrupted turn, and every row of the turn that is running. A call with no stored result is left
 out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
-before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs is answered
-`talk.started` at once, and its turn runs next. The owner's message is written when the turn is queued and stays
+before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
+that turn, or waits behind it when the owner marks it 'after this' ([A message while a turn
+runs](#a-message-while-a-turn-runs)). The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+
+## A message while a turn runs
+
+No migration: a message that steers waits in the core's memory until a turn takes it. The answer to every message
+on the talk route starts with `talk.started`, and its `delivery` says what the core did with the message.
+
+| `delivery` | When | What happens |
+| --- | --- | --- |
+| `steered` | a turn of the conversation runs or waits, and the body has no `after_this` | the turn that runs takes the message at its next step |
+| `queued` | a turn of the conversation runs or waits, and the body has `"after_this": true` | the message is stored at once as a turn of its own, and that turn runs when the turns before it have ended |
+| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
+| absent | no turn of the conversation runs or waits | the message opens a turn that starts at once |
+
+A step is one request to the model. The turn that runs takes the waiting messages right before each request, the
+first request of a turn included. It writes each message as a user row of its own turn, with the first line of an
+owner's message, in the order the messages arrived. So in that request every tool call before the message has its
+result, and the request only appends to the one before it. The message is stored once, when the turn takes it, and
+its stream then ends with `done` alone. The frames of the turn stay on the stream of the message that opened it.
+
+A steer ends nothing. A tool call that runs when the message arrives finishes, or ends at the tool limit
+([tools.md](tools.md#the-tool-round)). The calls of that reply that have not started do not start, and each gets a
+result that says so. The stop path is the way to end a turn.
+
+When no step is left, the message opens the next turn. A message that arrives while the final answer streams does
+not cut that stream: the turn completes, and the first waiting message is then stored as the first message of a new
+turn, whose frames follow on the message's own stream from `run.started` to `done`. A turn that is `queued` runs
+first, because turns run in the order they were stored, and it takes the waiting messages at its first step. A
+turn that fails leaves the waiting messages for the next turn in the same way.
+
+A stop ends the turn that runs and every turn that waits, and each message that still waits then opens a turn that
+ends as `interrupted` at once, so the message is stored and its stream ends with `run.cancelled` and `done`. A core
+that dies forgets the messages no turn has taken. Their streams break with no `done`, which tells the client that
+the message was not stored.
+
+No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before.
 
 ## The stop path
 

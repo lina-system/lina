@@ -8,8 +8,14 @@ mod server;
 mod support;
 
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
+#[path = "talk/checklist.rs"]
+mod checklist;
+#[path = "talk/clarify.rs"]
+mod clarify;
 #[path = "talk/mcp.rs"]
 mod mcp;
+#[path = "talk/parts.rs"]
+mod parts;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
@@ -18,6 +24,8 @@ mod read_file;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/steer.rs"]
+mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
 #[path = "talk/telegram.rs"]
@@ -69,10 +77,15 @@ async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
 
 /// Posts a message and returns its accepted stream, unread.
 async fn send(core: &Core, agent: &str, message: &str) -> reqwest::Response {
+    talk(core, agent, json!({"message": message})).await
+}
+
+/// Posts this `TalkRequest` and returns its accepted stream, unread.
+async fn talk(core: &Core, agent: &str, request: Value) -> reqwest::Response {
     let response = client()
         .post(format!("{}/{agent}/talk", core.agents))
         .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": message}))
+        .json(&request)
         .send()
         .await
         .unwrap();

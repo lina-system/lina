@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::error::Error;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
@@ -18,6 +20,9 @@ pub struct Magpie {
     endpoint: Url,
     key: String,
     authorization: HeaderValue,
+    /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
+    /// images, so a model's later requests carry each tool result's summary straight away.
+    refused: Mutex<HashSet<String>>,
 }
 
 impl Magpie {
@@ -50,17 +55,40 @@ impl Magpie {
             endpoint: endpoint(base_url)?,
             key: api_key.to_owned(),
             authorization,
+            refused: Mutex::default(),
         })
     }
 
+    /// Sends the request with its tool results' image parts, unless its model refused them before. A model that
+    /// refuses them gets the same request once more with their summaries, and is remembered when it takes that.
     async fn send(&self, request: &Request<'_>) -> Result<Response, ModelError> {
+        let images = request
+            .messages
+            .iter()
+            .any(|message| matches!(message, Message::Tool { parts, .. } if !parts.is_empty()))
+            && !self.refused().contains(request.model);
+        match self.post(request, images).await {
+            Err(ModelError::Final { .. }) if images => {
+                let response = self.post(request, false).await?;
+                self.refused().insert(request.model.to_owned());
+                Ok(response)
+            }
+            answer => answer,
+        }
+    }
+
+    fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn post(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
         let session =
             HeaderValue::from_str(request.conversation).map_err(|_| ModelError::Final {
                 message: "the conversation id is not a valid header value".into(),
             })?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(message))
+                .chain(request.messages.iter().map(|each| message(each, images)))
                 .collect();
         let mut body = json!({
             "model": request.model,
@@ -158,7 +186,8 @@ impl Model for Magpie {
     }
 }
 
-fn message(message: &Message) -> Value {
+/// A tool message's content is its parts when the request sends images, else its text.
+fn message(message: &Message, images: bool) -> Value {
     match message {
         Message::User(content) => json!({"role": "user", "content": content}),
         Message::Assistant { content, calls } if calls.is_empty() => {
@@ -167,7 +196,10 @@ fn message(message: &Message) -> Value {
         Message::Assistant { content, calls } => {
             json!({"role": "assistant", "content": content, "tool_calls": calls})
         }
-        Message::Tool { call, content } => {
+        Message::Tool { call, parts, .. } if images && !parts.is_empty() => {
+            json!({"role": "tool", "tool_call_id": call, "content": parts})
+        }
+        Message::Tool { call, content, .. } => {
             json!({"role": "tool", "tool_call_id": call, "content": content})
         }
     }
