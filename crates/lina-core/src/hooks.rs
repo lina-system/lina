@@ -70,8 +70,10 @@ impl Event {
     /// What a hook's stdout object says at this event. The events that only report read no reply.
     fn reply(self, object: &Map<String, Value>) -> Option<Directive> {
         match self {
+            Self::PreLlmCall => pre_llm_call(object),
             Self::PreToolCall => pre_tool_call(object),
-            Self::PostLlmCall | Self::PostToolCall | Self::PreLlmCall | Self::PreVerify => None,
+            Self::PreVerify => pre_verify(object),
+            Self::PostLlmCall | Self::PostToolCall => None,
         }
     }
 }
@@ -79,10 +81,14 @@ impl Event {
 /// What a hook told the core.
 #[derive(Debug, PartialEq)]
 enum Directive {
-    /// The call does not run, and the model reads this message instead of its result.
+    /// The call does not run, and the model reads this message instead of its result; or the turn makes no model
+    /// request, and this message is its answer.
     Block(String),
     /// These members replace the call's arguments of the same names.
     Modify(Map<String, Value>),
+    /// Words for the model: the context a pre_llm_call adds to the turn, or the message a pre_verify keeps it going
+    /// with.
+    Tell(String),
 }
 
 /// One entry of an event's list in hooks.json.
@@ -224,6 +230,7 @@ impl Hooks {
         let extra = json!({"tool_call_id": call.id, "turn_id": at.turn});
         self.fire(Event::PreToolCall, at, Some(&call.name), arguments, extra)
             .await
+            .map(|fired| fired.input)
     }
 
     /// Fires post_tool_call for `call`, which ran with `arguments` and gave `result`.
@@ -250,6 +257,71 @@ impl Hooks {
             .await;
     }
 
+    /// Fires pre_llm_call before the turn's first model request, with its opening message: Ok holds the context its
+    /// hooks add to that message, joined by a blank line, and Err the message of the first hook that vetoed the turn.
+    pub async fn pre_llm_call(
+        &self,
+        at: &At<'_>,
+        user_message: &str,
+    ) -> Result<Option<String>, String> {
+        if !self.fires(Event::PreLlmCall, None) {
+            return Ok(None);
+        }
+        let extra = json!({"turn_id": at.turn, "model": at.model, "user_message": user_message});
+        let fired = self
+            .fire(Event::PreLlmCall, at, None, Value::Null, extra)
+            .await?;
+        Ok((!fired.told.is_empty()).then(|| fired.told.join("\n\n")))
+    }
+
+    /// Fires post_llm_call for a turn that completed with this answer.
+    pub async fn post_llm_call(&self, at: &At<'_>, user_message: &str, assistant_response: &str) {
+        if !self.fires(Event::PostLlmCall, None) {
+            return;
+        }
+        let extra = json!({
+            "turn_id": at.turn,
+            "model": at.model,
+            "user_message": user_message,
+            "assistant_response": assistant_response,
+        });
+        // A post_llm_call hook only hears the turn: its reply is not read.
+        let _ = self
+            .fire(Event::PostLlmCall, at, None, Value::Null, extra)
+            .await;
+    }
+
+    /// Fires pre_verify for a reply that would end a turn that edited `changed_paths`, the `attempt`-th time this turn:
+    /// the message of the first hook that keeps the turn going.
+    pub async fn pre_verify(
+        &self,
+        at: &At<'_>,
+        attempt: u32,
+        final_response: &str,
+        changed_paths: &[PathBuf],
+    ) -> Option<String> {
+        if !self.fires(Event::PreVerify, None) {
+            return None;
+        }
+        let changed_paths: Vec<_> = changed_paths
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect();
+        let extra = json!({
+            "turn_id": at.turn,
+            "model": at.model,
+            "attempt": attempt,
+            "final_response": final_response,
+            "changed_paths": changed_paths,
+        });
+        // A pre_verify reply never blocks, so firing it is never an Err.
+        let fired = self
+            .fire(Event::PreVerify, at, None, Value::Null, extra)
+            .await
+            .ok()?;
+        fired.told.into_iter().next()
+    }
+
     /// Whether a hook runs at `event` for a call of `tool`, so firing an event nobody listens for builds nothing.
     fn fires(&self, event: Event, tool: Option<&str>) -> bool {
         self.hooks.iter().any(|hook| hook.runs(event, tool))
@@ -257,7 +329,7 @@ impl Hooks {
 
     /// Runs each hook of `event` for `tool` in the file's order, each sent the payload of the tool input at hand: a hook
     /// that modifies it changes what the next is sent. The first that blocks ends the event's hooks with its message;
-    /// else the tool input as the last hook left it.
+    /// else what the hooks left.
     async fn fire(
         &self,
         event: Event,
@@ -265,7 +337,8 @@ impl Hooks {
         tool: Option<&str>,
         mut input: Value,
         extra: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Fired, String> {
+        let mut told = Vec::new();
         let cwd = at
             .workdir
             .map(Path::to_path_buf)
@@ -296,11 +369,20 @@ impl Hooks {
                         input.extend(changes);
                     }
                 }
+                Some(Directive::Tell(words)) => told.push(words),
                 None => {}
             }
         }
-        Ok(input)
+        Ok(Fired { input, told })
     }
+}
+
+/// What the hooks of one event left.
+struct Fired {
+    /// The tool input as the last hook left it.
+    input: Value,
+    /// What the hooks told the model, in the file's order.
+    told: Vec<String>,
 }
 
 /// The hooks of the home's hooks.json that `hooks_auto_accept` or the allowlist consents to; each other one is logged.
@@ -495,26 +577,59 @@ const DIALECTS: [(&str, [&str; 2], &str); 2] = [
     ("decision", ["reason", "message"], "tool_input"),
 ];
 
+/// A block in either dialect, with its message or the default.
+fn block(object: &Map<String, Value>) -> Option<Directive> {
+    let (_, messages, _) = DIALECTS
+        .iter()
+        .find(|(member, ..)| object.get(*member).and_then(Value::as_str) == Some("block"))?;
+    let message = messages
+        .iter()
+        .find_map(|member| object.get(*member).and_then(Value::as_str))
+        .filter(|message| !message.is_empty())
+        .unwrap_or(BLOCKED);
+    Some(Directive::Block(message.to_owned()))
+}
+
 /// A block in either dialect, then a modify in either. The Python tree's `approve` is not read.
 fn pre_tool_call(object: &Map<String, Value>) -> Option<Directive> {
-    let verb = |member: &str| object.get(member).and_then(Value::as_str);
-    if let Some((_, messages, _)) = DIALECTS
-        .iter()
-        .find(|(member, ..)| verb(member) == Some("block"))
-    {
-        let message = messages
-            .iter()
-            .find_map(|member| object.get(*member).and_then(Value::as_str))
-            .filter(|message| !message.is_empty())
-            .unwrap_or(BLOCKED);
-        return Some(Directive::Block(message.to_owned()));
+    if let Some(block) = block(object) {
+        return Some(block);
     }
+    let verb = |member: &str| object.get(member).and_then(Value::as_str);
     DIALECTS.iter().find_map(|(member, _, changes)| {
         let changes = object.get(*changes).and_then(Value::as_object);
         (verb(member) == Some("modify"))
             .then(|| changes.cloned().map(Directive::Modify))
             .flatten()
     })
+}
+
+/// A block in either dialect vetoes the turn; else a `context` with text is added to it.
+fn pre_llm_call(object: &Map<String, Value>) -> Option<Directive> {
+    block(object).or_else(|| {
+        object
+            .get("context")
+            .and_then(Value::as_str)
+            .filter(|context| !context.trim().is_empty())
+            .map(|context| Directive::Tell(context.to_owned()))
+    })
+}
+
+/// `continue`, or the `block` of a Stop hook of the other dialect, keeps the turn going with its trimmed message; one
+/// with no message says nothing.
+fn pre_verify(object: &Map<String, Value>) -> Option<Directive> {
+    let text = |members: [&str; 2]| {
+        members.into_iter().find_map(|member| {
+            object
+                .get(member)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        })
+    };
+    let verb = text(["action", "decision"])?.trim().to_lowercase();
+    let message = text(["message", "reason"])?.trim();
+    (["continue", "block"].contains(&verb.as_str()) && !message.is_empty())
+        .then(|| Directive::Tell(message.to_owned()))
 }
 
 #[cfg(test)]

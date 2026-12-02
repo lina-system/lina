@@ -22,7 +22,7 @@ use crate::events;
 use crate::frames::Frame;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, summary, with_images};
 use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -131,6 +131,9 @@ const NO_TEXT: &str = "the model answered with no text";
 pub const STORE_FAILED: &str = "the store failed; the core's log has the detail";
 const LOST: &str = "the turn ended before its reply was stored";
 
+/// The most times the pre_verify hooks may keep one turn going.
+const NUDGES: u32 = 3;
+
 /// The waits before the second and the third attempt when magpie names none.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 
@@ -139,7 +142,7 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub struct Services {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
-    /// The shell hooks of the home, run around each tool call.
+    /// The shell hooks of the home, run at points of each turn.
     pub hooks: Hooks,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
@@ -193,6 +196,19 @@ struct Context {
     workdir: Option<PathBuf>,
     /// The agent's time zone, for the first line of a steer the turn takes.
     timezone: String,
+}
+
+impl Context {
+    /// What every hook event of `turn` shares.
+    fn at<'a>(&'a self, turn: &'a Turn) -> At<'a> {
+        At {
+            agent: &turn.agent,
+            conversation: turn.conversation,
+            turn: turn.id,
+            model: &self.model,
+            workdir: self.workdir.as_deref(),
+        }
+    }
 }
 
 /// A committed turn: every message with text it said in any round, its last message, and the usage of its last call.
@@ -274,9 +290,11 @@ pub async fn app_conversation(
         .get(0))
 }
 
-/// Who a turn's first message is from: the label of its first line and its speaker.
+/// Who a user message of a turn is from: the label of its first line and its speaker.
 #[derive(Clone, Copy)]
 pub enum Opener {
+    /// A pre_verify hook that keeps the turn going.
+    Hook,
     Owner,
     Schedule,
 }
@@ -284,6 +302,7 @@ pub enum Opener {
 impl Opener {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Opener::Hook => "[LINA hook]",
             Opener::Owner => "[LINA app]",
             Opener::Schedule => "[LINA schedule]",
         }
@@ -291,8 +310,8 @@ impl Opener {
 
     pub(crate) fn speaker(self) -> &'static str {
         match self {
+            Opener::Hook | Opener::Schedule => "gateway",
             Opener::Owner => "owner",
-            Opener::Schedule => "gateway",
         }
     }
 }
@@ -436,7 +455,8 @@ pub async fn workspace(
 }
 
 /// Runs an admitted turn to its end, sending its frames from `run.started` to `done`. When `stop` resolves first, the
-/// turn is dropped where it waits and ends as interrupted; one stopped before it started sends no `run.started`.
+/// turn is dropped where it waits and ends as interrupted; one stopped before it started sends no `run.started`. A turn
+/// that completed is then heard by the post_llm_call hooks.
 pub async fn run(
     services: &Services,
     turn: Turn,
@@ -455,7 +475,9 @@ pub async fn run(
                     content: turn.content.clone(),
                 },
             );
-            answer(services, &turn, &frames, &mut open).await
+            let context = start(services, &turn).await?;
+            let answer = answer(services, &context, &turn, &frames, &mut open).await?;
+            Ok::<_, String>((answer, context))
         } => Some(ended),
     };
     let failure = match ended {
@@ -465,7 +487,12 @@ pub async fn run(
             send(&frames, Frame::Done);
             return;
         }
-        Some(Ok(answer)) => {
+        Some(Ok((answer, context))) => {
+            let response = answer
+                .said
+                .last()
+                .map(|said| said.content.clone())
+                .unwrap_or_default();
             for said in answer.said {
                 send(
                     &frames,
@@ -483,6 +510,12 @@ pub async fn run(
                 },
             );
             send(&frames, Frame::Done);
+            // The stream ends when its sender drops, so the person has the whole reply before the hooks hear it.
+            drop(frames);
+            services
+                .hooks
+                .post_llm_call(&context.at(&turn), &turn.content, &response)
+                .await;
             return;
         }
         Some(Err(failure)) => failure,
@@ -492,15 +525,9 @@ pub async fn run(
     send(&frames, Frame::Done);
 }
 
-/// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
-/// round, is committed.
-async fn answer(
-    services: &Services,
-    turn: &Turn,
-    frames: &UnboundedSender<Frame>,
-    open: &mut Vec<(Call, &'static str)>,
-) -> Result<Answer, String> {
-    let context = services
+/// Marks the turn running and reads what its requests share.
+async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
+    services
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
@@ -514,7 +541,27 @@ async fn answer(
             })
         })
         .await
-        .map_err(stored)?;
+        .map_err(stored)
+}
+
+/// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
+/// round, is committed. A pre_llm_call hook may veto the turn before its first request, its veto then the answer, or add
+/// context to its opening message; a pre_verify hook may keep a turn that edited files going.
+async fn answer(
+    services: &Services,
+    context: &Context,
+    turn: &Turn,
+    frames: &UnboundedSender<Frame>,
+    open: &mut Vec<(Call, &'static str)>,
+) -> Result<Answer, String> {
+    let at = context.at(turn);
+    let added = match services.hooks.pre_llm_call(&at, &turn.content).await {
+        Ok(added) => added,
+        Err(message) => {
+            let reply = spoken(message, None, &turn.agent, frames);
+            return finish(&services.store, turn, Vec::new(), reply).await;
+        }
+    };
     let tools = Tools::offered(&Needs {
         agent: &turn.agent,
         conversation: turn.conversation,
@@ -525,18 +572,20 @@ async fn answer(
     })
     .await;
     let mut round = Round::new(tools);
-    let at = At {
-        agent: &turn.agent,
-        conversation: turn.conversation,
-        turn: turn.id,
-        model: &context.model,
-        workdir: context.workdir.as_deref(),
-    };
     let mut said = Vec::new();
+    let mut nudges = 0;
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result.
         steer::take(services, turn, &context.timezone).await?;
-        let mut reply = call(services, &context, &round.tools, turn, frames).await?;
+        let mut reply = call(
+            services,
+            context,
+            &round.tools,
+            turn,
+            frames,
+            added.as_deref(),
+        )
+        .await?;
         if !reply.calls.is_empty() {
             let halt = match round
                 .take(services, &at, turn, &mut reply, frames, open)
@@ -549,30 +598,100 @@ async fn answer(
             said.extend(reply.messages);
             let Some(text) = halt else { continue };
             // The halt's reply is the turn's final answer, streamed as one message.
-            let mut messages = Vec::new();
-            for piece in [Piece::Start, Piece::Text(text)] {
-                take(&mut messages, piece, &turn.agent, frames);
-            }
-            reply = Reply {
-                messages,
-                calls: Vec::new(),
-                usage: reply.usage,
-            };
+            reply = spoken(text, reply.usage, &turn.agent, frames);
+        } else if nudged(services, context, turn, &round, nudges, &reply).await? {
+            nudges += 1;
+            said.extend(reply.messages);
+            continue;
         }
-        let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
-        return match commit(&services.store, turn, &reply).await {
-            Ok(true) => {
-                said.extend(reply.messages);
-                Ok(Answer {
-                    said,
-                    last,
-                    usage: reply.usage,
-                })
-            }
-            Ok(false) => Err(LOST.to_owned()),
-            Err(error) => Err(stored(error)),
-        };
+        return finish(&services.store, turn, said, reply).await;
     }
+}
+
+/// A reply of this one message and no calls, streamed as the model's are.
+fn spoken(
+    text: String,
+    usage: Option<Value>,
+    agent: &AgentId,
+    frames: &UnboundedSender<Frame>,
+) -> Reply {
+    let mut messages = Vec::new();
+    for piece in [Piece::Start, Piece::Text(text)] {
+        take(&mut messages, piece, agent, frames);
+    }
+    Reply {
+        messages,
+        calls: Vec::new(),
+        usage,
+    }
+}
+
+/// Commits the reply that ends the turn, after the messages the turn `said` before it.
+async fn finish(
+    store: &Store,
+    turn: &Turn,
+    mut said: Vec<Said>,
+    reply: Reply,
+) -> Result<Answer, String> {
+    let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
+    match commit(store, turn, &reply).await {
+        Ok(true) => {
+            said.extend(reply.messages);
+            Ok(Answer {
+                said,
+                last,
+                usage: reply.usage,
+            })
+        }
+        Ok(false) => Err(LOST.to_owned()),
+        Err(error) => Err(stored(error)),
+    }
+}
+
+/// Fires pre_verify for a reply without calls that would end a turn that edited files, at most [`NUDGES`] times a turn.
+/// True when a hook keeps the turn going: the reply, then the hook's message as a user row of the turn, are stored in
+/// one transaction, so the next request carries both.
+async fn nudged(
+    services: &Services,
+    context: &Context,
+    turn: &Turn,
+    round: &Round,
+    nudges: u32,
+    reply: &Reply,
+) -> Result<bool, String> {
+    let Some(last) = reply.messages.last() else {
+        return Ok(false);
+    };
+    if nudges >= NUDGES || round.edited().is_empty() {
+        return Ok(false);
+    }
+    let edited: Vec<PathBuf> = round.edited().iter().cloned().collect();
+    let Some(message) = services
+        .hooks
+        .pre_verify(&context.at(turn), nudges, &last.content, &edited)
+        .await
+    else {
+        return Ok(false);
+    };
+    services
+        .store
+        .scoped(&turn.agent, async |transaction| {
+            insert_reply(transaction, turn, reply).await?;
+            insert_message(
+                transaction,
+                turn,
+                &uid(&turn.agent),
+                &context.timezone,
+                Opener::Hook,
+                &message,
+                &[],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .map_err(stored)?;
+    Ok(true)
 }
 
 pub fn stored(error: StoreError) -> String {
@@ -580,13 +699,16 @@ pub fn stored(error: StoreError) -> String {
     STORE_FAILED.to_owned()
 }
 
-/// Calls the model with the stored conversation and streams the reply's messages as they arrive.
+/// Calls the model with the stored conversation and streams the reply's messages as they arrive. The context the
+/// turn's pre_llm_call hooks `added` rides on its opening message in every request and is never stored, so the
+/// conversation's rows, and every request of a later turn, stay as they were.
 async fn call(
     services: &Services,
     context: &Context,
     tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
+    added: Option<&str>,
 ) -> Result<Reply, String> {
     let messages = services
         .store
@@ -595,7 +717,15 @@ async fn call(
                 .query(TRANSCRIPT, &[&turn.conversation, &turn.id])
                 .await?
                 .iter()
-                .map(message)
+                .map(|row| {
+                    let mut message = message(row);
+                    if let Some(added) = added
+                        && row.get::<_, &str>("uid") == turn.message
+                    {
+                        add(&mut message, added);
+                    }
+                    message
+                })
                 .collect::<Vec<_>>())
         })
         .await
@@ -666,6 +796,24 @@ fn message(row: &Row) -> Message {
                 .get::<_, Option<Json<Vec<Call>>>>("tool_calls")
                 .map_or_else(Vec::new, |Json(calls)| calls),
         },
+    }
+}
+
+/// Appends `added` after a blank line to the text of a user message: to its text part when it has images.
+fn add(message: &mut Message, added: &str) {
+    let Message::User { content, parts } = message else {
+        return;
+    };
+    let text = parts.iter_mut().find_map(|part| match part {
+        Part::Text { text } => Some(text),
+        Part::ImageUrl { .. } => None,
+    });
+    match text {
+        Some(text) => {
+            text.push_str(&format!("\n\n{added}"));
+            *content = summary(parts);
+        }
+        None => content.push_str(&format!("\n\n{added}")),
     }
 }
 
