@@ -8,6 +8,7 @@ pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod schedule_set;
 mod search_files;
 mod terminal;
 
@@ -112,6 +113,7 @@ impl Tools {
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
         read_file::register(&mut tools, needs);
+        schedule_set::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         // The servers' tools go in after the core's own.
