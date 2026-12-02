@@ -2,6 +2,7 @@ pub mod artifacts;
 mod ask;
 mod events;
 mod frames;
+pub mod hooks;
 pub mod judge;
 pub mod mcp;
 pub mod memo;

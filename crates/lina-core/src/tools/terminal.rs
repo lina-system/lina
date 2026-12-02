@@ -3,8 +3,8 @@
 //! command's whole group, and the shell writes only to its conversation's scratch folder.
 
 mod danger;
-mod env;
-mod group;
+pub(crate) mod env;
+pub(crate) mod group;
 mod output;
 mod sandbox;
 
@@ -259,10 +259,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The shell while it has not exited, and its group until the call ended it. Dropped before, because the body's future
 /// was dropped by a stop or the round's limit, it ends them on a thread of its own: a drop cannot wait, and the thread
-/// needs no runtime.
-struct Running {
+/// needs no runtime. A hook (crate::hooks) is followed the same way.
+pub(crate) struct Running {
     shell: Option<Child>,
     group: Option<Pid>,
+}
+
+impl Running {
+    /// Follows `child`, the leader of its own group; from now on end_terminals ends the group too.
+    pub(crate) fn new(child: Child) -> Self {
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
+        if let Some(group) = group {
+            lock(&GROUPS).insert(group);
+        }
+        Self {
+            shell: Some(child),
+            group,
+        }
+    }
+
+    /// Waits for the leader to exit; from then on only what it left in its group is ended.
+    pub(crate) async fn exited(&mut self) -> io::Result<ExitStatus> {
+        let status = self
+            .shell
+            .as_mut()
+            .expect("waited on only while the shell runs")
+            .wait()
+            .await?;
+        self.shell = None;
+        Ok(status)
+    }
 }
 
 impl Drop for Running {
@@ -295,17 +324,7 @@ async fn follow(
 ) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
-    if let Some(group) = group {
-        lock(&GROUPS).insert(group);
-    }
-    let mut running = Running {
-        shell: Some(child),
-        group,
-    };
+    let mut running = Running::new(child);
     let (mut out, mut err) = ([0; 8192], [0; 8192]);
     let (mut out_open, mut err_open) = (true, true);
     let mut state = Some(Vec::new());
@@ -313,9 +332,8 @@ async fn follow(
     let mut deadline = None;
     while status.is_none() || out_open || err_open {
         tokio::select! {
-            exited = wait(&mut running), if status.is_none() => {
+            exited = running.exited(), if status.is_none() => {
                 status = Some(exited?);
-                running.shell = None;
                 deadline = Some(Instant::now() + DRAIN);
             }
             read = stdout.read(&mut out), if out_open => match read {
@@ -347,15 +365,6 @@ async fn follow(
         .await;
     }
     Ok((status, state))
-}
-
-async fn wait(running: &mut Running) -> io::Result<ExitStatus> {
-    running
-        .shell
-        .as_mut()
-        .expect("waited on only while the shell runs")
-        .wait()
-        .await
 }
 
 /// The shell's state as the wrapper wrote it: its folder on the first line, then `NAME=value` entries, each ended by a
