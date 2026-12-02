@@ -10,10 +10,12 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 
 use super::mcp::{REDACTED, call, core, home, log, parsed, post_raw, stdio};
-use super::{Frame, alpha, client, data, frames, read, send, turns};
+use super::{Frame, WAIT, alpha, client, data, frames, more, read, send, turns};
 
 /// Reads the stream until it holds `count` whole clarify.request frames, and returns the frames so far.
 async fn clarified(stream: &mut reqwest::Response, body: &mut String, count: usize) -> Vec<Frame> {
+    let deadline = Instant::now() + WAIT;
+    let awaited = format!("{count} whole clarify.request");
     loop {
         let whole = body
             .match_indices("event: clarify.request\n")
@@ -22,10 +24,10 @@ async fn clarified(stream: &mut reqwest::Response, body: &mut String, count: usi
         if let Some(end) = whole {
             return frames(&body[..end]);
         }
-        let chunk = stream.chunk().await.unwrap().unwrap_or_else(|| {
-            panic!("the stream ended with fewer than {count} clarify.request: {body}")
-        });
-        body.push_str(&String::from_utf8_lossy(&chunk));
+        assert!(
+            more(stream, body, deadline, &awaited).await,
+            "the stream ended with fewer than {count} clarify.request: {body}"
+        );
     }
 }
 
