@@ -44,9 +44,7 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 25] = [
-    ("approval", "GET /approvals", 1093),
-    ("approval", "POST /approvals/{request_id}", 1093),
+const NOT_YET: [(&str, &str, u32); 23] = [
     ("board", "GET /devices", 1102),
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
@@ -291,6 +289,32 @@ async fn talk(core: &Core, agent: &str, message: &str) {
     answer.conforms("talk", "POST /agents/{agent}/talk");
 }
 
+/// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
+/// client that left does not stop it.
+async fn asked(core: &Core, agent: &str, event: &str) -> Value {
+    let mut response = client()
+        .post(url(core, &format!("/agents/{agent}/talk")))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Ask me."}))
+        .send()
+        .await
+        .unwrap();
+    let mut body = String::new();
+    loop {
+        // Only the frames that arrived whole.
+        let whole = body.rsplit_once("\n\n").map_or("", |(whole, _)| whole);
+        if let Some(frame) = frames(whole)
+            .into_iter()
+            .find(|frame| frame["event"] == event)
+        {
+            return frame["data"].clone();
+        }
+        let chunk = response.chunk().await.unwrap();
+        let chunk = chunk.unwrap_or_else(|| panic!("the turn of {agent} ended with no {event}"));
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
 /// alpha and beta, each with a name and a specialty.
 fn agents(database: &Database) {
     for (id, name, specialty) in [
@@ -468,18 +492,39 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
     wait(&store, "alpha", Some(goal), "Which day suits you?").await;
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
-
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
     fs::create_dir_all(&output).unwrap();
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
+    // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
+    // until its row answers it. Then every turn ends on the same reply, in whatever order the three reach the model.
+    database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
+    let log = output.join("probe");
+    let probe = |id: &str, question: Value| {
+        let mut arguments = question;
+        arguments["log"] = json!(log);
+        Reply::Calls(vec![(id.into(), "probe".into(), arguments)])
+    };
+    let mut replies = vec![
+        probe("call_approval", json!({"approve": "Send the report."})),
+        probe(
+            "call_clarify",
+            json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
+        ),
+    ];
+    replies.extend((0..3).map(|_| Reply::Stream(vec!["Hello.".into()], None)));
+    let magpie = Magpie::start(replies);
     let child = server::command(&database, &magpie)
+        .env("LINA_CORE_PROBE", "1")
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
     let core = Core::listening(child, &first_line(&stdout));
+    let approval = asked(&core, "beta", "approval.request").await;
+    let decision = json!({"decision": "approve", "content_version": approval["content_version"]});
+    let clarify = asked(&core, "gamma", "clarify.request").await;
+    let answer = json!({"answer": "Friday"});
 
     let rows = [
         Row {
@@ -519,6 +564,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/items/{id}",
             succeeds: Call::to(format!("/work/items/{}", goal.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}"))),
+        },
+        Row {
+            file: "approval",
+            operation: "GET /approvals",
+            succeeds: Call::to("/approvals"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "approval",
+            operation: "POST /approvals/{request_id}",
+            succeeds: Call::with(
+                format!("/approvals/{}", approval["request_id"].as_str().unwrap()),
+                decision.clone(),
+            ),
+            fails: Some(Call::with("/approvals/nothing", decision)),
+        },
+        Row {
+            file: "approval",
+            operation: "POST /clarify/{request_id}",
+            succeeds: Call::with(
+                format!("/clarify/{}", clarify["request_id"].as_str().unwrap()),
+                answer.clone(),
+            ),
+            fails: Some(Call::with("/clarify/nothing", answer)),
         },
     ];
 
