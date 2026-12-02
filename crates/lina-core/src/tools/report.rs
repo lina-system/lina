@@ -23,7 +23,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "report",
         entry(
             needs.services.store.clone(),
-            needs.agent.clone(),
+            needs.turn.agent.clone(),
             needs.conversation,
             needs.frames.clone(),
         ),

@@ -9,7 +9,6 @@ import json
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -432,48 +431,6 @@ class TestBuildAssistantMessage:
 
 
 # ── Auxiliary client provider resolution ─────────────────────────────────────
-
-class TestAuxiliaryClientProviderPriority:
-    """Verify auxiliary client resolution doesn't break for any provider."""
-
-    def test_openrouter_always_wins(self, monkeypatch):
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        from agent.auxiliary_client import _OPENROUTER_MODEL, get_text_auxiliary_client
-        with patch("agent.auxiliary_client.OpenAI") as mock:
-            _client, model = get_text_auxiliary_client()
-        assert model == _OPENROUTER_MODEL
-        assert "openrouter" in str(mock.call_args.kwargs["base_url"]).lower()
-
-    def test_nous_when_no_openrouter(self, monkeypatch):
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        from agent.auxiliary_client import _NOUS_MODEL, get_text_auxiliary_client
-        nous_auth = {
-            "access_token": _fake_invoke_jwt(),
-            "scope": "inference:invoke",
-        }
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=nous_auth), \
-             patch("agent.auxiliary_client.OpenAI"), \
-             patch("hermes_cli.models.get_nous_recommended_aux_model", return_value=None):
-            _client, model = get_text_auxiliary_client()
-        assert model == _NOUS_MODEL
-
-    def test_custom_endpoint_when_no_nous(self, monkeypatch):
-        """Custom endpoint is used when no OpenRouter/Nous keys are available.
-
-        Since the March 2026 config refactor, OPENAI_BASE_URL env var is no
-        longer consulted — base_url comes from config.yaml via
-        resolve_runtime_provider.  Mock _resolve_custom_runtime directly.
-        """
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        monkeypatch.setenv("OPENAI_API_KEY", "local-key")
-        from agent.auxiliary_client import get_text_auxiliary_client
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._resolve_custom_runtime",
-                   return_value=("http://localhost:1234/v1", "local-key", "openai-compatible")), \
-             patch("agent.auxiliary_client.OpenAI") as mock:
-            _client, _model = get_text_auxiliary_client()
-        assert mock.call_args.kwargs["base_url"] == "http://localhost:1234/v1"
-
 
 # ── Provider routing tests ───────────────────────────────────────────────────
 

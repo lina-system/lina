@@ -1,28 +1,21 @@
 """Nous free-tier identity: the ``anonymous`` auth method of the ``nous`` provider.
 
-The identity is created in two places: by the desktop's first install, which claims the welcome
-trial (``hermes_cli.welcome_trial``), and on the first hosted connector action for anyone without a
-Nous identity (``tools.connectors.gateway.config.ensure_guest_identity``, gated by ``guest_allowed``).
-Either mints an anonymous Nous account (``POST /api/anonymous/create``); its ``anon_`` credential is
-later exchanged for short-lived JWTs (``POST /api/anonymous/token``). The result is persisted as the
-singleton ``providers.nous``. Only a guest stamped with the trial claim carries inference
-(:func:`free_inference_active`), on every surface of the install once the desktop claimed it: chats,
-cron, side agents, workers, the CLI. Every other guest serves connectors and managed tools. In the resolver ladder (``resolve_provider``) a guest that
-carries inference is the last rung (NS-829): any explicit provider
-(env key, ``model.provider``, a logged-in ``active_provider``) beats it, and the
-ladder never creates one.
+The identity is created on the first hosted connector action for anyone without a Nous identity
+(``tools.connectors.gateway.config.ensure_guest_identity``, gated by ``guest_allowed``). It mints an
+anonymous Nous account (``POST /api/anonymous/create``); its ``anon_`` credential is later exchanged
+for short-lived JWTs (``POST /api/anonymous/token``). The result is persisted as the singleton
+``providers.nous``. A guest serves connectors and managed tools only; it never carries inference.
 
-Only two mechanics differ from an OAuth login and both are isolated behind ``is_guest_state``:
-token acquisition (re-exchange the ``anon_`` credential; there is no refresh token) and routing
-(the welcome inference host, single model ``nous/welcome``).
+Only token acquisition differs from an OAuth login, isolated behind ``is_guest_state``: re-exchange
+the ``anon_`` credential; there is no refresh token.
 
 Users are never shown the words guest / anonymous / account for this state: surfaces say
 "Nous · free tier". Two user-facing verbs reach the same flow, both keeping the identity's
 connectors: ``hermes auth upgrade`` in a terminal and ``/login`` inside a chat.
 
 Lifecycle lives in ONE primitive, :func:`_reconcile_and_provision`: adopt what the shared store already
-holds, else mint under the shared-store lock. :func:`ensure_portal_identity` (connectors) and the
-welcome-trial claim are its only callers; nothing else calls :func:`mint_guest`.
+holds, else mint under the shared-store lock. :func:`ensure_portal_identity` (connectors) is its only
+caller; nothing else calls :func:`mint_guest`.
 """
 
 from __future__ import annotations
@@ -38,15 +31,13 @@ from typing import Any, Callable, Dict, Optional
 
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
-    AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
-    _decode_jwt_claims, httpx)
+    AuthError, DEFAULT_NOUS_PORTAL_URL, NOUS_INFERENCE_INVOKE_SCOPE, _decode_jwt_claims, httpx)
 
 logger = logging.getLogger("hermes_cli.auth")
 
 ANON_AUTH_METHOD = "anonymous"
 ANON_CLIENT_ID = "nas-anonymous"
 ANON_ACCOUNT_TIER = "anonymous"
-GUEST_MODEL = "nous/welcome"
 ANON_SECRET_HEADER = "x-anonymous-api-secret"
 # The shared secret gates the anonymous surface during its integration phase. It is a deployment
 # secret (Sid's), read from the environment only.
@@ -61,7 +52,7 @@ GUEST_MINT_TIMEOUT_SECONDS = 5.0
 FREE_TIER_LABEL = "Nous · free tier"
 UPGRADE_HINT = "Run `hermes auth upgrade` to sign in with a Nous account, or /login inside a chat."
 FREE_TIER_NOT_SIGNED_IN = (
-    "You're not signed in. Free inference and connectors are always on. "
+    "You're not signed in. Connectors are always on. "
     "Run `hermes auth` to sign in with a Nous account.")
 
 
@@ -154,7 +145,7 @@ def anon_failure_copy(code: str, *, retry_after: Any = None) -> str:
 
 
 def guest_allowed() -> bool:
-    """``nous.guest`` (default True) has not switched guests off: no connector guest, no trial."""
+    """``nous.guest`` (default True) has not switched guests off: no connector guest."""
     try:
         from hermes_cli.config import load_config_readonly
         nous_cfg = load_config_readonly().get("nous")
@@ -168,21 +159,6 @@ def guest_allowed() -> bool:
 
 def is_guest_state(state: Any) -> bool:
     return isinstance(state, dict) and state.get("auth_method") == ANON_AUTH_METHOD
-
-
-def is_anonymous_request(provider: Any, api_key: Any) -> bool:
-    """Select anonymous error UX from the credential actually sent, never the saved profile or URL.
-
-    This is display/recovery metadata, not token verification; the gateway authenticates the JWT.
-    Named free accounts and opaque API keys must retain normal provider errors.
-    """
-    from hermes_cli.auth_constants import _decode_jwt_claims
-    return provider == "nous" and _decode_jwt_claims(api_key).get("account_tier") == ANON_ACCOUNT_TIER
-
-
-def is_anonymous_agent(agent: Any) -> bool:
-    """:func:`is_anonymous_request` for a live agent: read at call time, since the credential rotates."""
-    return is_anonymous_request(getattr(agent, "provider", ""), getattr(agent, "api_key", None))
 
 
 def current_nous_state() -> Optional[dict[str, Any]]:
@@ -205,97 +181,6 @@ def on_local_desktop_backend() -> bool:
     cloud backend, a shell the desktop launched, or the gateway's other clients."""
     from hermes_cli.process_identity import serves_local_desktop_now
     return serves_local_desktop_now()
-
-
-def free_inference_active(state: Any = None) -> bool:
-    """The welcome trial carries inference: a guest that claimed it and guests
-    still allowed. Only the claim is the local Desktop's (``welcome_trial``); once claimed, every
-    surface of the install runs on it. *state* defaults to the profile's."""
-    state = current_nous_state() if state is None else state
-    return is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
-
-
-def trial_model() -> str:
-    """The last rung of model resolution, below every model the user named (``model.default``, a cron
-    or task pin): ``nous/welcome`` while the welcome trial carries inference, else ''. Never written to
-    config.yaml, so it stops applying the moment the user configures a real model."""
-    return GUEST_MODEL if free_inference_active() else ""
-
-
-def has_free_tier_account() -> bool:
-    """True when the profile's Nous identity is a guest that carries inference here.
-
-    Profile-level: use for status, picker and notice surfaces. Routing decisions (which model a
-    request may carry) must use :func:`route_is_welcome_host` on the SELECTED runtime instead.
-    """
-    return free_inference_active()
-
-
-def guest_without_free_tier(state: Any) -> bool:
-    """A guest that does not carry inference here: it serves connectors and managed tools only, so
-    inference, account and status readers treat the profile as not signed in."""
-    return is_guest_state(state) and not free_inference_active(state)
-
-
-def free_tier_route() -> bool:
-    from hermes_cli.auth import resolve_provider
-    return has_free_tier_account() and resolve_provider("auto") == "nous"
-
-
-WELCOME_HOSTS = frozenset({"welcome-api.nousresearch.com"})
-# Dev-only: extra hostnames that count as the welcome host, comma-separated (for example
-# ``127.0.0.1`` while ``NOUS_INFERENCE_BASE_URL`` points at a local stand-in). Read from the
-# environment, which the user controls, so it sits at the same trust level as the URL override
-# itself; it never widens the NETWORK-side allowlist in ``auth_nous``.
-EXTRA_WELCOME_HOSTS_ENV = "HERMES_EXTRA_WELCOME_HOSTS"
-
-
-def welcome_hosts() -> frozenset[str]:
-    """``WELCOME_HOSTS`` plus any ``HERMES_EXTRA_WELCOME_HOSTS`` entries (lowercased hostnames)."""
-    raw = os.environ.get(EXTRA_WELCOME_HOSTS_ENV) or ""
-    extra = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return WELCOME_HOSTS | frozenset(extra) if extra else WELCOME_HOSTS
-
-
-def pin_model_for_route(provider: Any, base_url: Any, model: Any) -> Any:
-    """Model policy at agent START: on the Nous welcome host the model is ``nous/welcome``; anywhere
-    else the caller's model stands. Used once, when the route is first finalized. Mid-conversation
-    route changes go through :func:`route_can_serve_model` instead: a conversation's model is never
-    silently rewritten by a credential rotation.
-    """
-    if provider == "nous" and route_is_welcome_host(base_url):
-        if model and model != GUEST_MODEL:
-            logger.info("Nous free tier: using %s instead of configured model %s", GUEST_MODEL, model)
-        return GUEST_MODEL
-    return model
-
-
-def route_can_serve_model(provider: Any, base_url: Any, model: Any) -> bool:
-    """Eligibility for a credential ROTATION: the welcome host serves only ``nous/welcome``, so a
-    conversation on any other model must not be rotated onto it (and a ``nous/welcome`` conversation
-    may move to the portal host, which serves it too). Non-Nous routes are always eligible."""
-    if provider != "nous" or not route_is_welcome_host(base_url):
-        return True
-    return not model or model == GUEST_MODEL
-
-
-def route_is_welcome_host(base_url: Any) -> bool:
-    """The routing predicate for the free tier: the welcome host serves exactly ``nous/welcome``.
-
-    Keyed on the resolved endpoint, never on profile state, so a paid credential routed to the
-    portal host keeps its model even when a guest singleton exists beside it.
-    """
-    from urllib.parse import urlparse
-    try:
-        host = (urlparse(str(base_url or "")).hostname or "").lower()
-    except ValueError:
-        return False
-    return host in welcome_hosts()
-
-
-def on_free_model(agent: Any, base_url: Any) -> bool:
-    """The request went to the free tier's host on a free-tier credential."""
-    return route_is_welcome_host(base_url) and is_anonymous_agent(agent)
 
 
 def anon_secret() -> str:
@@ -445,9 +330,8 @@ def exchange_anon_jwt(
 
 
 def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) -> None:
-    """Write a fresh exchange result into a guest state in place: an inference token (token, expiry,
-    routing) into the state itself, a connectors-only one into ``connectors_token`` beside it."""
-    from hermes_cli.auth_nous import _validate_nous_inference_url_from_network
+    """Write a fresh exchange result into a guest state in place: a full token (token, expiry) into the
+    state itself, a connectors-only one into ``connectors_token`` beside it."""
     access_token = exchanged["access_token"]
     claims = _decode_jwt_claims(access_token)
     now = datetime.now(UTC)
@@ -459,11 +343,6 @@ def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) ->
     if is_connectors_only(access_token):
         state["connectors_token"] = {"access_token": access_token, "expires_at": expires_at.isoformat()}
         return
-    # NAS names the welcome host on every exchange; absent (older NAS) or outside the allowlist
-    # (a staging host without NOUS_INFERENCE_BASE_URL set), the literal stands in. Never the paid
-    # host: the gateway cross-refuses an anonymous JWT there.
-    inference_url = (_validate_nous_inference_url_from_network(exchanged.get("inference_base_url"))
-                     or DEFAULT_NOUS_WELCOME_URL)
     scope = claims.get("scope") or claims.get("scp") or state.get("scope")
     if isinstance(scope, (list, tuple)):
         scope = " ".join(str(s) for s in scope)
@@ -472,7 +351,6 @@ def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) ->
         obtained_at=now.isoformat(), expires_at=expires_at.isoformat(),
         expires_in=max(0, int((expires_at - now).total_seconds())),
         account_tier=str(claims.get("account_tier") or ANON_ACCOUNT_TIER))
-    state["inference_base_url"] = inference_url
     for key in ("user_id", "org_id"):
         if exchanged.get(key):
             state[key] = exchanged[key]
@@ -492,12 +370,10 @@ def _shared_identity_key(state: Any) -> Optional[str]:
     return state.get("anon_token") if is_guest_state(state) else state.get("refresh_token")
 
 
-def _mint_locked(client: httpx.Client, portal: str, auth_store: dict[str, Any], *,
-                 welcome_claim: bool) -> dict[str, Any]:
+def _mint_locked(client: httpx.Client, portal: str, auth_store: dict[str, Any]) -> dict[str, Any]:
     """Mint under the caller's locks. The identity is persisted as soon as ``create`` succeeds, BEFORE
     the exchange: a 429 or timeout on the exchange must not lose a credential NAS still honours (the
-    next attempt exchanges the stored one instead of minting again). *welcome_claim* is written in
-    that same save, so a claimed guest is never left unstamped."""
+    next attempt exchanges the stored one instead of minting again)."""
     from hermes_cli.auth import _store_provider_state, _save_auth_store
     from hermes_cli.auth_nous import _write_shared_nous_state
     minted = mint_guest(client, portal)
@@ -507,7 +383,6 @@ def _mint_locked(client: httpx.Client, portal: str, auth_store: dict[str, Any], 
         "portal_base_url": portal.rstrip("/"),
         "user_id": minted.get("user_id"), "org_id": minted.get("org_id"),
         "idle_ttl_days": minted.get("idle_ttl_days"),
-        WELCOME_CLAIM_FLAG: welcome_claim,
     }
     _store_provider_state(auth_store, "nous", state, set_active=False)
     _save_auth_store(auth_store)
@@ -614,8 +489,7 @@ def _note_mint_failure(err: AuthError) -> MintFailure:
     return failure
 
 
-def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
-                             welcome_claim: bool = False) -> Optional[dict[str, Any]]:
+def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False) -> Optional[dict[str, Any]]:
     """The lifecycle body, run under profile lock THEN shared lock (the documented order).
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
@@ -653,7 +527,7 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
             verify = _resolve_verify(insecure=None, ca_bundle=None, auth_state=None)
             try:
                 with _nous_http_client(timeout_seconds, verify) as client:
-                    return _mint_locked(client, portal, auth_store, welcome_claim=welcome_claim)
+                    return _mint_locked(client, portal, auth_store)
             except Exception as exc:
                 # Noted before the locks are released, so a caller queued on them sees the cooldown.
                 err = classify_mint_exception(exc)
@@ -665,17 +539,13 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
 def ensure_portal_identity(
     *, explicit: bool, timeout_seconds: float = GUEST_MINT_TIMEOUT_SECONDS, force: bool = False,
-    welcome_claim: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Make sure this profile has a Nous identity (guest or account); mint a guest only if the shared
     store has none. Returns the ``providers.nous`` state, or None (disabled / failed once already).
 
     ``explicit`` is required and must be True: the only callers are the first hosted connector action
     (``tools.connectors.gateway.config.ensure_guest_identity``), the connectors dead-credential
-    replacement (``managed_tool_gateway._replace_dead_guest_token``) and the desktop's welcome-trial
-    claim (``welcome_trial.claim_desktop_free_tier``), which passes ``welcome_claim=True`` so a guest
-    it mints carries the stamp from its first write. Every other guest is minted with
-    ``welcome_claim: False`` and serves connectors only.
+    replacement (``managed_tool_gateway._replace_dead_guest_token``). A guest serves connectors only.
     Nothing creates an identity as a side effect of reading status, resolving a provider or fetching a
     connector bearer (NS-845 Q1.2).
 
@@ -696,8 +566,7 @@ def ensure_portal_identity(
     if failure and not force and not current_nous_state() and time.monotonic() < failure.not_before:
         return None  # in cooldown (or terminal) for this profile; do not hammer the portal
     try:
-        state = _reconcile_and_provision(timeout_seconds=timeout_seconds, force=force,
-                                         welcome_claim=welcome_claim)
+        state = _reconcile_and_provision(timeout_seconds=timeout_seconds, force=force)
     except Exception as exc:
         err = classify_mint_exception(exc)
         noted = getattr(err, "mint_failure", None) or _note_mint_failure(err)
@@ -717,17 +586,13 @@ def ensure_portal_identity(
 def refresh_guest_state(state: dict[str, Any], client: httpx.Client, *, purpose: str) -> str:
     """Token-acquisition seam for a guest: re-exchange the ``anon_`` credential in place and return
     the minted token. Every caller names its *purpose*: ``"connectors"`` for connector and managed-tool
-    bearers, ``"inference"`` only for a guest that carries the welcome trial.
+    bearers.
 
     The portal URL is the resolver's canonical one (env override, else the validated stored URL,
     else the default), never a raw stored value on its own.
     Raises :class:`AnonCredentialDead` when NAS no longer knows the credential; the caller owns
     re-minting (:func:`ensure_portal_identity` after :func:`clear_dead_guest`).
     """
-    if purpose == "inference" and not free_inference_active(state):
-        # The one place a guest's inference token is minted: only the welcome trial on the desktop's
-        # local backend carries one. Not terminal: the guest stays for connectors.
-        raise AuthError("Hermes is not logged into Nous Portal.", provider="nous", code="nous_auth_missing")
     anon_token = state.get("anon_token")
     if not isinstance(anon_token, str) or not anon_token:
         raise AnonCredentialDead(ANON_FAILURE_COPY[ANON_CREDENTIAL_DEAD], code=ANON_CREDENTIAL_DEAD)
@@ -766,224 +631,6 @@ def clear_dead_guest(reason: str, *, dead_token: Optional[str] = None) -> None:
                 _clear_shared_nous_state(reason)
     _clear_mint_failure()
     logger.info("Nous free-tier identity retired (%s); a new one is set up on next use", reason)
-
-
-# --- Gateway welcome-tier contract: structured refusals and the model-switch header ------------------
-#
-# The inference gateway answers a welcome-tier request it will not serve with a structured 429
-# (``{status, message, reason, retry_after, alternates?, upgrade_url?}``), and a request on the wrong
-# host with a 400 (or a 403 while the tier is dark) whose message names the right host. A NAMED
-# account that still asks for ``nous/welcome`` is served the id's backing model and told what to
-# switch to in the ``x-nous-model-switch`` response header. Every rule for reading those lives here;
-# the error classifier and the turn loop only call in.
-
-MODEL_SWITCH_HEADER = "x-nous-model-switch"
-# Fairshare refusal reasons the welcome tier can answer with (api ``FairshareRefusalReason``).
-WELCOME_REFUSAL_REASONS = frozenset(
-    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited"})
-# Reasons that mean "not on this tier, ever": no retry helps, only a sign-in or another provider.
-WELCOME_TIER_GATE_REASONS = frozenset({"model_not_free", "feature_not_free"})
-# Gateway messages (lowercased substrings) for a request on the wrong host or a dark tier.
-_WELCOME_ROUTE_REFUSALS = (
-    ("anonymous accounts must use", "anon_on_paid_host"),
-    ("serves anonymous hermes agent accounts only", "named_on_welcome_host"),
-    ("anonymous accounts are not accepted", "tier_disabled"),
-    # The gateway's answer to an expired or unreadable bearer: the credential, not the tier. A
-    # retry that waited out a long rate limit outlives the 15-minute free-tier JWT and lands here.
-    ("invalid jwt", "session_expired"),
-)
-_WELCOME_ROUTE_COPY = {
-    # Only reachable when the route heal (``turn_recovery._recover_welcome_tier``) could not move
-    # the session: the one cause left is a user-set NOUS_INFERENCE_BASE_URL naming the paid host.
-    "anon_on_paid_host": "This install is set to use a different Nous server (NOUS_INFERENCE_BASE_URL). "
-                         "Unset it to use the free model, or sign in. {signin}",
-    "named_on_welcome_host": "This Nous account needs to reconnect. {model_hint}",
-    "tier_disabled": "Using Hermes without signing in is switched off right now. "
-                     "Sign in to keep chatting, it's free. {signin}",
-    # Only reachable when re-exchanging the free credential failed (``turn_recovery._recover_welcome_tier``).
-    "session_expired": "Hermes couldn't renew its connection to the free model. "
-                       "Send your message again, or sign in to keep chatting, it's free. {signin}",
-}
-# The sign-in door, phrased for a chat surface (slash command) and for a terminal.
-_SIGNIN_CHAT = "To sign in: /login."
-_SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
-_MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
-_MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
-# Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
-FREE_TIER_OUTAGE_COPY = ("The free model is having trouble responding right now. "
-                         "Try sending your message again in a minute.")
-
-
-def parse_welcome_refusal(body: Any) -> Optional[dict[str, Any]]:
-    """The structured welcome-tier refusal in a gateway 429 body, or None for any other shape.
-
-    Returns ``{"reason", "retry_after", "alternates", "upgrade_url"}`` with ``retry_after`` an int
-    of whole seconds (0 when the gateway sent none) and ``alternates`` a list of model ids.
-    """
-    if not isinstance(body, dict):
-        return None
-    reason = body.get("reason")
-    if not isinstance(reason, str) or reason not in WELCOME_REFUSAL_REASONS:
-        return None
-    raw_retry = body.get("retry_after")
-    try:
-        retry_after = max(0, int(float(raw_retry))) if raw_retry not in (None, "") else 0
-    except (TypeError, ValueError):
-        retry_after = 0
-    raw_alternates = body.get("alternates")
-    alternates = [str(a) for a in raw_alternates if isinstance(a, str) and a] if isinstance(raw_alternates, list) else []
-    upgrade_url = body.get("upgrade_url")
-    return {"reason": reason, "retry_after": retry_after, "alternates": alternates,
-            "upgrade_url": upgrade_url if isinstance(upgrade_url, str) else ""}
-
-
-def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: bool = True, door: bool = True) -> str:
-    """User copy for a structured welcome-tier refusal: what happened and the one way forward.
-
-    Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
-    ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
-    a button beside the sentence (the desktop's error card)."""
-    signin = (_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else ""
-    reason = str(refusal.get("reason") or "")
-    alternates = refusal.get("alternates") or []
-    serves = alternates[0] if alternates else GUEST_MODEL
-    retry = int(refusal.get("retry_after") or 0)
-    wait = friendly_wait(retry) if retry > 0 else "a little while"
-    if reason == "model_not_free":
-        what = f"{model} isn't" if model else "That model isn't"
-        return (f"{what} available without signing in, so Hermes uses {serves} for now. "
-                f"Sign in for more models. {signin}").rstrip()
-    if reason == "feature_not_free":
-        return f"That isn't available without signing in. Sign in to use it, it's free. {signin}".rstrip()
-    if reason == "at_capacity":
-        return ("Chatting without signing in is really busy right now. Sign in to skip the queue, "
-                f"it's free, or try again in {wait}. {signin}").rstrip()
-    if reason == "admission_closed":
-        return ("Chatting without signing in is full right now. Sign in to keep going, "
-                f"it's free, or try again in {wait}. {signin}").rstrip()
-    if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
-    return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
-
-
-def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Optional[str]:
-    """Which host cross-refusal a gateway 400/403 is; None for any other error.
-
-    ``"anon_on_paid_host"``: a free-tier JWT reached the paid host. ``"named_on_welcome_host"``: an
-    account or API key reached the free tier's host. ``"tier_disabled"``: the tier is dark
-    (``WELCOME_MODE=off``). Each is deterministic for the request: retrying cannot help.
-    ``"session_expired"``: the 403 names the bearer (``invalid jwt``); a fresh credential heals it.
-
-    The dark-tier 403 is keyed on the ROUTE, not the message: the gateway's permission error
-    carries only its generic sentence (the detail stays in its logs), so any 403 answered by the
-    welcome host means the tier refused this install. The message needles remain for gateways
-    that do spell it out, and for the two wrong-host 400s."""
-    if status not in (400, 403):
-        return None
-    text = str(message or "").lower()
-    kind = next((kind for needle, kind in _WELCOME_ROUTE_REFUSALS if needle in text), None)
-    if kind is None and status == 403 and route_is_welcome_host(base_url):
-        return "tier_disabled"
-    return kind
-
-
-def welcome_route_refusal_copy(kind: str, *, in_chat: bool = True, door: bool = True) -> str:
-    template = _WELCOME_ROUTE_COPY.get(kind) or "Hermes couldn't reach the free model on this route."
-    return template.format(
-        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else "",
-        model_hint=_MODEL_HINT_CHAT if in_chat else _MODEL_HINT_TERMINAL).rstrip()
-
-
-def note_model_switch(agent: Any, headers: Any) -> Optional[str]:
-    """Record the gateway's ``x-nous-model-switch`` header on *agent* for the next call, if present.
-
-    The header arrives on a NAMED account's response that asked for ``nous/welcome`` (the gateway
-    served the backing model and billed it normally): the free tier's model no longer belongs in
-    this install's configuration. Recorded here, applied by :func:`apply_model_switch` between
-    calls so a response still streaming is never re-labelled under itself. Returns the backing id.
-    """
-    if headers is None:
-        return None
-    value = None
-    try:
-        value = headers.get(MODEL_SWITCH_HEADER)
-        if value is None and hasattr(headers, "items"):
-            value = next((v for k, v in headers.items() if str(k).lower() == MODEL_SWITCH_HEADER), None)
-    except Exception:
-        return None
-    backing = str(value or "").strip()
-    if not backing:
-        return None
-    requested = str(getattr(agent, "model", "") or "")
-    if backing == requested:
-        return None
-    try:
-        agent._nous_pending_model_switch = (requested, backing)
-    except Exception:
-        return None
-    return backing
-
-
-def apply_model_switch(agent: Any) -> Optional[str]:
-    """Move *agent* (and the config default, when it still names the switched id) to the backing
-    model the gateway named. Returns the new model, or None when nothing was pending.
-
-    Runs once per recorded header, between calls. The conversation keeps its history; only the id
-    the next request carries changes, so a promoted account stops relying on the gateway's reverse
-    map. The config write is the same one a sign-in completion uses, so ``hermes model`` and the
-    gateway's config re-read agree with the live session.
-    """
-    pending = getattr(agent, "_nous_pending_model_switch", None)
-    if not pending:
-        return None
-    agent._nous_pending_model_switch = None
-    requested, backing = pending
-    if str(getattr(agent, "model", "") or "") != requested:
-        return None  # the session already moved (a /model, a sign-in sweep)
-    agent.model = backing
-    # The gateway's cache check compares agent.model with the config default and evicts on a
-    # mismatch it did not cause; this pair names the move so the check can recognise exactly this
-    # server-driven switch even when the config write below did not land.
-    agent._nous_model_switch = (requested, backing)
-    logger.info("Nous gateway asked to switch %s -> %s; applied for this session", requested, backing)
-    try:
-        from hermes_cli.config import load_config_readonly
-        raw = load_config_readonly().get("model")
-        model_cfg = raw if isinstance(raw, dict) else ({"default": raw} if isinstance(raw, str) else {})
-        if str(model_cfg.get("default") or "").strip() == requested:
-            from hermes_cli.auth import _update_config_for_provider
-            _update_config_for_provider(
-                "nous", str(getattr(agent, "base_url", "") or ""), default_model=backing)
-            logger.info("Config default model moved %s -> %s", requested, backing)
-    except Exception as exc:
-        logger.debug("model switch: config default left as is: %s", exc)
-    status = getattr(agent, "_buffer_status", None)
-    if callable(status):
-        try:
-            status(f"Model is now {backing} (your account's model; {requested} is the free tier's).")
-        except Exception:
-            pass
-    return backing
-
-
-# One-time CLI notice: an install whose inference is carried by an explicit provider learns once that
-# the free tier (inference + connectors) now exists. The flag lives on the guest state itself so it
-# dies with the identity; a fresh guest (re-mint, new profile) may announce itself once more.
-GUEST_NOTICE_FLAG = "guest_notice_shown"
-
-
-def guest_notice_pending() -> bool:
-    """True when a guest identity exists and the one-time availability notice has not been shown."""
-    state = current_nous_state()
-    return free_inference_active(state) and not bool(state.get(GUEST_NOTICE_FLAG))
-
-
-def mark_guest_notice_shown() -> bool:
-    """Persist ``guest_notice_shown`` on the guest's ``providers.nous`` state (whichever store holds it).
-
-    Returns True when a flag was written; False when there is no guest to mark."""
-    return set_guest_flag(GUEST_NOTICE_FLAG) is not None
 
 
 def set_guest_flag(flag: str) -> Optional[dict[str, Any]]:
@@ -1045,59 +692,6 @@ def _account_state_from_token(
     return state
 
 
-def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
-    """After a sign-in from the free tier persisted the account: move the config off the free tier's route.
-
-    Picking the free-tier row may have written ``model.default: nous/welcome`` and ``model.base_url``
-    = welcome host. An account cannot keep either: the welcome host refuses account tokens, and the
-    portal host serves ``nous/welcome`` as a paid model. When the config is on the free tier's route,
-    ``model.base_url`` becomes the account's inference host and ``model.default`` the recommended
-    default for the account's tier (:func:`hermes_cli.models.recommended_nous_default_model`, the
-    same pick as ``GET /api/model/recommended-default``), through the same config write a plain Nous
-    login uses. A config on the user's own model and host is left alone.
-
-    Every sign-in completion (CLI ``hermes auth upgrade``, the desktop poller) calls this once, after
-    ``persist_nous_credentials``. Returns ``{"model": str, "changed": bool}``: ``model`` is the default
-    the config now carries (``""`` when it carries none); ``changed`` says whether this call wrote it.
-    Never raises: a failed pick or write is logged and reported as ``changed: False`` so the sign-in
-    itself still counts.
-    """
-    from hermes_cli.config import load_config_readonly
-    try:
-        raw = load_config_readonly().get("model")
-    except Exception as exc:
-        logger.warning("sign-in completion: config unreadable, default model left as is: %s", exc)
-        return {"model": "", "changed": False}
-    model_cfg = raw if isinstance(raw, dict) else ({"default": raw} if isinstance(raw, str) else {})
-    current = str(model_cfg.get("default") or "").strip()
-    on_welcome_model = current == GUEST_MODEL
-    on_welcome_host = route_is_welcome_host(model_cfg.get("base_url"))
-    if not (on_welcome_model or on_welcome_host):
-        return {"model": current, "changed": False}
-    model = current
-    if on_welcome_model:
-        from hermes_cli.models import recommended_nous_default_model
-        try:
-            model = str(recommended_nous_default_model().get("model") or "")
-        except Exception as exc:
-            logger.debug("sign-in completion: recommended default unavailable: %s", exc)
-            model = ""
-    try:
-        from hermes_cli.auth import _update_config_for_provider
-        # One write: host and default move together, so a failure leaves the config as it was
-        # rather than the account host paired with the welcome model. No eligible recommendation
-        # (Portal unreachable, or the plan and org policy admit nothing) clears the default in that
-        # same write; the runtime's silent default applies until the user picks one with `hermes model`.
-        _update_config_for_provider(
-            "nous", str(account_state.get("inference_base_url") or ""),
-            default_model=model if on_welcome_model else None,
-            clear_default=on_welcome_model and not model)
-    except Exception as exc:
-        logger.warning("sign-in completion: could not update the default model: %s", exc)
-        return {"model": current, "changed": False}
-    return {"model": model, "changed": True}
-
-
 def _poll_for_token(*args, **kwargs) -> dict[str, Any]:
     """Keep both the sign-in module seam and the device-flow seam live at call time."""
     from hermes_cli.auth_device_flow import _poll_for_token as poll
@@ -1131,8 +725,6 @@ from hermes_cli.anon_sign_in import (
     UPGRADE_CANCELLED,
     UPGRADE_DO_NOT_SHARE,
     UPGRADE_NOT_COMPLETED,
-    UPGRADE_NO_DEFAULT_CHAT,
-    UPGRADE_NO_DEFAULT_TERMINAL,
     UPGRADE_START,
     UPGRADE_TIMED_OUT,
     UPGRADE_WAITING,

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from hermes_cli.colors import Colors, color
 from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import OPENROUTER_MODELS_URL
-from utils import base_url_host_matches, normalize_proxy_env_vars
+from utils import normalize_proxy_env_vars
 
 _APIKEY_PROVIDERS_CACHE: list | None = None
 
@@ -42,58 +42,16 @@ def _skip(name: str) -> ProbeResult:
 
 
 def _build_apikey_providers_list() -> list:
-    """Build the API-key provider health-check list once and cache it.
-
-    Tuple format: (name, env_vars, default_url, base_env, supports_models_endpoint). Base list augmented
-    with any ProviderProfile with auth_type="api_key" not already present — adding
-    plugins/model-providers/<name>/ is sufficient to get into doctor.
-    """
-    _static = [
-        ("Z.AI / GLM",      ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "https://api.z.ai/api/paas/v4/models", "GLM_BASE_URL", True),
-        ("Kimi / Moonshot",  ("KIMI_API_KEY",),                              "https://api.moonshot.ai/v1/models",   "KIMI_BASE_URL", True),
-        ("StepFun Step Plan", ("STEPFUN_API_KEY",),                          "https://api.stepfun.ai/step_plan/v1/models", "STEPFUN_BASE_URL", True),
-        ("Kimi / Moonshot (China)", ("KIMI_CN_API_KEY",),                    "https://api.moonshot.cn/v1/models",   None, True),
-        ("Arcee AI",         ("ARCEEAI_API_KEY",),                           "https://api.arcee.ai/api/v1/models",  "ARCEE_BASE_URL", True),
-        ("GMI Cloud",        ("GMI_API_KEY",),                               "https://api.gmi-serving.com/v1/models", "GMI_BASE_URL", True),
-        ("DeepSeek",         ("DEEPSEEK_API_KEY",),                          "https://api.deepseek.com/v1/models",  "DEEPSEEK_BASE_URL", True),
-        ("Hugging Face",     ("HF_TOKEN",),                                  "https://router.huggingface.co/v1/models", "HF_BASE_URL", True),
-        ("NVIDIA NIM",       ("NVIDIA_API_KEY",),                            "https://integrate.api.nvidia.com/v1/models", "NVIDIA_BASE_URL", True),
-        ("Alibaba/DashScope", ("DASHSCOPE_API_KEY",),                        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models", "DASHSCOPE_BASE_URL", True),
-        # MiniMax global: /v1 endpoint supports /models.
-        ("MiniMax",          ("MINIMAX_API_KEY",),                           "https://api.minimax.io/v1/models",    "MINIMAX_BASE_URL", True),
-        # MiniMax CN: /v1 endpoint does NOT support /models (returns 404).
-        ("MiniMax (China)",  ("MINIMAX_CN_API_KEY",),                        "https://api.minimaxi.com/v1/models",  "MINIMAX_CN_BASE_URL", False),
-        ("Vercel AI Gateway", ("AI_GATEWAY_API_KEY",),                       "https://ai-gateway.vercel.sh/v1/models", "AI_GATEWAY_BASE_URL", True),
-        ("Kilo Code",        ("KILOCODE_API_KEY",),                          "https://api.kilo.ai/api/gateway/models", "KILOCODE_BASE_URL", True),
-        ("OpenCode Zen",     ("OPENCODE_ZEN_API_KEY",),                      "https://opencode.ai/zen/v1/models",  "OPENCODE_ZEN_BASE_URL", True),
-        # OpenCode Go has no shared /models endpoint; skip the health check.
-        ("OpenCode Go",      ("OPENCODE_GO_API_KEY",),                       None,                                  "OPENCODE_GO_BASE_URL", False),
-    ]
-    _known_names = {t[0] for t in _static}
-    # Providers with a dedicated health check (custom headers/auth): skip their pluggable profiles so
-    # the generic Bearer loop doesn't run a duplicate check.
-    _dedicated_canonical = {"openrouter"}
-    # Canonical profile names of the static rows, so profiles without a display_name don't duplicate.
-    _known_canonical = {
-        "zai", "kimi-coding", "stepfun", "kimi-coding-cn", "arcee", "gmi", "deepseek", "huggingface", "nvidia",
-        "alibaba", "minimax", "minimax-cn", "ai-gateway", "kilocode", "opencode-zen", "opencode-go",
-    } | _dedicated_canonical
+    """Build the API-key provider health-check list once and cache it: one row per ProviderProfile with
+    auth_type="api_key" (magpie). Tuple format: (name, env_vars, default_url, base_env, supports_models_endpoint)."""
+    _static = []
     try:
         from providers import list_providers
         from providers.base import ProviderProfile as _PP
-        try:
-            from hermes_cli.providers import normalize_provider as _normalize_provider
-        except Exception:  # pragma: no cover - normalization is best-effort
-            def _normalize_provider(_name: str) -> str:
-                return (_name or "").strip().lower()
         for _pp in list_providers():
             if not isinstance(_pp, _PP) or _pp.auth_type != "api_key" or not _pp.env_vars:
                 continue
             _label = _pp.display_name or _pp.name
-            if _label in _known_names or _pp.name in _known_canonical:
-                continue
-            if {_normalize_provider(a) for a in (_pp.name, *(_pp.aliases or ()))} & _dedicated_canonical:
-                continue
             # Key vars vs base-URL vars: the first found value goes out as Authorization: Bearer, never a URL.
             _is_url = lambda v: v.endswith("_BASE_URL") or v.endswith("_URL")
             _key_vars = tuple(v for v in _pp.env_vars if not _is_url(v))
@@ -107,34 +65,6 @@ def _build_apikey_providers_list() -> list:
     return _static
 
 
-# HTTP status -> (detail, issue) for the OpenRouter probe; anything else is a generic HTTP failure.
-_OPENROUTER_STATUS = {
-    401: ("(invalid API key)", "Check OPENROUTER_API_KEY in .env"),
-    402: ("(out of credits — payment required)",
-          "OpenRouter account has insufficient credits. "
-          "Fix: run 'hermes config set model.provider <provider>' "
-          "to switch providers, or fund your OpenRouter account "
-          "at https://openrouter.ai/settings/credits"),
-    429: ("(rate limited)", "OpenRouter rate limit hit — consider switching to a different provider or waiting"),
-}
-
-
-def _probe_openrouter() -> ProbeResult:
-    name = "OpenRouter API"
-    key = os.getenv("OPENROUTER_API_KEY")
-    if not key:
-        return _row(name, "warn", "(not configured)")
-    try:
-        import httpx
-        r = httpx.get(OPENROUTER_MODELS_URL, headers={"Authorization": f"Bearer {key}"}, timeout=10)
-    except Exception as e:
-        return _row(name, "fail", f"({e})", ["Check network connectivity"])
-    if r.status_code == 200:
-        return _row(name, "ok")
-    detail, issue = _OPENROUTER_STATUS.get(r.status_code, (f"(HTTP {r.status_code})", None))
-    return _row(name, "fail", detail, [issue] if issue else None)
-
-
 def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_health_check) -> ProbeResult:
     key = next((k for k in (os.getenv(ev, "") for ev in env_vars) if k), "")
     if not key:
@@ -144,10 +74,8 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         return _row(pname, "ok", "(key configured)", label=label)
     try:
         import httpx
-        base, url, headers = _apikey_request(key, base_env, default_url)
+        url, headers = _apikey_request(key, base_env, default_url)
         r = httpx.get(url, headers=headers, timeout=10)
-        if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
-            r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
         return _row(pname, "warn", f"({e})", label=label)
     if r.status_code == 401:
@@ -156,27 +84,10 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
 
 
 def _apikey_request(key: str, base_env, default_url) -> tuple:
-    """(effective base, models URL, headers) for a generic Bearer-auth probe, with the per-vendor rewrites."""
+    """(models URL, headers) for a generic Bearer-auth probe."""
     base = os.getenv(base_env, "") if base_env else ""
-    # Kimi Code keys (sk-kimi-) → api.kimi.com/coding/v1 (OpenAI-compat surface exposing /models).
-    if not base and key.startswith("sk-kimi-"):
-        base = "https://api.kimi.com/coding/v1"
-    # Anthropic-compat endpoints (/anthropic, api.kimi.com/coding sans /v1) lack /models — use the OpenAI-compat /v1 surface.
-    if base and base.rstrip("/").endswith("/anthropic"):
-        from agent.auxiliary_client import _to_openai_base_url
-        base = _to_openai_base_url(base)
-    if base_url_host_matches(base, "api.kimi.com") and base.rstrip("/").endswith("/coding"):
-        base = base.rstrip("/") + "/v1"
     url = (base.rstrip("/") + "/models") if base else default_url
-    headers = {"Authorization": f"Bearer {key}", "User-Agent": hermes_user_agent()}
-    if base_url_host_matches(base, "api.kimi.com"):
-        headers["User-Agent"] = "claude-code/0.1.0"
-    # Google's Generative Language API rejects ``Authorization: Bearer <api-key>`` with 401
-    # ACCESS_TOKEN_TYPE_UNSUPPORTED (reserved for OAuth 2 tokens); plain keys use ``x-goog-api-key``.
-    if url and base_url_host_matches(url, "generativelanguage.googleapis.com"):
-        headers.pop("Authorization", None)
-        headers["x-goog-api-key"] = key
-    return base, url, headers
+    return url, {"Authorization": f"Bearer {key}", "User-Agent": hermes_user_agent()}
 
 
 def _load_network_config() -> dict:
@@ -266,7 +177,6 @@ def build_probes() -> list:
         _APIKEY_PROVIDERS_CACHE = _build_apikey_providers_list()
     return [
         ("IPv6 route", _probe_ipv6_path),
-        ("OpenRouter API", _probe_openrouter),
         # functools.partial binds each row's args so every callable keeps its own provider.
         *((row[0], functools.partial(_probe_apikey_provider, *row)) for row in _APIKEY_PROVIDERS_CACHE),
         ("GitHub token", _probe_github_token),

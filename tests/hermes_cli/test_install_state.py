@@ -39,7 +39,7 @@ USE = {
     Evidence.NAMED_PROFILE: lambda r: ((r / "profiles" / "work").mkdir(parents=True),
                                        (r / "profiles" / "work" / "config.yaml").write_text("{}\n", encoding="utf-8")),
     Evidence.PROVIDER_CONFIG: lambda r: (r / "config.yaml").write_text("model:\n  provider: openrouter\n", encoding="utf-8"),
-    Evidence.PROVIDER_KEY: lambda r: (r / ".env").write_text("OPENROUTER_API_KEY=sk-test\n", encoding="utf-8"),
+    Evidence.PROVIDER_KEY: lambda r: (r / ".env").write_text("MAGPIE_API_KEY=sk-test\n", encoding="utf-8"),
     Evidence.PROVIDER_LOGIN: lambda r: (r / "auth.json").write_text(json.dumps(
         {"providers": {"nous": {"auth_method": "anonymous", "anon_token": "anon_x"}}}), encoding="utf-8"),
     Evidence.MESSAGES: lambda r: _messages_db(r / "state.db"),
@@ -144,7 +144,7 @@ def test_claiming_marks_the_machine_and_the_next_probe_sees_it(machine):
 
     install_state.mark_machine_used()
 
-    assert install_state.existing_install()
+    assert install_state.probe().existing
 
 
 def test_gateway_service_definitions_name_their_homes(tmp_path, monkeypatch):

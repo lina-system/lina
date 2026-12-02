@@ -107,13 +107,11 @@ method("config.set", params=ConfigSetParams, result=ConfigSetResult,
 
 class SetupStatusResult(Result):
     """``provider_configured`` is the loose answer; the boot record's fields (``ready``,
-    ``free_tier_account``, ``free_tier_route``, ``other_providers``, ``inference_provider``) ride along
-    on the launch profile. An unknown ``profile`` answers ``ok=False`` + ``error``."""
+    ``other_providers``, ``inference_provider``) ride along on the launch profile. An unknown
+    ``profile`` answers ``ok=False`` + ``error``."""
 
     provider_configured: bool | None = None
     ready: bool | None = None
-    free_tier_account: bool | None = None
-    free_tier_route: bool | None = None
     other_providers: bool | None = None
     inference_provider: str | None = None
     profile: str | None = None
@@ -133,15 +131,13 @@ class SetupRuntimeCheckParams(ProfileParams):
 
 
 class SetupRuntimeCheckResult(Result):
-    """``ok=False`` + ``error`` when the resolved model can't be served; ``free_tier_route`` says the
-    selected route is the welcome host."""
+    """``ok=False`` + ``error`` when the resolved model can't be served."""
 
     ok: bool
     provider: str | None = None
     model: str | None = None
     source: str | None = None
     error: str | None = None
-    free_tier_route: bool | None = None
     profile: str | None = None
 
 
@@ -189,25 +185,13 @@ class FreeTierChallengePayload(OpenModel):
 
 
 class FreeTierStatusResult(Result):
-    """``available`` = an identity exists AND the tier is on; whether inference runs on it is
-    ``setup.runtime_check.free_tier_route``'s question."""
+    """The connectors guest: whether one exists, and when its sign-in offer is due."""
 
     has_guest: bool
-    enabled: bool
-    available: bool
-    notice_pending: bool
-    model: str
     label: str
-    error: str | None = None
-    error_code: str | None = None
-    retryable: bool | None = None
-    retry_after: int | None = None
     # A browser challenge the account service is waiting on (``hermes_cli/anon_challenge.py``).
     challenge: FreeTierChallengePayload | None = None
-    # Seconds until the sign-in offer after a finished task is due (0 = due now); absent when none is
-    # pending (no finished task since the last offer, or not on the free tier).
-    nudge_due_in: int | None = None
-    # The same for the connector offer: a guest with no trial that has connected an app.
+    # Seconds until the connector sign-in offer is due (0 = due now); absent when none is pending.
     connector_nudge_due_in: int | None = None
 
 
@@ -229,29 +213,8 @@ method("free_tier.challenge_result", params=FreeTierChallengeResultParams, resul
        doc="Report a browser window outcome for the matching pending attempt; mint remains authoritative.")
 
 
-class FreeTierProvisionResult(Result):
-    has_guest: bool
-    enabled: bool
-    error: str | None = None
-    error_code: str | None = None
-    retryable: bool | None = None
-    retry_after: int | None = None
-
-
-method("free_tier.provision", params=ProfileParams, result=FreeTierProvisionResult,
-       doc="Explicit retry of the free-tier identity mint when the boot bootstrap could not create it.")
-
-
-class FreeTierAckNoticeResult(Result):
-    acked: bool
-
-
-method("free_tier.ack_notice", params=ProfileParams, result=FreeTierAckNoticeResult,
-       doc="Mark the one-time availability notice as shown on the free-tier identity.")
-
-
 class FreeTierClaimNudgeParams(ProfileParams):
-    kind: Literal["trial", "connector"] = "trial"
+    kind: Literal["connector"] = "connector"
 
 
 class FreeTierClaimNudgeResult(Result):

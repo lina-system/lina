@@ -1,16 +1,17 @@
 //! One round: a reply that ends with tool calls. Its calls are checked and its identical calls dropped, each call is
 //! staged with its call row before any body starts, each puts its question to the person one at a time, the rest run
-//! together where they may, and their results are stored in reply order. A call id the conversation already staged
-//! never runs again.
+//! together where they may, and their results are stored in reply order, a result with images as text and image parts.
+//! A call id the conversation already staged never runs again.
 
 use std::collections::HashSet;
+use std::iter;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::ask::{Question, Questions};
+use crate::ask::{Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
-use crate::model::Call;
+use crate::model::{Call, Image, Part, summary};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
@@ -26,9 +27,9 @@ const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
     FROM memory.tool_calls WHERE conversation_id = $1 AND call_id = $2";
 
 const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
-                                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+                                 role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
-            $6, $7)";
+            $6, $7, $8)";
 
 const DONE: &str =
     "UPDATE memory.tool_calls SET state = 'done' WHERE conversation_id = $1 AND call_id = $2";
@@ -43,6 +44,9 @@ const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result wa
 const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
 
 const REJECTED: &str = r#"{"error":"The person rejected this call in the app, so it did not run. Do not retry it, and do not reach the same outcome another way."}"#;
+
+const SAID: &str = "The person answered the approval request in words instead of approving or rejecting it, so the \
+                    call did not run. Act on what they said.";
 
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
@@ -161,10 +165,15 @@ impl Round {
             }
         }
 
+        let steered = || services.steers.waits(turn.conversation);
         // Asked while `open` is empty: nothing runs while a question waits, so a stop there stores no outcome_unknown row.
-        let mut replies = self
-            .ask(&services.questions, turn, frames, &mut calls)
-            .await;
+        // No call runs once the person steered, so none asks.
+        let mut replies = if steered() {
+            vec![None; calls.len()]
+        } else {
+            self.ask(&services.questions, turn, frames, &mut calls)
+                .await
+        };
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
@@ -183,7 +192,7 @@ impl Round {
             .collect();
         let results = self
             .tools
-            .run(&named, |index, progress| {
+            .run(&named, steered, |index, progress| {
                 let (call, arguments, _) = &calls[runs[index]];
                 let call = ToolCall {
                     call_id: call.id.clone(),
@@ -204,28 +213,45 @@ impl Round {
         let mut results = results.into_iter();
         let mut halt = None;
         let mut texts = Vec::with_capacity(calls.len());
+        let mut images = Vec::with_capacity(calls.len());
         for (call, arguments, answer) in &calls {
-            let (result, text) = match answer {
+            let (mut result, answer) = match answer {
                 Some(text) => (
                     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())),
-                    text.clone(),
+                    Some(text.clone()),
                 ),
-                None => {
-                    let result = results
+                None => (
+                    results
                         .next()
-                        .expect("the registry answers each call it runs");
-                    let text = result.to_string();
-                    (result, text)
-                }
+                        .expect("the registry answers each call it runs"),
+                    None,
+                ),
             };
+            // The guard hears the images too: a screenshot that changed is not the same result.
             halt = halt.or(self.guard.after(&call.name, arguments, &result));
-            texts.push((call.name.as_str(), text));
+            images.push(if answer.is_none() {
+                take_images(&mut result)
+            } else {
+                Vec::new()
+            });
+            texts.push((
+                call.name.as_str(),
+                answer.unwrap_or_else(|| result.to_string()),
+            ));
         }
-        let texts = self.tools.fit(texts);
+        let rows: Vec<(String, Option<Value>)> = self
+            .tools
+            .fit(texts)
+            .into_iter()
+            .zip(images)
+            .map(|(text, images)| stored_result(text, images))
+            .collect();
         services
             .store
             .scoped(&turn.agent, async |transaction| {
-                for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
+                for ((call, (content, native)), staged) in
+                    reply.calls.iter().zip(&rows).zip(&staged)
+                {
                     transaction
                         .execute(
                             TOOL_MESSAGE,
@@ -234,9 +260,10 @@ impl Round {
                                 &turn.agent.as_str(),
                                 &conversation,
                                 &turn.id,
-                                text,
+                                content,
                                 &call.id,
                                 &call.name,
+                                native,
                             ],
                         )
                         .await?;
@@ -255,8 +282,8 @@ impl Round {
     }
 
     /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
-    /// rejected call gets the refusal as its answer and never runs; the answer to a Clarify question comes back at its
-    /// call's index, for the call's body.
+    /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
+    /// words; the answer to a Clarify question comes back at its call's index, for the call's body.
     async fn ask(
         &self,
         questions: &Questions,
@@ -273,17 +300,23 @@ impl Round {
             replies.push(match question {
                 None => None,
                 Some(Question::Approval { target, summary }) => {
-                    let approved = questions
+                    match questions
                         .approval(turn, &call.name, arguments, &target, &summary, frames)
-                        .await;
-                    if !approved {
-                        *answer = Some(REJECTED.to_owned());
+                        .await
+                    {
+                        Verdict::Approved => {}
+                        Verdict::Rejected => *answer = Some(REJECTED.to_owned()),
+                        Verdict::Said(text) => {
+                            *answer = Some(json!({"error": SAID, "said": text}).to_string());
+                        }
                     }
                     None
                 }
-                Some(Question::Clarify { question, choices }) => {
-                    Some(questions.clarify(question, choices, frames).await)
-                }
+                Some(Question::Clarify { question, choices }) => Some(
+                    questions
+                        .clarify(turn.conversation, question, choices, frames)
+                        .await,
+                ),
             });
         }
         replies
@@ -316,11 +349,40 @@ pub async fn interrupted(
                     &OUTCOME_UNKNOWN,
                     &call.id,
                     &call.name,
+                    &None::<Value>,
                 ],
             )
             .await?;
     }
     Ok(())
+}
+
+/// Takes a result's `images` member, its data URLs, out of the result: the model reads them as image parts.
+fn take_images(result: &mut Value) -> Vec<String> {
+    let images = result
+        .as_object_mut()
+        .and_then(|object| object.remove("images"));
+    images
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|url| url.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A result's tool row: its content and native column. A result with images is stored as its parts, the fitted text
+/// then the images, with their summary as content; any other is its text alone.
+fn stored_result(text: String, images: Vec<String>) -> (String, Option<Value>) {
+    if images.is_empty() {
+        return (text, None);
+    }
+    let parts: Vec<Part> = iter::once(Part::Text { text })
+        .chain(images.into_iter().map(|url| Part::ImageUrl {
+            image_url: Image { url },
+        }))
+        .collect();
+    (summary(&parts), Some(json!({ "parts": parts })))
 }
 
 /// Empty arguments are the empty object, which a tool with no required parameter takes.

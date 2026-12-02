@@ -19,11 +19,12 @@ use crate::ask::Questions;
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Request};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request};
 use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
+use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
 
@@ -51,7 +52,7 @@ const START_TURN: &str =
     "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
 /// The turn's words under a first line that names who opened it and tells the model the date in the agent's time zone.
-const FIRST_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+pub(crate) const FIRST_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts)
     SELECT $1, 'agent', $2, $3, $3, $4, 'user', $7, 'agent', content,
            encode(sha256(convert_to(content, 'UTF8')), 'hex'), now()
@@ -60,7 +61,7 @@ const FIRST_MESSAGE: &str = r"INSERT INTO memory.messages (uid, source, agent_id
     RETURNING content";
 
 const REQUEST: &str =
-    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir
+    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir, agents.timezone
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -70,7 +71,8 @@ const REQUEST: &str =
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
 /// stops at its own turn: the message of a later turn that waits behind it is not in it.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
-        extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id
+        extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
+        messages.native->'parts' AS parts
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
@@ -137,6 +139,8 @@ pub struct Services {
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
     pub shells: Shells,
+    /// The messages the person sent while a turn of their conversation ran. This process's memory, as the questions.
+    pub steers: Steers,
     pub store: Store,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
@@ -176,6 +180,8 @@ struct Context {
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
+    /// The agent's time zone, for the first line of a steer the turn takes.
+    timezone: String,
 }
 
 /// A committed turn: every message with text it said in any round, its last message, and the usage of its last call.
@@ -203,7 +209,12 @@ struct Entry {
 }
 
 pub fn uid(agent: &AgentId) -> String {
-    format!("agent:{}:{}", agent.as_str(), Uuid::new_v4().simple())
+    opening(agent, Uuid::new_v4())
+}
+
+/// The uid of the message that opens turn `id`, so a steer names its message before a turn stores it.
+pub fn opening(agent: &AgentId, id: Uuid) -> String {
+    format!("agent:{}:{}", agent.as_str(), id.simple())
 }
 
 /// A client that left does not stop its turn, so a closed response is not an error.
@@ -260,14 +271,14 @@ pub enum Opener {
 }
 
 impl Opener {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Opener::Owner => "[LINA app]",
             Opener::Schedule => "[LINA schedule]",
         }
     }
 
-    fn speaker(self) -> &'static str {
+    pub(crate) fn speaker(self) -> &'static str {
         match self {
             Opener::Owner => "owner",
             Opener::Schedule => "gateway",
@@ -296,7 +307,7 @@ pub async fn queue(
             &[&id, &agent.as_str(), &conversation, &model, &effort],
         )
         .await?;
-    let message = uid(agent);
+    let message = opening(agent, id);
     let timezone: &str = row.get("timezone");
     let content: String = transaction
         .query_one(
@@ -323,7 +334,13 @@ pub async fn queue(
     })
 }
 
-pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admission, StoreError> {
+/// Admits a turn of the owner's under `id`.
+pub async fn admit(
+    store: &Store,
+    agent: &AgentId,
+    id: Uuid,
+    words: &str,
+) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |transaction| {
             let Some(row) = self::agent(transaction, agent).await? else {
@@ -335,12 +352,24 @@ pub async fn admit(store: &Store, agent: &AgentId, words: &str) -> Result<Admiss
                 agent,
                 &row,
                 conversation,
-                Uuid::new_v4(),
+                id,
                 Opener::Owner,
                 words,
             )
             .await?;
             Ok(Admission::Admitted(turn))
+        })
+        .await
+}
+
+/// The agent's app conversation, made when it has none; None when the core serves no such agent.
+pub async fn conversation(store: &Store, agent: &AgentId) -> Result<Option<Uuid>, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            let Some(row) = self::agent(transaction, agent).await? else {
+                return Ok(None);
+            };
+            Ok(Some(app_conversation(transaction, agent, &row).await?))
         })
         .await
 }
@@ -420,19 +449,22 @@ async fn answer(
                 model: row.get(1),
                 effort: row.get(2),
                 workdir: row.get::<_, Option<String>>(3).map(PathBuf::from),
+                timezone: row.get(4),
             })
         })
         .await
         .map_err(stored)?;
     let mut round = Round::new(Tools::offered(&Needs {
-        agent: &turn.agent,
         conversation: turn.conversation,
         frames,
         services,
+        turn,
         workdir: context.workdir.clone(),
     }));
     let mut said = Vec::new();
     loop {
+        // A step boundary: the steers that wait join the turn, after every call before them has its result.
+        steer::take(services, turn, &context.timezone).await?;
         let mut reply = call(services, &context, &round.tools, turn, frames).await?;
         if !reply.calls.is_empty() {
             let halt = match round.take(services, turn, &mut reply, frames, open).await? {
@@ -545,6 +577,9 @@ fn message(row: &Row) -> Message {
         "tool" => Message::Tool {
             call: row.get("tool_call_id"),
             content,
+            parts: row
+                .get::<_, Option<Json<Vec<Part>>>>("parts")
+                .map_or_else(Vec::new, |Json(parts)| parts),
         },
         _ => Message::Assistant {
             content,

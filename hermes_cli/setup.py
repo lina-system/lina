@@ -90,11 +90,11 @@ def print_noninteractive_setup_guidance(reason: str | None = None) -> None:
     if reason:
         print_info(reason)
     _info("The interactive wizard cannot be used here.", None,
-          "Configure Hermes using environment variables or config commands:",
-          "  hermes config set model.provider custom",
-          "  hermes config set model.base_url http://localhost:8080/v1",
-          "  hermes config set model.default your-model-name", None,
-          "Or set OPENROUTER_API_KEY (OpenRouter) / OPENAI_API_KEY (OpenAI) in your environment.",
+          "Point LINA at magpie with config commands:",
+          "  hermes config set model.provider magpie",
+          "  hermes config set model.base_url http://127.0.0.1:3425/v1",
+          "  hermes config set model.default <model id from magpie>", None,
+          "Put MAGPIE_API_KEY in .env if your magpie asks for a key.",
           "Run 'hermes setup' in an interactive terminal to use the full wizard.", None)
 
 
@@ -370,18 +370,15 @@ def _print_banner(*lines: str) -> None:
 
 
 # =============================================================================
-# Section 1: Model & Provider Configuration
+# Section 1: Model (magpie)
 # =============================================================================
 
 
-def setup_model_provider(config: dict, *, quick: bool = False):
-    """Configure the inference provider and default model via the ``hermes model`` flow (one code
-    path — any provider added there is available here). *quick* is accepted for the first-time
-    quick setup caller; rotation, vision and TTS keep safe defaults either way."""
+def setup_model_provider(config: dict):
+    """Point LINA at magpie and pick the default model via the ``hermes model`` flow (one code path)."""
     from hermes_cli.config import load_config, save_config
-    print_header("Inference Provider")
-    _info("Choose how to connect to your main chat model.",
-          f"   Guide: {_DOCS_BASE}/integrations/providers", None)
+    print_header("Model (magpie)")
+    _info("Every model call goes through magpie: give its URL and key, then pick a model.", None)
     from hermes_cli.main import select_provider_and_model
     from hermes_cli.observability.shared_metrics_setup import provider_setup_surface
     try:
@@ -398,8 +395,7 @@ def setup_model_provider(config: dict, *, quick: bool = False):
             print_info(line)
 
     # Re-sync from disk in place: cmd_model saved via its own load/save cycle and the wizard's
-    # final save_config(config) must not clobber it with stale values. Rotation, vision and TTS
-    # keep safe defaults (configure via `hermes auth add` / `hermes setup tts`).
+    # final save_config(config) must not clobber it with stale values.
     config.clear()
     config.update(load_config())
     save_config(config)
@@ -579,13 +575,13 @@ from hermes_cli.setup_tts import setup_tts
 from hermes_cli.setup_terminal import setup_terminal_backend
 from hermes_cli.setup_platforms import setup_gateway
 from hermes_cli.setup_summary import _print_setup_summary
-from hermes_cli.setup_quick import _run_portal_one_shot, _run_quick_setup
+from hermes_cli.setup_quick import _run_quick_setup
 
 
 # ── Main Wizard Orchestrator ──
 
 SETUP_SECTIONS = [
-    ("model", "Model & Provider", setup_model_provider),
+    ("model", "Model (magpie)", setup_model_provider),
     ("tts", "Text-to-Speech", setup_tts),
     ("terminal", "Terminal Backend", setup_terminal_backend),
     ("gateway", "Messaging Platforms (Gateway)", setup_gateway),
@@ -632,7 +628,7 @@ def _run_full_setup(config: dict, hermes_home, *, is_existing: bool) -> None:
         _apply_default_agent_settings(config)
 
     _run_setup_steps([
-        ("Model & Provider", lambda: setup_model_provider(config)),
+        ("Model (magpie)", lambda: setup_model_provider(config)),
         ("Terminal Backend", lambda: setup_terminal_backend(config)),
         ("Messaging Platforms", lambda: setup_gateway(config)),
         ("Tools", lambda: setup_tools(config, first_install=not is_existing))])
@@ -640,15 +636,13 @@ def _run_full_setup(config: dict, hermes_home, *, is_existing: bool) -> None:
 
 # First-time mode picker: (menu label, setup_quick runner name) — None falls through to Full Setup.
 _FIRST_TIME_MODES = (
-    ("Quick Setup (Nous Portal) — free OAuth login, no API keys, model + tools (recommended)",
-     "_run_first_time_quick_setup"),
-    ("Full setup — configure every provider, tool & option yourself (bring your own keys)", None),
+    ("Full setup — magpie model, tools & options (recommended)", None),
     ("Blank Slate — everything off except the bare minimum; opt in to each capability", "_run_blank_slate_setup"),
 )
 
 
 def _run_setup_wizard_impl(args):
-    """Run the interactive setup wizard: full/quick (auto-detected), ``--portal``, or one
+    """Run the interactive setup wizard: full/quick (auto-detected), or one
     ``hermes setup <section>`` from SETUP_SECTIONS."""
     from hermes_cli.config import is_managed, managed_error
     if is_managed():
@@ -673,18 +667,15 @@ def _run_setup_wizard_impl(args):
     if getattr(args, 'non_interactive', False) or not is_interactive_stdin():
         print_noninteractive_setup_guidance("Running in a non-interactive environment (no TTY detected).")
         return
-    if getattr(args, "portal", False):  # one-shot Nous Portal setup; skips the rest
-        _run_portal_one_shot(config)
-        return
     section = getattr(args, "section", None)
     if section:
         _run_setup_section(config, section)
         return
 
-    # Existing installation == a provider is configured
-    from hermes_cli.auth import get_active_provider
-    is_existing = bool(get_env_value("OPENROUTER_API_KEY") or get_env_value("OPENAI_BASE_URL")
-                       or get_active_provider() is not None)
+    # Existing installation == a default model is set or a magpie key is stored
+    model_cfg = config.get("model")
+    is_existing = bool((model_cfg.get("default") if isinstance(model_cfg, dict) else model_cfg)
+                       or get_env_value("MAGPIE_API_KEY"))
     _print_banner("│             ☤ Hermes Agent Setup Wizard                │",
                   "├─────────────────────────────────────────────────────────┤",
                   "│  Let's configure your Hermes Agent installation.       │",

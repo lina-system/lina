@@ -17,7 +17,6 @@ import types
 
 from hermes_state import SessionDB
 from tui_gateway import entry, server
-from hermes_cli import model_switch_providers
 
 
 IDLE_S = 6 * 3600
@@ -251,7 +250,5 @@ class TestEntryAndWsWiring:
         monkeypatch.setattr(entry, "handle_spurious_eof", lambda *a: False)
         monkeypatch.setattr(entry, "write_json", lambda _payload: True)
         monkeypatch.setattr(entry.sys, "stdin", io.StringIO(""))
-
-        monkeypatch.setattr(model_switch_providers, "prewarm_picker_cache_async", lambda: None)
 
         entry.main()  # must not raise

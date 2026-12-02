@@ -79,7 +79,6 @@ def provider(tmp_path, monkeypatch):
         patch("model_tools.get_tool_definitions", return_value=_tool_defs("web_search", "terminal")),
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=fake.client),
-        patch("agent.model_metadata.fetch_model_metadata", return_value={}),
         # The side call only runs where a consented plugin holds the capability; that gate has
         # its own tests (test_side_question_lease.py).
         patch.object(side_question_lease, "_consented_plugin_loaded", return_value=True),

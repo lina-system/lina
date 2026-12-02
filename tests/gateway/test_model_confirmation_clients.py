@@ -21,14 +21,14 @@ class _Owner:
         from gateway.session_authority import SessionAuthority
         from gateway.session_controls import AuthorityConnection
         from gateway.session_local import create_local_session
-        from hermes_cli import model_cost_guard, model_switch
+        from hermes_cli import model_selection_guards, model_switch
         import hermes_state_runtime as rt
         monkeypatch.setattr(run, '_load_gateway_config', lambda *a: {})
         monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
             success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
-        monkeypatch.setattr(model_cost_guard, 'expensive_model_warning', lambda model, **k: (
-            model_cost_guard.ExpensiveModelWarning(model, 'custom', None, None, 'test', f'{model} IS EXPENSIVE')
-            if model.startswith('pricey') else None))
+        monkeypatch.setattr(model_selection_guards, '_GUARDS', (lambda model, *a: (
+            model_selection_guards.SelectionWarning('test', 'Test', model, 'custom', f'{model} IS EXPENSIVE')
+            if model.startswith('pricey') else None), *model_selection_guards._GUARDS))
         self.store = SessionStore(tmp_path / 'sessions', GatewayConfig())
         self.db = self.store._db
         runner = SimpleNamespace(session_store=self.store, _session_db=self.db, adapters={}, _draining=False,

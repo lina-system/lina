@@ -23,12 +23,12 @@ def profile_env(tmp_path, monkeypatch):
     return home
 
 
-def _pconfig(name="deepseek"):
+def _pconfig(name="magpie"):
     from hermes_cli.auth import PROVIDER_REGISTRY
     return PROVIDER_REGISTRY[name]
 
 
-def _run_prompt(existing_key, choice, new_key="", provider_id="", pconfig_name="deepseek"):
+def _run_prompt(existing_key, choice, new_key="", provider_id="", pconfig_name="magpie"):
     """Invoke _prompt_api_key with mocked input()/getpass() responses."""
     from hermes_cli import main as m
 
@@ -52,12 +52,12 @@ def _run_prompt(existing_key, choice, new_key="", provider_id="", pconfig_name="
 
 def test_clear_wipes_env_and_aborts(profile_env):
     from hermes_cli.config import get_env_value, save_env_value
-    save_env_value("DEEPSEEK_API_KEY", "sk-existing")
+    save_env_value("MAGPIE_API_KEY", "sk-existing")
     save_env_value("OTHER_VAR", "keep-me")
 
     key, abort = _run_prompt(existing_key="sk-existing", choice="c")
     assert key == ""
     assert abort is True
     # Cleared, but sibling entries untouched.
-    assert not get_env_value("DEEPSEEK_API_KEY")
+    assert not get_env_value("MAGPIE_API_KEY")
     assert get_env_value("OTHER_VAR") == "keep-me"

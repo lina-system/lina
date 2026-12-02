@@ -190,20 +190,20 @@ def test_dead_or_stale_marker_is_abandoned_at_the_next_start_and_live_waits(mark
     directory.mkdir(parents=True)
     now = time.time()
     (directory / "cli_setup-1-1.json").write_text(json.dumps(
-        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "deepseek"}))
+        {"pid": _dead_pid(), "start_time": None, "started_at": now, "surface": "cli_setup", "provider": "magpie"}))
     parent = os.getppid()
     live = directory / f"tui-{parent}-2.json"
     live.write_text(json.dumps({"pid": parent, "start_time": get_process_start_time(parent), "started_at": now,
                                 "surface": "tui", "provider": "nous"}))
     (directory / f"dashboard-{parent}-3.json").write_text(json.dumps(
         {"pid": parent, "start_time": get_process_start_time(parent), "started_at": now - 2 * setup_metrics.STALE_AFTER_S,
-         "surface": "dashboard", "provider": "xai"}))
+         "surface": "dashboard", "provider": "custom"}))
 
     flow = setup_metrics.begin_provider_setup("cli_setup", "openrouter")
     setup_metrics.report_abandoned_setups(marks.home)
     rows = _setup_rows(marks.rows)
     assert sorted(r for r in rows if r[2] == "abandoned") == [
-        ("cli_setup", "deepseek", "abandoned", "none"), ("dashboard", "xai", "abandoned", "none")]
+        ("cli_setup", "magpie", "abandoned", "none"), ("dashboard", "custom", "abandoned", "none")]
     assert live.exists() and flow.marker.exists()
 
 
@@ -216,27 +216,27 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
     assert marks.rows == []
 
     with setup_metrics.provider_setup_surface("cli_setup"):
-        with setup_metrics.cli_provider_setup("deepseek"):
+        with setup_metrics.cli_provider_setup("magpie"):
             setup_metrics.note_provider_setup_saved()
-        with setup_metrics.cli_provider_setup("deepseek"):
+        with setup_metrics.cli_provider_setup("magpie"):
             pass  # returned without saving: backed out
         with setup_metrics.cli_provider_setup("nous"):
             setup_metrics.note_provider_setup_failure("no_models")
-        with setup_metrics.cli_provider_setup("gemini"):
-            route["v"] = ("gemini", "g", None)  # route changed without the save helper
+        with setup_metrics.cli_provider_setup("moa"):
+            route["v"] = ("moa", "g", None)  # route changed without the save helper
         with pytest.raises(KeyboardInterrupt):
-            with setup_metrics.cli_provider_setup("xai"):
+            with setup_metrics.cli_provider_setup("custom"):
                 raise KeyboardInterrupt
         with pytest.raises(ConnectionError):
-            with setup_metrics.cli_provider_setup("xai"):
+            with setup_metrics.cli_provider_setup("custom"):
                 raise ConnectionError("down")
         with setup_metrics.cli_provider_setup("remove-custom"):
             pass
     ends = [r for r in _setup_rows(marks.rows) if r[2] != "started"]
     assert ends == [
-        ("cli_setup", "deepseek", "completed", "none"), ("cli_setup", "deepseek", "abandoned", "none"),
-        ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "gemini", "completed", "none"),
-        ("cli_setup", "xai", "abandoned", "none"), ("cli_setup", "xai", "failed", "network"),
+        ("cli_setup", "magpie", "completed", "none"), ("cli_setup", "magpie", "abandoned", "none"),
+        ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "moa", "completed", "none"),
+        ("cli_setup", "custom", "abandoned", "none"), ("cli_setup", "custom", "failed", "network"),
     ]
     setup_metrics.note_provider_setup_saved()  # outside a flow: inert
 
@@ -254,24 +254,24 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
 
     with setup_metrics.provider_setup_surface("cli_model"):
         with pytest.raises(_SetupCancelled):
-            attempt("xai", _SetupCancelled())  # Esc
+            attempt("custom", _SetupCancelled())  # Esc
         with pytest.raises(_SetupGoBack):
-            attempt("deepseek", _SetupGoBack(1))  # Back to the provider menu, then the same provider
-        attempt("deepseek")
+            attempt("magpie", _SetupGoBack(1))  # Back to the provider menu, then the same provider
+        attempt("magpie")
         with pytest.raises(_SetupGoBack):
             attempt("nous", _SetupGoBack(1))  # Back, then another provider
-        attempt("gemini")
+        attempt("moa")
     with pytest.raises(_SetupGoBack):  # a wizard section replay keeps the flow open across the surface
         with setup_metrics.provider_setup_surface("cli_setup"):
-            attempt("xai", _SetupGoBack(0))
+            attempt("custom", _SetupGoBack(0))
     with setup_metrics.provider_setup_surface("cli_setup"):
         pass  # ...and leaving the entry point without resuming it ends it
     assert _setup_rows(marks.rows) == [
-        ("cli_model", "xai", "started", "none"), ("cli_model", "xai", "abandoned", "none"),
-        ("cli_model", "deepseek", "started", "none"), ("cli_model", "deepseek", "completed", "none"),
+        ("cli_model", "custom", "started", "none"), ("cli_model", "custom", "abandoned", "none"),
+        ("cli_model", "magpie", "started", "none"), ("cli_model", "magpie", "completed", "none"),
         ("cli_model", "nous", "started", "none"), ("cli_model", "nous", "abandoned", "none"),
-        ("cli_model", "gemini", "started", "none"), ("cli_model", "gemini", "completed", "none"),
-        ("cli_setup", "xai", "started", "none"), ("cli_setup", "xai", "abandoned", "none"),
+        ("cli_model", "moa", "started", "none"), ("cli_model", "moa", "completed", "none"),
+        ("cli_setup", "custom", "started", "none"), ("cli_setup", "custom", "abandoned", "none"),
     ]
 
 

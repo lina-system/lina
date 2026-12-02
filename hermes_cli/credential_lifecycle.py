@@ -1,8 +1,6 @@
 """Unified provider-credential lifecycle across every store Hermes reads.
 
-Deleting a key from ``.env`` alone leaves the ``provider_models_cache.json`` row behind, so the
-provider keeps appearing in the model picker. Every surface that saves or removes a provider
-credential should route through :func:`save_provider_env_credential` /
+Every surface that saves or removes a provider credential should route through :func:`save_provider_env_credential` /
 :func:`remove_provider_env_credential` so all stores stay consistent.
 """
 
@@ -109,12 +107,8 @@ def _scrub_config_yaml_mirrors(old_value: str, new_value: str | None) -> list[st
     return touched
 
 
-def purge_env_credential_references(
-    env_var: str, *, clear_models_cache: bool = True) -> dict[str, Any]:
-    """Remove non-.env references to an env-var credential.
-
-    Suppresses the env source and (optionally) drops the affected ``provider_models_cache.json`` rows
-    so the model picker stops advertising a provider whose key is gone.
+def purge_env_credential_references(env_var: str) -> dict[str, Any]:
+    """Remove non-.env references to an env-var credential: suppresses the env source.
 
     See #59761.
     """
@@ -122,9 +116,6 @@ def purge_env_credential_references(
     # Make the removal sticky: a lingering shell export (or another live process's os.environ)
     # would otherwise keep serving the key. The save path lifts the suppression on an explicit re-add.
     _for_each_provider(providers, "hermes_cli.auth.suppress_credential_source", f"env:{env_var}")
-    if clear_models_cache and providers:
-        # Best-effort — a cache failure must not block the credential removal itself.
-        _for_each_provider(providers, "hermes_cli.models.clear_provider_models_cache")
     return {"providers": providers}
 
 

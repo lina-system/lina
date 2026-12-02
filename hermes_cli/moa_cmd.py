@@ -39,7 +39,6 @@ def _model_options() -> list[dict[str, Any]]:
         include_unconfigured=False,
         picker_hints=True,
         canonical_order=True,
-        pricing=True,
         capabilities=True,
         max_models=200)
     providers = payload.get("providers") or []

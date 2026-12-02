@@ -44,10 +44,9 @@ def test_placeholder_keys_resolve_as_unconfigured(tmp_path, monkeypatch):
     """Production entry point: a placeholder in the env fails loud at the read point."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     (tmp_path / "hermes").mkdir(parents=True, exist_ok=True)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("XAI_API_KEY", "your_key_here")
+    monkeypatch.setenv("MAGPIE_API_KEY", "your_key_here")
 
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    with pytest.raises(AuthError, match="No usable credentials found for provider 'xai'"):
-        resolve_runtime_provider(requested="xai")
+    with pytest.raises(AuthError, match="No usable credentials found for provider 'magpie'"):
+        resolve_runtime_provider(requested="magpie")

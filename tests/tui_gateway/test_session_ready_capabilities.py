@@ -29,7 +29,6 @@ def test_parent_ready_announces_built_agent_capabilities(
     monkeypatch.setattr(server, "_probe_config_health", lambda _: "")
     monkeypatch.setattr("hermes_cli.banner.get_update_result", lambda **_: None)
     monkeypatch.setattr("hermes_cli.banner.get_available_skills", lambda: {"test": ["example"]})
-    monkeypatch.setattr("agent.credits_tracker.seed_credits_at_session_start", lambda _: None)
     monkeypatch.setattr(server, "_emit", lambda *args: events.append(args))
 
     server._announce_built_agent("session", "stored", current, agent)

@@ -991,8 +991,8 @@ def _configure_vision_backend() -> None:
 
 def _configure_vision_provider_model(config: dict, vision_cfg: dict) -> None:
     """Provider + model picker for vision, mirroring the ``/model`` surface.
-    Rows come from ``build_aux_picker_rows()`` so this lists exactly what the ``hermes model`` aux-task
-    picker lists, including user-defined ``providers:`` / ``custom_providers:`` endpoints. Persists
+    Rows come from ``build_aux_picker_rows()``, including user-defined ``providers:`` /
+    ``custom_providers:`` endpoints. Persists
     ``auxiliary.vision.provider`` + ``.model``."""
     from hermes_cli.tools_config import _prompt_choice
 

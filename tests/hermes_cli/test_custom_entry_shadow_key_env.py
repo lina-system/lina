@@ -213,16 +213,6 @@ def test_restoring_the_primary_after_fallback_keeps_the_entry_endpoint_and_key(t
     assert (agent.api_key, agent.base_url) == (ENTRY_KEY, ENDPOINT)
 
 
-@pytest.mark.parametrize("name,builtin_env", SHADOWED_BUILTINS)
-def test_explicit_builtin_pick_keeps_its_env_key(tmp_path, monkeypatch, name, builtin_env):
-    _home(tmp_path, monkeypatch, name, builtin_env)
-    from hermes_cli import runtime_provider as rp
-
-    resolved = rp.resolve_runtime_provider(requested=name)
-    assert resolved["api_key"] == BUILTIN_KEY
-    assert resolved["base_url"] != ENDPOINT
-
-
 # ── review round 2 ──────────────────────────────────────────────────────────────────────────────
 
 SIBLING_KEY = "sibling-key-C-0123456789"
@@ -273,18 +263,6 @@ def test_aux_task_pinned_to_the_entry_sends_its_key_env(tmp_path, monkeypatch):
         ac.call_llm(task="title_generation", messages=[{"role": "user", "content": "hi"}])
     sent = {(c.kwargs.get("base_url"), c.kwargs.get("api_key")) for c in mock_openai.call_args_list}
     assert sent == {(ENDPOINT, ENTRY_KEY)}
-
-
-def test_aux_task_pinned_to_the_builtin_keeps_its_env_key(tmp_path, monkeypatch):
-    from unittest.mock import patch
-
-    _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
-    from agent import auxiliary_client as ac
-
-    monkeypatch.setattr(ac, "_client_cache", {})
-    with patch("agent.auxiliary_client.OpenAI") as mock_openai:
-        ac._get_cached_client("deepseek", "m")
-    assert mock_openai.call_args.kwargs["api_key"] == BUILTIN_KEY
 
 
 def test_bare_route_skips_an_unusable_inline_key_for_the_declared_key_env(tmp_path, monkeypatch):

@@ -95,8 +95,9 @@ def test_native_tool_turn_settles_usage_once_in_served_profile(
                 row = db.get_session(SESSION_KEY)
                 assert row is not None
                 assert tuple(row[key] for key in STORED_FIELDS) == (1840, 100, 300, 60, 20)
-                assert row["estimated_cost_usd"] == pytest.approx(0.0236)
-                assert (row["cost_status"], row["cost_source"]) == ("estimated", "provider_models_api")
+                # No local price lookup: the cost is unknown until magpie reports one.
+                assert row["estimated_cost_usd"] == 0
+                assert (row["cost_status"], row["cost_source"]) == ("unknown", "none")
                 assert db.get_recent_session_model_route(SESSION_KEY) == {
                     "model": MODEL, "billing_provider": "custom", "billing_base_url": model.url,
                     "billing_mode": "", "api_call_count": 2,
@@ -128,6 +129,7 @@ def test_native_crash_settles_the_preflight_response_only(
                 row = db.get_session(SESSION_KEY)
                 assert row is not None
                 assert tuple(row[key] for key in STORED_FIELDS) == (850, 70, 100, 50, 17)
-                assert row["estimated_cost_usd"] == pytest.approx(0.01175)
+                assert row["estimated_cost_usd"] == 0
+                assert (row["cost_status"], row["cost_source"]) == ("unknown", "none")
                 route = db.get_recent_session_model_route(SESSION_KEY)
                 assert route is not None and route["api_call_count"] == 1

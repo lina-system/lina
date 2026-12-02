@@ -46,9 +46,6 @@ _REASON_TO_LAYER = {
 # Failures between us and the base_url (not a provider verdict); on a
 # custom/local endpoint they point at the user's endpoint config.
 _TRANSPORT_REASONS = {"timeout", "ssl_cert_verification"}
-# Free-tier kinds where a later send can succeed on its own (a wait, an outage clearing); the
-# rest need a sign-in or another provider.
-_FREE_TIER_RETRYABLE_KINDS = {"rate_limited", "at_capacity", "outage"}
 
 # Deterministic for the request — a bare "Retry" repeats the failure. Fallback
 # only: current backends stamp the classifier's verdict in ``failure_retryable``.
@@ -108,10 +105,10 @@ def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: 
 def _api_key_env(provider: str) -> str:
     """The env var holding ``provider``'s API key, so the client can open that row."""
     try:
-        from hermes_cli.provider_catalog import provider_catalog_by_slug
+        from providers import get_provider_profile
 
-        descriptor = provider_catalog_by_slug().get(provider.strip().lower())
-        return descriptor.api_key_env_vars[0] if descriptor and descriptor.api_key_env_vars else ""
+        profile = get_provider_profile(provider.strip().lower())
+        return next((v for v in profile.env_vars if not v.endswith("_URL")), "") if profile else ""
     except Exception:  # pragma: no cover — advisory only
         return ""
 
@@ -129,10 +126,10 @@ def auth_kind(provider: Optional[str]) -> str:
     """``"oauth"`` for providers whose credential is an OAuth/subscription grant
     (desktop Accounts tab), ``"api_key"`` for everything else."""
     try:
-        from hermes_cli.provider_catalog import provider_catalog_by_slug
+        from hermes_cli.auth import PROVIDER_REGISTRY
 
-        descriptor = provider_catalog_by_slug().get((provider or "").strip().lower())
-        return "oauth" if descriptor is not None and descriptor.tab == "accounts" else "api_key"
+        pconfig = PROVIDER_REGISTRY.get((provider or "").strip().lower())
+        return "oauth" if pconfig is not None and pconfig.auth_type in {"oauth_device_code", "oauth_external"} else "api_key"
     except Exception:  # pragma: no cover — advisory only
         return "api_key"
 
@@ -172,28 +169,7 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         if error_text and _disk_full(error_text):
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
         if result.get("billing_block") or reason in ("billing", "billing_unverified"):
-            if window_message := str(result.get("usage_window_message") or ""):
-                # A window plan's limit, not an empty account: the card shows the stop-line sentence.
-                # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
-                surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
-                surface["message"] = window_message
-                if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
-                    surface["resets_at"] = float(resets_at)
-                if isinstance(limit := result.get("usage_limit"), dict):
-                    # What ran out, the plan's recommended models that still work, and the credits
-                    # option: the card's one-click buttons (agent/plan_limits.py).
-                    surface["usage_limit"] = limit
-                return surface
             return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
-        # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
-        # stamps ``free_tier``): its own code, so a client offers the free sign-in rather than an
-        # OAuth re-login, and the chat sentence rides along as the card body.
-        if isinstance(free_tier := result.get("free_tier"), dict) and free_tier.get("kind"):
-            kind = str(free_tier["kind"])
-            surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model)
-            if message := str(free_tier.get("message") or ""):
-                surface["message"] = message
-            return surface
         if not reason:  # failed result without a classified reason (legacy paths)
             drop = _looks_like_stream_drop(error_text)
             return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
@@ -215,7 +191,7 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
 
 
 def build_error_surface_from_exception(
-    exc: BaseException, provider: str = "", model: str = "", api_key: Any = None,
+    exc: BaseException, provider: str = "", model: str = "",
 ) -> Optional[dict]:
     """Descriptor for an exception that escaped the turn dispatcher.
 
@@ -232,7 +208,7 @@ def build_error_surface_from_exception(
 
         from agent.error_classifier import classify_api_error
 
-        classified = classify_api_error(exc, provider=provider, model=model, api_key=api_key)
+        classified = classify_api_error(exc, provider=provider, model=model)
         synthetic = {"error": classified.message or message, "failure_reason": classified.reason.value}
         from agent.agent_runtime_helpers import extract_api_error_context
         from agent.timestamps import parse_absolute_timestamp

@@ -31,7 +31,6 @@ def register(ctx):
 
 _CONFIG = (
     "updates:\n  check: false\n"
-    "models_dev:\n  url: http://127.0.0.1:9/api.json\n"
     # The background memory/skill review would fork a second agent against the same stub.
     "skills:\n  creation_nudge_interval: 0\nmemory:\n  nudge_interval: 0\n"
     # ``todo_list`` sits in the request's tools instead of behind tool_search.

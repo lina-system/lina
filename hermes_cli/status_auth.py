@@ -26,48 +26,13 @@ def _format_iso_timestamp(value) -> str:
     return safe_strftime(parsed.astimezone(), "%Y-%m-%d %H:%M:%S %Z")
 
 
-def _qwen_expiry(expires_at_ms) -> str:
-    return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
-
-
-def _oauth_block(name: str, status: dict, hint: str, rows) -> None:
-    """Print an OAuth provider row plus its conditional detail lines.
-
-    ``rows`` are ``(label, status_key, formatter, gate)``: a detail prints when the raw value is
-    truthy and ``gate`` is None or equals the logged-in state (False = only while logged out).
-    """
-    logged_in = bool(status.get("logged_in"))
-    _status._row(name, logged_in, "logged in" if logged_in else f"not logged in (run: {hint})")
-    for label, key, fmt, gate in rows:
-        raw = status.get(key)
-        if raw and (gate is None or gate == logged_in):
-            _status._detail(label, fmt(raw) if fmt else raw)
-
-
 # Values may be a single env var name (str) or a tuple of alternates (first found wins).
 _API_KEYS: dict[str, str | tuple[str, ...]] = {
-    "OpenRouter": "OPENROUTER_API_KEY", "OpenAI": "OPENAI_API_KEY",
-    "Google / Gemini": ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "DeepSeek": "DEEPSEEK_API_KEY",
-    "xAI / Grok": "XAI_API_KEY", "NVIDIA NIM": "NVIDIA_API_KEY", "Z.AI / GLM": "GLM_API_KEY",
-    "Kimi": "KIMI_API_KEY", "StepFun Step Plan": "STEPFUN_API_KEY", "MiniMax": "MINIMAX_API_KEY",
-    "MiniMax-CN": "MINIMAX_CN_API_KEY", "DeepInfra": "DEEPINFRA_API_KEY", "Firecrawl": "FIRECRAWL_API_KEY",
+    "magpie": "MAGPIE_API_KEY", "Firecrawl": "FIRECRAWL_API_KEY",
     "Tavily": "TAVILY_API_KEY", "Perplexity": "PERPLEXITY_API_KEY", "Keenable": "KEENABLE_API_KEY",
     "Browser Use": "BROWSER_USE_API_KEY",  # Optional — local browser works without this
     "Browserbase": "BROWSERBASE_API_KEY",  # Optional — direct credentials only
     "FAL": "FAL_KEY", "ElevenLabs": "ELEVENLABS_API_KEY", "GitHub": "GITHUB_TOKEN"}
-
-# OAuth detail rows: (label, status key, formatter, gate) — see _oauth_block.
-_OAUTH_BLOCKS = (
-    # (row name, auth getter, login hint, detail rows)
-    ("Qwen OAuth", "get_qwen_auth_status", "qwen auth qwen-oauth", (
-        ("Auth file:", "auth_file", None, None),
-        ("Access exp:", "expires_at_ms", _qwen_expiry, None),
-        ("Error:", "error", None, False))),)
-
-_APIKEY_PROVIDERS = {
-    "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "Kimi / Moonshot": ("KIMI_API_KEY",),
-    "StepFun Step Plan": ("STEPFUN_API_KEY",), "MiniMax": ("MINIMAX_API_KEY",),
-    "MiniMax (China)": ("MINIMAX_CN_API_KEY",), "DeepInfra": ("DEEPINFRA_API_KEY",)}
 
 # Nous Tool Gateway per-feature state: first matching (predicate(feature, nous_auth), text(feature)).
 _FEATURE_STATES = (
@@ -91,9 +56,8 @@ def _render_auth_providers(ctx):
         # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
         # refresh or burns a single-use refresh token.
         nous_status = auth.get_nous_auth_status_local()
-        statuses = {getter: getattr(auth, getter)() for _, getter, _, _ in _OAUTH_BLOCKS}
     except Exception:
-        nous_status, statuses = {}, {}
+        nous_status = {}
 
     info = None
     if any(nous_status.get(k) for k in ("logged_in", "access_token", "portal_base_url",
@@ -104,40 +68,21 @@ def _render_auth_providers(ctx):
             pass
     ctx.nous_account_info = info
     ctx.nous_logged_in = logged_in = bool(nous_status.get("logged_in") or (info and info.logged_in))
-    ctx.nous_inference_present = inference = bool(
+    ctx.nous_inference_present = bool(
         nous_status.get("inference_credential_present") or (info and info.inference_credential_present)
     )
-    if nous_status.get("free_tier"):
-        # Free tier: never rendered as an account login (no account ids, no refresh row).
-        from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
-        _status._row("Nous Portal", True, f"{FREE_TIER_LABEL} · {GUEST_MODEL}")
-        _status._detail("", UPGRADE_HINT)
-        inference_url = nous_status.get("inference_base_url")
-        if inference_url:
-            _status._detail("Inference:", inference_url)
-        for name, getter, hint, rows in _OAUTH_BLOCKS:
-            _oauth_block(name, statuses.get(getter, {}), hint, rows)
-        return
     nous_error = nous_status.get("error")
-    _status._row("Nous Portal", logged_in,
-         "logged in" if logged_in else "not logged in (Nous inference key configured)" if inference
-         else "not logged in (run: hermes portal)")
+    _status._row("Nous Portal", logged_in, "logged in" if logged_in else "not logged in (run: hermes auth upgrade)")
     portal_url = nous_status.get("portal_base_url") or "(unknown)"
-    inference_url = nous_status.get("inference_base_url") or (info.inference_base_url if info else None)
     for label, value, show in (
         ("Portal URL:", portal_url, logged_in or portal_url != "(unknown)" or nous_error),
-        ("Inference:", inference_url, inference and inference_url),
         ("Access exp:", _format_iso_timestamp(nous_status.get("access_expires_at")),
          logged_in or nous_status.get("access_expires_at")),
-        ("Key exp:", _format_iso_timestamp(nous_status.get("agent_key_expires_at")),
-         logged_in or inference or nous_status.get("agent_key_expires_at")),
         ("Refresh:", "yes" if nous_status.get("has_refresh_token") else "no",
          logged_in or nous_status.get("has_refresh_token")),
         ("Error:", nous_error, nous_error)):
         if show:
             _status._detail(label, value)
-    for name, getter, hint, rows in _OAUTH_BLOCKS:
-        _oauth_block(name, statuses.get(getter, {}), hint, rows)
 
 
 def _render_nous_gateway(ctx):
@@ -159,13 +104,6 @@ def _render_nous_gateway(ctx):
         )
         for line in (message or "").splitlines():
             print(f"  {line}")
-
-
-def _render_apikey_providers(ctx):
-    _status._section("API-Key Providers")
-    for pname, env_vars in _APIKEY_PROVIDERS.items():
-        configured = bool(_status._first_env_value(env_vars))
-        _status._row(pname, configured, "configured" if configured else "not configured (run: hermes model)", 16, " ")
 
 
 import hermes_cli.status as _status

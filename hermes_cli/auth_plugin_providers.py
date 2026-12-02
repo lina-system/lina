@@ -4,7 +4,7 @@ A ``plugins/model-providers/<name>/`` profile (``providers.base.ProviderProfile`
 ``hermes_cli.auth.PROVIDER_REGISTRY`` with the ``auth_type`` it declares, so ``resolve_provider()``
 accepts it whatever its auth shape. Non-api-key plugins own their login through an optional profile
 callable that core consults BEFORE any built-in, name-keyed path:
-``auth_handler(action, args) -> bool`` for ``hermes auth add|status|logout|refresh <name>``
+``auth_handler(action, args) -> bool`` for ``hermes auth logout|refresh <name>``
 (``args`` is the parsed CLI namespace; truthy = the plugin owned the action, falsy = built-in path).
 
 Every function here late-imports ``hermes_cli.auth`` names: this module is imported by the auth facade

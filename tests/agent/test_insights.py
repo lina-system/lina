@@ -6,13 +6,9 @@ import pytest
 from hermes_state import SessionDB
 from agent.insights import (
     InsightsEngine,
-    _estimate_cost,
     _bar_chart,
 )
-from agent.usage_pricing import (
-    format_duration_compact as _format_duration,
-    has_known_pricing as _has_known_pricing,
-)
+from agent.usage_pricing import format_duration_compact as _format_duration
 
 @pytest.fixture()
 def db(tmp_path):
@@ -134,34 +130,6 @@ def populated_db(db):
 
     db._conn.commit()
     return db
-
-class TestHasKnownPricing:
-
-    def test_unknown_custom_model(self):
-        assert _has_known_pricing("FP16_Hermes_4.5") is False
-        assert _has_known_pricing("my-custom-model") is False
-        assert _has_known_pricing("glm-5") is False
-        assert _has_known_pricing("") is False
-        assert _has_known_pricing(None) is False
-
-    def test_heuristic_matched_models_are_not_considered_known(self):
-        assert _has_known_pricing("some-opus-model") is False
-        assert _has_known_pricing("future-sonnet-v2") is False
-
-class TestEstimateCost:
-
-    def test_cache_aware_usage(self):
-        cost, status = _estimate_cost(
-            "anthropic/claude-sonnet-4-20250514",
-            1000,
-            500,
-            cache_read_tokens=2000,
-            cache_write_tokens=400,
-            provider="anthropic",
-        )
-        assert status == "estimated"
-        expected = (1000 * 3.0 + 500 * 15.0 + 2000 * 0.30 + 400 * 3.75) / 1_000_000
-        assert cost == pytest.approx(expected, abs=0.0001)
 
 # =========================================================================
 # Format helpers
@@ -489,38 +457,6 @@ class TestEdgeCases:
         models = report["models"]
         assert len(models) == 1
         assert models[0]["model"] == "unknown"
-        assert models[0]["has_pricing"] is False
-
-    def test_mixed_commercial_and_custom_models(self, db):
-        """Mix of commercial and custom models: only commercial ones get costs."""
-        db.create_session(session_id="s1", source="cli", model="anthropic/claude-sonnet-4-20250514")
-        db.update_token_counts(
-            "s1",
-            input_tokens=10000,
-            output_tokens=5000,
-            billing_provider="anthropic",
-        )
-        db.create_session(session_id="s2", source="cli", model="my-local-llama")
-        db.update_token_counts("s2", input_tokens=10000, output_tokens=5000)
-        db._conn.commit()
-
-        engine = InsightsEngine(db)
-        report = engine.generate(days=30)
-
-        # Cost should only come from gpt-4o, not from the custom model
-        overview = report["overview"]
-        assert overview["estimated_cost"] > 0
-        assert "claude-sonnet-4-20250514" in overview["models_with_pricing"]  # list now, not set
-        assert "my-local-llama" in overview["models_without_pricing"]
-
-        # Verify individual model entries
-        claude = next(m for m in report["models"] if m["model"] == "claude-sonnet-4-20250514")
-        assert claude["has_pricing"] is True
-        assert claude["cost"] > 0
-
-        llama = next(m for m in report["models"] if m["model"] == "my-local-llama")
-        assert llama["has_pricing"] is False
-        assert llama["cost"] == 0.0
 
     def test_only_one_platform(self, db):
         """Single-platform usage should still work."""
