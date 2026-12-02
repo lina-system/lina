@@ -12,6 +12,7 @@ ALTER TABLE work.waits
         CHECK (options = '{}' OR recommend = '' OR recommend = ANY (options));
 
 -- Every view reads these rows: one for each goal, task and wait.
+-- A task's state follows its runs and the waits that name it, so its time is the latest change of any of the three.
 CREATE VIEW work.items WITH (security_invoker = true) AS
 SELECT g.goal_id AS item_id, 'goal'::text AS kind, g.title, s.reading AS state, s.detail, s.since, g.line,
        g.owner, NULL::text AS doer, false AS on_person, NULL::uuid AS goal_id, NULL::uuid AS task_id,
@@ -23,7 +24,10 @@ SELECT t.task_id, 'task', t.title,
             WHEN EXISTS (SELECT FROM work.waits w WHERE w.task_id = t.task_id AND w.state = 'open') THEN 'waiting'
             WHEN EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id) THEN 'running'
             ELSE 'not_started' END,
-       '{}', greatest(t.state_at, (SELECT max(r.state_at) FROM work.runs r WHERE r.task_id = t.task_id)), t.line,
+       '{}',
+       greatest(t.state_at, (SELECT max(r.state_at) FROM work.runs r WHERE r.task_id = t.task_id),
+                (SELECT max(w.state_at) FROM work.waits w WHERE w.task_id = t.task_id)),
+       t.line,
        g.owner, t.doer, false, t.goal_id, NULL, g.conversation_id, NULL, g.created_at, t.n
 FROM work.tasks t JOIN work.goals g USING (goal_id)
 UNION ALL
