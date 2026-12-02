@@ -62,7 +62,8 @@ dir=$(mktemp -d "${tmp%/}/mock-core.XXXXXX")
 listening() {
     local name=$1 pid=$2 log=$3 line
     while :; do
-        line=$(grep -m1 "^$name: listening on " "$log" || true)
+        # The log may not be there yet: the process that was just started makes it.
+        line=$(grep -m1 "^$name: listening on " "$log" 2>/dev/null || true)
         if [ -n "$line" ]; then
             echo "${line#"$name: listening on "}"
             return
