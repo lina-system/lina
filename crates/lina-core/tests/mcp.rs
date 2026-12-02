@@ -715,13 +715,16 @@ async fn no_secret_in_logs_events_or_rows() {
     assert!(rows.iter().any(|row| row.contains(REDACTED)), "{rows:?}");
     let stderr = core.stderr().join("\n");
     let rows = rows.join("\n");
-    for secret in [ENV_SECRET, HEADER_SECRET] {
+    for (name, secret) in [
+        ("the env value", ENV_SECRET),
+        ("the header value", HEADER_SECRET),
+    ] {
         for (place, text) in [
             ("stderr", &stderr),
             ("talk response", &body),
             ("rows", &rows),
         ] {
-            assert!(!text.contains(secret), "{secret} is in the {place}: {text}");
+            assert!(!text.contains(secret), "{name} is in the {place}");
         }
     }
 }
