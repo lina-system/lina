@@ -19,16 +19,22 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
-use lina_core::forge::{self, Forge as _, Git};
+use lina_core::forge::{self, Author, Change, Forge as _, Git};
 use lina_core::judge;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::work::{self, End, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
 use server::{Core, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
 const FILES: [(&str, &[u8]); 2] = [("notes.md", b"the notes"), ("out/data.csv", b"a,b\n1,2\n")];
+
+/// The same names as [`FILES`] with other bytes, from a later run.
+const NEWER: [(&str, &[u8]); 2] = [
+    ("notes.md", b"newer notes"),
+    ("out/data.csv", b"a,b\n3,4\n"),
+];
 
 const MEMO: &str =
     "result: done\nstands: It is written.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
@@ -128,9 +134,29 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
         })
         .await
         .unwrap();
-    let (goal, run, machine) = shared(&store, async |transaction| {
+    let (goal, machine) = shared(&store, async |transaction| {
         let goal =
             work::goal_open(transaction, &owner, conversation, "write", "do it", area).await?;
+        work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
+        let machine = work::machine_join(transaction, "box", "synthetic-token-box", 1)
+            .await?
+            .unwrap();
+        Ok((goal, machine))
+    })
+    .await;
+    let run = prove(&store, home, goal, machine, &FILES).await;
+    (store, goal, run)
+}
+
+/// A new task of the goal with a run on `machine` that uploads `files`, staged in `home`, and is proven.
+async fn prove(
+    store: &Store,
+    home: &Path,
+    goal: GoalId,
+    machine: MachineId,
+    files: &[(&str, &[u8])],
+) -> RunId {
+    let run = shared(store, async |transaction| {
         let new = NewTask {
             title: "Write it".to_owned(),
             done_when: "it is written".to_owned(),
@@ -146,15 +172,10 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
             started_by: StartedBy::Plan,
             tool: None,
         };
-        let run = work::run_queue(transaction, task, new).await?.unwrap();
-        work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
-        let machine = work::machine_join(transaction, "box", "synthetic-token-box", 1)
-            .await?
-            .unwrap();
-        Ok((goal, run, machine))
+        Ok(work::run_queue(transaction, task, new).await?.unwrap())
     })
     .await;
-    let claimed = shared(&store, async |transaction| {
+    let claimed = shared(store, async |transaction| {
         work::run_claim(
             transaction,
             machine,
@@ -166,8 +187,8 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
     .await
     .unwrap();
     assert_eq!(claimed.run, run);
-    for (name, bytes) in FILES {
-        let kept = artifacts::keep(&store, home, run, claimed.claim, name, bytes.to_vec());
+    for (name, bytes) in files {
+        let kept = artifacts::keep(store, home, run, claimed.claim, name, bytes.to_vec());
         assert!(kept.await.unwrap());
     }
     let end = End {
@@ -176,12 +197,12 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
         memo: Some(MEMO),
         head: None,
     };
-    let ended = shared(&store, async |transaction| {
+    let ended = shared(store, async |transaction| {
         work::run_end(transaction, run, claimed.claim, end).await
     });
     assert!(ended.await);
-    judge::judge(&store, run).await.unwrap();
-    let state: String = shared(&store, async |transaction| {
+    judge::judge(store, run).await.unwrap();
+    let state: String = shared(store, async |transaction| {
         Ok(transaction
             .query_one("SELECT state FROM work.runs WHERE run_id = $1", &[&run.0])
             .await?
@@ -189,7 +210,7 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
     })
     .await;
     assert_eq!(state, "proven");
-    (store, goal, run)
+    run
 }
 
 /// Each artifact row of the run: its name, its hex sha256 and its commit.
@@ -516,29 +537,24 @@ async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_c
     let (store, goal, run) = proven(&database, &home, None).await;
     let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
 
-    // The move stops after the area's commit: the inbox refuses the commit that removes the folder.
+    // The move stops after the area's commit and the rows: the inbox refuses the commit that removes the folder.
     let hook = refuse(&forge_folder, "inbox");
     forge::drive(&store, &home, &forge).await;
-    assert_eq!(commits(&forge_folder, "album").len(), 1);
+    let album = commits(&forge_folder, "album");
+    assert_eq!(album.len(), 1);
     assert_eq!(
         commits(&forge_folder, "inbox"),
         std::slice::from_ref(&inbox)
     );
-    readable(&store, &forge, goal, run).await;
-    fs::remove_file(hook).unwrap();
-    forge::drive(&store, &home, &forge).await;
-    let album = commits(&forge_folder, "album");
-    assert_eq!(album.len(), 1, "no second copy in album");
-    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
-    readable(&store, &forge, goal, run).await;
     for (_, repo, commit) in placed(&store, run).await {
         assert_eq!(
             (repo.as_str(), commit.as_str()),
             ("album", album[0].as_str())
         );
     }
+    readable(&store, &forge, goal, run).await;
 
-    // The move stops after the inbox's commit, before the rows: the next pass makes no commit and writes the rows.
+    // As if it had stopped before the rows too: they still name the inbox commit, which holds the files.
     shared(&store, async |transaction| {
         transaction
             .execute(
@@ -550,8 +566,14 @@ async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_c
     })
     .await;
     readable(&store, &forge, goal, run).await;
+
+    fs::remove_file(hook).unwrap();
     forge::drive(&store, &home, &forge).await;
-    assert_eq!(commits(&forge_folder, "album"), album);
+    assert_eq!(
+        commits(&forge_folder, "album"),
+        album,
+        "no second copy in album"
+    );
     assert_eq!(commits(&forge_folder, "inbox").len(), 2);
     for (_, repo, commit) in placed(&store, run).await {
         assert_eq!(
@@ -559,6 +581,10 @@ async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_c
             ("album", album[0].as_str())
         );
     }
+    readable(&store, &forge, goal, run).await;
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(commits(&forge_folder, "album"), album);
+    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
 }
 
 #[tokio::test]
@@ -578,5 +604,118 @@ async fn a_move_without_write_access_to_the_areas_repository_leaves_the_files_wh
     assert!(commits(&forge_folder, "album").is_empty());
     assert_eq!(commits(&forge_folder, "inbox"), [inbox]);
     assert_eq!(placed(&store, run).await, before);
+    readable(&store, &forge, goal, run).await;
+}
+
+/// The goal's folder at the head of the inbox repository.
+fn inbox_folder(forge: &Path, goal: GoalId) -> Vec<u8> {
+    git(
+        &forge.join("inbox.git"),
+        &["ls-tree", "HEAD", "--", &goal.0.to_string()],
+    )
+}
+
+fn shown(forge: &Path, repo: &str, at: &str) -> Vec<u8> {
+    git(&forge.join(format!("{repo}.git")), &["show", at])
+}
+
+#[tokio::test]
+async fn a_move_takes_the_folder_as_the_inbox_holds_it_and_keeps_each_runs_version_readable() {
+    let database = support::database("forge_move_desk");
+    let root = folder("move-desk");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+
+    // The owner edits a file of the run and adds one through the Desk, which commits to the inbox and no row.
+    let notes = forge::path(goal.0, "notes.md");
+    let plan = forge::path(goal.0, "plan.txt");
+    let owner = Author {
+        name: "owner".to_owned(),
+        email: "owner@example.com".to_owned(),
+    };
+    let saved = [
+        (notes.clone(), b"the owner's notes".to_vec()),
+        (plan.clone(), b"a plan".to_vec()),
+    ];
+    let save = forge.commit(forge::INBOX, Change::Write(&saved), &owner, "Save");
+    save.await.unwrap();
+    forge::drive(&store, &home, &forge).await;
+
+    let album = commits(&forge_folder, "album");
+    assert_eq!(album.len(), 1, "one commit in album");
+    for (path, bytes) in &saved {
+        assert_eq!(
+            &shown(&forge_folder, "album", &format!("HEAD:{path}")),
+            bytes
+        );
+    }
+    let data = forge::path(goal.0, "out/data.csv");
+    assert_eq!(
+        shown(&forge_folder, "album", &format!("HEAD:{data}")),
+        FILES[1].1
+    );
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
+    // The run's notes.md is not the folder's any more: its row keeps the inbox commit that holds its bytes.
+    assert_eq!(
+        placed(&store, run).await,
+        [
+            ("notes.md".to_owned(), "inbox".to_owned(), inbox),
+            (
+                "out/data.csv".to_owned(),
+                "album".to_owned(),
+                album[0].clone()
+            ),
+        ]
+    );
+    readable(&store, &forge, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_inbox() {
+    let database = support::database("forge_move_newer");
+    let root = folder("move-newer");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+    let machine: Uuid = shared(&store, async |transaction| {
+        Ok(transaction
+            .query_one(
+                "SELECT machine_id FROM work.machines WHERE name = 'box'",
+                &[],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+
+    // A later run writes every name again; the pass commits it straight to the area's repository.
+    prove(&store, &home, goal, MachineId(machine), &NEWER).await;
+    forge::drive(&store, &home, &forge).await;
+
+    let album = commits(&forge_folder, "album");
+    assert_eq!(
+        album.len(),
+        1,
+        "the older files do not replace the newer ones"
+    );
+    for (name, bytes) in NEWER {
+        let path = forge::path(goal.0, name);
+        assert_eq!(
+            shown(&forge_folder, "album", &format!("HEAD:{path}")),
+            bytes
+        );
+    }
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
+    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
+    }
     readable(&store, &forge, goal, run).await;
 }
