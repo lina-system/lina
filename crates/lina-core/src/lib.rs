@@ -13,4 +13,5 @@ pub mod store;
 pub mod tick;
 mod tools;
 mod turn;
+pub mod web;
 pub mod work;

@@ -113,6 +113,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    lina_core::web::seed(&home)?;
     let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);

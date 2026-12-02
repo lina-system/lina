@@ -2,7 +2,8 @@
 
 `lina-core serve` reads `LINA_HOME/mcp.json` before it listens, starts every server it names at once, and offers each
 server's tools to every turn beside the core's own, through the same [tool round](tools.md#the-tool-round). A missing
-file means no servers; an unreadable or malformed one is logged and also means none.
+file is first written with the [default web servers](#default-web-servers); an unreadable or malformed one is logged
+and means no servers.
 
 ```json
 {"mcpServers": {
@@ -26,5 +27,24 @@ file means no servers; an unreadable or malformed one is logged and also means n
   out, or the server answered an error. Every MCP call counts as one that may have had an effect.
 - The values of a server's `env` and `headers` are masked as `«redacted-secret»` in every log line, result and error,
   so none reaches a log, a live event or a stored row.
+
+## Default web servers
+
+When `mcp.json` is missing, `serve` writes one with two hosted servers. An existing file is never changed.
+
+```json
+{"mcpServers": {
+  "exa": {"url": "https://mcp.exa.ai/mcp"},
+  "parallel": {"url": "https://search.parallel.ai/mcp"}
+}}
+```
+
+They give web search and page extract: `mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`,
+`mcp__parallel__web_search` and `mcp__parallel__web_fetch`. To offer no web tool, remove both servers from `mcp.json`
+and keep the file.
+
+A call to a tool whose name ends in `__web_fetch_exa` or `__web_fetch` is refused when any string of its arguments,
+as written or percent-decoded, holds a credential with a known prefix. Nothing is sent to the server. The model reads
+`{"error": "Blocked: a URL holds what looks like an API key or token. Secrets must not be sent in URLs."}`.
 
 Not yet: a trust gate, OAuth, elicitation and refreshing a changed tool list (lina#1252); image parts (lina#1199).
