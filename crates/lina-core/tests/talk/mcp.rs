@@ -50,7 +50,7 @@ pub(super) fn parsed(body: &Value) -> Vec<(String, Value)> {
 }
 
 /// The names of the tools a request offers.
-fn offered(body: &Value) -> Vec<&str> {
+pub(super) fn offered(body: &Value) -> Vec<&str> {
     body["tools"]
         .as_array()
         .unwrap()

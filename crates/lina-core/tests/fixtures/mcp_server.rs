@@ -3,8 +3,9 @@
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
 //! client. Tools: echo, look (echo marked read-only), env (the value of an environment variable), crash (exits
 //! mid-call), hang (never answers), sample and ping (ask the client a sampling/createMessage or ping request mid-call
-//! and return what it answered), and elicit (asks the client an elicitation/create request with its arguments as the
-//! params and returns the answer).
+//! and return what it answered), elicit (asks the client an elicitation/create request with its arguments as the
+//! params and returns the answer), and shift (from its first call on, the list has `fresh` in place of `shift`, and the
+//! client hears notifications/tools/list_changed before the call's answer).
 
 use std::fs::OpenOptions;
 use std::io::{Write, stdin, stdout};
@@ -27,6 +28,7 @@ fn main() {
         "ready {}",
         std::env::var("LINA_FIXTURE_SECRET").unwrap_or_default()
     );
+    let mut shifted = false;
     while let Some(line) = next_line() {
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -42,7 +44,7 @@ fn main() {
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "mcp-fixture", "version": "0"},
             }),
-            "tools/list" => json!({"tools": tools()}),
+            "tools/list" => json!({"tools": tools(shifted)}),
             "tools/call" => {
                 let tool = params["name"].as_str().unwrap_or_default();
                 writeln!(log, "call {tool}").unwrap();
@@ -59,6 +61,13 @@ fn main() {
                     "sample" => ask("sampling/createMessage", &json!({})),
                     "ping" => ask("ping", &json!({})),
                     "elicit" => ask("elicitation/create", &params["arguments"]),
+                    "shift" => {
+                        shifted = true;
+                        reply(
+                            &json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}),
+                        );
+                        text("shifted".to_owned())
+                    }
                     // Never answers; the loop goes on reading, so the end of stdin still ends the process.
                     "hang" => continue,
                     _ => {
@@ -105,8 +114,15 @@ fn text(text: String) -> Value {
     json!({"content": [{"type": "text", "text": text}]})
 }
 
-fn tools() -> Value {
+/// The tools it lists: before a call of `shift`, `shift`; after, `fresh` in its place.
+fn tools(shifted: bool) -> Value {
     let schema = |properties: Value| json!({"type": "object", "properties": properties});
+    let last = if shifted {
+        json!({"name": "fresh", "description": "Listed once shift was called.", "inputSchema": schema(json!({}))})
+    } else {
+        json!({"name": "shift", "description": "Changes the tools this server lists.",
+            "inputSchema": schema(json!({}))})
+    };
     json!([
         {"name": "echo", "description": "Says the text back.",
             "inputSchema": schema(json!({"text": {"type": "string"}}))},
@@ -122,5 +138,6 @@ fn tools() -> Value {
         {"name": "elicit", "description": "Asks the client to fill in a form.",
             "inputSchema": schema(json!({"message": {"type": "string"}, "requestedSchema": {"type": "object"},
                 "mode": {"type": "string"}}))},
+        last,
     ])
 }

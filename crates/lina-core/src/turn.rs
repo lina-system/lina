@@ -397,7 +397,10 @@ async fn answer(
         questions: Arc::clone(questions),
         frames: frames.clone(),
     };
-    let mut round = Round::new(servers.tools(turn.conversation, context.workdir.clone(), &asker));
+    let tools = servers
+        .tools(turn.conversation, context.workdir.clone(), &asker)
+        .await;
+    let mut round = Round::new(tools);
     let mut said = Vec::new();
     loop {
         let mut reply = call(store, model, &context, &round.tools, turn, frames).await?;

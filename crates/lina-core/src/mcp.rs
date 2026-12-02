@@ -1,9 +1,10 @@
 //! The core's MCP client: the servers of `<LINA_HOME>/mcp.json`, started once before the core listens, and their tools
-//! as entries of each turn's table. A server that fails to start is logged and skipped, so the tool definitions of a
-//! conversation never change while it runs. The values of a server's env and headers never leave the client: every
-//! string it logs or hands to the model has them masked. A write-capable tool of an untrusted server, and a call that
-//! takes a conversation past its server's spend limit, ask the person before they run. A server may ask the person a
-//! form's questions during a call (elicitation).
+//! as entries of each turn's table. A server that fails to start is logged and skipped. A conversation is offered the
+//! same tool definitions for as long as the core runs; a server that says its tools changed is listed again for the
+//! next new conversation. The values of a server's env and headers never leave the client: every string it logs or
+//! hands to the model has them masked. A write-capable tool of an untrusted server, and a call that takes a
+//! conversation past its server's spend limit, ask the person before they run. A server may ask the person a form's
+//! questions during a call (elicitation).
 
 mod elicit;
 mod http;
@@ -11,6 +12,7 @@ mod stdio;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,6 +29,8 @@ use crate::tools::{Entry, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
 const PROTOCOL: &str = "2025-06-18";
+/// The notification a server sends when its tool list changed.
+const LIST_CHANGED: &str = "notifications/tools/list_changed";
 const SECRET: &str = "«redacted-secret»";
 const MAX_NAME: usize = 64;
 const HASH_CHARS: usize = 8;
@@ -109,6 +113,7 @@ impl Transport {
 }
 
 /// A tool as the server listed it.
+#[derive(Clone)]
 struct Listed {
     name: String,
     description: Option<String>,
@@ -135,6 +140,10 @@ struct Costs {
 struct Server {
     name: String,
     timeout: Duration,
+    /// How long listing its tools again may take.
+    connect_timeout: Duration,
+    /// Set by the transport when the server says its tools changed; cleared when they are listed again.
+    changed: Arc<AtomicBool>,
     /// Longest first, so a secret that holds another is masked whole.
     secrets: Vec<String>,
     transport: Transport,
@@ -167,11 +176,21 @@ impl Asker {
     }
 }
 
+/// The tools of every server that started, in the file's order, as one conversation is offered them.
+type Offer = Vec<(Arc<Server>, Vec<Named>)>;
+
+/// What a new conversation is offered, and what each conversation so far was offered at its first turn.
+struct Offers {
+    latest: Arc<Offer>,
+    /// Kept until the core restarts, so a conversation's tool definitions never change.
+    held: HashMap<Uuid, Arc<Offer>>,
+}
+
 /// The servers that started, shared by every turn.
 pub struct Servers {
     /// The LINA home, where the core's own tools save a result too large to read whole.
     home: PathBuf,
-    live: Vec<(Arc<Server>, Vec<Named>)>,
+    offers: tokio::sync::Mutex<Offers>,
 }
 
 impl Servers {
@@ -180,15 +199,18 @@ impl Servers {
         let configs = read(&home.join("mcp.json"));
         let started = future::join_all(configs.into_iter().map(|(name, config)| async move {
             let secrets = secrets(&config);
+            let changed = Arc::new(AtomicBool::new(false));
             let connected = async {
                 let costs = costs(&config)?;
-                let (transport, listed) = connect(&name, &config, &secrets).await?;
+                let (transport, listed) = connect(&name, &config, &secrets, &changed).await?;
                 Ok::<_, String>((costs, transport, listed))
             };
             match connected.await {
                 Ok((costs, transport, listed)) => {
                     let server = Server {
                         timeout: seconds(config.timeout, DEFAULT_TIMEOUT),
+                        connect_timeout: seconds(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT),
+                        changed,
                         untrusted: untrusted(&name, config.trust.as_ref()),
                         costs,
                         spent: Mutex::default(),
@@ -208,36 +230,77 @@ impl Servers {
             }
         }))
         .await;
-        // Named once, in the file's order, so every turn offers the same names.
-        let mut taken = HashSet::new();
-        let live = started
-            .into_iter()
-            .flatten()
-            .map(|(server, listed)| {
-                let named = listed
-                    .into_iter()
-                    .map(|tool| (unique(&mut taken, &server.name, &tool.name), tool))
-                    .collect();
-                (server, named)
-            })
-            .collect();
         Self {
             home: home.to_owned(),
-            live,
+            offers: tokio::sync::Mutex::new(Offers {
+                latest: Arc::new(named(started.into_iter().flatten())),
+                held: HashMap::new(),
+            }),
         }
     }
 
-    /// The table of one turn of this conversation: the core's own tools and those of every live server, whose calls
-    /// ask the person through `asker`.
-    pub fn tools(&self, conversation: Uuid, workdir: Option<PathBuf>, asker: &Asker) -> Tools {
+    /// The table of one turn of this conversation: the core's own tools and those of every live server as the
+    /// conversation was first offered them, whose calls ask the person through `asker`.
+    pub async fn tools(
+        &self,
+        conversation: Uuid,
+        workdir: Option<PathBuf>,
+        asker: &Asker,
+    ) -> Tools {
+        let offer = self.offer(conversation).await;
         let mut tools = Tools::new(workdir, self.home.clone());
-        for (server, listed) in &self.live {
+        for (server, listed) in offer.iter() {
             for (name, tool) in listed {
                 tools.register(name.clone(), entry(server, tool, conversation, asker));
             }
         }
         tools
     }
+
+    /// The offer this conversation holds; a new conversation holds the latest, made again first when a server said
+    /// its tools changed.
+    async fn offer(&self, conversation: Uuid) -> Arc<Offer> {
+        let mut offers = self.offers.lock().await;
+        if let Some(offer) = offers.held.get(&conversation) {
+            return Arc::clone(offer);
+        }
+        if offers
+            .latest
+            .iter()
+            .any(|(server, _)| server.changed.load(Ordering::Relaxed))
+        {
+            let listed = future::join_all(offers.latest.iter().map(|(server, named)| async move {
+                let last = || named.iter().map(|(_, tool)| tool.clone()).collect();
+                let listed = if server.changed.swap(false, Ordering::Relaxed) {
+                    server.list_again(named).await.unwrap_or_else(last)
+                } else {
+                    last()
+                };
+                (Arc::clone(server), listed)
+            }))
+            .await;
+            offers.latest = Arc::new(named(listed));
+        }
+        let latest = Arc::clone(&offers.latest);
+        offers.held.insert(conversation, Arc::clone(&latest));
+        latest
+    }
+}
+
+/// Each server's tools with the names the model calls them by, made in the file's order, so the same lists always get
+/// the same names.
+fn named(listed: impl IntoIterator<Item = (Arc<Server>, Vec<Listed>)>) -> Offer {
+    let mut taken = HashSet::new();
+    listed
+        .into_iter()
+        .map(|(server, listed)| {
+            let named = listed
+                .into_iter()
+                .map(|tool| (unique(&mut taken, &server.name, &tool.name), tool))
+                .collect();
+            (server, named)
+        })
+        .collect()
 }
 
 /// The servers of the file; a missing file has none, and an unreadable or malformed one is logged and has none.
@@ -403,10 +466,12 @@ fn mask_value(secrets: &[String], value: Value) -> Value {
 
 /// Starts the server and lists its tools, all within its connect timeout. Dropping the transport on a failure ends a
 /// stdio child.
+/// The transport sets `changed` when the server says its tools changed.
 async fn connect(
     name: &str,
     config: &Config,
     secrets: &[String],
+    changed: &Arc<AtomicBool>,
 ) -> Result<(Transport, Vec<Listed>), String> {
     let transport = match (&config.command, &config.url) {
         (Some(command), _) => Transport::Stdio(stdio::Stdio::spawn(
@@ -415,8 +480,11 @@ async fn connect(
             &config.args,
             &config.env,
             secrets,
+            Arc::clone(changed),
         )?),
-        (None, Some(url)) => Transport::Http(http::Http::new(url, &config.headers)?),
+        (None, Some(url)) => {
+            Transport::Http(http::Http::new(url, &config.headers, Arc::clone(changed))?)
+        }
         (None, None) => return Err("it needs a command or a url".to_owned()),
     };
     let limit = seconds(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
@@ -426,7 +494,7 @@ async fn connect(
     Ok((transport, listed))
 }
 
-/// initialize, the initialized notification, then every page of tools/list.
+/// initialize, the initialized notification, then the server's tools.
 async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
     let params = json!({
         "protocolVersion": PROTOCOL,
@@ -435,6 +503,11 @@ async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
     });
     transport.request("initialize", params, None).await?;
     transport.notify("notifications/initialized").await?;
+    list(transport).await
+}
+
+/// Every page of tools/list.
+async fn list(transport: &Transport) -> Result<Vec<Listed>, String> {
     let mut listed = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -543,6 +616,53 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
 }
 
 impl Server {
+    /// The server's tools listed again, within its connect timeout, with what changed logged; None, logged, when they
+    /// could not be.
+    async fn list_again(&self, last: &[Named]) -> Option<Vec<Listed>> {
+        let listed = tokio::time::timeout(self.connect_timeout, list(&self.transport))
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "no answer within {}s",
+                    self.connect_timeout.as_secs_f64()
+                ))
+            });
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(reason) => {
+                eprintln!(
+                    "lina-core: mcp server '{}' could not list its tools again: {}",
+                    self.name,
+                    mask(&self.secrets, &reason)
+                );
+                return None;
+            }
+        };
+        let before: Vec<&str> = last.iter().map(|(_, tool)| tool.name.as_str()).collect();
+        let after: Vec<&str> = listed.iter().map(|tool| tool.name.as_str()).collect();
+        // A list that kept its names changed only descriptions or schemas, and the line says no more.
+        let changes: String = [("added", &after, &before), ("removed", &before, &after)]
+            .into_iter()
+            .filter_map(|(word, these, others)| {
+                let names: Vec<&str> = these
+                    .iter()
+                    .copied()
+                    .filter(|name| !others.contains(name))
+                    .collect();
+                (!names.is_empty()).then(|| format!("{word} {}", names.join(", ")))
+            })
+            .fold(String::new(), |line, part| {
+                let joint = if line.is_empty() { ": " } else { "; " };
+                format!("{line}{joint}{part}")
+            });
+        eprintln!(
+            "lina-core: mcp server '{}' changed its tools{}",
+            self.name,
+            mask(&self.secrets, &changes)
+        );
+        Some(listed)
+    }
+
     /// The approval a call of this tool needs before it runs, if any: a write-capable tool of an untrusted server needs
     /// one, and so does a call that takes the conversation past the spend limit. A call with a declared cost is booked
     /// here, as it is asked about, whatever the answer.
