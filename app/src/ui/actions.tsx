@@ -154,6 +154,15 @@ export class Actions {
     this.notify();
   }
 
+  /** The page is going: a tick still in its pause is sent now, as a held answer is (endToast). */
+  sendTicks(): void {
+    for (const [id, timer] of this.ticks) {
+      if (timer === null) continue;
+      this.timers.clearTimeout(timer);
+      void this.sendTick(id);
+    }
+  }
+
   private async sendTick(id: string): Promise<void> {
     this.ticks.set(id, null);
     const result = await this.store.write((source) => source.answer(id, { text: "" }));
@@ -199,7 +208,10 @@ export function useActionsFor(store: Store, closeNotifications?: (match: CloseMa
   const [, setTick] = useState(0);
   const actions = useMemo(() => new Actions(store, () => setTick((value) => value + 1), globalThis, closeNotifications), [store]);
   useEffect(() => {
-    const flush = () => actions.endToast();
+    const flush = () => {
+      actions.endToast();
+      actions.sendTicks();
+    };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
   }, [actions]);
