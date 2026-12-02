@@ -120,36 +120,70 @@ pub struct Grant {
     pub identity: Identity,
 }
 
-/// Decides whether `raw`, the path the model gave, may be read. A refusal is the tool result itself.
-pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
-    let display = redact::file_content(raw, false);
-    let refuse = |message: String| Err(json!({ "error": message }));
-    let Some(path) = resolve(raw, workdir) else {
-        return refuse("This agent has no working directory, so a relative path cannot be resolved. Use an absolute path.".into());
-    };
-    let device = format!(
-        "Cannot read '{display}': this is a device file that would block or produce infinite output."
-    );
-    if is_device(&normalize(&path)) {
-        return refuse(device);
+/// The rule that keeps a path from being read.
+pub enum Block {
+    Device,
+    EnvironmentFile,
+    CredentialStore,
+}
+
+impl Block {
+    /// The refusal the model reads, naming the path as it gave it.
+    pub fn refusal(self, display: &str) -> Value {
+        let message = match self {
+            Block::Device => format!(
+                "Cannot read '{display}': this is a device file that would block or produce infinite output."
+            ),
+            Block::EnvironmentFile => format!(
+                "Access denied: {display} is a secret-bearing environment file and cannot be read to prevent credential leakage. If you need to check the file structure, read .env.example instead."
+            ),
+            Block::CredentialStore => format!(
+                "Access denied: {display} is a LINA credential store and cannot be read directly."
+            ),
+        };
+        json!({ "error": message })
     }
-    let resolved = fs::canonicalize(&path).map_err(|e| missing(e, &display))?;
-    if is_device(&resolved) {
-        return refuse(device);
-    }
-    if resolved
+}
+
+/// The rule that keeps the canonical `path` from being read, if any.
+pub fn blocked(path: &Path, home: &Path) -> Option<Block> {
+    if is_device(path) {
+        Some(Block::Device)
+    } else if path
         .file_name()
         .is_some_and(|name| ENV_FILES.contains(&name.to_string_lossy().to_lowercase().as_str()))
     {
-        return refuse(format!(
-            "Access denied: {display} is a secret-bearing environment file and cannot be read to prevent credential leakage. If you need to check the file structure, read .env.example instead."
-        ));
+        Some(Block::EnvironmentFile)
+    } else if is_store(path, home) {
+        Some(Block::CredentialStore)
+    } else {
+        None
     }
-    if is_store(&resolved, home) {
-        return refuse(format!(
-            "Access denied: {display} is a LINA credential store and cannot be read directly."
-        ));
+}
+
+/// Where `raw`, the path the model gave, leads when it may be read at all: the canonical path and the path as
+/// the model may see it. A refusal is the tool result itself.
+pub fn admit(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(PathBuf, String), Value> {
+    let display = redact::file_content(raw, false);
+    let Some(path) = resolve(raw, workdir) else {
+        return Err(
+            json!({ "error": "This agent has no working directory, so a relative path cannot be resolved. Use an absolute path." }),
+        );
+    };
+    if is_device(&normalize(&path)) {
+        return Err(Block::Device.refusal(&display));
     }
+    let resolved = fs::canonicalize(&path).map_err(|e| missing(e, &display))?;
+    if let Some(block) = blocked(&resolved, home) {
+        return Err(block.refusal(&display));
+    }
+    Ok((resolved, display))
+}
+
+/// Decides whether `raw`, the path the model gave, may be read. A refusal is the tool result itself.
+pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
+    let (resolved, display) = admit(raw, workdir, home)?;
+    let refuse = |message: String| Err(json!({ "error": message }));
     let metadata = fs::symlink_metadata(&resolved).map_err(|e| missing(e, &display))?;
     let kind = metadata.file_type();
     if kind.is_dir() {

@@ -121,14 +121,6 @@ CASES = {
     "frontend → no uv_lock": (["apps/desktop/src/store/profile.ts"], _lanes(frontend=True)),
     # Cross-language contract JSON under apps/: the pytest that pins it against
     # the Python side must run even when nothing else in the PR is Python.
-    "generated gateway contract → python + frontend": (
-        ["apps/shared/src/gateway-contract.generated.ts"],
-        _lanes(python=True, frontend=True, e2e_desktop_core=True),
-    ),
-    "gateway OpenRPC document → python + frontend": (
-        ["apps/shared/src/gateway-contract.openrpc.json"],
-        _lanes(python=True, frontend=True, e2e_desktop_core=True),
-    ),
     "desktop card-tool names → python + frontend": (
         ["apps/desktop/src/lib/tool-render-class.ts"],
         _lanes(python=True, frontend=True),

@@ -1,6 +1,6 @@
 //! The one store. SQL runs with an agent's rights only inside [`Store::scoped`], and on the shared work record inside
 //! [`Store::shared`]; the reads of `memory.events`, which has no agent, are fixed statements, and the store wakes the
-//! events sockets when one was appended.
+//! events sockets after each commit.
 
 use std::time::Duration;
 
@@ -132,7 +132,7 @@ impl Drop for Lease {
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,
-    /// The core is the only writer of `memory.events`, so it wakes its own sockets.
+    /// The core is the only writer of `memory.events`, so it wakes its own sockets after every commit.
     wake: watch::Sender<()>,
 }
 
@@ -191,12 +191,8 @@ impl Store {
         let result = work(&transaction).await?;
         transaction.commit().await?;
         drop(lease.0.take());
-        Ok(result)
-    }
-
-    /// Wakes every events socket; call it after the transaction that appended an event committed.
-    pub fn appended(&self) {
         self.wake.send_replace(());
+        Ok(result)
     }
 
     /// A receiver that sees each wake from now on.
