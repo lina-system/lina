@@ -1,9 +1,13 @@
 //! The stop path, and what a stop or a kill of the core ends and keeps.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::iter;
+use std::net::TcpListener;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
@@ -235,9 +239,21 @@ async fn a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result() {
 
 #[tokio::test]
 async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
-    let database = support::database("talk_stop_tools");
+    cut_off_calls("talk_stop_tools", false).await;
+}
+
+#[tokio::test]
+async fn a_kill_during_running_tools_keeps_only_a_call_with_an_effect() {
+    cut_off_calls("talk_kill_tools", true).await;
+}
+
+/// A turn ends while a call with an effect and a call that only reads run, by a stop or by a kill of the core and the
+/// next start: the call with an effect gets the outcome_unknown row, the next request carries it, and the probe that
+/// the model sends again is answered from the store; neither probe runs twice.
+async fn cut_off_calls(name: &str, kill: bool) {
+    let database = support::database(name);
     alpha(&database);
-    let (effect, reads) = (log("talk_stop_tools_effect"), log("talk_stop_tools_read"));
+    let (effect, reads) = (log(&format!("{name}_effect")), log(&format!("{name}_read")));
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
             probe("call_effect", &effect, true, true),
@@ -250,21 +266,30 @@ async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
     let mut first = send(&core, "alpha", "First.").await;
     let pids = [pid(&effect).await, pid(&reads).await];
 
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-
-    let mut body = String::new();
-    read(&mut first, &mut body, None).await;
-    assert_eq!(
-        events(&frames(&body)),
-        [
-            "talk.started",
-            "run.started",
-            "tool.started",
-            "tool.started",
-            "run.cancelled",
-            "done"
-        ]
-    );
+    let core = if kill {
+        // Drop kills the core with SIGKILL, which leaves the probes' processes behind.
+        drop(core);
+        for pid in &pids {
+            Command::new("kill").arg(pid).status().unwrap();
+        }
+        probing(&database, &magpie)
+    } else {
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        let mut body = String::new();
+        read(&mut first, &mut body, None).await;
+        assert_eq!(
+            events(&frames(&body)),
+            [
+                "talk.started",
+                "run.started",
+                "tool.started",
+                "tool.started",
+                "run.cancelled",
+                "done"
+            ]
+        );
+        core
+    };
     for pid in &pids {
         gone(pid).await;
     }
@@ -487,4 +512,72 @@ async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
             second[1].data["user_message"].clone(),
         ]
     );
+}
+
+/// A stop sent while `@url` is still being fetched ends the turn before the model is called. The page answers
+/// only after the stop, so the stop is in flight during the fetch and the stored message still holds the page.
+#[tokio::test]
+async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
+    let database = support::database("talk_stop_during_fetch");
+    alpha(&database);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 2 {
+            line.clear();
+        }
+        accepted_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        let body = "fetched-during-stop-1435";
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Should not run.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+    let agents = core.agents.clone();
+    let message = format!("Summarize @url:http://{address}/page.txt.");
+    let posted = tokio::spawn(async move {
+        let response = super::client()
+            .post(format!("{agents}/alpha/talk"))
+            .header("x-hermes-session-token", TOKEN)
+            .json(&json!({"message": message}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        response.text().await.unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while accepted_rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "the fetch never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    release_tx.send(()).unwrap();
+
+    let stream = frames(&posted.await.unwrap());
+    assert_eq!(events(&stream), ["talk.started", "run.cancelled", "done"]);
+    assert_eq!(
+        data(&stream, "run.cancelled")[0]["message_id"],
+        stream[0].data["message_id"]
+    );
+    let (turns, messages) = stored(&database).await;
+    assert_eq!(turns, ["interrupted"]);
+    assert_eq!(messages[0].0, "user");
+    assert!(
+        messages[0].1.contains("fetched-during-stop-1435"),
+        "{:?}",
+        messages[0].1
+    );
+    assert!(magpie.requests().is_empty());
 }

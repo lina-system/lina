@@ -97,9 +97,9 @@ impl Todo {
                 redact::file_content(summary, true),
                 vec![APPROVE.to_owned(), "reject".to_owned()],
             ),
-            Question::Clarify { question, choices } => {
-                (Kind::Clarify, question.clone(), choices.clone())
-            }
+            Question::Clarify {
+                question, choices, ..
+            } => (Kind::Clarify, question.clone(), choices.clone()),
         };
         Self {
             what,

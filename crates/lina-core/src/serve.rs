@@ -2,6 +2,7 @@
 //! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
 //! this file only composes them.
 
+mod artifacts;
 mod devices;
 mod events;
 mod gate;
@@ -74,8 +75,8 @@ struct App {
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
-    /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
-    /// it is queued, so the stop path takes no lock.
+    /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
+    /// is fetched, and a schedule's turn from when it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
     tickets: events::Tickets,
@@ -156,6 +157,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
+        .merge(artifacts::routes())
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())
@@ -180,6 +182,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
+    tokio::spawn(runner::judging(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

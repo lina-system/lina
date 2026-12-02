@@ -19,10 +19,13 @@ use super::{
 const OFFERED: &[&str] = &[
     "checklist",
     "clarify",
+    "patch",
     "read_file",
+    "report",
     "schedule_set",
     "search_files",
     "terminal",
+    "write_file",
 ];
 
 #[tokio::test]
@@ -37,7 +40,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         Reply::Said(
             Vec::new(),
             vec![
-                call("call_write", "write_file", r#"{"path": "Cargo.toml"}"#),
+                call("call_write", "delete_file", r#"{"path": "Cargo.toml"}"#),
                 call("call_read", "read_file", r#"{"path": "Cargo.toml"}"#),
                 call("call_again", "read_file", r#"{ "path":"Cargo.toml" }"#),
             ],
@@ -99,7 +102,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         })
         .collect();
     let (write, read) = (
-        (&json!("call_write"), &json!("write_file"), &json!("")),
+        (&json!("call_write"), &json!("delete_file"), &json!("")),
         (
             &json!("call_read"),
             &json!("read_file"),
@@ -129,7 +132,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         *call,
         json!({"role": "assistant", "content": "", "tool_calls": [
             {"id": "call_write", "type": "function",
-                "function": {"name": "write_file", "arguments": r#"{"path": "Cargo.toml"}"#}},
+                "function": {"name": "delete_file", "arguments": r#"{"path": "Cargo.toml"}"#}},
             {"id": "call_read", "type": "function",
                 "function": {"name": "read_file", "arguments": r#"{"path": "Cargo.toml"}"#}}]})
     );
@@ -140,7 +143,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     assert_eq!(
         refused["error"],
         format!(
-            "Tool 'write_file' does not exist. Available tools: {}",
+            "Tool 'delete_file' does not exist. Available tools: {}",
             OFFERED.join(", ")
         )
     );

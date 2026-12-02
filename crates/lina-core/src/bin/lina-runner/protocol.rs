@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use reqwest::StatusCode;
+use lina_core::artifacts;
+use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,10 +17,21 @@ pub struct Held {
     pub claim: Uuid,
 }
 
+/// A tool that failed its proof. It is not among the poll's tools, and the core asks the person about it.
+#[derive(PartialEq, Serialize)]
+pub struct Failing {
+    pub tool: &'static str,
+    /// What failed, in plain text.
+    pub why: String,
+    /// The next step for the person.
+    pub recommend: String,
+}
+
 #[derive(Serialize)]
 struct Poll<'a> {
     room: u32,
     tools: &'a [&'a str],
+    failing: &'a [Failing],
     claims: &'a [Held],
 }
 
@@ -87,6 +99,8 @@ pub enum CallError {
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
     Status(StatusCode),
+    #[error("the core's address is not a URL: {0}")]
+    Address(#[from] url::ParseError),
 }
 
 fn client() -> Result<reqwest::Client, reqwest::Error> {
@@ -131,6 +145,7 @@ impl Core {
         &self,
         room: u32,
         tools: &[&str],
+        failing: &[Failing],
         claims: &[Held],
     ) -> Result<Answer, CallError> {
         let response = self
@@ -140,6 +155,7 @@ impl Core {
             .json(&Poll {
                 room,
                 tools,
+                failing,
                 claims,
             })
             .send()
@@ -165,6 +181,36 @@ impl Core {
             .await?;
         match response.status() {
             status if status.is_success() || status.is_client_error() => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    /// Puts one file of the run under its claim, with the sha256 the core checks it against. Anything but success is
+    /// an error: the core rejects a run whose memo names a file it never got, so a failed upload is logged and not
+    /// tried again.
+    pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
+        let mut url = Url::parse(&self.base)?;
+        // A path of the core's own, so it has segments to extend; each part of the name is escaped on its own.
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments
+                .extend(["runs", &held.run.to_string(), "artifacts"])
+                .extend(name.split('/'));
+        }
+        let sha256: String = artifacts::sha256(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let response = self
+            .client
+            .put(url)
+            .bearer_auth(&self.token)
+            .header("x-lina-claim", held.claim.to_string())
+            .header("x-lina-sha256", sha256)
+            .body(bytes)
+            .send()
+            .await?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
             status => Err(CallError::Status(status)),
         }
     }

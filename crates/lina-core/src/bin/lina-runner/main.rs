@@ -1,11 +1,12 @@
 //! `lina-runner`, the work machine's half of the runner protocol (build 3 design on lina#1306): it polls the core for
 //! runs, drives each in its task's folder with a coding tool, holds their leases with its polls and reports each end.
-//! It reads only its folder: state.json, which the join writes, and tasks/.
+//! It reads only its folder: state.json, which the join writes, tasks/, and the proof-<tool>/ of a proof that failed.
 
 mod drive;
 mod folder;
 mod protocol;
 mod tools;
+mod upkeep;
 
 use std::collections::HashMap;
 use std::env;
@@ -23,15 +24,21 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use drive::Limits;
-use protocol::{CallError, Core, Given, Held, Report};
-use tools::Tool;
+use protocol::{CallError, Core, Failing, Given, Held, Report};
+use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--folder <path>]
-       lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>]";
+       lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
+                        [--retry-every <seconds>]";
 
 const DEFAULT_LIMITS: Limits = Limits {
     push_every: Duration::from_secs(600),
     wall: Duration::from_secs(12 * 60 * 60),
+};
+
+const DEFAULT_EVERY: Every = Every {
+    update: Duration::from_secs(24 * 60 * 60),
+    retry: Duration::from_secs(60 * 60),
 };
 
 /// The runs a joined machine drives at once, unless the join says otherwise.
@@ -74,6 +81,8 @@ struct Holding {
     claim: Uuid,
     /// Sending ends what the run's task is doing, the drive or the delivery.
     stop: oneshot::Sender<()>,
+    /// The tool the core named, which an update leaves alone while the run holds it.
+    tool: Option<String>,
 }
 
 struct Runner {
@@ -81,13 +90,16 @@ struct Runner {
     core: Arc<Core>,
     room: u32,
     limits: Limits,
-    tools: Vec<(&'static Tool, PathBuf)>,
+    every: Every,
+    tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
     /// never shares the folder with the tool that follows it.
     drives: HashMap<Uuid, JoinHandle<()>>,
     /// Each run whose end report is in.
     reported: mpsc::UnboundedSender<Uuid>,
+    /// What each tool's check says, with the tool's place in `tools`.
+    notes: mpsc::UnboundedSender<(usize, Note)>,
 }
 
 /// Delivers one end report, trying again after PAUSE until the core took it or refused it, then says the run is
@@ -116,13 +128,23 @@ async fn deliver(
 }
 
 impl Runner {
+    /// The tools that take runs, and the ones that fail their proof. The poll sends both, and a change in either ends
+    /// the wait for the next round.
+    fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
+        let takes = self.tools.iter().filter(|kept| kept.takes_runs());
+        (
+            takes.map(|kept| kept.tool.name).collect(),
+            self.tools.iter().filter_map(Kept::failing).collect(),
+        )
+    }
+
     /// One poll: stops what the core no longer gives this machine, starts the run it gives, and returns the pause
     /// before the next.
     async fn poll(&mut self) -> Duration {
         let room = self
             .room
             .saturating_sub(u32::try_from(self.held.len()).unwrap_or(u32::MAX));
-        let names: Vec<&str> = self.tools.iter().map(|(tool, _)| tool.name).collect();
+        let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
             .iter()
@@ -131,7 +153,7 @@ impl Runner {
                 claim: holding.claim,
             })
             .collect();
-        let answer = match self.core.poll(room, &names, &claims).await {
+        let answer = match self.core.poll(room, &names, &failing, &claims).await {
             Ok(answer) => answer,
             Err(error) => {
                 eprintln!("lina-runner: {error}");
@@ -155,8 +177,8 @@ impl Runner {
         let tool = self
             .tools
             .iter()
-            .find(|(tool, _)| given.tool.as_deref() == Some(tool.name))
-            .cloned();
+            .find(|kept| kept.takes_runs() && given.tool.as_deref() == Some(kept.tool.name))
+            .map(|kept| (kept.tool, kept.binary.clone()));
         let held = Held {
             run,
             claim: given.claim,
@@ -167,6 +189,7 @@ impl Runner {
             Holding {
                 claim: given.claim,
                 stop,
+                tool: given.tool.clone(),
             },
         );
         let (folder, limits) = (self.folder.clone(), self.limits);
@@ -177,7 +200,9 @@ impl Runner {
             if let Some(before) = before {
                 let _ = before.await;
             }
-            if let Some(report) = drive::drive(&folder, given, tool, limits, &mut stopped).await {
+            if let Some(report) =
+                drive::drive(&core, &folder, given, tool, limits, &mut stopped).await
+            {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));
             }
@@ -186,15 +211,42 @@ impl Runner {
         eprintln!("lina-runner: took run {run} of task {task}");
     }
 
-    /// Polls and sleeps until the next round, or until a run's end report is in, which frees its room at once; a
-    /// failed call is retried, never fatal.
-    async fn serve(mut self, mut reported: mpsc::UnboundedReceiver<Uuid>) {
+    /// Checks the tools, polls, and sleeps until the next round. A run's end report in frees its room at once, and so
+    /// does a note that changes which tools take runs or fail; a failed call is retried, never fatal.
+    async fn serve(
+        mut self,
+        mut reported: mpsc::UnboundedReceiver<Uuid>,
+        mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
+    ) {
         loop {
-            let pause = self.poll().await;
-            tokio::select! {
-                () = tokio::time::sleep(pause) => {}
-                Some(run) = reported.recv() => {
-                    self.held.remove(&run);
+            let busy: Vec<&str> = self
+                .held
+                .values()
+                .filter_map(|holding| holding.tool.as_deref())
+                .collect();
+            upkeep::round(
+                &mut self.tools,
+                &busy,
+                &self.folder,
+                self.every,
+                &self.notes,
+            );
+            let standing = self.standing();
+            let sleep = tokio::time::sleep(self.poll().await);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    () = &mut sleep => break,
+                    Some(run) = reported.recv() => {
+                        self.held.remove(&run);
+                        break;
+                    }
+                    Some((index, note)) = notes.recv() => {
+                        self.tools[index].apply(note);
+                        if self.standing() != standing {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -220,6 +272,7 @@ enum Command {
     Run {
         folder: PathBuf,
         limits: Limits,
+        every: Every,
     },
 }
 
@@ -253,18 +306,21 @@ fn parse(args: &[String]) -> Option<Command> {
             })
         }
         [command, folder, flags @ ..] if command == "run" => {
-            let mut limits = DEFAULT_LIMITS;
+            let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
             for (flag, value) in pairs(flags)? {
                 let value = seconds(value)?;
                 match flag {
                     "--push-every" => limits.push_every = value,
                     "--wall" => limits.wall = value,
+                    "--update-every" => every.update = value,
+                    "--retry-every" => every.retry = value,
                     _ => return None,
                 }
             }
             Some(Command::Run {
                 folder: PathBuf::from(folder),
                 limits,
+                every,
             })
         }
         _ => None,
@@ -313,14 +369,18 @@ async fn join(core: String, code: &str, room: u32, folder: Option<PathBuf>) -> R
         joined.machine,
         folder.display()
     );
-    run(&folder, DEFAULT_LIMITS).await
+    run(&folder, DEFAULT_LIMITS, DEFAULT_EVERY).await
 }
 
-async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
+async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let (reported, reports) = mpsc::unbounded_channel();
-    let tools = tools::found();
-    let names: Vec<&str> = tools.iter().map(|(tool, _)| tool.name).collect();
+    let (notes, noted) = mpsc::unbounded_channel();
+    let tools: Vec<Kept> = tools::found()
+        .into_iter()
+        .map(|(tool, binary)| Kept::new(tool, binary))
+        .collect();
+    let names: Vec<&str> = tools.iter().map(|kept| kept.tool.name).collect();
     // A runner with no tool takes no run, so it says which it found.
     eprintln!("lina-runner: tools on PATH: {}", names.join(" "));
     let runner = Runner {
@@ -328,12 +388,14 @@ async fn run(folder: &Path, limits: Limits) -> Result<(), Error> {
         core: Arc::new(Core::new(&state.core, state.token)?),
         room: state.room,
         limits,
+        every,
         tools,
         held: HashMap::new(),
         drives: HashMap::new(),
         reported,
+        notes,
     };
-    runner.serve(reports).await;
+    runner.serve(reports, noted).await;
     Ok(())
 }
 
@@ -350,7 +412,11 @@ async fn main() -> ExitCode {
             room,
             folder,
         }) => join(core, &code, room, folder).await,
-        Some(Command::Run { folder, limits }) => run(&folder, limits).await,
+        Some(Command::Run {
+            folder,
+            limits,
+            every,
+        }) => run(&folder, limits, every).await,
         None => Err(Error::Usage),
     };
     match result {

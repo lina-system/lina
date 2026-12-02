@@ -505,6 +505,45 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
 }
 
 #[tokio::test]
+async fn a_fire_that_completed_is_not_replayed_by_the_next_core() {
+    let database = alpha("tick_completed");
+    let (store, _, conversation) = due_schedule(&database).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Nothing changed.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+    until("the fire's turn is complete", async || {
+        turns(&store, conversation)
+            .await
+            .iter()
+            .any(|(_, state)| state == "complete")
+    })
+    .await;
+    // Drop kills the core with SIGKILL.
+    drop(core);
+
+    let _core = Core::start(&database, &magpie);
+    // The new core ticks as it starts; give it the time to fire again if it were going to.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let replies: i64 = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM memory.messages JOIN memory.turns USING (turn_id)
+                    WHERE turns.conversation_id = $1 AND role = 'assistant' AND content = 'Nothing changed.'",
+                    &[&conversation],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(replies, 1);
+    assert_eq!(fire_rows(&store).await.len(), 1);
+    assert_eq!(turns(&store, conversation).await.len(), 1);
+    assert_eq!(magpie.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_schedule_set_in_a_conversation_fires_there_at_its_due_time() {
     let database = alpha("tick_from_talk");
     let set =

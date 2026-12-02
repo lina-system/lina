@@ -15,7 +15,7 @@ info:
     machine. A report under a claim that does not hold the run
     changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is not the
     declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the token is
-    read. Artifacts and inputs are not served yet.
+    read. Inputs are not served yet.
 servers:
   - url: /api/lina/runner
 paths:
@@ -96,6 +96,75 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/StoreError"
+  /runs/{run}/artifacts/{name}:
+    put:
+      operationId: runnerArtifactPut
+      summary: Uploads one file of a running run under its claim; the run's memo may name it in `artifacts`.
+      description: >
+        `name` may hold `/` to put the file in a folder of the run's. The core stages the bytes under the run and
+        records their sha256, replacing an earlier upload of the same name. When the run ends, the core's check
+        rejects the run if its memo names a file that was not uploaded. A body may be up to 64 MiB.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-lina-claim
+          in: header
+          required: true
+          description: The claim the run was given with.
+          schema:
+            type: string
+            format: uuid
+        - name: x-lina-sha256
+          in: header
+          required: true
+          description: The sha256 of the body, in hex.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: The file is staged and recorded.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >
+            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended), or is missing. The run's
+            row is not changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: >
+            `invalid_name`: the name is empty, absolute, or has an empty, `.` or `..` part; or `hash_mismatch`: the
+            hash is not the body's, and nothing is staged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: >
+            `store_error`: the store failed; or `stage_failed`: the core could not write the file. Nothing names the
+            file, so the upload may be sent again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     Unauthorized:
@@ -144,9 +213,28 @@ components:
           description: The runner's free slots. With none, or with no tools, it gets no new run.
         tools:
           type: array
+          description: The tools that passed their proof run. Only these take runs.
           items:
             type: string
           example: [claude]
+        failing:
+          type: array
+          description: >
+            The tools that failed their proof run. A failing tool takes no runs. The core raises one wait on the person
+            for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
+            again. Left out, it is empty.
+          items:
+            type: object
+            required: [tool, why, recommend]
+            properties:
+              tool:
+                type: string
+              why:
+                type: string
+                description: What failed, in plain text.
+              recommend:
+                type: string
+                description: The next step for the person.
         claims:
           type: array
           description: The runs the runner holds, each with its claim.
