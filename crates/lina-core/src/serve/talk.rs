@@ -120,9 +120,18 @@ async fn talk(
         return Err(too_large());
     }
     let agent = AgentId::new(agent);
+    // Before expansion, so the turn hears a stop sent once its request began.
+    let stops = app.stops.subscribe();
     let words = expand(&app, &agent, words).await?;
-    let (receiver, envelope) =
-        enqueue(&app, agent, &words, request.images, request.after_this).await?;
+    let (receiver, envelope) = enqueue(
+        &app,
+        agent,
+        &words,
+        request.images,
+        request.after_this,
+        stops,
+    )
+    .await?;
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
@@ -180,9 +189,8 @@ async fn enqueue(
     words: &str,
     images: Vec<String>,
     after_this: bool,
+    stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
-    // First, so the turn hears a stop sent once its request began.
-    let stops = app.stops.subscribe();
     let mut waiting = app.waiting.lock().await;
     let conversation = turn::conversation(&app.services.store, &agent)
         .await

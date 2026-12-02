@@ -27,7 +27,21 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
         SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND (q.tool IS NULL OR q.tool = ANY ($2))
+          AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
+        ORDER BY q.state_at
+        FOR UPDATE OF q SKIP LOCKED LIMIT 1)
+      AND task.task_id = r.task_id
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base";
+
+/// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
+const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
+        lease_until = now() + make_interval(secs => $1), tool = 'subagent', state_at = now()
+    FROM work.tasks task
+    WHERE r.run_id = (
+        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
+        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND coalesce(q.tool, t.tool) = 'subagent'
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
@@ -268,7 +282,8 @@ pub async fn run_queue(
     Ok(Some(run))
 }
 
-/// Gives the machine the oldest queued run it may take with one of `tools`, under a new claim held for `lease`.
+/// Gives the machine the oldest queued run it may take with one of `tools`, under a new claim held for `lease`. It
+/// never gives the plain subagent's run: the core starts that one itself ([`run_start`]).
 pub async fn run_claim(
     transaction: &Transaction<'_>,
     machine: MachineId,
@@ -276,12 +291,31 @@ pub async fn run_claim(
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
-    let Some(row) = transaction
+    let row = transaction
         .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64()])
-        .await?
-    else {
-        return Ok(None);
-    };
+        .await?;
+    granted(transaction, row).await
+}
+
+/// Gives the core the oldest queued run of the plain subagent, under a new claim held for `lease`, with no machine.
+/// The lease lapses with the core, and the lost-machine rule queues the run again.
+pub async fn run_start(
+    transaction: &Transaction<'_>,
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(transaction).await?;
+    let row = transaction
+        .query_opt(START, &[&lease.as_secs_f64()])
+        .await?;
+    granted(transaction, row).await
+}
+
+/// The claim a claiming statement made, with its event.
+async fn granted(
+    transaction: &Transaction<'_>,
+    row: Option<tokio_postgres::Row>,
+) -> Result<Option<Claimed>, StoreError> {
+    let Some(row) = row else { return Ok(None) };
     let claimed = Claimed {
         run: RunId(row.get(0)),
         claim: Claim(row.get(1)),

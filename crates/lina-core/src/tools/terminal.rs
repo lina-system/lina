@@ -192,8 +192,12 @@ async fn run(
     if !shell.cwd.is_dir() {
         shell.cwd = start;
     }
-    let ruleset = match fs::create_dir_all(&scratch).and_then(|()| sandbox::ruleset(&scratch)) {
-        Ok(ruleset) => ruleset,
+    // Absolute, as the shell reads $TMPDIR from its own folder, not the core's.
+    let prepared = fs::create_dir_all(&scratch)
+        .and_then(|()| fs::canonicalize(&scratch))
+        .and_then(|scratch| Ok((sandbox::ruleset(&scratch)?, scratch)));
+    let (ruleset, scratch) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
             return json!({"error": format!("terminal could not prepare its scratch folder: {error}")});
         }

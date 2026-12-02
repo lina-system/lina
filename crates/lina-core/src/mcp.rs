@@ -188,7 +188,13 @@ impl Asker {
         tokio::select! {
             biased;
             () = self.frames.closed() => None,
-            answer = self.questions.clarify(self.conversation, question, choices, &self.frames) => Some(answer),
+            answer = self.questions.clarify(
+                self.conversation,
+                question,
+                choices,
+                None,
+                &self.frames,
+            ) => Some(answer),
         }
     }
 }

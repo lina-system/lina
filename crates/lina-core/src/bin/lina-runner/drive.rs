@@ -13,8 +13,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
+use lina_core::memo::Memo;
+
 use crate::folder::{Checkout, Folder, SetUp, note};
-use crate::protocol::{Cause, Given, Report};
+use crate::protocol::{Cause, Core, Given, Held, Report};
 use crate::tools::{Brief, Tool};
 
 /// How long a tool has between TERM and KILL.
@@ -89,6 +91,43 @@ fn memo(folder: &Folder) -> Option<String> {
         memo.truncate(memo.floor_char_boundary(MEMO_MAX));
     }
     Some(memo)
+}
+
+/// The path of a file work/RESULT.md names, when it is a file inside work/. A name that is missing, or that leaves
+/// work/ by a `..` or a link, is skipped: the core rejects a run whose memo names a file it never got.
+fn inside(work: &Path, name: &str) -> Option<PathBuf> {
+    let path = work.join(name).canonicalize().ok()?;
+    (path.starts_with(work.canonicalize().ok()?) && path.is_file()).then_some(path)
+}
+
+/// Uploads each file the memo names under `artifacts:`, so the core has them when it reads the end report. A failed
+/// upload is only logged: the end report goes on, and the core judges the run without that file.
+async fn upload(core: &Core, held: Held, folder: &Folder, memo: &str) {
+    let Some(memo) = Memo::parse(memo) else {
+        return;
+    };
+    for name in &memo.artifacts {
+        let Some(path) = inside(&folder.work, name) else {
+            note(
+                &folder.log,
+                format_args!("{name} is not a file of work/; not uploaded"),
+            );
+            continue;
+        };
+        let sent = match tokio::fs::read(&path).await {
+            Ok(bytes) => core
+                .upload(held, name, bytes)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = sent {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+        }
+    }
 }
 
 /// A set-up that did not finish ends the run with no exit code.
@@ -189,6 +228,7 @@ async fn watch(
 /// Drives the run to its end report. None when the core stopped it: its claim no longer holds the run, so nothing is
 /// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls.
 pub async fn drive(
+    core: &Core,
     folder: &Path,
     given: Given,
     tool: Option<(&'static Tool, PathBuf)>,
@@ -214,7 +254,21 @@ pub async fn drive(
         started = start(&folder, &given, tool) => started,
     };
     match started {
-        Ok((tool, checkout)) => watch(&folder, tool, checkout, limits, wall, stop).await,
+        Ok((tool, checkout)) => {
+            let report = watch(&folder, tool, checkout, limits, wall, stop).await?;
+            // Before the end report, so the core has the files when it judges the run.
+            if let Some(memo) = &report.memo {
+                let held = Held {
+                    run: given.run,
+                    claim: given.claim,
+                };
+                tokio::select! {
+                    () = upload(core, held, &folder, memo) => {}
+                    _ = &mut *stop => return None,
+                }
+            }
+            Some(report)
+        }
         Err(error) => {
             note(&folder.log, format_args!("the set-up failed: {error}"));
             Some(failed(Cause::Exit))
