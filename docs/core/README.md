@@ -56,6 +56,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [point.md](point.md): messages that point at a work item or a report, and their writer
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
+- [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
@@ -64,4 +65,5 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
 - [tools.md](tools.md): the tool round, and the links to each tool's file
+- [voice.md](voice.md): `lina-core voice check`, which scores an agent's answers against its persona
 - [work.md](work.md): the work record: its tables, functions, views, and the item read

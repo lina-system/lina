@@ -1,5 +1,6 @@
 pub mod artifacts;
 mod ask;
+mod compress;
 mod events;
 pub mod forge;
 mod frames;
@@ -24,5 +25,6 @@ mod subagent;
 pub mod tick;
 mod tools;
 mod turn;
+pub mod voice;
 pub mod web;
 pub mod work;
