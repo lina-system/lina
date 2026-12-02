@@ -18,8 +18,10 @@ It reads `TELEGRAM_BOT_TOKEN` and `LINA_APP_TOKEN`. `--bot-api` defaults to `htt
 - The receipts file holds the id of each update taken in the last 24 hours, the time the Bot API keeps an
   unconfirmed update. An id is written there before its turn starts, so an update that Telegram delivers again, even
   after a restart of the client and the core, is not answered twice; a crash mid-turn loses that answer instead.
+  When the file cannot be written, the client stops before it confirms the update, so Telegram delivers it again.
   A stored high-water mark would be unsafe, because Telegram may restart update ids at a random value after a week
   of silence.
+- A call refused by flood control is made again after the `retry_after` Telegram gives.
 - The bot token is part of every Bot API address, so an HTTP error is printed without its address.
 
 Media, topics, inline pickers and approval buttons are not carried. Approval answers come through the app.

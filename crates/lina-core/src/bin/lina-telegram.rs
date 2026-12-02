@@ -115,6 +115,13 @@ struct Reply<T> {
     ok: bool,
     result: Option<T>,
     description: Option<String>,
+    parameters: Option<Parameters>,
+}
+
+/// Set on a refusal of flood control: the seconds to wait before the call may be made again.
+#[derive(Deserialize)]
+struct Parameters {
+    retry_after: Option<u64>,
 }
 
 /// The ids of the updates already taken, each with the second it was taken, kept in a file across restarts.
@@ -177,27 +184,39 @@ impl Client {
         body: Value,
         timeout: Duration,
     ) -> Result<T, Error> {
-        let reply: Reply<T> = self
-            .http
-            .post(format!("{}/{method}", self.bot))
-            .json(&body)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(Error::http)?
-            .json()
-            .await
-            .map_err(Error::http)?;
-        match reply {
-            Reply {
-                ok: true,
-                result: Some(result),
-                ..
-            } => Ok(result),
-            Reply { description, .. } => Err(Error::Refused {
-                method,
-                description: description.unwrap_or_default(),
-            }),
+        loop {
+            let reply: Reply<T> = self
+                .http
+                .post(format!("{}/{method}", self.bot))
+                .json(&body)
+                .timeout(timeout)
+                .send()
+                .await
+                .map_err(Error::http)?
+                .json()
+                .await
+                .map_err(Error::http)?;
+            match reply {
+                Reply {
+                    ok: true,
+                    result: Some(result),
+                    ..
+                } => return Ok(result),
+                // Flood control: the same call is made again once Telegram allows it, so no part of an answer is lost.
+                Reply {
+                    parameters:
+                        Some(Parameters {
+                            retry_after: Some(seconds),
+                        }),
+                    ..
+                } => tokio::time::sleep(Duration::from_secs(seconds)).await,
+                Reply { description, .. } => {
+                    return Err(Error::Refused {
+                        method,
+                        description: description.unwrap_or_default(),
+                    });
+                }
+            }
         }
     }
 
@@ -324,8 +343,11 @@ async fn run(config: Config) -> Result<Infallible, Error> {
         };
         for update in updates {
             offset = Some(update.update_id + 1);
-            if let Err(error) = client.take(&mut receipts, update).await {
-                eprintln!("lina-telegram: {error}");
+            match client.take(&mut receipts, update).await {
+                // The next poll would confirm an update that ran no turn, so the client stops before it.
+                Err(error @ Error::Receipts(_)) => return Err(error),
+                Err(error) => eprintln!("lina-telegram: {error}"),
+                Ok(()) => {}
             }
         }
     }
