@@ -226,6 +226,11 @@ def _auth_store_has_provider(*keys: str) -> bool:
         return False
 
 
+def _openrouter_env_key(slug: str, read_env) -> bool:
+    """OpenRouter has no PROVIDER_REGISTRY row, so the canonical lap reads its one key var here."""
+    return slug == "openrouter" and bool(read_env("OPENROUTER_API_KEY"))
+
+
 def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> bool:
     """Section-2 env credential check shared by the picker and the prefetch scan."""
     from hermes_cli.auth import PROVIDER_REGISTRY
@@ -510,7 +515,7 @@ def _collect_authed_provider_slugs(
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = bool(
             cp_config and cp_config.api_key_env_vars and _any_env(cp_config.api_key_env_vars, _scoped_key_env))
-        if has_creds or _auth_store_has_provider(cp.slug):
+        if has_creds or _auth_store_has_provider(cp.slug) or _openrouter_env_key(cp.slug, _scoped_key_env):
             _emit(cp.slug, cp.slug)
 
     # Nous excluded: its picker branch builds from the curated list and never reads the
@@ -702,6 +707,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 def _lap_canonical_rows(b: _PickerBuild) -> None:
     """Section 2b: CANONICAL_PROVIDERS missed by sections 1/2."""
     from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.model_switch import _scoped_key_env
     from hermes_cli.models import CANONICAL_PROVIDERS
     for cp in CANONICAL_PROVIDERS:
         if _skip(b.seen_slugs, b.excluded, cp.slug):
@@ -718,7 +724,8 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             sib_vars = set(sib.api_key_env_vars) if sib else set()
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
-        has_creds = has_creds or _auth_store_has_provider(cp.slug)
+        has_creds = (has_creds or _auth_store_has_provider(cp.slug)
+                     or _openrouter_env_key(cp.slug, _scoped_key_env))
         if not has_creds:
             continue
         model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,

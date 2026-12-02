@@ -3971,7 +3971,19 @@ def _client_cache_key(
     # Profile home leads the key: callers that omit api_key (Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
     return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, model_key,
-            _borrowed_main_credential_key(provider, base_url, api_key, runtime))
+            _borrowed_main_credential_key(provider, base_url, api_key, runtime), _env_credential_key(provider, api_key))
+
+
+def _env_credential_key(provider: str, api_key: Any) -> Any:
+    """Digest of the env key a keyless registry-provider client is built with, so a key rotated in
+    ``.env`` gets a new client instead of the cached one that still holds the old key."""
+    if api_key:
+        return ""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    pconfig = PROVIDER_REGISTRY.get(_normalize_aux_provider(provider))
+    env_vars = pconfig.api_key_env_vars if pconfig else ()
+    return _runtime_cache_discriminator("api_key", next(filter(None, map(get_env_value_prefer_dotenv, env_vars)), ""))
 
 
 def _borrowed_main_credential_key(provider: str, base_url: Optional[str], api_key: Any, runtime: dict[str, Any]) -> tuple:
