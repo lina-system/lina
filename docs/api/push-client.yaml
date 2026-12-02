@@ -34,6 +34,12 @@ paths:
                 $ref: "#/components/schemas/PushKey"
         "304":
           description: Not changed since the given ETag.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /push/subscriptions:
     post:
       operationId: savePushSubscription
@@ -229,7 +235,14 @@ components:
           type: string
     Error:
       type: object
-      required: [detail]
+      description: Every refusal of the core, on every path of this file (build 5 contract design, open point 8).
+      required: [error]
       properties:
-        detail:
-          type: string
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
