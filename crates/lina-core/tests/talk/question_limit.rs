@@ -1,5 +1,5 @@
-//! A question nobody answers within `--question-limit` (lina#1429): its turn ends with one line that says the agent
-//! waits, the question stays as the person's to-do, and the answer, on the item or typed, starts a new turn.
+//! A question nobody answers within `--question-limit` (lina#1429): its turn ends with no message, the question stays
+//! as the person's to-do, and the answer, on the item or typed, starts a new turn.
 
 use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,15 +15,13 @@ use super::{alpha, client, data, events, frames, log, post, read, results, send}
 
 const LIMIT: [&str; 2] = ["--question-limit", "1"];
 
-const WAITING: &str = "I am waiting for your answer to: Which day?";
-
-/// The model asks which day with a clarify call, then answers whatever comes next.
+/// The model asks which day with a clarify call that recommends Friday, then answers whatever comes next.
 fn clarifies() -> Magpie {
     Magpie::start(vec![
         Reply::Calls(vec![(
             "call_clarify".into(),
             "clarify".into(),
-            json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}),
         )]),
         Reply::Stream(vec!["Friday it is.".into()], None),
     ])
@@ -118,17 +116,16 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
 
     let ended = events(&frames).join(" ");
     assert!(
-        ended.ends_with(
-            "clarify.request message.started assistant.delta assistant.completed run.completed done"
-        ),
+        ended.ends_with("clarify.request run.completed done"),
         "{ended}"
     );
-    assert_eq!(data(&frames, "assistant.completed")[0]["content"], WAITING);
+    assert!(data(&frames, "assistant.completed").is_empty());
     assert_eq!(todo["kind"], "todo");
     assert_eq!(todo["state"], "waiting");
     assert_eq!(todo["title"], "Which day?");
     assert_eq!(todo["agent"], "alpha");
     assert_eq!(todo["todo"]["options"], json!(["Monday", "Friday"]));
+    assert_eq!(todo["todo"]["recommend"], "Friday");
     let id = data(&frames, "clarify.request")[0]["request_id"]
         .as_str()
         .unwrap()
@@ -141,14 +138,14 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
 }
 
 #[tokio::test]
-async fn answering_the_todo_starts_a_turn_that_carries_the_answer() {
+async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recommendation() {
     let database = support::database("question_limit_answer");
     alpha(&database);
     let magpie = clarifies();
     let core = Core::start_with_args(&database, &magpie, &LIMIT);
     let (_, todo) = left_unanswered(&core).await;
 
-    let (status, answered) = answer(&core, &todo["id"], json!({"option": "Friday"})).await;
+    let (status, answered) = answer(&core, &todo["id"], json!({"rest": "as_recommended"})).await;
 
     assert_eq!(status, 200);
     assert_eq!(answered["items"][0]["id"], todo["id"]);
@@ -216,6 +213,7 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     assert_eq!(todos.len(), 1);
     assert_eq!(todos[0]["title"], "Send the weekly report.");
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
+    assert_eq!(todos[0]["todo"]["recommend"], "");
     assert_eq!(runs(&log), 0);
 
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
@@ -272,6 +270,7 @@ async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
     );
     let question = opened(&core).await;
     assert_eq!(question["title"], "Which day?");
+    assert_eq!(question["todo"]["recommend"], "");
     assert_eq!(runs(&log), 0);
 
     let (status, _) = answer(&core, &question["id"], json!({"text": "Friday"})).await;
