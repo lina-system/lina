@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_provider_key(env_var: str, provider_id: str) -> str:
-    """STT API key via the shared voice-key resolver (config > env/.env > credential pool); resolved per call."""
+    """STT API key via the shared voice-key resolver (config > env/.env); resolved per call."""
     from tools.tool_backend_helpers import resolve_provider_secret
     return resolve_provider_secret(env_var, provider_id)
 

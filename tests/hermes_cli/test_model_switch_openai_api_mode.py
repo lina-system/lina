@@ -1,13 +1,8 @@
-"""Regression tests for host-mandated api_mode recomputation during /model switch.
-
-Only hosts that accept exactly one wire protocol override a carried api_mode; a
-generic OpenAI-compatible relay keeps the resolver's value untouched.
-"""
+"""Regression test for the api_mode a /model switch to a generic relay reports."""
 
 from unittest.mock import patch
 
 from hermes_cli.model_switch import switch_model
-from hermes_cli.providers import host_mandated_api_mode
 
 _MOCK_VALIDATION = {
     "accepted": True,
@@ -64,23 +59,8 @@ def _run_openai_switch(
         )
 
 
-def test_generic_endpoint_keeps_explicit_api_mode():
-    """A generic (non-host-mandated) endpoint must NOT have its api_mode clobbered.
-
-    Only hosts that mandate one wire protocol override a carried value; a
-    generic OpenAI-compatible relay returns None from host_mandated_api_mode,
-    so the switch path leaves the resolver's api_mode untouched.
-    """
-    assert host_mandated_api_mode("https://generic.example.com/v1") is None
-    # Lookalike / path-spoof hosts must also NOT be treated as mandated (#32243).
-    assert host_mandated_api_mode("https://api.openai.com.attacker.test/v1") is None
-    assert host_mandated_api_mode("https://proxy.test/api.openai.com/v1") is None
-    # The real endpoint is mandated.
-    assert host_mandated_api_mode("https://api.actual.inc/v1") == "chat_completions"
-
 def test_generic_relay_not_clobbered_on_meta_switch():
-    """A generic relay keeps the resolver's api_mode on switch."""
-    assert host_mandated_api_mode("https://generic.example.com/v1") is None
+    """A generic relay switch reports chat_completions."""
     result = _run_openai_switch(
         raw_input="some-model",
         current_provider="meta",
@@ -89,7 +69,5 @@ def test_generic_relay_not_clobbered_on_meta_switch():
         runtime_api_mode="chat_completions",
         runtime_base_url="https://generic.example.com/v1",
     )
-    # For generic endpoint, resolver api_mode is chat_completions and host_mandated is None,
-    # so it stays chat_completions.
     assert result.success
     assert result.api_mode == "chat_completions"

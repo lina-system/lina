@@ -103,7 +103,7 @@ class GatewayTurnPrepareMixin:
         (``_resolve_gateway_model(user_config)`` and default provider resolution). ``fallback=False``
         keeps a launch-policy session on its own route (see ``_resolve_policy_agent_runtime``)."""
         from gateway.run import (
-            _credential_pool_for_provider, _get_channel_override, _resolve_gateway_model,
+            _get_channel_override, _resolve_gateway_model,
             _resolve_runtime_agent_kwargs, _resolve_runtime_agent_kwargs_for_provider,
         )
         from gateway.session_policy import policy_for_source
@@ -124,13 +124,11 @@ class GatewayTurnPrepareMixin:
             override_runtime = {
                 k: override.get(k) for k in (
                     "provider", "requested_provider", "api_key", "base_url", "api_mode",
-                    "max_tokens", "credential_pool", "request_overrides", "capabilities",
+                    "max_tokens", "request_overrides", "capabilities",
                 )
             }
             override_runtime["capabilities"] = dict(override_runtime["capabilities"] or {})
             if override_runtime.get("api_key"):
-                if override_runtime.get("credential_pool") is None:
-                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
                 logger.debug(
                     "Session model override (fast): session=%s config_model=%s -> override_model=%s provider=%s",
                     skey or "", model, override_model, override_runtime.get("provider"),
@@ -225,7 +223,7 @@ class GatewayTurnPrepareMixin:
         runtime = {
             k: runtime_kwargs.get(k) for k in (
                 "api_key", "base_url", "provider", "requested_provider", "api_mode",
-                "credential_pool", "max_tokens", "capabilities",
+                "max_tokens", "capabilities",
             )
         }
         runtime["capabilities"] = dict(runtime["capabilities"] or {})

@@ -114,12 +114,11 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     if same_provider and not result.alias_endpoint_applied:
         # A plain model pick on the session's provider: the explicit provider re-resolved that provider's
         # default endpoint and key, and the session already has both (a mirror, a proxy, a pool), so keep
-        # them. The wire follows the target only where the provider picks it per model (a profile's
-        # ``api_mode_for_model``, Nous Portal, OpenCode; ``_rederive_per_model_route``); otherwise ``result.api_mode`` describes the
-        # default host, not this session's endpoint, and the session's wire stays.
-        from hermes_cli.model_switch import model_derived_api_mode
+        # them. The wire follows the target only on OpenCode (``_rederive_per_model_route``); otherwise
+        # ``result.api_mode`` describes the default host, not this session's endpoint, and the
+        # session's wire stays.
         from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-        if model_derived_api_mode(result.target_provider, result.new_model) is not None and result.api_mode:
+        if opencode_provider_family(result.target_provider) is not None and result.api_mode:
             runtime['api_mode'] = result.api_mode
         api_mode = runtime.get('api_mode') or None
         runtime['api_mode'] = api_mode
@@ -128,10 +127,10 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
         # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
-        runtime.update(credential_pool=None, command=None, args=[],
+        runtime.update(command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),
-                       capabilities=dict(result.runtime_capabilities or {}))
+                       capabilities={})
     runtime.update(provider=result.target_provider, requested_provider=result.target_provider)
     return result.new_model, runtime
 

@@ -10,8 +10,8 @@ The helper maps base URLs to api_modes for two cases:
                                             Zhipu GLM, LiteLLM proxies)
 
 Consolidating the /anthropic detection in this helper (instead of three
-inline ``endswith`` checks spread across _resolve_runtime_from_pool_entry,
-the explicit-provider path, and the api-key-provider path) means every
+inline ``endswith`` checks spread across the explicit-provider path and the
+api-key-provider path) means every
 future update to the detection logic lives in one place.
 """
 

@@ -76,7 +76,7 @@ def test_plugins_discovered_after_auth_import_resolve(tmp_path):
     hermes_home.mkdir()
     plugins_dir = tmp_path / "model-providers"
     # Sorted first: a plugin whose imports drag hermes_cli.auth in mid-discovery
-    # (any plugin importing agent.credential_pool or similar does this).
+    # (any plugin importing a core module that imports it does this).
     _write_plugin(
         plugins_dir,
         "aaa-early-probe",

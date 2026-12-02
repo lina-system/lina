@@ -231,7 +231,7 @@ class GatewayTurnHygieneMixin:
         """Progress-aware inline wait for the detached hygiene compressor. Returns the compressed
         transcript; raises ``HygieneTurnHoldExceeded`` (turn-hold budget) or
         ``asyncio.TimeoutError`` (idle/ceiling/fence cancel) for the caller's handlers. Idle timeout
-        (fence ticks per streamed token) + hard ceiling (moved back by prompt reading) + turn-hold cap."""
+        (fence ticks per streamed token) + hard ceiling + turn-hold cap."""
         from agent.conversation_compression_deadline import effective_ceiling
         from gateway.run import HygieneTurnHoldExceeded, hygiene_wait_should_extend
         fence = attempt.commit_fence

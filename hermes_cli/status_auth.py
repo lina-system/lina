@@ -4,7 +4,6 @@ module object so tests that monkeypatch that module keep working."""
 
 from datetime import datetime, timezone, UTC
 
-from hermes_cli.auth import AuthError
 from hermes_cli.nous_account import (
     format_nous_portal_entitlement_message, get_nous_portal_account_info)
 from hermes_cli.nous_subscription import get_nous_subscription_features
@@ -167,22 +166,6 @@ def _render_apikey_providers(ctx):
     for pname, env_vars in _APIKEY_PROVIDERS.items():
         configured = bool(_status._first_env_value(env_vars))
         _status._row(pname, configured, "configured" if configured else "not configured (run: hermes model)", 16, " ")
-
-    # LM Studio reachability: probe only when it is the active provider so users with foreign
-    # configs see no noise. Auth rejection vs. a silent empty list is the common support case.
-    if _status._effective_provider_label() == "LM Studio":
-        from hermes_cli.models_local import probe_lmstudio_models
-        model_cfg = ctx.config.get("model")
-        base = ((model_cfg.get("base_url") if isinstance(model_cfg, dict) else None)
-                or _status.get_env_value("LM_BASE_URL") or "http://127.0.0.1:1234/v1")
-        try:
-            models = probe_lmstudio_models(api_key=_status.get_env_value("LM_API_KEY") or "",
-                                           base_url=base, timeout=1.5)
-            ok = models is not None
-            msg = f"reachable ({len(models)} model(s)) at {base}" if ok else f"unreachable at {base}"
-        except AuthError:
-            ok, msg = False, "auth rejected — set LM_API_KEY"
-        _status._row("LM Studio", ok, msg, 16, " ")
 
 
 import hermes_cli.status as _status

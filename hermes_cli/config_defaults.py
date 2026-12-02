@@ -28,7 +28,6 @@ DEFAULT_CONFIG = {
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
     "fallback": {"min_switch_reset_seconds": 0},
-    "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).
@@ -250,7 +249,7 @@ DEFAULT_CONFIG = {
         # message isn't served with a skeleton system prompt. On timeout the gate opens and warm-up
         # finishes in the background. 0 = disable warm-up (lazy init).
         "gateway_startup_warmup_timeout": 20,
-        # Stale-stream ceiling (s) for local providers (Ollama, oMLX, llama-cpp) when the base stale
+        # Stale-stream ceiling (s) for local providers (magpie, any loopback server) when the base stale
         # timeout is at its 180s default, so a wedged local server eventually trips the detector
         # instead of hanging forever. Env HERMES_LOCAL_STREAM_STALE_TIMEOUT overrides.
         "local_stream_stale_timeout": 900,
@@ -1288,9 +1287,6 @@ DEFAULT_CONFIG = {
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (falls back to OPENAI_API_KEY)
-        # Wire protocol for delegation.base_url: "chat_completions". Empty = auto-detect from URL;
-        # set explicitly for non-standard endpoints.
-        "api_mode": "",
         # Per-child request settings on every delegation call (all resolution branches). Top-level
         # keys = API kwargs (e.g. service_tier); "extra_body" sub-dict merges into extra_body, e.g.
         # {"extra_body": {"provider": {"sort": "throughput"}}}. Explicit values win OVER
@@ -2539,20 +2535,6 @@ DEFAULT_CONFIG = {
     # write a Hermes ``work:`` block and reject sibling keys. Nested readers include
     # "repos", "sprint", "base", "dev_workflow", "runner_labels", "contract_scopes",
     # "owner_login", "author", "forbidden_patterns", "followup_two_level", "land_merge".
-    # Managed llama.cpp runtime (docs: user-guide/local-models): official binaries, one supervised
-    # llama-server in router mode. No context/VRAM knobs by design.
-    "local_runtime": {
-        # Off = detection-only (Hermes still finds an external llama-server you run).
-        "enabled": False,
-        # Engine versions and every dependent library are pinned by pm/lock.json.
-        # auto = CUDA on NVIDIA, Metal on macOS, Vulkan on other GPUs, else CPU. Explicit:
-        # cuda|metal|vulkan|hip|cpu.
-        "backend": "auto",
-        "models_max": 4,  # Router process: how many models may be resident at once.
-        "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
-        # Extra ports detection probes for an external llama-server (besides 8080).
-        "detect_ports": [],
-    },
     "_config_version": 52,  # Config schema version - bump this when adding new required fields
 }
 
@@ -2586,9 +2568,6 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "NVIDIA_BASE_URL": _prov(
         "NVIDIA NIM base URL override (e.g. http://localhost:8000/v1 for local NIM)",
         "NVIDIA NIM base URL (leave empty for default)", None, password=False),
-    "LM_API_KEY": _prov("LM Studio bearer token for auth-enabled local servers",
-        "LM Studio API key / bearer token", None),
-    "LM_BASE_URL": _base_url("LM Studio"),
     "GLM_API_KEY": _prov("Z.AI / GLM API key (also recognized as ZAI_API_KEY / Z_AI_API_KEY)",
         "Z.AI / GLM API key", "https://z.ai/"),
     "ZAI_API_KEY": _prov("Z.AI API key (alias for GLM_API_KEY)", "Z.AI API key", "https://z.ai/"),

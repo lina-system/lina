@@ -2,7 +2,7 @@
 
 Two launch routes are the same route when the runtime resolver would send them to the same
 endpoint: compare what it resolves (canonical provider, configured named entry, effective
-URL), never raw spellings. ``ollama``/``vllm`` resolve to ``custom``, ``deep-infra`` to
+URL), never raw spellings. ``vllm``/``local`` resolve to ``custom``, ``deep-infra`` to
 ``deepinfra``, and a configured ``providers:``/``custom_providers`` name (or its
 ``custom:<name>`` spelling) to that entry.
 """

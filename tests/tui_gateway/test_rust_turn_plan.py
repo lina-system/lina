@@ -327,26 +327,29 @@ def test_affinity_headers_require_trusted_conversation_value(turn, monkeypatch, 
         assert result is None
 
 
-@pytest.mark.parametrize("change", ["mode", "tools", "url", "headers", "backend", "version", "db"])
+def _move_session_db(session, frame, monkeypatch):
+    session["profile_home"] = str(Path(session["profile_home"]) / "another")
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_session_home", lambda session: Path(session["profile_home"]))
+
+
+_INELIGIBLE_CHANGES = {
+    "tools": lambda session, frame, mp: session["agent"].tools.append(
+        {"type": "function", "function": {"name": "terminal"}}),
+    "url": lambda session, frame, mp: setattr(session["agent"], "base_url", "https://model.example/v1?api_key=synthetic"),
+    "headers": lambda session, frame, mp: session["agent"]._client_kwargs.update(
+        default_headers={"X-Token": "synthetic"}),
+    "backend": lambda session, frame, mp: mp.setattr(
+        "tools.file_tools._get_file_ops", lambda key: SimpleNamespace(env=SimpleNamespace(is_local=True))),
+    "version": lambda session, frame, mp: frame.update(history_version=2),
+    "db": _move_session_db,
+}
+
+
+@pytest.mark.parametrize("change", list(_INELIGIBLE_CHANGES))
 def test_ineligible_routes_leave_frame_unstaged(turn, monkeypatch, change):
     session, frame, _ = turn
-    agent = session["agent"]
-    if change == "mode":
-        agent.api_mode = "plugin_dialect"  # a provider plugin's own registered transport
-    elif change == "tools":
-        agent.tools.append({"type": "function", "function": {"name": "terminal"}})
-    elif change == "url":
-        agent.base_url = "https://model.example/v1?api_key=synthetic"
-    elif change == "headers":
-        agent._client_kwargs["default_headers"] = {"X-Token": "synthetic"}
-    elif change == "backend":
-        monkeypatch.setattr("tools.file_tools._get_file_ops", lambda key: SimpleNamespace(env=SimpleNamespace(is_local=True)))
-    elif change == "version":
-        frame["history_version"] = 2
-    elif change == "db":
-        session["profile_home"] = str(Path(session["profile_home"]) / "another")
-        from tui_gateway import server
-        monkeypatch.setattr(server, "_session_home", lambda session: Path(session["profile_home"]))
+    _INELIGIBLE_CHANGES[change](session, frame, monkeypatch)
     original = copy.deepcopy(frame)
 
     assert prepare_rust_turn("runtime", session, frame) is None

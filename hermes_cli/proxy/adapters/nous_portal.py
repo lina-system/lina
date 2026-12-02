@@ -15,7 +15,6 @@ from hermes_cli.auth import (
     _is_terminal_nous_refresh_error,
     _nous_inference_env_override,
     _quarantine_nous_oauth_state,
-    _quarantine_nous_pool_entries,
     _save_auth_store,
     _validate_nous_inference_url_from_network,
     _write_shared_nous_state,
@@ -82,7 +81,7 @@ class NousPortalAdapter(UpstreamAdapter):
             except Exception as exc:
                 if isinstance(exc, AuthError) and _is_terminal_nous_refresh_error(exc):
                     _quarantine_nous_oauth_state(state, exc, reason="proxy_refresh_failure")
-                    self._save_state(state, quarantine_error=exc, quarantine_reason="proxy_refresh_failure")
+                    self._save_state(state)
                 raise RuntimeError(f"Failed to refresh Nous Portal credentials: {exc}") from exc
             runtime_key = refreshed.get("api_key")
             if not runtime_key:
@@ -113,18 +112,10 @@ class NousPortalAdapter(UpstreamAdapter):
         state = (store.get("providers") or {}).get("nous")
         return dict(state) if isinstance(state, dict) else None
 
-    def _save_state(
-        self,
-        state: dict[str, Any],
-        *,
-        quarantine_error: Optional[AuthError] = None,
-        quarantine_reason: Optional[str] = None,
-    ) -> None:
+    def _save_state(self, state: dict[str, Any]) -> None:
         try:
             with _auth_store_lock():
                 store = _load_auth_store()
-                if quarantine_error is not None and quarantine_reason:
-                    _quarantine_nous_pool_entries(store, quarantine_error, reason=quarantine_reason)
                 providers = store.setdefault("providers", {})
                 providers["nous"] = state
                 _save_auth_store(store)

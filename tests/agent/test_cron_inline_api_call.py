@@ -46,10 +46,6 @@ def test_should_use_direct_api_call_only_for_cron_openai_wire():
     assert should_use_direct_api_call(_make_agent(platform="telegram")) is False
     assert should_use_direct_api_call(_make_agent(platform=None)) is False
 
-    anthropic = _make_agent(platform="cron")
-    anthropic.api_mode = "plugin_dialect"
-    assert should_use_direct_api_call(anthropic) is False
-
     moa = _make_agent(platform="cron")
     moa.provider = "moa"
     assert should_use_direct_api_call(moa) is False

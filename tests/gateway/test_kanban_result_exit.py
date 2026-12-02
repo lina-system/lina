@@ -55,11 +55,9 @@ def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result
 
 def _credential_failures():
     from hermes_cli.auth import AuthError
-    from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE
     wrapped = RuntimeError("agent init failed")
     wrapped.__cause__ = AuthError("refresh revoked", provider="nous", relogin_required=True)
     return [
-        (AuthError("quota", provider="qwen-oauth", code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
         (AuthError("relogin", provider="nous", relogin_required=True), kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE),
         (wrapped, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE),
         (RuntimeError("unknown startup failure"), 1),
@@ -69,7 +67,7 @@ def _credential_failures():
 @pytest.mark.parametrize("error, expected", _credential_failures())
 def test_managed_start_failure_books_the_one_shot_credential_exit(tmp_path, monkeypatch, error, expected):
     """Credentials that fail before any turn (agent construction) keep the one-shot CLI's mapping:
-    a quota wall is EX_TEMPFAIL, an explicit re-login is EX_CONFIG, anything else stays 1."""
+    an explicit re-login is EX_CONFIG, anything else stays 1."""
     path, context = _bound_claim(tmp_path, monkeypatch)
     frame = {"policy": {"kanban_json": json.dumps(context)}}
 

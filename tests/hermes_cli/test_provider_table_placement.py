@@ -85,7 +85,6 @@ def test_provider_overlay_defines_the_models_dev_keyed_provider(monkeypatch):
     pdef = prov.get_provider("zz-acp-agent")
     assert (pdef.id, pdef.name, pdef.transport, pdef.base_url, pdef.base_url_env_var, pdef.source) == (
         "zz-acp", "ZZ ACP", "openai_chat", "acp://zz", "ZZ_ACP_BASE_URL", "hermes")
-    assert prov.determine_api_mode("zz-acp") == "chat_completions"
     assert "zz-acp" in prov.hermes_overlays() and "zz-plain" not in prov.hermes_overlays()
 
 

@@ -11,12 +11,11 @@ wire with an invalid array.  See #58755 (follow-up).
 
 import pytest
 
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions
-    return get_transport("chat_completions")
+    return ChatCompletionsTransport()
 
 class TestEmptyToolCallsStripping:
     """Assistant messages with empty/invalid tool_calls must be normalized."""

@@ -386,41 +386,9 @@ def test_frozen_route_keeps_its_endpoint_after_live_config_edit(tmp_path, monkey
     assert (runtime['base_url'], runtime['api_key']) == ('http://127.0.0.1:1/v1', 'sk-frozen-endpoint-one')
 
 
-def test_frozen_bare_custom_route_keeps_its_endpoint_pool_and_launch_key_wins(tmp_path, monkeypatch):
-    """The frozen ``model.api_key`` is config, not a launch key: a URL-matched credential pool still
-    serves the frozen endpoint (refresh/rotation on 401/429), while a bound launch key wins (R2-M1)."""
-    import json
-    from types import SimpleNamespace
-    from gateway.session_policy import build_policy, bind_launch_key
-    from gateway.run_turn_prepare import GatewayTurnPrepareMixin
-    from hermes_cli.config_effective import load_user_config_effective
-    home = tmp_path / 'home'
-    home.mkdir()
-    monkeypatch.setenv('HERMES_HOME', str(home))
-    url = 'http://127.0.0.1:1/v1'
-    (home / 'config.yaml').write_text(json.dumps(
-        {'model': {'provider': 'custom', 'base_url': url, 'api_key': 'sk-frozen-config', 'default': 'm'}}))
-    pool = object()
-    monkeypatch.setattr('hermes_cli.runtime_provider._try_resolve_from_custom_pool', lambda base_url, *a, **k: {
-        'provider': 'custom', 'api_mode': 'chat_completions', 'base_url': base_url, 'api_key': 'sk-pooled',
-        'source': 'pool:custom', 'credential_pool': pool} if base_url.rstrip('/') == url else None)
-    authority = SimpleNamespace(instance_id='i', epoch=1, profile_id='p', db=None)
-    runner = SimpleNamespace(session_authority=authority)
-    runtimes = []
-    for sid, launch in (('config-keyed', None), ('launch-keyed', 'sk-launch-explicit')):
-        private = {}
-        params = {'cwd': str(tmp_path), 'model': 'm'} | ({'api_key': launch} if launch else {})
-        policy = build_policy(params, load_user_config_effective(home / 'config.yaml'), private_secrets=private)
-        policy = bind_launch_key(authority, sid, policy, launch, config_secrets=private)
-        monkeypatch.setattr('gateway.session_policy.policy_for_source', lambda runner, source, p=policy: p)
-        runtimes.append(GatewayTurnPrepareMixin._resolve_session_agent_runtime(runner, source=SimpleNamespace())[1])
-    assert (runtimes[0]['base_url'], runtimes[0]['credential_pool']) == (url, pool)
-    assert (runtimes[1]['api_key'], runtimes[1]['credential_pool']) == ('sk-launch-explicit', None)
-
-
 def _frozen_fixture_routes(tmp_path, monkeypatch, *launches):
-    """Freeze ``custom_providers: Fixture`` at endpoint A with a pool-only key in auth.json, freeze one
-    route per launch ``base_url``, then edit the LIVE entry to endpoint B; return each route's runtime."""
+    """Freeze ``custom_providers: Fixture`` at endpoint A, freeze one route per launch ``base_url``,
+    then edit the LIVE entry to endpoint B; return each route's runtime."""
     import json
     from types import SimpleNamespace
     from gateway.session_policy import build_policy, bind_launch_key
@@ -434,9 +402,6 @@ def _frozen_fixture_routes(tmp_path, monkeypatch, *launches):
         (home / 'config.yaml').write_text(json.dumps({'model': {'provider': 'fixture', 'default': 'm'},
                                                       'custom_providers': [{'name': 'Fixture', 'base_url': url}]}))
     write('https://a.fixture.example/v1')
-    (home / 'auth.json').write_text(json.dumps({'version': 1, 'providers': {}, 'credential_pool': {'custom:fixture': [
-        {'id': 'k1', 'label': 'a', 'auth_type': 'api_key', 'priority': 0, 'source': 'manual',
-         'access_token': 'sk-pool-key-for-endpoint-a'}]}}))
     authority = SimpleNamespace(instance_id='i', epoch=1, profile_id='p', db=None)
     policies = []
     for n, url in enumerate(launches):
@@ -453,20 +418,16 @@ def _frozen_fixture_routes(tmp_path, monkeypatch, *launches):
     return runtimes
 
 
-def test_frozen_named_route_keeps_its_pool_after_live_endpoint_edit(tmp_path, monkeypatch):
-    """A frozen named route stays on endpoint A after the live entry moves to B; A's pool key goes
-    with it (the pool-key lookup reads the FROZEN entry, not live config) instead of no-key-required."""
+def test_frozen_named_route_keeps_its_endpoint_after_live_endpoint_edit(tmp_path, monkeypatch):
+    """A frozen named route stays on endpoint A after the live entry moves to B."""
     (runtime,) = _frozen_fixture_routes(tmp_path, monkeypatch, None)
-    assert (runtime['base_url'], runtime['api_key']) == ('https://a.fixture.example/v1', 'sk-pool-key-for-endpoint-a')
-    assert runtime['credential_pool'] is not None
+    assert runtime['base_url'] == 'https://a.fixture.example/v1'
 
 
-def test_frozen_launch_url_override_never_borrows_the_named_pool(tmp_path, monkeypatch):
-    """R2-M1 under a frozen route: a launch ``base_url`` B for the provider frozen at A never borrows
-    A's pool key, even after the live entry is edited to B."""
+def test_frozen_launch_url_override_wins_over_the_named_route(tmp_path, monkeypatch):
+    """R2-M1 under a frozen route: a launch ``base_url`` B for the provider frozen at A runs on B."""
     (runtime,) = _frozen_fixture_routes(tmp_path, monkeypatch, 'https://b.fixture.example/v1')
     assert runtime['base_url'] == 'https://b.fixture.example/v1'
-    assert (runtime['api_key'], runtime['credential_pool']) == ('no-key-required', None)
 
 
 def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):

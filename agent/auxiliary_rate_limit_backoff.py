@@ -15,7 +15,7 @@ from agent import retry_utils
 
 logger = logging.getLogger(__name__)
 
-# One same-credential retry, then credential-pool rotation and the provider fallback chain take over.
+# One same-credential retry, then the provider fallback chain takes over.
 RATE_LIMIT_RETRIES = 1
 # Jittered exponential backoff (seconds): 1-1.5 before the first retry, doubling up to the cap.
 RATE_LIMIT_BACKOFF_BASE = 1.0

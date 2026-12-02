@@ -38,7 +38,7 @@ def _terminal_login(monkeypatch):
 
 def _auth_add(monkeypatch):
     from hermes_cli import auth_commands
-    auth_commands._add_nous_oauth_credential(SimpleNamespace(label=None, timeout=None, no_browser=True), "nous")
+    auth_commands._nous_oauth_login(SimpleNamespace(timeout=None, no_browser=True))
 
 
 def _step_up(monkeypatch):

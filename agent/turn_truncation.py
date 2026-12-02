@@ -26,7 +26,6 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
 
-_CONTINUABLE_MODES = {"chat_completions"}
 _THINK_TAG_RE = re.compile(r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>', re.IGNORECASE)
 _TRUNCATED_FINAL = site_copy("truncated")
 _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
@@ -139,7 +138,7 @@ _WINDOW_FILLED = (
     "⚠️ **Context window full.** The prompt used {prompt:,} of this model's {ctx:,}-token "
     "context window, leaving no room to answer in. This is a context-window limit, not an "
     "output-length limit.\n\nTo fix this:\n→ Compress the conversation with `/compress` or start "
-    "a new session\n→ Or raise the model's context window (e.g. Ollama `num_ctx`)"
+    "a new session\n→ Or raise the model's context window on its server"
 )
 
 
@@ -156,8 +155,9 @@ def _prompt_filled_window(agent: Any, response: Any) -> Optional[tuple[int, int]
 
 
 def normalize_response_for_agent(agent: Any, response: Any) -> Any:
-    """One OpenAI-style message from the active transport."""
-    return agent._get_transport().normalize_response(response)
+    """One OpenAI-style message from the chat-completions transport."""
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    return ChatCompletionsTransport().normalize_response(response)
 
 
 def partial_result(
@@ -507,14 +507,13 @@ def recover_from_truncation(
         agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
         return st.end_turn(user_response, error)
 
-    if agent.api_mode in _CONTINUABLE_MODES:
-        cf = _content_filter_fallback(st, _retry)
-        if cf is not None:
-            return cf
-        if _trunc_msg is not None:
-            if not _trunc_has_tool_calls:
-                return _continue_text(st, _retry, _trunc_msg)
-            return _retry_truncated_tool_call(st, api_kwargs)
+    cf = _content_filter_fallback(st, _retry)
+    if cf is not None:
+        return cf
+    if _trunc_msg is not None:
+        if not _trunc_has_tool_calls:
+            return _continue_text(st, _retry, _trunc_msg)
+        return _retry_truncated_tool_call(st, api_kwargs)
 
     if len(messages) > 1:
         agent._vprint(f"{agent.log_prefix}   ⏪ Rolling back to last complete assistant turn", diagnostic=True)

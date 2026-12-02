@@ -11,8 +11,7 @@ configuring that platform, so they materialize only names with *activation evide
   ``gateway.<name>``, or a legacy ``gateway.json`` row) — including a sibling block a plugin
   registers under another name;
 * an env var (process env, the profile ``.env``, or the active secret scope) under the platform's
-  prefix (``TELEGRAM_*``) or named in its manifest ``requires_env``;
-* a credential-pool record for it in the profile ``auth.json``.
+  prefix (``TELEGRAM_*``) or named in its manifest ``requires_env``.
 
 The rule over-approximates on purpose: a false positive costs one import, a false negative would
 leave a configured platform down. Any lookup by name (``platform_registry.get``) still imports a
@@ -62,20 +61,6 @@ def _env_names(home: Optional[Path]) -> set[str]:
     return names
 
 
-def _credential_pool_names(home: Optional[Path]) -> set[str]:
-    if home is None:
-        return set()
-    try:
-        with open(home / "auth.json", encoding="utf-8-sig") as handle:
-            pool = (json.load(handle) or {}).get("credential_pool") or {}
-        return {str(k) for k in pool} if isinstance(pool, dict) else set()
-    except FileNotFoundError:
-        return set()
-    except Exception:
-        logger.debug("platform activation: auth.json unreadable", exc_info=True)
-        return set()
-
-
 def _matches(name: str, candidates: Iterable[str]) -> bool:
     lowered = name.lower()
     return any(c.lower() == lowered or c.lower().startswith(lowered + "_") for c in candidates)
@@ -89,7 +74,7 @@ def _legacy_gateway_json_names(home: Path) -> set[str]:
     except FileNotFoundError:
         return set()
     except (OSError, ValueError, AttributeError):
-        # Unreadable or not a {"platforms": {...}} document: the YAML/env/pool evidence still applies.
+        # Unreadable or not a {"platforms": {...}} document: the YAML/env evidence still applies.
         logger.debug("platform activation: gateway.json unreadable", exc_info=True)
         return set()
 
@@ -118,10 +103,8 @@ def activation_predicate(
         blocks |= _legacy_gateway_json_names(home)
     env = _env_names(home)
     upper_env = {e.upper() for e in env}
-    pools = _credential_pool_names(home)
-
     def has_evidence(name: str) -> bool:
-        if _matches(name, blocks) or _matches(name, pools):
+        if _matches(name, blocks):
             return True
         prefix = name.upper().replace("-", "_") + "_"
         if any(e.startswith(prefix) for e in upper_env):

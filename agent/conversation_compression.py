@@ -510,20 +510,6 @@ class CompressionCommitFence:
             raise ValueError("compression deadline must be positive")
         self._deadline = deadline
 
-    def extend_deadline(self, seconds: float) -> bool:
-        """Push the armed deadline back by *seconds* (time llama-server spent reading the prompt). A cancelled
-        attempt or a passed deadline stays final, so a late progress chunk can't revive it; while a commit or a
-        cancellation holds the lock there is nothing to extend."""
-        if seconds <= 0 or not self._lock.acquire(blocking=False):
-            return False
-        try:
-            alive = self._deadline is not None and self._deadline > time.monotonic() and not self.is_cancelled
-            if alive:
-                self._deadline += seconds
-            return alive
-        finally:
-            self._lock.release()
-
     def touch_progress(self) -> None:
         """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
         self._last_progress = time.monotonic()
@@ -1065,7 +1051,7 @@ def _await_worker_within_budget(
 ) -> tuple[bool, Any]:
     """Poll ``future`` under the idle budget + ceiling; ``(True, result)`` when it settled."""
     while True:
-        # The fence deadline moves: prompt reading on llama-server pushes it back.
+        # Re-read every slice: the fence deadline may be armed after the wait started.
         remaining_ceiling = (fence.deadline_monotonic or wait_started + ceiling) - time.monotonic()
         if remaining_ceiling <= 0:
             return False, None
@@ -2958,7 +2944,7 @@ def _run_summary_dispatch(
     from agent.conversation_compression_deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
-    # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
+    # ceiling; share the host deadline so orphans stop with it.
     # A LATE successful summary must not undo the host's timeout cooldown: the
     # compressor checks cancellation before clearing; removed in finally (no leak).
     if commit_fence is not None:

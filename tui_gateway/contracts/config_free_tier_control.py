@@ -141,8 +141,6 @@ class SetupRuntimeCheckResult(Result):
     model: str | None = None
     source: str | None = None
     error: str | None = None
-    #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
-    error_code: str | None = None
     free_tier_route: bool | None = None
     profile: str | None = None
 
@@ -479,15 +477,6 @@ class ModelCapabilities(Result):
     can_disable_reasoning: bool | None = None
 
 
-class ProviderLimit(Result):
-    """``hermes_cli/inventory.py::_apply_limits`` — ``account``: the whole login is rate-limited until
-    ``resets_at`` (ISO, absent when unknown); ``models``: only these models are, each until its time."""
-
-    scope: Literal["account", "models"]
-    resets_at: str | None = None
-    models: dict[str, str] | None = None
-
-
 class ProviderUsageWindow(Result):
     """One subscription usage window (``agent/account_usage.py::AccountUsageWindow``): e.g. the 5-hour
     session or the weekly cap, with how much of it is spent and when it rolls over (ISO).
@@ -502,37 +491,10 @@ class ProviderUsageWindow(Result):
     scope: Literal["account", "model"] = "account"
 
 
-class ProviderUsageAccount(Result):
-    """One account of a provider's credential pool (``hermes_cli/inventory.py::_pool_usage_accounts``).
-    ``id`` is a stable non-secret account identity (never a key or URL); ``label`` may be empty (UI
-    falls back to a localized "Account N"). ``windows`` is empty while the account's usage is not
-    yet known — state carries the meaning, never a fabricated gauge.
-
-    ``state``: ``ready`` — live quota below the cap (numeric windows present); ``limited`` — a live
-    credential-wide cooldown or exhausted account-scoped quota windows; ``unknown`` — no live
-    numeric windows (failed/empty fetch, stale snapshot, provider without a usage API);
-    ``unavailable`` — DEAD auth row (kept visible, never a quota row).
-
-    ``resets_at``: for a limited account, the LATEST of its exhausted account-scoped windows (or a
-    live cooldown when later); ``None`` when unknown (the frontend renders its own advisory, e.g.
-    the earliest limited sibling)."""
-
-    id: str
-    label: str = ""
-    windows: list[ProviderUsageWindow] = Field(default_factory=list)
-    state: Literal["ready", "limited", "unknown", "unavailable"]
-    resets_at: str | None = None
-
-
 class ProviderUsage(Result):
-    """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
-
-    Multi-entry credential pools carry ``accounts`` (one row per account; the legacy ``windows``
-    stays EMPTY there — a provider-wide percentage across different logins would be fabricated).
-    Single-account providers keep the legacy ``windows`` gauge."""
+    """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache."""
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
-    accounts: list[ProviderUsageAccount] | None = None
 
 
 class ModelOptionProvider(OpenModel):
@@ -563,7 +525,6 @@ class ModelOptionProvider(OpenModel):
     plan_usage: PlanUsage | None = None
     # Usage-window plans only: the gateway's per-plan word per model (free / low / medium / top_tier).
     usage_levels: dict[str, str] | None = None
-    limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
 
 

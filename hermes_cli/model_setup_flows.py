@@ -506,19 +506,6 @@ def _select_zai_endpoint(current_base: str) -> str:
     return override.rstrip("/")
 
 
-def _lmstudio_models(pconfig, curated, api_key, base_url):
-    """LM Studio: live /api/v1/models probe only."""
-    from hermes_cli.auth import AuthError
-    from hermes_cli.models_local import fetch_lmstudio_models
-    try:
-        model_list = fetch_lmstudio_models(api_key=api_key, base_url=base_url)
-    except AuthError as exc:
-        _say(f"  LM Studio rejected the request: {exc}", "  Set LM_API_KEY (or update it) to match the server's bearer token.")
-        model_list = []
-    _report_live_models(model_list, "LM Studio")
-    return model_list
-
-
 def _ollama_cloud_models(pconfig, curated, api_key, base_url):
     """Ollama Cloud: forced live refresh so newly released models appear the moment the user
     enters their key, not when the disk cache TTL expires."""
@@ -545,7 +532,6 @@ def _novita_models(pconfig, curated, api_key, base_url):
 
 # provider id -> (pconfig, curated, api_key_for_probe, effective_base) -> model list
 _SPECIAL_MODEL_LISTS = {
-    "lmstudio": _lmstudio_models,
     "ollama-cloud": _ollama_cloud_models,
     "novita": _novita_models}
 
@@ -677,10 +663,7 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
         _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
              f"  {missing.code if missing else status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
         return None
-    from agent.credential_pool import load_pool
-    entry = load_pool(provider_id).select()
-    base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""
-    return str(base_url), (entry.runtime_api_key if entry else "") or ""
+    return str(status.get("base_url") or profile.base_url or ""), ""
 
 
 _PLUGIN_FLOW_CREDENTIALS = {

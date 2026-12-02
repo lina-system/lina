@@ -7,7 +7,6 @@ Covers:
 
 from __future__ import annotations
 
-from tests.agent.metadata_transport import metadata_transport
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -64,10 +63,10 @@ class TestOllamaApiShowCaching:
 class TestDetectLocalServerTypeCache:
     """#29988: detect_local_server_type memoized with a bounded TTL."""
 
-    def _get_client(self, server_type="ollama"):
-        ollama_resp = MagicMock()
-        ollama_resp.status_code = 200
-        ollama_resp.json.return_value = {"models": []}
+    def _get_client(self):
+        vllm_resp = MagicMock()
+        vllm_resp.status_code = 200
+        vllm_resp.json.return_value = {"version": "0.9.0"}
         miss = MagicMock()
         miss.status_code = 404
 
@@ -76,8 +75,8 @@ class TestDetectLocalServerTypeCache:
         client.__exit__ = MagicMock(return_value=False)
 
         def _get(url, *a, **k):
-            if url.endswith("/api/tags"):
-                return ollama_resp
+            if url.endswith("/version"):
+                return vllm_resp
             return miss
 
         client.get.side_effect = _get
@@ -85,7 +84,7 @@ class TestDetectLocalServerTypeCache:
 
 
     def test_ttl_expiry_allows_server_swap_redetection(self):
-        """Stopping Ollama and starting LM Studio on the same port must be
+        """Stopping vLLM and starting another server on the same port must be
         re-detected once the TTL lapses — the cache is bounded, not
         process-lifetime."""
         from agent import model_metadata
@@ -94,7 +93,7 @@ class TestDetectLocalServerTypeCache:
 
         client = self._get_client()
         with patch("httpx.Client", return_value=client):
-            assert detect_local_server_type("http://127.0.0.1:11434") == "ollama"
+            assert detect_local_server_type("http://127.0.0.1:8000") == "vllm"
 
         # Age the entry past the TTL, then swap the backend behind the URL.
         ((key, (val, _ts)),) = list(model_metadata._endpoint_probe_path_cache.items())
@@ -115,22 +114,12 @@ class TestDetectLocalServerTypeCache:
                     )
             _disk.write_text(_json.dumps(_data), encoding="utf-8")
 
-        lmstudio_resp = MagicMock()
-        lmstudio_resp.status_code = 200
-        lmstudio_resp.json.return_value = {"data": []}
         swap_client = MagicMock()
         swap_client.__enter__ = lambda s: swap_client
         swap_client.__exit__ = MagicMock(return_value=False)
-
-        def _get(url, *a, **k):
-            if url.endswith("/api/v1/models"):
-                return lmstudio_resp
-            miss = MagicMock(); miss.status_code = 404
-            return miss
-
-        swap_client.get.side_effect = _get
+        swap_client.get.return_value = MagicMock(status_code=404)
         with patch("httpx.Client", return_value=swap_client):
-            assert detect_local_server_type("http://127.0.0.1:11434") == "lm-studio"
+            assert detect_local_server_type("http://127.0.0.1:8000") is None
 
 
 class TestLocalhostIPv4SiblingSites:
@@ -158,25 +147,24 @@ class TestLocalhostIPv4SiblingSites:
 
         assert client.post.call_args[0][0].startswith("http://127.0.0.1:11434")
 
-    @pytest.mark.parametrize("llamacpp", [False, True])
-    def test_endpoint_and_props_followup_use_ipv4(self, metadata_transport, llamacpp):
+    def test_endpoint_metadata_uses_ipv4(self, monkeypatch):
         import httpx
         from agent import model_metadata as mm
 
         mm._endpoint_model_metadata_cache.clear()
         mm._endpoint_model_metadata_cache_time.clear()
-        responses, requests = metadata_transport
-        models = [{"id": "llama-3-8b", "owned_by": "llamacpp"}] if llamacpp else []
-        responses.extend([
-            httpx.Response(200, json={"data": models}),
-            httpx.Response(200, json={"default_generation_settings": {"n_ctx": 32768}, "model_alias": "llama-3-8b"}),
-        ])
-        result = mm.fetch_endpoint_model_metadata("http://localhost:8000/v1", force_refresh=True)
-        assert len(requests) == (2 if llamacpp else 1)
-        assert all(request.url.host == "127.0.0.1" for request in requests)
-        if llamacpp:
-            assert requests[1].url.path == "/v1/props"
-            assert result["llama-3-8b"]["context_length"] == 32768
+        requests = []
+        real_client = httpx.Client
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, json={"data": []})
+
+        monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+        monkeypatch.setattr(mm, "detect_local_server_type", lambda *a, **kw: None)
+        mm.fetch_endpoint_model_metadata("http://localhost:8000/v1", force_refresh=True)
+        assert len(requests) == 1
+        assert requests[0].url.host == "127.0.0.1"
 
 
 class TestContextCacheKeyNormalization:

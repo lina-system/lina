@@ -2,7 +2,7 @@
 
 Its budget is 16 tokens for one word. A reasoning model left to think spends the whole budget on
 reasoning and returns nothing: a press reviewer's local Qwen 27B returned 45 empty verdicts out of
-45. With thinking off, the managed llama-server answers ``APPROVE`` in 4 tokens. An operator who
+45. With thinking off, the local server answers ``APPROVE`` in 4 tokens. An operator who
 set ``auxiliary.approval.reasoning_effort`` keeps that setting.
 """
 
@@ -13,7 +13,7 @@ import pytest
 from agent import auxiliary_client
 from tools.approval_smart import _smart_approve
 
-LOCAL = "http://127.0.0.1:18434/v1"
+LOCAL = "http://127.0.0.1:8080/v1"
 
 
 def _reply(text):
@@ -21,7 +21,7 @@ def _reply(text):
 
 
 def _verdict_wire(task_config):
-    """The request the guardian's verdict call puts on the wire to a local llama-server."""
+    """The request the guardian's verdict call puts on the wire to a local server."""
     with patch("agent.auxiliary_task_config._get_auxiliary_task_config", return_value=task_config), \
             patch.object(auxiliary_client, "_get_auxiliary_task_config", return_value=task_config), \
             patch("agent.auxiliary_client.call_llm", return_value=_reply("APPROVE")) as call_llm:

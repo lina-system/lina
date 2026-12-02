@@ -1,8 +1,7 @@
 """Validate a requested ``/model`` value against the active provider's catalog.
 
 Split out of ``hermes_cli.models``. Catalog fetchers defined in ``hermes_cli.models`` are looked up
-there at call time (``_m.<name>``) so ``patch("hermes_cli.models.<name>")`` mocks keep intercepting;
-local-server probes are looked up on ``hermes_cli.models_local`` (``_ml.<name>``) the same way.
+there at call time (``_m.<name>``) so ``patch("hermes_cli.models.<name>")`` mocks keep intercepting.
 
 Every provider branch returns a verdict dict (see :func:`_verdict`) or ``None`` for "not decided
 here — keep walking the ladder". The ladder ORDER is behavior (see ``_LADDER``).
@@ -97,11 +96,10 @@ def _match_in_catalog(
 class _Request:
     requested: str
     lookup: str                 # id used for catalog membership (profile-normalized / preset base)
-    provider: Optional[str]     # raw caller value (Ollama checks look at this, not ``normalized``)
+    provider: Optional[str]     # raw caller value, before normalization
     normalized: str
     api_key: Optional[str]
     base_url: Optional[str]
-    api_mode: Optional[str]
     headers: Optional[dict[str, str]]
 
 
@@ -130,7 +128,7 @@ def _reject_whitespace(req: _Request) -> Optional[dict[str, Any]]:
 
 
 _SELF_HOSTED_PROVIDERS = frozenset({
-    "lmstudio", "ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp",
+    "local", "vllm",
 })
 
 
@@ -279,82 +277,6 @@ def _parse_openrouter_preset(req: _Request) -> Optional[dict[str, Any]]:
     return None
 
 
-def _validate_lmstudio(req: _Request) -> dict[str, Any]:
-    from hermes_cli import models_local as _ml
-    from hermes_cli.auth import AuthError
-
-    # probe_lmstudio_models distinguishes None (unreachable / malformed) from [] (reachable,
-    # nothing chat-capable loaded); fetch_lmstudio_models collapses both to [].
-    try:
-        models = _ml.probe_lmstudio_models(api_key=req.api_key, base_url=req.base_url)
-    except AuthError as exc:
-        return _reject(f"{exc} Set `LM_API_KEY` (or update it) to match the server's bearer token.")
-    if models is None:
-        return _reject(f"Could not reach LM Studio's `/api/v1/models` to validate `{req.requested}`.")
-    if not models:
-        return _reject("LM Studio is reachable but no chat-capable models are loaded. "
-                       f"Load `{req.requested}` in LM Studio (Developer tab → Load Model) and try again.")
-    if req.lookup in set(models):
-        return _accept()
-    return _reject(f"Model `{req.requested}` was not found in LM Studio's model listing.")
-
-
-def _ollama_probe_headers(req: _Request) -> dict[str, str]:
-    """Headers for the Ollama native probe. Configured ``providers.ollama.extra_headers`` apply only
-    when the probed endpoint is the configured one (never leak them to a different host). Caller
-    headers win; a caller ``api_key`` becomes the Authorization header unless the caller sent one."""
-    from hermes_cli import models as _m
-    from hermes_cli import models_local as _ml
-    from hermes_cli.models_local import _configured_ollama_base_url, _drop_authorization
-
-    configured_base = _configured_ollama_base_url()
-    configured_allowed = not configured_base or _ml._same_ollama_native_root(req.base_url or "", configured_base)
-    configured = _m._get_ollama_native_headers(req.base_url, api_key=req.api_key) if configured_allowed else {}
-    if req.headers is None:
-        return configured
-    out = dict(configured)
-    _drop_authorization(out)
-    out.update(req.headers)
-    if req.api_key and not any(key.lower() == "authorization" for key in req.headers):
-        _drop_authorization(out)
-        out["Authorization"] = f"Bearer {req.api_key}"
-    return out
-
-
-def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
-    """Runs for EVERY provider: the native ``/api/tags`` catalog is used whenever the endpoint
-    looks like a local Ollama server. Also resolves ``base_url`` for the raw ``ollama`` provider,
-    which later branches (custom) rely on."""
-    from hermes_cli import models as _m
-    from hermes_cli import models_local as _ml
-
-    if str(req.provider or "").strip().lower() == "ollama" and not req.base_url:
-        req.base_url = _m._get_ollama_base_url()
-    headers = _ollama_probe_headers(req)
-    if not _ml.should_use_ollama_native_catalog(req.provider, req.base_url, headers=headers):
-        return None
-    models = _ml.probe_ollama_local_models(req.base_url, headers=headers)
-    if models is None:
-        # A failed native probe is not authoritative; fall back to the OpenAI-compatible catalog.
-        models = _m.probe_api_models(
-            req.api_key, _ml._normalize_openai_base_url(req.base_url), request_headers=headers,
-        ).get("models")
-    if models is None:
-        return _soft_accept(
-            f"Note: could not reach this Ollama endpoint's `/api/tags` model listing to validate `{req.requested}`. "
-            "Hermes will save the model name, but local Ollama model discovery could not verify it."
-        )
-    match = _match_in_catalog(req.lookup, models, suggest_label="Similar local Ollama models")
-    if match.exact:
-        return _accept()
-    empty_hint = " No models are currently listed by `/api/tags`." if not models else ""
-    return _soft_accept(
-        f"Note: `{req.requested}` was not found in this Ollama endpoint's `/api/tags` model listing."
-        f"{empty_hint} It may still work if the server supports hidden or aliased models."
-        f"{match.suggestion_text}"
-    )
-
-
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
@@ -377,17 +299,13 @@ def _validate_custom(req: _Request) -> dict[str, Any]:
 
     # Many OpenAI-compatible proxies (DashScope coding plan, Cline, MiniMax) never implement
     # GET /models; /chat/completions works fine. Rejecting the switch here bricked `/model` for
-    # them (#12220), so chat mode persists the name unverified.
-    accepted = req.api_mode == "chat_completions"
-    message = f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
-    if accepted:
-        message += (f"`{req.requested}` was accepted without verification — if this endpoint does not "
-                    "serve it, inference will fail; check the provider's model catalog or the model name.")
-    else:
-        message += f"`{req.requested}` was not saved; the endpoint should expose `/models` for verification."
+    # them (#12220), so the name persists unverified.
+    message = (f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
+               f"`{req.requested}` was accepted without verification — if this endpoint does not "
+               "serve it, inference will fail; check the provider's model catalog or the model name.")
     if probe.get("suggested_base_url"):
         message += f"\n  If this server expects `/v1`, try base URL: `{probe.get('suggested_base_url')}`"
-    return _verdict(accepted, True, False, message)
+    return _verdict(True, True, False, message)
 
 
 def _static_catalog(normalized: str) -> list[str]:
@@ -461,26 +379,6 @@ def _nous_portal_recommended_names() -> set[str]:
         }
     except Exception:
         return set()
-
-
-def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
-    """The managed llama.cpp runtime: the staged library on disk is the source of truth, not the
-    live listing. The router's model list is spawn-only (a GGUF landed after its start is
-    invisible to GET /models until a bounce), so validating a freshly downloaded model against
-    the live listing rejects the very file the user just staged — the Local Models "Use" flow
-    and the composer picker could never succeed for a non-catalog model. A staged id accepts
-    (case-insensitive: typing matches the file name, the router registers the preset id);
-    anything else falls through to the live listing, which stays authoritative for ids that
-    were never downloaded here."""
-    from hermes_cli.local_runtime.bootstrap import staged_model_ids
-
-    staged = {sid.lower() for sid in staged_model_ids()}
-    if req.lookup.strip().lower() in staged:
-        return _accept_with_note(
-            f"Note: `{req.requested}` was not found in the live /v1/models listing "
-            "but is downloaded in the managed local-models library — accepted."
-        )
-    return None
 
 
 def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[list[str], bool]:
@@ -606,18 +504,14 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
-# base_url) → OpenRouter preset parse → LM Studio → Ollama native → custom →
-# xai static → MiniMax → managed local (staged library) → external process → live listing →
+# base_url) → OpenRouter preset parse → custom → MiniMax → live listing →
 # curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
     (_for("openrouter"), _parse_openrouter_preset),
-    (_for("lmstudio"), _validate_lmstudio),
-    (lambda req: True, _validate_ollama_native),
     (_is_custom, _validate_custom),
     (_for("minimax", "minimax-cn"), _validate_minimax),
-    (_for("llamacpp", "llama.cpp", "llama-cpp"), _validate_managed_local),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.
     (lambda req: True, _validate_catalog_fallback),
@@ -630,7 +524,6 @@ def validate_requested_model(
     *,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
-    api_mode: Optional[str] = None,
     headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Validate a ``/model`` value for the active provider → dict with ``accepted`` (switch now),
@@ -649,7 +542,7 @@ def validate_requested_model(
 
     if not requested:
         return _reject("Model name cannot be empty.")
-    req = _Request(requested, lookup, provider, normalized, api_key, base_url, api_mode, headers)
+    req = _Request(requested, lookup, provider, normalized, api_key, base_url, headers)
     for gate, branch in _LADDER:
         if gate(req):
             verdict = branch(req)

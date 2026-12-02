@@ -1,7 +1,6 @@
 """#82154: an unverified billing verdict must carry its ambiguity through
-every downstream surface — the returned terminal response, the structured
-result fields, the credential-pool failure_reason, and the persisted entry —
-not just the explanatory guidance text.
+every downstream surface — the returned terminal response and the structured
+result fields — not just the explanatory guidance text.
 
 Anthropic returns the identical "out of extra usage" HTTP 400 body on a
 subscription OAuth token both for genuine overage depletion and for a
@@ -12,11 +11,9 @@ dropped on the way out.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 from agent.conversation_loop import _billing_failure_result
-from agent.error_classifier import FailoverReason, classify_api_error
+from agent.error_classifier import classify_api_error
 
 
 class MockAPIError(Exception):
@@ -109,55 +106,3 @@ class TestTerminalResponse:
         if block is not None:
             assert "unverified" not in block
 
-
-
-# ── Credential-pool plumbing ─────────────────────────────────────────────────
-
-
-class TestPoolFailureReason:
-    def _run_recovery(self, *, billing_unverified: bool) -> dict:
-        """Drive recover_with_credential_pool with a billing classification and
-        capture what the pool is told."""
-        from agent.agent_runtime_helpers import recover_with_credential_pool
-
-        captured: dict = {}
-        next_entry = SimpleNamespace(label="secondary")
-
-        class _Pool:
-            provider = "anthropic"
-
-            def current(self):
-                return None
-
-            def entries(self):
-                return []
-
-            def mark_exhausted_and_rotate(self, **kwargs):
-                captured.update(kwargs)
-                return next_entry
-
-        agent = SimpleNamespace(
-            provider="anthropic",
-            base_url="https://api.anthropic.com",
-            api_key="sk-ant-oat01-test",
-            _credential_pool=_Pool(),
-            _credential_pool_entry_id=None,
-            _swap_credential=MagicMock(),
-        )
-        recovered, _ = recover_with_credential_pool(
-            agent,
-            status_code=400,
-            has_retried_429=False,
-            classified_reason=FailoverReason.billing,
-            billing_unverified=billing_unverified,
-        )
-        assert recovered is True
-        return captured
-
-    def test_unverified_billing_reaches_pool_as_unverified(self):
-        captured = self._run_recovery(billing_unverified=True)
-        assert captured["failure_reason"] == "billing_unverified"
-
-    def test_confirmed_billing_reaches_pool_as_billing(self):
-        captured = self._run_recovery(billing_unverified=False)
-        assert captured["failure_reason"] == "billing"

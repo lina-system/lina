@@ -224,8 +224,7 @@ _REQUEST_OPTION_MISSING = object()
 # Full internal ladder + "none" (what /reasoning and config.yaml accept); provider
 # vocabulary clamping happens downstream in agent.reasoning_effort.
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
-_RUNTIME_AGENT_OVERRIDE_KEYS = (
-    "api_key", "base_url", "provider", "api_mode", "credential_pool")
+_RUNTIME_AGENT_OVERRIDE_KEYS = ("api_key", "base_url", "provider", "api_mode")
 
 
 def _clean_request_string(value: Any) -> Optional[str]:
@@ -260,9 +259,7 @@ def _resolve_request_runtime_agent_kwargs(provider: str, target_model: Optional[
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
-    return {
-        **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode")},
-        "credential_pool": runtime.get("credential_pool")}
+    return {k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode")}
 
 
 def _request_agent_overrides(
@@ -928,26 +925,15 @@ except Exception:  # pragma: no cover - scanner is optional hardening
 # sniff these words in failure envelopes, so matchers and tests key off them regardless of the
 # display language. ``user_text()`` renders the human-facing line through ``t()``.
 PROVIDER_AUTH_FAILED_LABEL = "Provider authentication failed"
-PROVIDER_RATE_LIMITED_LABEL = "Provider rate-limited"
 
 
 class _ProviderAuthResolutionError(RuntimeError):
     """Provider credential resolution failed. Typed so callers never mislabel other
     RuntimeErrors from run_conversation() (e.g. a closed OpenAI client) as auth failures."""
 
-    def is_rate_limited(self) -> bool:
-        """A quota/429 cap with valid credentials must not be labelled an authentication
-        failure — the cause chain (RuntimeError -> AuthError) tells them apart (#89401)."""
-        from hermes_cli.auth import is_rate_limited_auth_error
-
-        cause = self.__cause__
-        cause = getattr(cause, "__cause__", None) if isinstance(cause, RuntimeError) else cause
-        return bool(is_rate_limited_auth_error(cause))
-
     def user_text(self) -> str:
         """Raw-surface failure line shown as the assistant reply in API-backed chat UIs."""
-        label = t("platform.api_server.provider_rate_limited" if self.is_rate_limited()
-                  else "platform.api_server.provider_auth_failed")
+        label = t("platform.api_server.provider_auth_failed")
         return t("platform.api_server.provider_error_line", label=label, error=self)
 
 
