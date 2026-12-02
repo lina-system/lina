@@ -2,17 +2,57 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::magpie::Magpie;
 use crate::support::Database;
 
 pub const TOKEN: &str = "synthetic-app-token";
 pub const KEY: &str = "synthetic-magpie-key";
+
+/// A tailnet address whois names the owner's `phone`, which [`owner_args`] lists. A test sends it as
+/// `X-Forwarded-For`: its direct peer is loopback, so the gate judges that entry.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub const OWNER_ADDRESS: &str = "100.64.0.1";
+/// A tailnet address whois names the owner's login on a device `stranger`, which [`owner_args`] does not list.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub const OTHER_ADDRESS: &str = "100.64.0.2";
+
+/// A whois of the two addresses above; any other address is not on the tailnet.
+const TAILSCALE: &str = r#"#!/bin/sh
+[ "$1 $2" = "whois --json" ] || exit 1
+case "$3" in
+    100.64.0.1) device=phone ;;
+    100.64.0.2) device=stranger ;;
+    *) exit 1 ;;
+esac
+printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"owner@example.com"}}\n' "$device" "$device"
+"#;
+
+/// The `serve` arguments that put the writes behind the gate with the owner `owner@example.com` on the device `phone`,
+/// asking a fake tailscale this writes into `folder`.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub fn owner_args(folder: &Path) -> Vec<String> {
+    let script = folder.join("tailscale");
+    fs::write(&script, TAILSCALE).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    [
+        "--owner-login",
+        "owner@example.com",
+        "--owner-devices",
+        "phone",
+        "--tailscale",
+        script.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
 
 /// `lina-core serve` on a port it chose itself, killed when dropped.
 pub struct Core {
@@ -104,6 +144,27 @@ impl Core {
             child,
             agents: format!("http://{address}/api/lina/agents"),
             stderr: Arc::default(),
+        }
+    }
+
+    /// Sends the core SIGTERM and waits for it to exit.
+    #[allow(dead_code, reason = "not every test binary shuts the core down")]
+    pub fn terminate(&mut self) {
+        let pid = self.child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the core did not exit on SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(20));
         }
     }
 

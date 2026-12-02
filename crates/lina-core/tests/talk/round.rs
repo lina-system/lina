@@ -21,6 +21,7 @@ const OFFERED: &[&str] = &[
     "clarify",
     "open",
     "read_file",
+    "schedule_set",
     "search",
     "search_files",
     "terminal",
