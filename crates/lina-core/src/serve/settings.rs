@@ -115,28 +115,74 @@ async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
         .ok_or_else(|| unreachable!("the newest revision always exists: no row is r0"))
 }
 
+async fn person(app: &App) -> Result<(work::Person, bool), Refusal> {
+    let person = app
+        .services
+        .store
+        .shared(async |transaction| work::person(transaction).await)
+        .await
+        .map_err(Refusal::store)?;
+    let home = app.services.home.clone();
+    let picture = tokio::task::spawn_blocking(move || super::local::person_has_picture(&home))
+        .await
+        .unwrap_or(false);
+    Ok((person, picture))
+}
+
+fn tag(
+    revision: &SettingsRevision,
+    person: &work::Person,
+    picture: bool,
+    writable: bool,
+) -> String {
+    let tag = revision.etag_with(
+        person.front_agent.as_deref(),
+        person.name.as_deref(),
+        picture,
+    );
+    match writable {
+        true => tag,
+        // A caller the gate does not admit gets a tag of its own. Its read after the gate's answer changed, such as
+        // after a whois that failed, is then no 304, and it never writes, so it needs no tag to write on.
+        false => format!("{}-ro\"", tag.trim_end_matches('"')),
+    }
+}
+
+fn with_person(mut view: Value, person: &work::Person, picture: bool) -> Value {
+    if let Some(id) = &person.front_agent {
+        view["front_agent"] = json!(id);
+    }
+    if let Some(name) = &person.name {
+        view["person_name"] = json!(name);
+    }
+    if picture {
+        view["person_picture"] = json!(true);
+    }
+    view
+}
+
 async fn current(
     State(app): State<Arc<App>>,
     device: Option<Device>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let newest = newest(&app).await?;
-    // A caller the gate does not admit gets a tag of its own. Its read after the gate's answer changed, such as after
-    // a whois that failed, is then no 304, and it never writes, so it needs no tag to write on.
-    let etag = match device {
-        Some(_) => newest.etag(),
-        None => format!("{}-ro\"", newest.etag().trim_end_matches('"')),
-    };
+    let (person, picture) = person(&app).await?;
+    let etag = tag(&newest, &person, picture, device.is_some());
     if holds(&headers, &etag) {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }
-    let view = stamped(json!({
-        "revision": revision(&newest),
-        "settings": newest.settings,
-        "writable": device.is_some(),
-        "warnings": [],
-        "errors": [],
-    }));
+    let view = stamped(with_person(
+        json!({
+            "revision": revision(&newest),
+            "settings": newest.settings,
+            "writable": device.is_some(),
+            "warnings": [],
+            "errors": [],
+        }),
+        &person,
+        picture,
+    ));
     Ok(([(header::ETAG, etag)], Json(view)).into_response())
 }
 
@@ -178,23 +224,28 @@ async fn write(
     device: &Device,
 ) -> Result<Response, Refusal> {
     let by = device.by();
+    let home = app.services.home.clone();
+    let picture = tokio::task::spawn_blocking(move || super::local::person_has_picture(&home))
+        .await
+        .unwrap_or(false);
     let written = app
         .services
         .store
-        .shared(async |transaction| work::settings_write(transaction, expect, edit, &by).await)
+        .shared(async |transaction| {
+            work::settings_write(transaction, expect, edit, &by, picture).await
+        })
         .await
         .map_err(Refusal::store)?;
     match written {
         SettingsWrite::Written {
             revision: written,
             changes,
+            etag,
         } => {
             let result = json!({"ok": true, "revision": revision(&written), "changes": changes});
-            Ok(([(header::ETAG, written.etag())], Json(result)).into_response())
+            Ok(([(header::ETAG, etag)], Json(result)).into_response())
         }
-        SettingsWrite::Stale(newest) => {
-            Ok(([(header::ETAG, newest.etag())], stale()).into_response())
-        }
+        SettingsWrite::Stale { etag, .. } => Ok(([(header::ETAG, etag)], stale()).into_response()),
         SettingsWrite::Invalid(faults) => Err(invalid_settings(&faults)),
     }
 }
