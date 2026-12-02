@@ -430,8 +430,8 @@ def mark_exited(exit_code: Optional[int] = None, reason: str = "graceful_shutdow
 
 
 def read_prior_exit_label(profile_home: Path) -> str:
-    """``clean``/``unclean``/``unknown`` for the profile's last gateway life; annotates
-    ``container-boot.log``.  ``running`` is unclean: the old PID namespace is gone at container boot."""
+    """``clean``/``unclean``/``unknown`` for the profile's last gateway life.  ``running`` is
+    unclean: read it only when that life's process is known to be gone."""
     try:
         phase = (_read_json(get_lifecycle_sentinel_path(profile_home)) or {}).get("phase")
         return {"exited": "clean", "running": "unclean"}.get(phase, "unknown")

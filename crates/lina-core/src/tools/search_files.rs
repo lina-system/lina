@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStderr, Command};
 
 use super::file_policy;
-use super::{Entry, Sharing};
+use super::{Entry, Needs, Sharing, Tools};
 use crate::redact;
 
 /// A search that runs longer is stopped and keeps what it read.
@@ -25,8 +25,15 @@ const ROW_CHARS: usize = 500;
 
 const MACOS_NOTE: &str = " On macOS, broad searches above the user home automatically skip TCC-protected folders (Desktop, Documents, Downloads, Library, Movies, Music, Pictures); target one directly when access is intentional.";
 
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    tools.register(
+        "search_files",
+        entry(needs.workdir.clone(), needs.services.home.clone()),
+    );
+}
+
 /// search_files in the table: it reads beside other calls, and its result is held to the default budget.
-pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
+fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
     let scope = workdir.clone();
     let macos = if cfg!(target_os = "macos") {
         MACOS_NOTE

@@ -22,6 +22,7 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
 /// The oldest queued run this machine may take: the design's claim statement.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
+    FROM work.tasks task
     WHERE r.run_id = (
         SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
@@ -29,7 +30,17 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
-    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, (SELECT goal_id FROM work.tasks WHERE task_id = r.task_id)";
+      AND task.task_id = r.task_id
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base";
+
+/// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
+const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
+    WHERE run_id = $1 AND claim = $2 AND state = 'running'";
+
+/// With the task's own tool, not the one the lost machine chose, so the next attempt may go to any machine.
+const LAPSED: &str =
+    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.state = 'running' AND r.lease_until < now()";
 
 /// No state but `running` holds a claim, so every move clears it with its lease.
 const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
@@ -108,6 +119,19 @@ pub struct Claimed {
     pub claim: Claim,
     pub task: TaskId,
     pub brief: String,
+    pub tool: Option<String>,
+    /// The task's repository and base branch, for a task of kind code.
+    pub repo: Option<String>,
+    pub base: Option<String>,
+}
+
+/// A running run whose lease ran out, with what queues its task's next attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lapsed {
+    pub run: RunId,
+    pub task: TaskId,
+    pub brief: String,
+    /// The task's own tool.
     pub tool: Option<String>,
 }
 
@@ -264,10 +288,40 @@ pub async fn run_claim(
         task: TaskId(row.get(2)),
         brief: row.get(3),
         tool: row.get(4),
+        repo: row.get(6),
+        base: row.get(7),
     };
     event(transaction, Kind::Run, claimed.run.0).await?;
     touch(transaction, GoalId(row.get(5))).await?;
     Ok(Some(claimed))
+}
+
+/// Holds a running run under `claim` for another `lease`; false when the claim no longer holds it.
+pub async fn run_renew(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    lease: Duration,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let renewed = transaction
+        .execute(RENEW, &[&run.0, &claim.0, &lease.as_secs_f64()])
+        .await?;
+    Ok(renewed > 0)
+}
+
+/// The running runs whose lease ran out.
+pub async fn runs_lapsed(transaction: &Transaction<'_>) -> Result<Vec<Lapsed>, StoreError> {
+    let rows = transaction.query(LAPSED, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| Lapsed {
+            run: RunId(row.get(0)),
+            task: TaskId(row.get(1)),
+            brief: row.get(2),
+            tool: row.get(3),
+        })
+        .collect())
 }
 
 /// Moves a running run to checking with the end report, only under `claim`; a stale claim changes nothing.

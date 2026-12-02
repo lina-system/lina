@@ -373,7 +373,7 @@ class TestGeneralizedSupervisorMarkers:
 class TestS6ContainerGatewayRun:
     """Inside the s6 image a bare ``gateway run`` (the image's CMD) redirects to the supervised
     ``gateway-default`` slot. It must keep that root identity whatever ``active_profile`` says;
-    otherwise every container boot starts the named slot the reconciler registered down."""
+    otherwise every container boot starts a named slot beside the multiplexer."""
 
     def test_the_redirected_run_keeps_the_root_home_despite_the_active_profile(
         self, tmp_path, monkeypatch
