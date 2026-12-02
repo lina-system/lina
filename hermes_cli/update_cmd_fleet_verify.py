@@ -265,9 +265,9 @@ def _split_unaccounted(outcomes) -> tuple[bool, set]:
     return any(o.get("kind") not in _SERVE_KINDS for o in missed), serve_pids
 
 
-# The Desktop hand-offs (scripts/desktop-update/posix.sh, windows.ps1) drop their "Run hermes gateway
-# restart" hint only when every gateway_restart reason starts with this prefix, so every serve-only
-# part below starts with it and the gateway part always comes first (#141071).
+# A reader drops its "Run hermes gateway restart" hint only when every gateway_restart reason starts
+# with this prefix, so every serve-only part below starts with it and the gateway part always comes
+# first (#141071).
 SERVE_ONLY_REASON_PREFIX = "serve/dashboard "
 _GATEWAY_OWED_REASON = "gateways may still run pre-update code or were stopped without a successor"
 _GATEWAY_RECOVERY = "; recover with `hermes gateway restart`"

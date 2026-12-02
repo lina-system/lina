@@ -1,4 +1,4 @@
-"""DebPackage.unpack containment regressions (via pm.store.extract_tar).
+"""unpack_deb containment regressions (via pm.store.extract_tar).
 
 A safe extractor must forbid ANY write or chmod outside the staged tree.
 The malicious .deb fixtures are real ar+tars built in a temp sandbox and
@@ -17,13 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from pm.package import DebPackage, InstallError
+from pm.package import InstallError, unpack_deb
 from tests.pm._fixtures import _ar_member
-
-
-class _P(DebPackage):
-    name = "evil-deb"
-
 
 
 def _build_deb(path: Path, members: list[tarfile.TarInfo | tuple[str, bytes]], *, zstd: bool = False) -> None:
@@ -64,7 +59,7 @@ def test_chained_aliases_survive_without_symlink_support(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "symlink", unavailable)
     deb = tmp_path / "aliases.deb"
-    lib = "data/data/com.termux/files/usr/lib"
+    lib = "usr/lib"
     _build_deb(deb, [
         _symlink_member(f"{lib}/libexample.so", "libexample.so.1"),
         _symlink_member(f"{lib}/libexample.so.1", "libexample.so.1.2"),
@@ -72,7 +67,7 @@ def test_chained_aliases_survive_without_symlink_support(tmp_path, monkeypatch):
     ])
     staged = tmp_path / "staged"
     staged.mkdir()
-    _P().unpack(deb, staged, "linux-arm64-bionic")
+    unpack_deb("evil-deb", deb, staged)
     for name in ("libexample.so", "libexample.so.1", "libexample.so.1.2"):
         assert (staged / lib / name).read_bytes() == b"library payload"
 
@@ -84,7 +79,7 @@ def test_relative_member_escape_preserves_outside(tmp_path):
     _build_deb(deb, [("../sentinel", b"escaped")])
     staged.mkdir()
     with pytest.raises(InstallError, match="escape|unsafe|outside"):
-        _P().unpack(deb, staged, "linux-arm64-bionic")
+        unpack_deb("evil-deb", deb, staged)
     assert sentinel.read_bytes() == b"outside"
 
 
@@ -93,14 +88,14 @@ def test_zstd_payload_unpacks_under_the_same_containment(tmp_path):
     deb, staged = tmp_path / "ok.deb", tmp_path / "staged"
     _build_deb(deb, [("usr/lib/x86_64-linux-gnu/libgomp.so.1", b"omp")], zstd=True)
     staged.mkdir()
-    _P().unpack(deb, staged, "linux-x64")
+    unpack_deb("evil-deb", deb, staged)
     assert (staged / "usr/lib/x86_64-linux-gnu/libgomp.so.1").read_bytes() == b"omp"
 
     sentinel = tmp_path / "sentinel"
     sentinel.write_bytes(b"outside")
     _build_deb(deb, [("../sentinel", b"escaped")], zstd=True)
     with pytest.raises(InstallError, match="escape|unsafe|outside"):
-        _P().unpack(deb, tmp_path / "staged2", "linux-x64")
+        unpack_deb("evil-deb", deb, tmp_path / "staged2")
     assert sentinel.read_bytes() == b"outside"
 
 
@@ -111,14 +106,14 @@ def test_absolute_symlink_target_rejected(tmp_path: Path):
     _build_deb(
         deb,
         [
-            _symlink_member("data/data/com.termux/files/usr/bin/tool", "/etc/shadow"),
+            _symlink_member("usr/bin/tool", "/etc/shadow"),
         ],
     )
     staged = tmp_path / "staged"
     staged.mkdir()
     with pytest.raises(InstallError):
-        _P().unpack(deb, staged, "linux-arm64-bionic")
-    assert not (staged / "data").exists()
+        unpack_deb("evil-deb", deb, staged)
+    assert not (staged / "usr").exists()
 
 
 @pytest.mark.platforms("posix")
@@ -147,7 +142,7 @@ def test_symlink_escape_forbidden(tmp_path: Path, shape: str):
     deb = tmp_path / f"escape-{shape}.deb"
     _build_deb(deb, members)
     with pytest.raises(InstallError, match="escape|unsafe|outside"):
-        _P().unpack(deb, staged, "linux-arm64-bionic")
+        unpack_deb("evil-deb", deb, staged)
 
     assert sentinel.read_text() == "do not touch", (
         f"{shape}: a staged symlink was followed outside the tree"

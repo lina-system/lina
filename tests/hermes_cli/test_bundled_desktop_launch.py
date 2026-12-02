@@ -1,17 +1,15 @@
-"""``hermes desktop`` from inside a BUNDLED desktop payload.
+"""The BUNDLED desktop payload's layout.
 
 A bundled artifact ships the CLI inside ``<app>/resources/agent-payload``
 and the desktop app is the artifact itself — there is no source tree to
-build and the app resources are signed and read-only. These tests pin the
-two halves of that: where the launcher is (hermes_cli.bundled_app) and
-that cmd_gui starts it instead of running the checkout build ladder.
+build and the app resources are signed and read-only. These tests pin
+where the launcher is (hermes_cli.bundled_app).
 
 The layout resolver is pure path arithmetic over real directories, so
 every platform's shape is exercised from any host.
 """
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +18,6 @@ from unittest.mock import patch
 
 import pytest
 
-import hermes_cli.main as cli_main
 from hermes_cli.bundled_app import (
     NotBundledApp,
     launch_detached,
@@ -91,22 +88,6 @@ def _macos_bundle(tmp_path: Path) -> Path:
     return repo
 
 
-def _host_bundle(tmp_path: Path) -> tuple[Path, Path]:
-    """A bundle in THIS host's shape, plus its expected launcher.
-
-    cmd_gui resolves the launcher with the real sys.platform, and the
-    Linux rule depends on POSIX execute bits that do not exist on Windows
-    — so the cmd_gui tests must stage the host's own shape.
-    """
-    if sys.platform == "win32":
-        repo = _windows_bundle(tmp_path)
-        return repo, tmp_path / "Hermes" / "Hermes.exe"
-    if sys.platform == "darwin":
-        return _macos_bundle(tmp_path), tmp_path / "Hermes.app/Contents/MacOS/Hermes"
-    repo = _linux_bundle(tmp_path)
-    return repo, tmp_path / "linux-unpacked" / "Hermes"
-
-
 class TestResolveBundleLayout:
     @pytest.mark.platforms("posix")  # POSIX-only: the Linux launcher rule reads execute bits, which os.access reports as always-set on Windows
     def test_linux_launcher_is_the_one_non_helper_executable(self, tmp_path):
@@ -148,7 +129,7 @@ class TestResolveBundleLayout:
 
 
 class TestShapePredicate:
-    """cmd_gui and the bundle build must agree about what a bundle is."""
+    """Every consumer must agree about what a bundle is."""
 
     def test_a_stamped_payload_is_bundled(self, tmp_path):
         assert is_bundled_payload(_linux_bundle(tmp_path))
@@ -211,140 +192,3 @@ class TestLaunchDetached:
             time.sleep(0.1)
             deadline -= 0.1
         assert marker.read_text() == "yes"
-
-
-@pytest.mark.platforms("windows", "linux", "macos")
-class TestCmdGuiOnABundle:
-    """The behavior the checkout ladder got wrong: never build in a bundle."""
-
-    @staticmethod
-    def _args(**overrides):
-        base = dict(
-            source=False, build_only=False, fake_boot=False, ignore_existing=False,
-            hermes_root=None, cwd=None, skip_build=False, force_build=False,
-        )
-        base.update(overrides)
-        return SimpleNamespace(**base)
-
-    @staticmethod
-    def _run(monkeypatch, repo: Path, args, *, launcher_ok: bool = True, setuid_helper_unusable: bool = False):
-        """Run cmd_gui against *repo*, recording builds and launches."""
-        builds: list[list[str]] = []
-        launches: list[list[str]] = []
-
-        def record_run(cmd, *a, **kw):
-            builds.append([str(c) for c in cmd])
-            return subprocess.CompletedProcess(cmd, 0)
-
-        def record_popen(argv, **kw):
-            launches.append([str(a) for a in argv])
-            return SimpleNamespace(pid=4242)
-
-        from hermes_cli import main_desktop, source_build
-        import pm
-        monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
-        monkeypatch.setattr(source_build, "source_build_env", lambda env, **kwargs: dict(env))
-        monkeypatch.setattr(pm, "ensure", lambda name, *, base_env, **_: SimpleNamespace(env=base_env))
-        monkeypatch.setattr(main_desktop, "_desktop_build_needed", lambda *a, **k: True)
-        monkeypatch.setattr(main_desktop, "_stop_desktop_processes_locking_build", lambda *a, **k: [])
-        monkeypatch.setattr(main_desktop, "_desktop_linux_sandbox_fixup", lambda *a, **k: launcher_ok)
-        monkeypatch.setattr(main_desktop, "_desktop_linux_needs_no_sandbox", lambda: not launcher_ok)
-        monkeypatch.setattr(main_desktop, "_desktop_linux_sandbox_helper_is_regular_file", lambda *a, **k: True)
-        monkeypatch.setattr(main_desktop, "_desktop_linux_needs_disable_setuid_sandbox", lambda *a: setuid_helper_unusable)
-        monkeypatch.setattr(main_desktop, "_detect_linux_password_store", lambda: None)
-
-        with patch("hermes_cli.bundled_app.subprocess.Popen", side_effect=record_popen), \
-             patch.object(cli_main.subprocess, "run", side_effect=record_run), \
-             pytest.raises(SystemExit) as exit_info:
-            cli_main.cmd_gui(args)
-
-        return exit_info.value.code, builds, launches
-
-    def test_launches_the_bundle_and_builds_nothing(self, tmp_path, monkeypatch):
-        repo, launcher = _host_bundle(tmp_path)
-        code, builds, launches = self._run(monkeypatch, repo, self._args())
-
-        assert code == 0
-        # THE regression: repo/apps/desktop/package.json exists in a bundle,
-        # so the old probe fell through to npm ci + npm run pack inside the
-        # app's own signed resources.
-        assert builds == []
-        assert launches == [[str(launcher)]]
-
-    def test_a_non_setuid_helper_beside_a_working_userns_sandbox_is_bypassed(self, tmp_path, monkeypatch):
-        """The probe passed with --disable-setuid-sandbox, so the real launch must carry it too."""
-        repo, launcher = _host_bundle(tmp_path)
-        code, _builds, launches = self._run(monkeypatch, repo, self._args(), setuid_helper_unusable=True)
-
-        assert code == 0
-        assert launches == [[str(launcher), "--disable-setuid-sandbox"]]
-
-    def test_explicit_profile_reaches_the_bundled_launcher(self, tmp_path, monkeypatch):
-        """`hermes -p work desktop` on a bundle hands Electron --profile work."""
-        repo, launcher = _host_bundle(tmp_path / "app")
-        # HERMES_HOME outside the platform home is the root itself on every OS.
-        root = tmp_path / "hermes-root"
-        profile = root / "profiles" / "work"
-        profile.mkdir(parents=True)
-        (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(root))
-        monkeypatch.setattr(sys, "argv", ["hermes", "-p", "work", "desktop"])
-        monkeypatch.setattr(cli_main, "_explicit_cli_profile", None)
-        cli_main._apply_profile_override()
-
-        code, builds, launches = self._run(monkeypatch, repo, self._args())
-
-        assert code == 0
-        assert builds == []
-        assert launches == [[str(launcher), "--profile", "work"]]
-
-    def test_a_checkout_still_takes_the_build_ladder(self, tmp_path, monkeypatch):
-        checkout = tmp_path / "hermes-agent"
-        (checkout / "apps" / "desktop").mkdir(parents=True)
-        (checkout / "apps" / "desktop" / "package.json").write_text("{}\n")
-        # The real source_build_env puts PM's npm on PATH and _run stubs it out, so the
-        # build finds this npm (npm.cmd on Windows) instead of needing one on the machine.
-        node_bin = tmp_path / "node-bin"
-        node_bin.mkdir()
-        for name in ("npm", "npm.cmd"):
-            (node_bin / name).write_text("")
-            (node_bin / name).chmod(0o755)
-        monkeypatch.setenv("PATH", f"{node_bin}{os.pathsep}{os.environ['PATH']}")
-        _code, builds, launches = self._run(monkeypatch, checkout, self._args())
-
-        assert launches == []
-        assert any("npm" in " ".join(cmd) for cmd in builds), builds
-
-    @pytest.mark.parametrize("flag", ["source", "build_only", "force_build"])
-    def test_build_flags_are_refused_rather_than_ignored(self, tmp_path, monkeypatch, flag):
-        repo, _launcher = _host_bundle(tmp_path)
-        code, builds, launches = self._run(
-            monkeypatch, repo, self._args(**{flag: True})
-        )
-
-        assert code == 2
-        assert builds == []
-        assert launches == []
-
-    def test_a_stamped_bundle_with_no_app_reports_damage(self, tmp_path, monkeypatch):
-        """A bundled stamp over a non-bundle tree must never fall back to
-        the build ladder — that would npm-build inside app resources."""
-        orphan = tmp_path / "somewhere" / "repo"
-        orphan.mkdir(parents=True)
-        (orphan / "install-stamp.json").write_text(json.dumps(STAMP) + "\n")
-        code, builds, launches = self._run(monkeypatch, orphan, self._args())
-
-        assert code == 1
-        assert builds == []
-        assert launches == []
-
-    def test_a_bundle_with_no_resolvable_launcher_reports_damage(self, tmp_path, monkeypatch):
-        app = tmp_path / "linux-unpacked"
-        repo = _payload(app)
-        _exe(app / "Hermes")
-        _exe(app / "Hermes-Other")
-        code, builds, launches = self._run(monkeypatch, repo, self._args())
-
-        assert code == 1
-        assert builds == []
-        assert launches == []

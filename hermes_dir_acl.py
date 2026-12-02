@@ -22,8 +22,7 @@ file): same-user medium-integrity code can swap any entry under the home for a j
 ``C:\\Program Files\\X``, and a grant that followed it would hand the user full control of the
 target across the UAC boundary. The path is lstat-checked first, and the pywin32 grant opens it with
 ``FILE_FLAG_OPEN_REPARSE_POINT`` and re-checks the handle, so a swap after the check is not followed
-either; the icacls fallback passes ``/L``. :func:`grant_tree_user_access` is the recursive form
-(the post-update repair), pruning every reparse point instead of descending into it.
+either; the icacls fallback passes ``/L``.
 """
 from __future__ import annotations
 
@@ -73,10 +72,9 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 def process_elevation(pid: int | None = None) -> bool | None:
-    """``TokenElevation`` of *pid*'s token (default: this process). The ONE elevation probe: the
-    grants below, the refused-owner naming in ``gateway.runtime_bootstrap_windows`` and the
-    Windows service installer all read it. None when the process or its token cannot be opened
-    (across an elevation boundary that refusal is itself an answer the caller interprets)."""
+    """``TokenElevation`` of *pid*'s token (default: this process): the elevation probe the grants
+    below read. None when the process or its token cannot be opened (across an elevation boundary
+    that refusal is itself an answer the caller interprets)."""
     import ctypes
     from ctypes import wintypes
 
@@ -336,31 +334,6 @@ def iter_tree_without_reparse_points(root: str | Path, skipped: list[Path]) -> I
                 stack.append(child)
             else:
                 yield child, False
-
-
-def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
-                           elevated: bool | None = None) -> tuple[int, list[Path], list[tuple[Path, str]]]:
-    """Recursive :func:`grant_user_access` (the elevated post-update repair): grant the token's user
-    full control on *root* and every directory and file under it, inheriting on directories.
-
-    With *pin_root*, *root* is the operator's own choice (``HERMES_HOME``) and may itself be a link:
-    it is resolved once and the walk runs below the real directory. A link BELOW it is still never
-    entered or granted through.
-
-    Returns ``(granted, skipped, failed)``: *skipped* are the reparse points (and hard-linked files)
-    that were neither granted nor entered, *failed* the ``(path, reason)`` grants that raised. A
-    no-op ``(0, [], [])`` off Windows or when not elevated (*elevated* defaults to the probe)."""
-    if not _elevated(elevated):
-        return 0, [], []
-    root = Path(os.path.realpath(root) if pin_root else os.path.abspath(root))
-    skipped: list[Path] = []
-    entries = list(iter_tree_without_reparse_points(root, skipped))
-    granted, skipped, failed = _grant_entries(root, os.path.realpath(root), entries, skipped)
-    if skipped:
-        log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
-                    "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,
-                    ", ".join(str(p) for p in skipped[:5]) + (" ..." if len(skipped) > 5 else ""))
-    return granted, skipped, failed
 
 
 def _grant_entries(root: Path, real_root: str, entries: list[tuple[Path, bool]],

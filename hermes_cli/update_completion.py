@@ -228,8 +228,8 @@ def _publish_gateway_success(request: dict) -> None:
         print(f"  ⚠ Could not publish the gateway's update status: {exc}")
 
 
-#: The one whole line the Desktop hand-off scripts match (scripts/desktop-update/posix.sh and
-#: windows.ps1); ``source_build.build_update_products`` prints the same prefix when the build fails.
+#: Printed as one whole line so it can be matched; ``source_build.build_update_products`` prints the
+#: same prefix when the build fails.
 DESKTOP_BUILD_OWED = "Desktop app build owed:"
 
 

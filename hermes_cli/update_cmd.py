@@ -41,11 +41,11 @@ from hermes_cli.update_abort_recovery import (
     _warn_stale_serve_runtimes)
 from hermes_cli.update_cmd_windows import (
     _HOLDER_VALUE_FLAGS_FALLBACK,
-    _cold_start_windows_gateway_after_update, _desktop_owns_gateway_lifecycle,
+    _desktop_owns_gateway_lifecycle,
     _detect_venv_python_processes, _hermes_holder_subcommand, _holder_value_flags,
     _holder_value_flags_cache, _looks_like_desktop_control_plane,
     _pause_windows_gateways_for_update,
-    _refresh_bootstrap_cache_scripts, _refresh_windows_gateway_launchers,
+    _refresh_bootstrap_cache_scripts,
     _refuse_gateway_ancestor_tree_kill,
     _restore_windows_gateway_service, _resume_windows_gateways_after_update,
     _resume_windows_gateways_and_merge_outcome, _self_and_non_gateway_ancestor_pids,
@@ -1788,7 +1788,7 @@ def _pause_gateways_for_update(opts):
     try:
         return _m()._pause_windows_gateways_for_update() or _posix_pause.arm_pause(
             no_gateway_restart=opts.no_gateway_restart)
-    except RuntimeError:  # update_cmd_windows._abort_on_error / ServicePauseFailed: nothing moved
+    except RuntimeError:  # the pause could not be armed: nothing moved
         _record_stop("gateway_pause_failed")
         raise
 

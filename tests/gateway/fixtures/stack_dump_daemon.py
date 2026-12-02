@@ -23,7 +23,7 @@ _real_run = asyncio.run
 
 
 def _describe(sink):
-    from gateway.control_socket import GatewayControlServer, windows_pipe_name
+    from gateway.control_socket import GatewayControlServer
     sink.write('\n=== runtime descriptors ===\n')
     for obj in gc.get_objects():
         # vars() only: ctypes CDLL objects turn arbitrary getattr into a library load.
@@ -37,12 +37,10 @@ def _describe(sink):
         if isinstance(descriptor, dict):
             sink.write(f'{type(obj).__name__} id={id(descriptor)} running={attrs.get("_running")} '
                        f'draining={attrs.get("_draining")} descriptor={json.dumps(descriptor, default=str)}\n')
-    sink.write(f'pipe={windows_pipe_name(Path(os.environ["HERMES_HOME"]))}\n')
     for obj in gc.get_objects():
         if type(obj) is GatewayControlServer:
             reply = obj.handle_request_line(b'{"protocol":1,"id":1,"verb":"identify"}', 'local')
-            sink.write(f'control_server home={obj._home} handlers={sorted(obj._handlers)} '
-                       f'pipe_server={obj._pipe_server!r} error={getattr(obj._pipe_server, "_error", None)!r}\n'
+            sink.write(f'control_server home={obj._home} handlers={sorted(obj._handlers)}\n'
                        f'local identify={reply.decode("utf-8", "replace")}\n')
 
 

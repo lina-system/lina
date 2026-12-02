@@ -53,10 +53,7 @@ def verify_worker_identity(process, hello):
 
 def owner_worker_subject():
     """The subject a managed worker's adoption ticket carries: the owner's own OS identity. The
-    control channel mints a worker ticket only for a same-user peer (``uid:<n>`` / ``sid:<sid>``)."""
-    if os.name == 'nt':
-        from gateway.runtime_bootstrap_windows import _process_sid
-        return 'sid:' + _process_sid(os.getpid())
+    control channel mints a worker ticket only for a same-user peer (``uid:<n>``)."""
     return f'uid:{os.getuid()}'  # windows-footgun: ok — POSIX branch
 
 

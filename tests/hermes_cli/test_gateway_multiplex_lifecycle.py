@@ -279,7 +279,7 @@ def test_parked_status_still_reports_a_forced_gateway(homes, monkeypatch, capsys
     monkeypatch.setattr(gw, 'get_gateway_runtime_snapshot', lambda system=False: gw.GatewayRuntimeSnapshot(
         manager='manual', gateway_pids=(4242,)))
     monkeypatch.setattr(gw, 'named_profile_served_by_running_multiplexer', lambda: False)
-    monkeypatch.setattr(gw, '_installed_service_kind_for', lambda _check: None)
+    monkeypatch.setattr(gw, '_installed_service_kind', lambda: None)
     gw._cmd_status(SimpleNamespace())
     output = capsys.readouterr().out
     assert 'parked (hermes -p worker gateway start)' in output
@@ -300,7 +300,7 @@ def test_status_flags_a_gateway_this_hermes_cannot_attach(homes, monkeypatch, ca
     monkeypatch.setattr(gw, 'get_gateway_runtime_snapshot', lambda system=False: gw.GatewayRuntimeSnapshot(
         manager='manual', gateway_pids=(4242,)))
     monkeypatch.setattr(gw, 'named_profile_served_by_running_multiplexer', lambda: False)
-    monkeypatch.setattr(gw, '_installed_service_kind_for', lambda _check: None)
+    monkeypatch.setattr(gw, '_installed_service_kind', lambda: None)
     monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint', lambda home, timeout=2.0: (
         gateway_runtime.GatewayDiscovery(verdict[0], reason_code=verdict[1])))
     gw._cmd_status(SimpleNamespace())

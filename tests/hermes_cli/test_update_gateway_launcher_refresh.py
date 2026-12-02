@@ -1,16 +1,10 @@
-"""Legacy pythonw launcher normalization + post-update launcher refresh.
+"""Legacy pythonw launcher normalization.
 
-Covers the two halves of the "legacy pythonw gateways survive updates
-forever" gap:
-
-1. ``gateway_windows._resolve_detached_python`` — normalizes a legacy
-   ``pythonw.exe`` interpreter (pre-aa2ae36c3f launchers / argv snapshots)
-   to the sibling console ``python.exe`` so respawns and regenerated
-   launchers use the hidden-console design (#54220/#56747) and don't die
-   with ``RuntimeError: sys.stderr is None`` (#71671).
-2. ``cli_main._refresh_windows_gateway_launchers`` — ``hermes
-   update`` regenerates the installed Scheduled Task / Startup launcher
-   scripts instead of leaving install-time artifacts stale forever.
+``gateway_windows._resolve_detached_python`` normalizes a legacy
+``pythonw.exe`` interpreter (pre-aa2ae36c3f launchers / argv snapshots)
+to the sibling console ``python.exe`` so respawns use the hidden-console
+design (#54220/#56747) and don't die with ``RuntimeError: sys.stderr is
+None`` (#71671).
 
 ``_resolve_detached_python`` is a pure path helper and runs on any host.
 """
@@ -44,6 +38,3 @@ def test_resolve_detached_python_swaps_legacy_pythonw_for_console_sibling(tmp_pa
     assert venv_dir == tmp_path / "venv"
     assert extra == []
 
-# ---------------------------------------------------------------------------
-# _refresh_windows_gateway_launchers: hermes update regenerates launchers
-# ---------------------------------------------------------------------------

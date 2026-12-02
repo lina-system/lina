@@ -52,7 +52,6 @@ def test_unpack_phase_is_a_phase_line_in_both_modes(monkeypatch):
 
 
 def test_progress_stream_prefers_stdout_then_stderr(monkeypatch):
-    monkeypatch.setattr(cli, "_enable_vt", lambda stream: True)
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False)
     monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: False)
     assert cli._progress_stream() is None
@@ -63,7 +62,6 @@ def test_progress_stream_prefers_stdout_then_stderr(monkeypatch):
 
 
 def test_interactive_tracks_any_terminal(monkeypatch):
-    monkeypatch.setattr(cli, "_enable_vt", lambda stream: True)
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False)
     monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: False)
     assert cli._interactive() is False
