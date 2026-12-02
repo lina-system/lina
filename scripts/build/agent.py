@@ -138,8 +138,7 @@ def assemble(inputs: AgentInputs, out: Path) -> dict:
         for name, command in previous.get("runtime", {}).get("commands", {}).items():
             if name not in entries and command == f"{inputs.bin_dir}/{name}{'.exe' if inputs.target.startswith('win32') else ''}":
                 (out / command).unlink(missing_ok=True)
-        launch_python = f"{location(inputs.environment)}/bin/python" if inputs.target.endswith("-bionic") else python
-        commands = write_launchers(out, entries, python=launch_python, repo=inputs.repo, site=site,
+        commands = write_launchers(out, entries, python=python, repo=inputs.repo, site=site,
                                    target=inputs.target, bin_dir=inputs.bin_dir)
     manifest = {"schema": 1, "target": inputs.target, "repo": inputs.repo,
                 "venv": location(inputs.environment), "store": tools,

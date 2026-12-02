@@ -11,4 +11,3 @@ def test_node_candidates_exclude_prereleases(monkeypatch):
     ])
     versions = get_package("node").latest_versions("linux-x64")
     assert versions == ["26.7.0", "24.20.0"]
-    assert get_package("termux-docker").latest_versions("linux-arm64-bionic") == []

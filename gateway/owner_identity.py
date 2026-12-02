@@ -1,7 +1,7 @@
 """The Webapp is the machine owner: one identity for every signed-in surface of this host.
 
 Hermes is single-user. Native Desktop, the TUI and the CLI reach the gateway as the owner's own OS
-user (``uid:<n>`` / ``sid:<sid>``, minted only for a same-user peer by the control channel). A Webapp
+user (``uid:<n>``, minted only for a same-user peer by the control channel). A Webapp
 tab, a standalone dashboard's forwarded login or a phone signed in through the dashboard login is
 that same person: sign-in only decides whether a browser may open the Webapp at all, it never names a
 second owner. So every authenticated non-native principal acts as :func:`host_owner_subject`, and

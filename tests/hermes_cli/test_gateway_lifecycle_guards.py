@@ -145,7 +145,7 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
     monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda *a, **k: False)
-    monkeypatch.setattr(gw, "_installed_service_kind_for", lambda probe: "systemd")
+    monkeypatch.setattr(gw, "_installed_service_kind", lambda: "systemd")
     service: list = []
     monkeypatch.setattr(gw, "_service_call", lambda *a: service.append(a))
     monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda: None)

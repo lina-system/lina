@@ -174,8 +174,6 @@ def verified_tools(names: Sequence[str], *, source_store: Path, target: str,
     lock = lock if lock is not None else _lockfile()
     entries, envs = {}, []
     for package in packages:
-        if getattr(package, "pin_only", False):
-            continue
         version = lock.version(package.name)
         identity = _identity(lock, package.name, target)
         if not version or identity is None:

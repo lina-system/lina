@@ -25,10 +25,6 @@ def no_live_gateways(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         gateway, "kill_gateway_processes",
         lambda *a, **k: pytest.fail("kill_gateway_processes must not run without live pids"))
-    # Neutral env in case the CI runner exports Termux variables; this host
-    # always reaches the dispatch table.
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
-    monkeypatch.setenv("PREFIX", "")
 
 
 def _dispatch_table(calls: list) -> dict:
@@ -41,7 +37,6 @@ def _dispatch_table(calls: list) -> dict:
     return {
         "Linux": (remover("Linux"), "linux label"),
         "Darwin": (remover("Darwin"), "darwin label"),
-        "Windows": (remover("Windows"), "windows label"),
     }
 
 

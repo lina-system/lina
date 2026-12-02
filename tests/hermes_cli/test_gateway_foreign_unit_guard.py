@@ -60,7 +60,7 @@ def test_sandbox_home_does_not_name_the_bare_unit_and_a_colliding_unit_is_not_in
     assert gateway_cli.get_service_name() != gateway_cli._SERVICE_BASE      # naming root: account, not $HOME
     assert gateway_service_owner.foreign_systemd_unit_home(True) == str(host["prod"])
     assert gateway_cli._systemd_unit_installed() is False                   # `gateway stop` -> PID path
-    assert gateway_cli._installed_service_kind_for(lambda: False) is None
+    assert gateway_cli._installed_service_kind() is None
 
 
 @pytest.mark.platforms("linux")

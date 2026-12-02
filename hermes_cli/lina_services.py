@@ -1,6 +1,6 @@
 """LINA's services, in one list: what ``lina services`` shows and starts, and what #32 / #35 register on (lina#31).
 
-* ``gateway``: the gateway service (launchd ``ai.lina.gateway*``, systemd ``lina-gateway*``, Windows ``LINA_Gateway*``).
+* ``gateway``: the gateway service (launchd ``ai.lina.gateway*``, systemd ``lina-gateway*``).
   Install, start, stop and status are the existing ``hermes_cli/gateway*.py`` verbs; this module only calls them.
 * ``store``: the memory store (``hermes_cli/store.py``). Postgres and the Honcho api and deriver run in the Docker
   compose project ``lina-store`` with ``restart: unless-stopped``, so Docker keeps them up and no launchd/systemd job
@@ -37,18 +37,17 @@ class Service:
     name: str
     launchd: str
     systemd: str
-    windows: str
     issue: str = ""  # the issue that adds a reserved service; empty for one that exists
 
     def label(self, backend: str | None) -> str:
-        return {"launchd": self.launchd, "windows": self.windows}.get(backend or "", self.systemd)
+        return self.launchd if backend == "launchd" else self.systemd
 
 
 SERVICES = (
-    Service("gateway", "ai.lina.gateway", "lina-gateway", "LINA_Gateway"),
-    Service("store", "lina-store", "lina-store", "lina-store"),
-    Service("worker", "ai.lina.worker", "lina-worker", "LINA_Worker"),
-    Service("web", "ai.lina.web", "lina-web", "LINA_Web"),
+    Service("gateway", "ai.lina.gateway", "lina-gateway"),
+    Service("store", "lina-store", "lina-store"),
+    Service("worker", "ai.lina.worker", "lina-worker"),
+    Service("web", "ai.lina.web", "lina-web"),
 )
 BY_NAME = {service.name: service for service in SERVICES}
 
@@ -69,8 +68,6 @@ def label(service: Service, kind: str | None) -> str:
     gw = _gw()
     if kind == "launchd":
         return gw.get_launchd_label()
-    if kind == "windows":
-        return gw._gw_windows().get_task_name()
     return gw.get_service_name()
 
 

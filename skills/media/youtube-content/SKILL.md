@@ -36,10 +36,9 @@ source ./activate
 python -c "import youtube_transcript_api; print(youtube_transcript_api.__file__)"
 ```
 
-On Windows, use `. .\activate.ps1` instead of `source ./activate`. If the terminal
-runs on a different host or in a sandbox, use an explicitly isolated helper
-environment there, not the agent's production environment. Run every command
-below with the interpreter whose import check succeeded.
+If the terminal runs on a different host or in a sandbox, use an explicitly
+isolated helper environment there, not the agent's production environment. Run
+every command below with the interpreter whose import check succeeded.
 
 ## Helper Script
 

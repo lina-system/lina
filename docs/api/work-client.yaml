@@ -1,145 +1,131 @@
-# Work endpoints the app reads: goals, work cards, their worker runs and the owner inbox.
-# Served by hermes_cli/web_routers/kanban_work.py under /api/plugins/kanban/work, behind the
-# dashboard auth gate (session token). lina-app's scripts/generate-client.mjs can point
-# SCHEMA_SOURCE at this file. tests/hermes_cli/test_kanban_work_api.py validates served JSON
-# against it, so a shape change here and in the code land together.
+# The work view the app reads (lina#1365, design on lina#1099): one list of items, where a goal, a task and a wait on
+# the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items and GET /work/items/{id},
+# and crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas
+# of the Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
+# tests/hermes_cli/test_lina_reports_api.py validate served JSON against them.
 openapi: 3.0.3
 info:
   title: LINA work API
   version: 0.1.0
   description: >
-    Goals (goal cards with their work cards and the evidence that closed them), work cards
-    (summary and detail), the result records of runs (lina#527) and the owner inbox with one write: answer an
-    item as the owner.
-    A work card is a goal-mode kanban card, any card whose body has a `## To-dos` section, or any
-    blocked or triage card (lina#664); a goal card above it, when there is one, is its link-child. Times are Unix epoch seconds.
+    The work view as data. A goal, a task and a wait on the person are each one Item, and every view is a filter over
+    the one list. Each item read needs the token in X-Hermes-Session-Token, answers an ETag, and answers 304 when it
+    comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
+    seconds. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
-  - url: /api/plugins/kanban
+  - url: /api/lina
 paths:
-  /work/goals:
+  /work/items:
     get:
-      operationId: listWorkGoals
-      summary: Goal cards with their work cards and evidence.
+      operationId: listItems
+      summary: The items of the work view, filtered, in the one order.
+      description: >
+        With no filter, every item that is not done or dropped. Filters are joined with AND. The one order: the
+        person's items first, by the agent that keeps each; then each agent's items; inside one holder the earliest
+        `due` first and no `due` last, then the oldest item, and a goal's tasks in plan order. With `final` the order
+        is newest change first. Grouping by date is the view's work.
       parameters:
-        - $ref: "#/components/parameters/Board"
-      responses:
-        "200":
-          description: Goal list.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GoalList"
-  /work/goals/{id}:
-    get:
-      operationId: getWorkGoal
-      summary: One goal card.
-      parameters:
-        - $ref: "#/components/parameters/Id"
-        - $ref: "#/components/parameters/Board"
-      responses:
-        "200":
-          description: The goal.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WorkGoal"
-        "404":
-          description: No such card, or the card is not a goal card.
-  /work/cards:
-    get:
-      operationId: listWorkCards
-      summary: Work cards, optionally for one agent or in one state.
-      parameters:
+        - name: on_person
+          in: query
+          required: false
+          description: "`true`: only the open waits, the person's to-dos."
+          schema:
+            type: boolean
         - name: agent
           in: query
           required: false
-          description: The agent that did the card (its implementer), the value the summary's `agent` carries.
+          description: Only the items this agent holds (its doer, else its owner); none the person holds.
           schema:
             type: string
-        - name: state
+        - name: conversation
           in: query
           required: false
+          description: Only the items of this conversation, in any state.
           schema:
-            $ref: "#/components/schemas/WorkState"
-        - $ref: "#/components/parameters/Board"
-        - name: finished_limit
+            type: string
+            format: uuid
+        - name: final
           in: query
           required: false
-          description: >-
-            Serve only this many done cards, newest completion first, after skipping `finished_offset` (lina#729).
-            Every unfinished card is always served. With this or `finished_offset` the reply carries `finishedTotal`;
-            with neither the reply is unchanged.
+          description: "`true`: only the done and dropped items, newest first, `limit` at most."
           schema:
-            type: integer
-            minimum: 0
-        - name: finished_offset
+            type: boolean
+        - name: limit
           in: query
           required: false
-          description: Done cards to skip, newest completion first, before `finished_limit` applies (all of the rest without it).
+          description: How many items `final` returns.
           schema:
             type: integer
-            minimum: 0
+            minimum: 1
+            default: 50
+        - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Work card summaries.
+          description: The items.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/WorkCardList"
+                $ref: "#/components/schemas/Items"
+        "304":
+          description: Unchanged since the ETag sent.
         "400":
-          description: Unknown state.
-        "422":
-          description: "`finished_limit` or `finished_offset` is not a whole number of zero or more."
-  /work/cards/{id}:
+          description: "`invalid_filter`: a `conversation` that is not a uuid, or a `limit` that is not a whole number above 0."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work/items/{id}:
     get:
-      operationId: getWorkCard
-      summary: One card with to-dos, worker runs, gate results, comments and runs.
+      operationId: getItem
+      summary: One item.
       parameters:
         - $ref: "#/components/parameters/Id"
-        - $ref: "#/components/parameters/Board"
+        - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Card detail.
+          description: The item.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/WorkCardDetail"
+                $ref: "#/components/schemas/Item"
+        "304":
+          description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: No such card.
-  /work/artifacts:
-    get:
-      operationId: findArtifacts
-      summary: The result records at a Desk path or under a Desk folder, with their runs, to-dos and goals.
-      parameters:
-        - name: path
-          in: query
-          required: true
-          description: A Desk path (`Areas/Dev/G1/OT-.../plan.md`) or folder (`Areas/Dev/G1`); a `desk:` prefix is accepted.
-          schema:
-            type: string
-            minLength: 1
-      responses:
-        "200":
-          description: What touches the path; empty lists when nothing does.
+          description: "`unknown_item`: the id is not a uuid, or no item has it."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ArtifactLookup"
-        "503":
-          description: The work record cannot be read.
-  /work/inbox:
-    get:
-      operationId: getWorkInbox
-      summary: Blocked cards and unanswered owner questions.
-      parameters:
-        - $ref: "#/components/parameters/Board"
-      responses:
-        "200":
-          description: Inbox.
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Inbox"
+                $ref: "#/components/schemas/Error"
   /work/inbox/{id}/answer:
     post:
       operationId: answerWorkInboxItem
@@ -221,28 +207,6 @@ paths:
           description: No such report or version, or a private report and the request is not the owner's session.
         "503":
           description: The store cannot be read.
-  /reports/{id}/page:
-    servers:
-      - url: /
-    get:
-      operationId: getReportPage
-      summary: >
-        The report as a plain HTML page, for a browser that opens the link a chat message carries. Its newest
-        version; it reloads itself every 30 s. Raw HTML in the body is shown as text, only http(s), mailto and
-        same-site addresses are kept, and the Content-Security-Policy allows no script.
-      parameters:
-        - $ref: "#/components/parameters/Id"
-      responses:
-        "200":
-          description: The page.
-          content:
-            text/html:
-              schema:
-                type: string
-        "302":
-          description: Not signed in; to the dashboard sign-in, which returns here (the dashboard's auth gate).
-        "404":
-          description: No such report, or a private report and the request is not the owner's session.
 components:
   parameters:
     Id:
@@ -256,6 +220,17 @@ components:
       in: query
       required: false
       description: Kanban board slug; omit for the current board.
+      schema:
+        type: string
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      schema:
+        type: string
+  headers:
+    ETag:
+      description: Tag of the data; send back as If-None-Match.
       schema:
         type: string
   schemas:
@@ -1033,3 +1008,321 @@ components:
           $ref: "#/components/schemas/WorkState"
         reason:
           $ref: "#/components/schemas/Reason"
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    Items:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+    Item:
+      description: >
+        One row of the work record: a goal, a task or a wait on the person. The person holds it while `on_person` is
+        true; else its doer, and with no doer its owner. Only the part its `kind` names is present.
+      oneOf:
+        - $ref: "#/components/schemas/GoalItem"
+        - $ref: "#/components/schemas/TaskItem"
+        - $ref: "#/components/schemas/WaitItem"
+      discriminator:
+        propertyName: kind
+        mapping:
+          goal: "#/components/schemas/GoalItem"
+          task: "#/components/schemas/TaskItem"
+          wait: "#/components/schemas/WaitItem"
+    GoalItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
+                 conversation_id, due, goal]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The row's id.
+        kind:
+          type: string
+          enum: [goal]
+        title:
+          type: string
+          description: Its title.
+        state:
+          type: string
+          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
+          description: Read from the rows at the time of the read, never stored.
+        detail:
+          type: array
+          description: What it waits for, or why it stopped, in the core's plain lines.
+          items:
+            type: string
+        since:
+          type: integer
+          description: The time of the last change.
+        line:
+          type: string
+          description: The one sentence the agent wrote for this state; empty until it writes one.
+        owner:
+          type: string
+          description: The agent the person asked; for a wait, the agent that keeps it.
+        doer:
+          type: string
+          nullable: true
+          description: The agent a task was handed to, or null.
+        on_person:
+          type: boolean
+          description: True while the next move is the person's, which is an open wait.
+        goal_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal of a task or a wait, or null.
+        task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The task of a wait, or null.
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal's conversation; null for a wait with no goal.
+        due:
+          type: string
+          format: date
+          nullable: true
+          description: A date (YYYY-MM-DD), or null.
+        goal:
+          type: object
+          additionalProperties: false
+          required: [direction, decided]
+          properties:
+            direction:
+              type: string
+              description: Where the goal is headed, as the person set it.
+            decided:
+              type: array
+              description: What is already decided for it.
+              items:
+                type: string
+    TaskItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
+                 conversation_id, due, task]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The row's id.
+        kind:
+          type: string
+          enum: [task]
+        title:
+          type: string
+          description: Its title.
+        state:
+          type: string
+          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
+          description: Read from the rows at the time of the read, never stored.
+        detail:
+          type: array
+          description: What it waits for, or why it stopped, in the core's plain lines.
+          items:
+            type: string
+        since:
+          type: integer
+          description: The time of the last change.
+        line:
+          type: string
+          description: The one sentence the agent wrote for this state; empty until it writes one.
+        owner:
+          type: string
+          description: The agent the person asked; for a wait, the agent that keeps it.
+        doer:
+          type: string
+          nullable: true
+          description: The agent a task was handed to, or null.
+        on_person:
+          type: boolean
+          description: True while the next move is the person's, which is an open wait.
+        goal_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal of a task or a wait, or null.
+        task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The task of a wait, or null.
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal's conversation; null for a wait with no goal.
+        due:
+          type: string
+          format: date
+          nullable: true
+          description: A date (YYYY-MM-DD), or null.
+        task:
+          type: object
+          additionalProperties: false
+          required: [n, done_when, after, runs]
+          properties:
+            n:
+              type: integer
+              description: Its place in the goal's plan.
+            done_when:
+              type: string
+              description: What makes it done.
+            after:
+              type: array
+              description: The plan places of the tasks it waits for.
+              items:
+                type: integer
+            runs:
+              type: array
+              description: Every run of the task, first attempt first; the history behind the card.
+              items:
+                $ref: "#/components/schemas/Run"
+    WaitItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, title, state, detail, since, line, owner, doer, on_person, goal_id, task_id,
+                 conversation_id, due, wait]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The row's id.
+        kind:
+          type: string
+          enum: [wait]
+        title:
+          type: string
+          description: What is asked or needed, one sentence.
+        state:
+          type: string
+          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
+          description: Read from the rows at the time of the read, never stored.
+        detail:
+          type: array
+          description: What it waits for, or why it stopped, in the core's plain lines.
+          items:
+            type: string
+        since:
+          type: integer
+          description: The time of the last change.
+        line:
+          type: string
+          description: The one sentence the agent wrote for this state; empty until it writes one.
+        owner:
+          type: string
+          description: The agent the person asked; for a wait, the agent that keeps it.
+        doer:
+          type: string
+          nullable: true
+          description: The agent a task was handed to, or null.
+        on_person:
+          type: boolean
+          description: True while the next move is the person's, which is an open wait.
+        goal_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal of a task or a wait, or null.
+        task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The task of a wait, or null.
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The goal's conversation; null for a wait with no goal.
+        due:
+          type: string
+          format: date
+          nullable: true
+          description: A date (YYYY-MM-DD), or null.
+        wait:
+          type: object
+          additionalProperties: false
+          required: [options, recommend, reason, material, awaited, answer, answered_by]
+          properties:
+            options:
+              type: array
+              description: The real answers the agent offers; empty for a plain to-do.
+              items:
+                type: string
+            recommend:
+              type: string
+              description: One of the options; with no options, the recommended step in words; empty when none.
+            reason:
+              type: string
+              description: Why it is asked, and the ground for the recommendation.
+            material:
+              type: string
+              description: What the agent prepared for the decision.
+            awaited:
+              type: string
+              description: person, or the outside party the person tracks.
+            answer:
+              type: string
+              nullable: true
+              description: The chosen option or the person's words; null while open.
+            answered_by:
+              type: string
+              nullable: true
+              enum: [person, agent, core, null]
+              description: Who ended it; null while open.
+    Run:
+      type: object
+      additionalProperties: false
+      description: One run of a task.
+      required: [attempt, state, cause, machine, tool, at, pull_request, artifacts]
+      properties:
+        attempt:
+          type: integer
+        state:
+          type: string
+          enum: [queued, running, checking, reviewing, unjudged, proven, accepted, rejected, cancelled]
+          description: The run row's state.
+        cause:
+          type: string
+          description: Why it reached that state; empty when nothing says.
+        machine:
+          type: string
+          nullable: true
+          description: The name of the machine it ran on, or null.
+        tool:
+          type: string
+          nullable: true
+          description: The tool it ran with, or null.
+        at:
+          type: integer
+          description: The time of its last state change.
+        pull_request:
+          type: string
+          nullable: true
+          description: Its pull request, or null.
+        artifacts:
+          type: array
+          description: The names of its result files, in name order.
+          items:
+            type: string

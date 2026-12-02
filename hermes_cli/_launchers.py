@@ -1,4 +1,4 @@
-"""Source-install launchers shared by setup, installers, and Windows repair.
+"""Source-install launchers shared by setup and installers.
 
 Launchers execute store Python in isolated mode. They set the install's
 default home and load hermes_bootstrap before the entry point. Bootstrap
@@ -98,8 +98,7 @@ def installation_command(repo_root: Path, args=(), *, module: str = "hermes_cli.
     prefix = [] if module == "hermes_cli.main" else ["--run-module", module]
     return [str(root / ".hermes" / "bin" / "hermes"), *prefix, *args]
 
-#: Launcher command names — keep in lockstep with scripts/install.ps1
-#: Publish-UserCommand and hermes_cli/_install_repair.py.
+#: Launcher command names.
 #: ``lina`` is the command; ``hermes`` is another name for the same entry point.
 WINDOWS_BIN_LAUNCHERS = ("lina", "hermes", "hermes-acp")
 
@@ -720,58 +719,6 @@ def _launcher_python(target: Path) -> Path | None:
         return None
 
 
-def _launcher_checkout(target: Path) -> Path | None:
-    """Checkout an existing Windows launcher starts, else None.
-
-    Reads the script ``_launcher_script`` wrote: the ``__main__.py`` of the
-    distlib executable, or the base64 payload of the ``.cmd`` fallback. Its
-    first ``sys.path.insert`` names the checkout.
-    """
-    import ast
-    import base64
-    import re
-    from zipfile import BadZipFile, ZipFile
-
-    try:
-        if Path(target).suffix.lower() == ".exe":
-            with ZipFile(target) as archive:
-                script = archive.read("__main__.py").decode("utf-8")
-        else:
-            encoded = re.search(r"exec\(base64\.b64decode\('([A-Za-z0-9+/=]+)'\)\)",
-                                Path(target).read_text(encoding="utf-8-sig"))
-            if encoded is None:
-                return None
-            script = base64.b64decode(encoded[1], validate=True).decode("utf-8")
-        inserted = re.search(r"""^sys\.path\.insert\(0, ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\)\r?$""",
-                             script, re.MULTILINE)
-        return Path(ast.literal_eval(inserted[1])) if inserted else None
-    except (OSError, BadZipFile, KeyError, ValueError, SyntaxError):
-        # binascii.Error and UnicodeDecodeError are ValueErrors.
-        return None
-
-
-def _launcher_of_another_checkout(directory: Path, root: Path) -> Path | None:
-    """A working command in *directory* that starts a checkout other than *root*, else None.
-
-    Only the file Windows runs counts: PATHEXT resolves ``.exe`` before
-    ``.cmd``. A launcher whose checkout or interpreter is gone does not count,
-    and neither does one this module cannot read.
-    """
-    for name in WINDOWS_BIN_LAUNCHERS:
-        try:
-            runs = next((target for target in (directory / f"{name}.exe", directory / f"{name}.cmd")
-                         if target.is_file()), None)
-            if runs is None:
-                continue
-            checkout, python = _launcher_checkout(runs), _launcher_python(runs)
-            if (checkout is not None and python is not None and checkout != root
-                    and checkout.is_dir() and python.is_file()):
-                return runs
-        except OSError:
-            continue
-    return None
-
-
 def _is_home_checkout(root: Path, store: Path) -> bool:
     """Is *root* the checkout the default data root was installed with?
 
@@ -872,23 +819,14 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
 
     macOS CLI-first launches link the bundle's signed shims directly; Electron
     need not have run. Source installs converge on the store launcher owner.
-    POSIX shell rc registration remains installer-owned. On Windows the User
-    PATH entry is repaired only for the home new consoles use (owns_user_path).
+    POSIX shell rc registration remains installer-owned.
 
     Before dependency sync succeeds, create=False maintains only commands we
     already own, without loading application config or enabling new exposure.
     """
-    # Resolved before the platform branch: the Windows path needs it too.
     from pm.paths import install_root
 
     root = Path(project_root or install_root()).resolve()
-    if _is_windows():
-        # The installer stages the user-facing commands into $HERMES_HOME\bin
-        # and registers that directory in the User PATH. An update skipped both
-        # (this used to answer "windows-installer-owned"), so a machine updated
-        # from a release predating that convention kept the old
-        # venv\Scripts entry and never converged on it. Mirror the installer.
-        return _expose_windows_user_bin(root, create=create)
     if create:
         try:
             from hermes_cli.config import load_config
@@ -924,181 +862,6 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
             published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=create)
             written.extend(path.name for path, changed in published.items() if changed)
         return {"ok": True, "written": written}
-    except OSError as exc:
-        return {"ok": False, "error": str(exc)}
-
-
-_TOKEN_DUPLICATE = 0x0002
-_TOKEN_QUERY = 0x0008
-
-
-def _new_console_environment() -> dict[str, str] | None:
-    """The environment Windows gives a new process of this user, or None.
-
-    CreateEnvironmentBlock builds it from the user's stored variables
-    (HKCU\\Environment, the profile folders, the system variables) and ignores
-    this process's environment. A sandbox that overrides HERMES_HOME or
-    LOCALAPPDATA for its own processes does not change the result. Names are
-    upper-cased because Windows compares them case-insensitively.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    userenv = ctypes.WinDLL("userenv", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-    userenv.CreateEnvironmentBlock.argtypes = [ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.BOOL]
-    userenv.DestroyEnvironmentBlock.argtypes = [ctypes.c_void_p]
-
-    token = wintypes.HANDLE()
-    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY | _TOKEN_DUPLICATE,
-                                     ctypes.byref(token)):
-        return None
-    block = ctypes.c_void_p()
-    try:
-        if not userenv.CreateEnvironmentBlock(ctypes.byref(block), token, False):
-            return None
-        return _read_environment_block(block.value)
-    finally:
-        if block.value:
-            userenv.DestroyEnvironmentBlock(block)
-        kernel32.CloseHandle(token)
-
-
-def _read_environment_block(address: int) -> dict[str, str]:
-    """Parse a Windows environment block: NUL-terminated UTF-16 ``NAME=value`` entries, then an empty one.
-
-    The cursor advances by UTF-16 code units, not Python characters: a value
-    holding a character outside the Basic Multilingual Plane (an emoji) takes
-    two units and one character.
-    """
-    import ctypes
-
-    environ: dict[str, str] = {}
-    cursor = address
-    while entry := ctypes.wstring_at(cursor):
-        name, _, value = entry.partition("=")
-        if name:  # "=C:=C:\..." entries carry per-drive directories, not variables
-            environ[name.upper()] = value
-        cursor += len(entry.encode("utf-16-le", "surrogatepass")) + ctypes.sizeof(ctypes.c_wchar)
-    return environ
-
-
-def new_console_hermes_root() -> Path | None:
-    """The Hermes root that a newly opened console resolves, or None when Windows cannot say."""
-    from hermes_constants import hermes_root_for_environment
-
-    environ = _new_console_environment()
-    return None if environ is None else hermes_root_for_environment(environ)
-
-
-def owns_user_path(root: Path) -> bool:
-    """May ``root`` put its commands on the User PATH?
-
-    Every console the user opens reads the User PATH, so only the root that
-    new consoles resolve may register there. A custom root qualifies only when
-    HERMES_HOME is stored as a user variable. A process whose own HERMES_HOME,
-    LOCALAPPDATA or USERPROFILE override selects a different root (a review
-    sandbox, a test home, a suffixed data directory) gets False. So does any
-    root when Windows cannot report the console environment.
-    """
-    console_root = new_console_hermes_root()
-    if console_root is not None and (
-        os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(console_root))
-    ):
-        return True
-    import logging
-
-    logging.getLogger(__name__).info(
-        "User PATH left unchanged: new consoles use %s, not %s",
-        console_root or "an unknown Hermes home", root)
-    return False
-
-
-def _merge_user_path(existing: str, entry: str) -> str | None:
-    """``entry`` first, or None when the PATH already names it.
-
-    Windows paths are case-insensitive and may carry a trailing separator, so
-    compare that way rather than by exact string.
-    """
-    wanted = entry.rstrip("\\/")
-    parts = [part for part in (existing or "").split(";") if part]
-    if any(part.rstrip("\\/").casefold() == wanted.casefold() for part in parts):
-        return None
-    return ";".join([entry, *parts])
-
-
-def _register_windows_user_path(entry: Path) -> str:
-    """Put ``entry`` on the User PATH. Returns 'present' or 'added'.
-
-    Preserves the stored value type: install.ps1 writes expandable entries
-    (``%LOCALAPPDATA%\\...``), and rewriting the value as a plain string would
-    freeze those.
-    """
-    import winreg  # type: ignore
-
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0,
-                        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
-        try:
-            current, kind = winreg.QueryValueEx(key, "Path")
-        except FileNotFoundError:
-            current, kind = "", winreg.REG_EXPAND_SZ
-        merged = _merge_user_path(str(current), str(entry))
-        if merged is None:
-            return "present"
-        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-            kind = winreg.REG_EXPAND_SZ
-        winreg.SetValueEx(key, "Path", 0, kind, merged)
-    _broadcast_environment_change()
-    return "added"
-
-
-def _broadcast_environment_change() -> None:
-    """Tell running processes the environment changed (best effort)."""
-    import ctypes
-
-    try:
-        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 0x0002, 5000, None)  # type: ignore[attr-defined]
-    except Exception:
-        pass
-
-
-def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
-    """Windows twin of expose_cli's POSIX half.
-
-    Stage the user-facing commands into ``$HERMES_HOME\\bin`` and register that
-    directory in the User PATH -- the same two things scripts/install.ps1 does --
-    so an update converges a machine installed under the older venv\\Scripts
-    convention instead of leaving it there forever. The registration happens
-    only when new consoles resolve this home (``owns_user_path``).
-
-    Commands there that start another checkout which still exists stay in
-    place unless *root* is the home's own checkout: a review tree or worktree
-    started against the home leaves the installed ``hermes`` alone.
-    """
-    from hermes_constants import get_default_hermes_root
-
-    directory = get_default_hermes_root() / "bin"
-    try:
-        if not create:
-            # Bootstrap: repair only commands we already own, enable nothing new.
-            published = _publish_conveniences(root, directory, WINDOWS_BIN_LAUNCHERS, create=False)
-            return {"ok": True, "written": [path.name for path, changed in published.items() if changed]}
-        if not _is_home_checkout(root, store_root(root)) and (
-                other := _launcher_of_another_checkout(directory, root)) is not None:
-            return {"ok": True, "skipped": f"{other} starts another checkout"}
-        directory.mkdir(parents=True, exist_ok=True)
-        written = ensure_install_launchers(root, directory)
-        if len(written) != len(WINDOWS_BIN_LAUNCHERS):
-            return {"ok": False, "error": "source launcher publication failed"}
-        names = [Path(path).name for path in written]
-        if not owns_user_path(directory.parent):
-            # New consoles resolve another home; its launchers stay in its own bin.
-            return {"ok": True, "skipped": "User PATH belongs to the home new consoles use", "written": names}
-        return {"ok": True, "path": _register_windows_user_path(directory), "written": names}
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
 

@@ -39,7 +39,6 @@ def test_unreceipted_bundle_is_stale_even_when_newer(tmp_path: Path) -> None:
 def tui_source(source_products, monkeypatch):
     monkeypatch.delenv("HERMES_TUI_DIR", raising=False)
     monkeypatch.delenv("HERMES_TUI_FORCE_BUILD", raising=False)
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
     monkeypatch.setenv("PREFIX", "/usr")
     monkeypatch.setenv("HERMES_NODE", shutil.which("node"))
     monkeypatch.setattr(main_tui_launch, "_find_bundled_tui", lambda: None)
@@ -74,14 +73,11 @@ def test_source_compile_failure_stops_launch_without_reinstall(tui_source):
 
 @pytest.mark.needs("node")
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("termux", [False, True])
-def test_fresh_bundle_does_not_prepare_or_compile(tui_source, monkeypatch, termux):
+def test_fresh_bundle_does_not_prepare_or_compile(tui_source):
     root, acquired = tui_source
     _touch_tui_entry(root / "ui-tui")
     from tests.hermes_cli.test_source_build import stamp_product
     stamp_product(root, "tui", root / "ui-tui/dist")
-    if termux:
-        monkeypatch.setenv("TERMUX_VERSION", "test")
     argv, cwd = main_tui_launch._make_tui_argv(root / "ui-tui", tui_dev=False)
     assert argv[-1] == str(cwd / "dist/entry.js")
     assert _events(root) == []
