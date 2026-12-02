@@ -6,7 +6,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes` |
+| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, `changed_at`, `wake_tries` and `wakes`, and `inbox_left_at` once its folder left the inbox repository ([judge.md](judge.md#files)) |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped` |
 | `work.parts` | the conversation of an agent that takes part in another agent's goal |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |

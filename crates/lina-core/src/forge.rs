@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::artifacts;
-use crate::store::{Store, StoreError, Transaction};
+use crate::store::{Store, StoreError};
 use crate::turn;
 use crate::work::RunId;
 
@@ -582,31 +582,20 @@ const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
 const COMMITTED: &str =
     "UPDATE work.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
 
-/// The newest committed file of each name of each goal whose area is not the repository that holds it, newest first:
-/// the goal, its area, the file's repository, commit, name and sha256. An older file of the same name is not moved; it
-/// stays readable at its commit.
-const MOVING: &str = "SELECT a.goal_id, g.area, a.repo, a.commit, a.name, a.sha256
-    FROM (SELECT DISTINCT ON (t.goal_id, a.name) t.goal_id, a.name, a.repo, a.commit, a.sha256, r.state_at
-          FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-          WHERE r.state IN ('proven', 'accepted')
-          ORDER BY t.goal_id, a.name, r.state_at DESC) a
-    JOIN work.goals g USING (goal_id)
-    WHERE a.commit IS NOT NULL AND a.repo <> g.area
-    ORDER BY a.goal_id, a.repo, a.state_at DESC, a.name";
+/// The goals given an area whose folder may still be in the inbox repository: some row of theirs names it.
+const MOVING: &str = "SELECT g.goal_id, g.area FROM work.goals g
+    WHERE g.area IS NOT NULL AND g.inbox_left_at IS NULL
+      AND EXISTS (SELECT FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
+                  WHERE t.goal_id = g.goal_id AND a.repo = $1)
+    ORDER BY g.goal_id";
 
-/// The goal's rows in `$2` with these names and hashes now name `$4` of `$3`.
+/// The goal's rows in the inbox `$2` with these names and hashes now name `$4` of `$3`.
 const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
     FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
       AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
 
-/// A goal's files to move from one repository to its area's: each one's name, sha256 and commit, newest first.
-struct Moving {
-    goal: Uuid,
-    area: String,
-    from: String,
-    files: Vec<(String, Vec<u8>, String)>,
-}
+const LEFT: &str = "UPDATE work.goals SET inbox_left_at = now() WHERE goal_id = $1";
 
 /// One run whose files wait for their commit, with the name and sha256 of each.
 struct Uncommitted {
@@ -663,76 +652,88 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
             );
         }
     }
-    let goals = match store
-        .shared(async |transaction| moving(transaction).await)
-        .await
-    {
+    let goals = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(MOVING, &[&INBOX])
+                .await?
+                .iter()
+                .map(|row| (row.get::<_, Uuid>(0), row.get::<_, String>(1)))
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let goals = match goals {
         Ok(goals) => goals,
         Err(error) => return turn::report(&error),
     };
-    for goal in &goals {
-        if let Err(error) = move_files(store, forge, goal).await {
-            eprintln!(
-                "lina-core: goal {}: the move to {}: {error}",
-                goal.goal, goal.area
-            );
+    for (goal, area) in &goals {
+        if let Err(error) = move_files(store, forge, *goal, area).await {
+            eprintln!("lina-core: goal {goal}: the move to {area}: {error}");
         }
     }
 }
 
-async fn moving(transaction: &Transaction<'_>) -> Result<Vec<Moving>, StoreError> {
-    let mut goals: Vec<Moving> = Vec::new();
-    for row in transaction.query(MOVING, &[]).await? {
-        let (goal, from): (Uuid, String) = (row.get(0), row.get(2));
-        let file = (row.get(4), row.get(5), row.get(3));
-        match goals.last_mut() {
-            Some(last) if last.goal == goal && last.from == from => last.files.push(file),
-            _ => goals.push(Moving {
-                goal,
-                area: row.get(1),
-                from,
-                files: vec![file],
-            }),
+/// Moves the goal's folder as the inbox repository holds it, the Desk's edits and added files with it, in steps that
+/// are each safe to run again: one commit adds its files under the goal's folder of the area's repository and names
+/// the inbox commit they came from, the rows whose bytes went there name that commit, one commit takes the folder out
+/// of the inbox's tree and names the area's commit, and the goal is marked. A file the area's repository holds already
+/// was written there after the goal got its area, so it stays. A row whose bytes did not move keeps its inbox commit,
+/// which still holds them.
+async fn move_files(
+    store: &Store,
+    forge: &impl Forge,
+    goal: Uuid,
+    area: &str,
+) -> Result<(), CommitError> {
+    let folder = goal.to_string();
+    let prefix = format!("{folder}/");
+    let under = |entries: Vec<Entry>| -> Vec<String> {
+        entries
+            .into_iter()
+            .filter(|entry| {
+                matches!(entry.kind, EntryKind::File) && entry.path.starts_with(&prefix)
+            })
+            .map(|entry| entry.path)
+            .collect()
+    };
+    let paths = under(forge.tree(INBOX).await?);
+    if !paths.is_empty() {
+        let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+        let held = under(forge.tree(area).await?);
+        let (mut writes, mut names, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+        for path in paths {
+            let bytes = forge.read(INBOX, Some(&source), &path).await?;
+            if held.contains(&path) {
+                if forge.read(area, None, &path).await? != bytes {
+                    continue;
+                }
+            } else {
+                writes.push((path.clone(), bytes.clone()));
+            }
+            names.push(path[prefix.len()..].to_owned());
+            hashes.push(artifacts::sha256(&bytes).to_vec());
         }
+        let core = Author::core();
+        let message = format!("Move {folder} from {INBOX} {source}");
+        let moved = forge
+            .commit(area, Change::Write(&writes), &core, &message)
+            .await?;
+        store
+            .shared(async |transaction| {
+                transaction
+                    .execute(MOVED, &[&goal, &INBOX, &area, &moved, &names, &hashes])
+                    .await?;
+                Ok(())
+            })
+            .await?;
+        let message = format!("Move {folder} to {area} {moved}");
+        forge
+            .commit(INBOX, Change::Remove(&folder), &core, &message)
+            .await?;
     }
-    Ok(goals)
-}
-
-/// Moves a goal's files in three steps, each safe to run again: one commit adds them under the goal's folder of the
-/// area's repository and names the commit they came from, one commit takes the folder out of the old repository's
-/// tree and names the new commit, and then the rows name the new commit. A move that stops between steps leaves every
-/// row naming a commit that holds its file, and the next pass finishes it with no second commit.
-async fn move_files(store: &Store, forge: &impl Forge, goal: &Moving) -> Result<(), CommitError> {
-    let folder = goal.goal.to_string();
-    let mut files = Vec::new();
-    for (name, _, commit) in &goal.files {
-        let path = path(goal.goal, name);
-        let bytes = forge.read(&goal.from, Some(commit), &path).await?;
-        files.push((path, bytes));
-    }
-    let core = Author::core();
-    let source = &goal.files[0].2;
-    let message = format!("Move {folder} from {} {source}", goal.from);
-    let moved = forge
-        .commit(&goal.area, Change::Write(&files), &core, &message)
-        .await?;
-    let message = format!("Move {folder} to {} {moved}", goal.area);
-    forge
-        .commit(&goal.from, Change::Remove(&folder), &core, &message)
-        .await?;
-    let (names, hashes): (Vec<&String>, Vec<&Vec<u8>>) = goal
-        .files
-        .iter()
-        .map(|(name, sha256, _)| (name, sha256))
-        .unzip();
     store
         .shared(async |transaction| {
-            transaction
-                .execute(
-                    MOVED,
-                    &[&goal.goal, &goal.from, &goal.area, &moved, &names, &hashes],
-                )
-                .await?;
+            transaction.execute(LEFT, &[&goal]).await?;
             Ok(())
         })
         .await?;

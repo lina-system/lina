@@ -5,3 +5,6 @@ UPDATE work.artifacts a SET repo = coalesce(g.area, 'inbox')
     FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id)
     WHERE a.run_id = r.run_id AND a.commit IS NOT NULL;
 ALTER TABLE work.artifacts ADD CONSTRAINT artifacts_repo_with_commit CHECK ((repo IS NULL) = (commit IS NULL));
+
+-- When the folder of a goal that got an area left the inbox repository; null while it may still be there.
+ALTER TABLE work.goals ADD COLUMN inbox_left_at timestamptz;
