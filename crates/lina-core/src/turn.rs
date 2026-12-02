@@ -75,7 +75,8 @@ const REQUEST: &str =
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM memory.turns AS last
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
-         ORDER BY last.seq DESC LIMIT 1)
+         ORDER BY last.seq DESC LIMIT 1),
+        agents.role
     FROM memory.turns JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
@@ -209,6 +210,8 @@ struct Context {
     window: i64,
     /// The prompt tokens of the conversation's last answer before the turn.
     tokens: Option<i64>,
+    /// The agent's role, which decides the skills it is offered.
+    role: String,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -534,8 +537,9 @@ async fn answer(
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
-            skills::note(transaction, &services.home, turn).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
+            let role: String = row.get(6);
+            skills::note(transaction, &services.home, turn, &role).await?;
             Ok(Context {
                 model: row.get(0),
                 effort: row.get(1),
@@ -543,6 +547,7 @@ async fn answer(
                 timezone: row.get(3),
                 window: row.get::<_, i32>(4).into(),
                 tokens: row.get(5),
+                role,
             })
         })
         .await
@@ -551,6 +556,7 @@ async fn answer(
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
+        role: &context.role,
         services,
         turn,
         workdir: context.workdir.clone(),

@@ -28,6 +28,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             asked: Arc::default(),
             conversation: needs.conversation,
             home: needs.services.home.clone(),
+            role: needs.role.to_owned(),
             shells: needs.services.shells.clone(),
             start: terminal::start(needs),
         }),
@@ -44,6 +45,8 @@ struct View {
     asked: Arc<Mutex<HashMap<String, String>>>,
     conversation: Uuid,
     home: PathBuf,
+    /// The agent's stored role; a skill it may not start is refused as unknown.
+    role: String,
     shells: Shells,
     /// Where the conversation's shell starts when an answer is the first thing it holds.
     start: PathBuf,
@@ -93,7 +96,7 @@ impl View {
         if name.is_empty() {
             return Err("skill_view requires a skill name.".to_owned());
         }
-        match skills::resolve(&self.home, &self.agent).remove(name) {
+        match skills::resolve(&self.home, &self.agent, &self.role).remove(name) {
             Some(Found::One(skill)) => Ok(skill),
             Some(Found::Many(dirs)) => Err(format!(
                 "Ambiguous skill name '{name}': {} different skills share this name in the same folder tier ({}). \
