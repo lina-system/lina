@@ -8,6 +8,7 @@ use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::magpie::Magpie;
 use crate::support::Database;
@@ -149,6 +150,27 @@ impl Core {
             child,
             agents: format!("http://{address}/api/lina/agents"),
             stderr: Arc::default(),
+        }
+    }
+
+    /// Sends the core SIGTERM and waits for it to exit.
+    #[allow(dead_code, reason = "not every test binary shuts the core down")]
+    pub fn terminate(&mut self) {
+        let pid = self.child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the core did not exit on SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(20));
         }
     }
 

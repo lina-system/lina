@@ -1,5 +1,6 @@
-//! The terminal tool (lina#1094): a command the guards ask about, a stop and the limit that end the command with all it
-//! started, its output cut to a head and a tail, the credentials it never sees, and the shell a conversation keeps.
+//! The terminal tool (lina#1094, lina#1421): a command the guards ask about, a stop, the limit and the call's end that
+//! end the command with all it started, its output cut to a head and a tail, the credentials it never sees, the shell a
+//! conversation keeps, and the scratch folder it alone may write to.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,24 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
+}
+
+/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
+fn home(name: &str) -> PathBuf {
+    let home = scratch(&format!("{name}-home"));
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
+}
+
+/// A core with its LINA_HOME at `home`.
+fn core_at(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
+    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+}
+
+/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
+fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
+    Some(folders.next()?.unwrap().path().join(name))
 }
 
 /// The model's reply that calls terminal once with this command.
@@ -45,46 +64,37 @@ fn result(magpie: &Magpie, id: &str) -> Value {
     serde_json::from_str(&content).unwrap()
 }
 
-/// The pid a command wrote to this file, once its line is whole.
-async fn written(file: &Path) -> String {
+/// The pid a command wrote to the file `name` of its scratch folder, once its line is whole.
+async fn written(home: &Path, name: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Some(pid) = fs::read_to_string(file)
-            .ok()
+        if let Some(pid) = in_scratch(home, name)
+            .and_then(|file| fs::read_to_string(file).ok())
             .and_then(|text| text.strip_suffix('\n').map(str::to_owned))
         {
             return pid;
         }
-        assert!(Instant::now() < deadline, "no pid in {}", file.display());
+        assert!(Instant::now() < deadline, "no pid in {name}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-/// The model calls terminal to log a line and remove a folder, which the guards ask about, and the person answers
-/// with `decision`. Whether the folder is still there, the log, and the result the model reads.
+/// The model calls terminal to log a line and remove a folder of its scratch folder, which the guards ask about, and
+/// the person answers with `decision`. Whether the folder is still there, the log, and the result the model reads.
 async fn decided(name: &str, decision: &str) -> (bool, String, Value) {
     let database = support::database(name);
     alpha(&database);
-    let scratch = scratch(name);
-    let (folder, log) = (scratch.join("doomed"), scratch.join("log"));
-    fs::create_dir(&folder).unwrap();
-    fs::write(folder.join("file"), "kept until approved\n").unwrap();
-    fs::write(&log, "").unwrap();
-    let command = format!(
-        "echo ran >> '{}' && rm -rf '{}' && echo removed",
-        log.display(),
-        folder.display()
-    );
-    let magpie = Magpie::start(vec![calls("call_rm", &command), answers()]);
-    let core = Core::start(&database, &magpie);
+    let home = home(name);
+    let command = r#"mkdir -p "$TMPDIR/doomed" && echo ran >> "$TMPDIR/log" && rm -rf "$TMPDIR/doomed" && echo removed"#;
+    let magpie = Magpie::start(vec![calls("call_rm", command), answers()]);
+    let core = core_at(&database, &magpie, &home);
     let api = core.agents.strip_suffix("/agents").unwrap().to_owned();
     let mut stream = send(&core, "alpha", "Clean up.").await;
     let mut body = String::new();
 
     read(&mut stream, &mut body, Some("event: approval.request")).await;
 
-    assert!(folder.is_dir());
-    assert_eq!(fs::read_to_string(&log).unwrap(), "");
+    assert!(in_scratch(&home, "log").is_none_or(|log| !log.exists()));
     let listed: Value = client()
         .get(format!("{api}/approvals"))
         .header("x-hermes-session-token", TOKEN)
@@ -109,8 +119,10 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Value) {
     let events = events(&frames(&body)).join(" ");
     assert!(events.ends_with("run.completed done"), "{events}");
     (
-        folder.is_dir(),
-        fs::read_to_string(&log).unwrap(),
+        in_scratch(&home, "doomed").is_some_and(|folder| folder.is_dir()),
+        in_scratch(&home, "log")
+            .and_then(|log| fs::read_to_string(log).ok())
+            .unwrap_or_default(),
         result(&magpie, "call_rm"),
     )
 }
@@ -128,7 +140,7 @@ async fn a_dangerous_command_runs_only_once_the_person_approves_it() {
 async fn a_rejected_dangerous_command_never_runs_and_the_model_reads_why() {
     let (kept, log, result) = decided("terminal_reject", "reject").await;
 
-    assert!(kept);
+    assert!(!kept);
     assert_eq!(log, "");
     let error = result["error"].as_str().unwrap();
     assert!(error.contains("rejected"), "{error}");
@@ -153,18 +165,19 @@ async fn a_stop_ends_the_command_its_group_and_a_child_that_left_it() {
     let name = "terminal_stop";
     let database = support::database(name);
     alpha(&database);
-    let scratch = scratch(name);
-    fs::write(scratch.join("spawn.py"), SPAWN).unwrap();
+    let spawn = scratch(name).join("spawn.py");
+    fs::write(&spawn, SPAWN).unwrap();
     let command = format!(
-        "echo $$ > '{0}/shell'; python3 '{0}/spawn.py' '{0}'",
-        scratch.display()
+        r#"echo $$ > "$TMPDIR/shell"; python3 '{}' "$TMPDIR""#,
+        spawn.display()
     );
+    let home = home(name);
     let magpie = Magpie::start(vec![calls("call_spawn", &command)]);
-    let core = Core::start(&database, &magpie);
+    let core = core_at(&database, &magpie, &home);
     let mut stream = send(&core, "alpha", "Start them.").await;
     let mut pids = Vec::new();
     for file in ["shell", "child", "setsid"] {
-        pids.push(written(&scratch.join(file)).await);
+        pids.push(written(&home, file).await);
     }
 
     assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
@@ -185,9 +198,10 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
     let name = "terminal_limit";
     let database = support::database(name);
     alpha(&database);
-    let pid = scratch(name).join("pid");
-    let command = format!("echo started; echo $$ > '{}'; exec sleep 30", pid.display());
-    let magpie = Magpie::start(vec![calls("call_sleep", &command), answers()]);
+    let magpie = Magpie::start(vec![
+        calls("call_sleep", "echo $$; exec sleep 30"),
+        answers(),
+    ]);
     let core = Core::start_with_args(&database, &magpie, &["--tool-limit", "2"]);
     let began = Instant::now();
 
@@ -197,12 +211,13 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
     let events = events(&frames).join(" ");
     assert!(events.ends_with("run.completed done"), "{events}");
     let result = result(&magpie, "call_sleep");
-    assert_eq!(result["output"], "started");
+    let pid = result["output"].as_str().unwrap();
+    assert!(pid.parse::<u32>().is_ok(), "{pid}");
     let error = result["error"].as_str().unwrap();
     for named in ["Timed out", "goal session", "worker"] {
         assert!(error.contains(named), "{error}");
     }
-    gone(&written(&pid).await).await;
+    gone(pid).await;
 }
 
 #[tokio::test]
@@ -301,4 +316,66 @@ async fn the_folder_and_exported_variables_carry_to_the_next_command() {
         result(&magpie, "call_pwd"),
         json!({"output": format!("{}\nyes /nowhere", sub.display()), "exit_code": 0})
     );
+}
+
+#[tokio::test]
+async fn a_child_a_finished_command_left_in_the_background_ends_with_the_call() {
+    let name = "terminal_background";
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        calls("call_bg", "sleep 300 > /dev/null 2>&1 & echo $!"),
+        answers(),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Leave one behind.").await;
+
+    let result = result(&magpie, "call_bg");
+    assert_eq!(result["exit_code"], 0);
+    gone(result["output"].as_str().unwrap()).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder() {
+    let name = "terminal_scratch";
+    let database = support::database(name);
+    alpha(&database);
+    let outside = scratch(name);
+    fs::write(outside.join("seen"), "read as before\n").unwrap();
+    let command = format!(
+        r#"cat '{0}/seen'; echo inside > "$TMPDIR/note"; cat "$TMPDIR/note"; echo outside > '{0}/escaped'"#,
+        outside.display()
+    );
+    let magpie = Magpie::start(vec![calls("call_write", &command), answers()]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Write a note.").await;
+
+    let result = result(&magpie, "call_write");
+    let output = result["output"].as_str().unwrap();
+    assert!(output.starts_with("read as before\ninside\n"), "{output}");
+    assert!(!outside.join("escaped").exists());
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("hand it to a goal"), "{error}");
+}
+
+#[tokio::test]
+async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
+    let name = "terminal_shutdown";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300"#;
+    let magpie = Magpie::start(vec![calls("call_run", command)]);
+    let mut core = core_at(&database, &magpie, &home);
+    let _stream = send(&core, "alpha", "Start it.").await;
+    let shell = written(&home, "shell").await;
+    let child = written(&home, "child").await;
+
+    core.terminate();
+
+    gone(&shell).await;
+    gone(&child).await;
 }

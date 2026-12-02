@@ -20,6 +20,7 @@ const OFFERED: &[&str] = &[
     "checklist",
     "clarify",
     "read_file",
+    "schedule_set",
     "search_files",
     "terminal",
 ];
