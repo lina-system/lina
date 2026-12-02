@@ -9,7 +9,7 @@ singleton ``providers.nous``. Only a guest stamped with the trial claim carries 
 (:func:`free_inference_active`), on every surface of the install once the desktop claimed it: chats,
 cron, side agents, workers, the CLI. Every other guest serves connectors and managed tools. In the resolver ladder (``resolve_provider``) a guest that
 carries inference is the last rung (NS-829): any explicit provider
-(env key, ``model.provider``, OpenRouter pool, a logged-in ``active_provider``) beats it, and the
+(env key, ``model.provider``, a logged-in ``active_provider``) beats it, and the
 ladder never creates one.
 
 Only two mechanics differ from an OAuth login and both are isolated behind ``is_guest_state``:
@@ -226,8 +226,7 @@ def has_free_tier_account() -> bool:
     """True when the profile's Nous identity is a guest that carries inference here.
 
     Profile-level: use for status, picker and notice surfaces. Routing decisions (which model a
-    request may carry) must use :func:`route_is_welcome_host` on the SELECTED runtime instead: a
-    credential-pool entry can pick a paid Nous key while the profile singleton is still a guest.
+    request may carry) must use :func:`route_is_welcome_host` on the SELECTED runtime instead.
     """
     return free_inference_active()
 
@@ -283,7 +282,7 @@ def route_can_serve_model(provider: Any, base_url: Any, model: Any) -> bool:
 def route_is_welcome_host(base_url: Any) -> bool:
     """The routing predicate for the free tier: the welcome host serves exactly ``nous/welcome``.
 
-    Keyed on the resolved endpoint, never on profile state, so a paid pool credential routed to the
+    Keyed on the resolved endpoint, never on profile state, so a paid credential routed to the
     portal host keeps its model even when a guest singleton exists beside it.
     """
     from urllib.parse import urlparse
@@ -756,7 +755,6 @@ def clear_dead_guest(reason: str, *, dead_token: Optional[str] = None) -> None:
             token = dead_token or state.get("anon_token")
             if state.get("anon_token") == token:
                 _store_section(auth_store, "providers").pop("nous", None)
-                _store_section(auth_store, "credential_pool").pop("nous", None)
                 if auth_store.get("active_provider") == "nous":
                     auth_store["active_provider"] = None
                 _save_auth_store(auth_store)

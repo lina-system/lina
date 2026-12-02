@@ -7,14 +7,13 @@ import httpx
 import pytest
 from openai import OpenAI
 
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 from agent.transports.types import NormalizedResponse
 
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions
-    return get_transport("chat_completions")
+    return ChatCompletionsTransport()
 
 
 class TestChatCompletionsBasic:

@@ -292,7 +292,7 @@ class GatewayAgent:
             return None
         return {"model": alias or model, **({"provider": provider} if provider else {})}
 
-    def switch_model(self, new_model, new_provider="", api_key="", base_url="", api_mode="", capabilities=None, *,
+    def switch_model(self, new_model, new_provider="", api_key="", base_url="", api_mode="", *,
                      once=False, restore=False, alias=""):
         """Session-scoped ``/model`` and /resume commit ``session.mutate model``.
 

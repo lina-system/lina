@@ -83,7 +83,6 @@ def test_bind_subagent_parent_does_not_pin_agent():
 
 def _fake_child(messages):
     child = MagicMock()
-    child._credential_pool = None
     child._delegate_role = "leaf"
     child.session_estimated_cost_usd = 0.0123
     child.session_cost_status = "estimated"

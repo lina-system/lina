@@ -94,7 +94,6 @@ def test_resolve_runtime_agent_kwargs_preserves_request_overrides(monkeypatch):
             "api_mode": "chat_completions",
             "command": None,
             "args": [],
-            "credential_pool": None,
             "request_overrides": {
                 "extra_body": {"text": {"verbosity": "low"}},
             },
@@ -118,7 +117,6 @@ def test_turn_route_preserves_provider_request_overrides_without_fast_mode():
         "api_mode": "chat_completions",
         "command": None,
         "args": [],
-        "credential_pool": None,
         "request_overrides": {
             "extra_body": {"text": {"verbosity": "low"}},
         },
@@ -146,7 +144,6 @@ def test_turn_route_merges_fast_mode_with_provider_request_overrides():
         "api_mode": "chat_completions",
         "command": None,
         "args": [],
-        "credential_pool": None,
         "request_overrides": {
             "extra_body": {"text": {"verbosity": "low"}},
         },

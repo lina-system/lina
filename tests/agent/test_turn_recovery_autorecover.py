@@ -27,7 +27,6 @@ class _Agent:
     verbose = False
     provider = "custom"
     platform = "cli"
-    _credential_pool = None
     _current_streamed_assistant_text = ""
     _interrupt_requested = False
     sleep_outcome = None  # what the (patched) interruptible wait returns

@@ -353,8 +353,8 @@ def run_sign_in(
                 settled = _core.settle_after_upgrade(account_state)
                 handoff_status = _handoff_status(handoff, state)
     except Exception as exc:
-        # persist_nous_credentials takes the auth-store lock, writes auth.json, takes the shared
-        # store's file lock and reseeds the credential pool: a lock timeout or a read-only home
+        # persist_nous_credentials takes the auth-store lock, writes auth.json and takes the shared
+        # store's file lock: a lock timeout or a read-only home
         # must not escape next(gen).
         yield Failed(reason="", detail=str(exc))
         return

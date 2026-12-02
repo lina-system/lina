@@ -109,7 +109,6 @@ fallback_providers:
             "api_mode": "chat_completions",
             "command": None,
             "args": [],
-            "credential_pool": None,
         }
 
     from hermes_cli import runtime_provider

@@ -1,16 +1,8 @@
-"""The ``_primary_runtime`` snapshot: the route a fallback turn restores on the next turn.
-
-Both builders (agent construction, and a deliberate model switch) record the custom entry that owns
-the route's credential, resolved against the config the route runs on. Restoring scopes the
-credential pool by that record, never by a live ``config.yaml`` lookup, so an entry edited or
-removed mid-session can't hand the session another account's key.
-"""
+"""The ``_primary_runtime`` snapshot: the route a fallback turn restores on the next turn."""
 
 from __future__ import annotations
 
 from typing import Any
-
-from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
 
 
 def _snapshot_primary_runtime(agent):
@@ -21,7 +13,6 @@ def _snapshot_primary_runtime(agent):
         "model": agent.model,
         "provider": agent.provider,
         "requested_provider": agent.requested_provider,
-        SNAPSHOT_OWNER_KEY: runtime_entry_owner(agent.provider, agent.requested_provider, agent.base_url),
         "base_url": agent.base_url,
         "api_mode": agent.api_mode,
         "api_key": getattr(agent, "api_key", ""),
@@ -46,7 +37,6 @@ def _build_primary_runtime_snapshot(agent) -> dict[str, Any]:
         "model": agent.model,
         "provider": agent.provider,
         "requested_provider": agent.requested_provider,
-        SNAPSHOT_OWNER_KEY: runtime_entry_owner(agent.provider, agent.requested_provider, agent.base_url),
         "base_url": agent.base_url,
         "api_mode": agent.api_mode,
         "api_key": getattr(agent, "api_key", ""),
@@ -58,7 +48,6 @@ def _build_primary_runtime_snapshot(agent) -> dict[str, Any]:
         # PRE-switch overrides from the stale init snapshot.
         # See #75091.
         "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
-        "runtime_capabilities": dict(getattr(agent, "runtime_capabilities", {}) or {}),
         "compressor_model": getattr(cc, "model", agent.model),
         "compressor_base_url": getattr(cc, "base_url", agent.base_url),
         "compressor_api_key": getattr(cc, "api_key", ""),

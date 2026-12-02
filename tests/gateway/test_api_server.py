@@ -2690,7 +2690,6 @@ class TestModelRoutesAgentCreation:
                 "api_key": "sk-session",
                 "base_url": "https://session.example/v1",
                 "api_mode": "responses",
-                "credential_pool": "pool-session",
             },
         )
 

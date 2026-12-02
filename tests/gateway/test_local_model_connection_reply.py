@@ -189,35 +189,6 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
         for text in ("HTTP 401: Unauthorized", "returned 401.", "HTTP 401, re-authenticate", "Error code: 401 - token rejected"):
             assert "/login" in _gateway_provider_error_reply(text), text
 
-    def test_turn_runner_resolution_quota_failure_names_reset_window_not_login(self, monkeypatch):
-        """Production entry: TurnRunner.run_sync with credential resolution raising the quota
-        RuntimeError the gateway wraps around a ``codex_rate_limited`` AuthError."""
-        from types import SimpleNamespace
-        import gateway.run as gateway_run
-        from gateway.config import Platform
-        from gateway.run_turn_runner import TurnRunner
-        from gateway.session import SessionSource
-        from gateway.turn_context import TurnContext
-        from hermes_cli.auth import AuthError
-        from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE
-
-        def _resolve(**_kwargs):
-            try:
-                raise AuthError("Codex provider quota exhausted (429); retry after 116168s. Credentials are still valid.",
-                                code=CODEX_RATE_LIMITED_CODE, relogin_required=False)
-            except AuthError as exc:
-                raise RuntimeError(str(exc)) from exc
-
-        monkeypatch.setattr(gateway_run, "_current_max_iterations", lambda: 30)
-        runner = SimpleNamespace(_resolve_session_agent_runtime=_resolve,
-                                 _get_system_prompt_for_channel=lambda *a, **k: "",
-                                 _ephemeral_system_prompt="")
-        ctx = TurnContext(source=SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="dm"),
-                          session_key="slack:C1", user_config={}, message="Hi")
-        result = TurnRunner(runner, ctx).run_sync()
-        reply = result["final_response"]
-        assert "/login" not in reply and "resets in ~33h" in reply and result["api_calls"] == 0
-
     def test_turn_runner_resolution_failure_is_a_failed_turn_with_local_detail(self, monkeypatch):
         """A pre-agent resolution failure is a FAILED result (one-shot exits non-zero, the turn
         is closed in the transcript), and a LOCAL session sees the resolver's own diagnosis —

@@ -39,7 +39,6 @@ class TestResolveRuntimeAgentKwargsAuthFallback:
                 "api_mode": "openai_chat",
                 "command": None,
                 "args": None,
-                "credential_pool": None,
             }
 
         with patch(

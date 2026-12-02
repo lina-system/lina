@@ -3,7 +3,7 @@
 Origin module; cohesive clusters live in siblings and are re-imported here so
 ``hermes_cli.models.<name>`` stays the stable import/monkeypatch surface:
 ``models_catalog_static`` (curated tables, provider registry, aliases), ``models_reasoning_caps``,
-``models_local`` (Ollama / LM Studio), ``models_pricing``, ``models_validate``.
+``models_ollama_cloud``, ``models_pricing``, ``models_validate``.
 """
 
 from __future__ import annotations
@@ -52,17 +52,7 @@ from hermes_cli.models_catalog_static import (
 from hermes_cli.models_reasoning_caps import (
     _OPENROUTER_CATALOG_URL,
     _seed_reasoning_caps)
-from hermes_cli.models_local import (
-    _OLLAMA_LOCAL_MODELS_CACHE,
-    _OLLAMA_LOCAL_MODELS_CACHE_TTL,
-    _OLLAMA_LOCAL_PROBE_FAILURE_CACHE,
-    _OLLAMA_LOCAL_PROBE_REACHABLE,
-    _get_ollama_base_url,
-    _get_ollama_native_headers,
-    _ollama_local_catalog,
-    _ollama_probe_cache_key,
-    _root_for_ollama_native_api,
-    fetch_ollama_cloud_models)
+from hermes_cli.models_ollama_cloud import fetch_ollama_cloud_models
 
 logger = logging.getLogger(__name__)
 
@@ -877,23 +867,6 @@ def _get_custom_base_url() -> str:
     return str(_get_model_config_dict().get("base_url", "")).strip()
 
 
-def _get_provider_config_dict(provider: str) -> dict[str, Any]:
-    """Return config.yaml providers.<provider>, or an empty dict."""
-    key = str(provider or "").strip()
-    if not key:
-        return {}
-    try:
-        from hermes_cli.config import load_config
-        providers_cfg = load_config().get("providers", {})
-        if isinstance(providers_cfg, dict):
-            entry = providers_cfg.get(key) or providers_cfg.get(key.lower())
-            if isinstance(entry, dict):
-                return entry
-    except _CONFIG_ERRORS:
-        pass
-    return {}
-
-
 def _get_model_config_dict() -> dict[str, Any]:
     """Return the main model config mapping, or an empty dict."""
     try:
@@ -1052,10 +1025,10 @@ def _configured_provider_ids() -> set[str]:
 
 
 def _resolve_provider_prefix(model_name: str) -> Optional[tuple[str, str]]:
-    """Route an explicit ``vendor/model`` prefix (``nous/deepseek-v4-pro``, ``ollama/qwen3.5:4b``) to
+    """Route an explicit ``vendor/model`` prefix (``nous/deepseek-v4-pro``, ``myrelay/qwen3.5:4b``) to
     a provider the user defined in ``providers:`` (by raw name or alias) instead of the default.
 
-    ``nous/deepseek-v4-pro`` or ``ollama/qwen3.5:4b`` should route to the named provider instead of falling
+    ``nous/deepseek-v4-pro`` or ``myrelay/qwen3.5:4b`` should route to the named provider instead of falling
     back to the configured default (which silently sends non-default models to the wrong endpoint, #87189).
     """
     if "/" not in model_name:
@@ -1065,8 +1038,8 @@ def _resolve_provider_prefix(model_name: str) -> Optional[tuple[str, str]]:
     if not vendor or not model:
         return None
     configured = _configured_provider_ids()
-    # An explicitly named provider block (``ollama:``) wins over the alias table, which may
-    # canonicalize the same name elsewhere (``ollama`` → ``custom``).
+    # An explicitly named provider block (``vllm:``) wins over the alias table, which may
+    # canonicalize the same name elsewhere (``vllm`` → ``custom``).
     for candidate in (vendor, _PROVIDER_ALIASES.get(vendor, vendor)):
         if candidate in configured:
             return (candidate, model)
@@ -1603,10 +1576,6 @@ def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
 def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) -> list[str]:
     """Best known model catalog for a provider: per-provider live fetchers, then the generic profile
     fetch, then the static list (merged with models.dev for ``_MODELS_DEV_PREFERRED`` providers)."""
-    requested = str(provider or "").strip().lower()
-    if requested == "ollama":
-        return _ollama_local_catalog(force_refresh)
-
     normalized = normalize_provider(provider)
     # A configured `model.base_url` relay is TERMINAL for live catalog egress: the picker must
     # list what the configured endpoint serves and must never touch the vendor host (#121387).
@@ -1672,15 +1641,6 @@ def _live_result_entry(fp: str, live: list[str], existing: Any, at: Optional[flo
     return {**_cache_entry(fp, live, at), "fallback": True}
 
 
-def _ollama_native_probe_reachable() -> bool:
-    """Whether the configured local Ollama root answered the native ``/api/tags`` probe (an empty
-    catalog from a reachable server is authoritative; a failed probe is not)."""
-    base_url = _get_ollama_base_url()
-    headers = _get_ollama_native_headers(base_url) or None
-    probe_key = _ollama_probe_cache_key(_root_for_ollama_native_api(base_url), headers)
-    return _OLLAMA_LOCAL_PROBE_REACHABLE.get(probe_key) is True
-
-
 def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     """Fire-and-forget daemon refresh of *cache_key*'s cache entry, at most one in flight per key.
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
@@ -1698,7 +1658,7 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
 
     def _default_refresh():
         live = provider_model_ids(cache_key, force_refresh=True)
-        if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
+        if live:
             fp = _credential_fingerprint(cache_key)
             return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
         return None
@@ -1753,25 +1713,6 @@ def _credential_fingerprint(provider: str) -> str:
             parts.append(f"effective_base={_openai_discovery_base_url(provider)}")
         except Exception:
             pass
-
-    if provider == "ollama":
-        provider_cfg = _get_provider_config_dict("ollama")
-        key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""
-        model_cfg = _get_model_config_dict()
-        parts += [
-            f"OLLAMA_HOST={os.environ.get('OLLAMA_HOST', '')}",
-            "providers.ollama.base_url="
-            f"{provider_cfg.get('base_url', '') or provider_cfg.get('api', '') or provider_cfg.get('url', '')}",
-            f"providers.ollama.api_key={provider_cfg.get('api_key', '')}",
-            f"providers.ollama.key_env={key_env}",
-        ]
-        if key_env:
-            parts.append(f"{key_env}={os.environ.get(str(key_env), '')}")
-        parts += [
-            f"model.provider={model_cfg.get('provider', '')}|model.base_url={model_cfg.get('base_url', '')}",
-            "providers.ollama.extra_headers="
-            + json.dumps(provider_cfg.get("extra_headers", {}), sort_keys=True, default=str),
-        ]
 
     def _mtime_part(label: str, path) -> None:
         from utils import file_cache_version  # hashed every time: keys a disk cache later processes read
@@ -1830,9 +1771,7 @@ def _store_cache_entry(cache_key: str, entry: dict) -> None:
 
 
 def _normalized_cache_slug(provider: Optional[str]) -> str:
-    """``ollama`` stays a raw slug (its alias would canonicalize to ``custom``); everything else normalizes."""
-    requested = str(provider or "").strip().lower()
-    return requested if requested == "ollama" else (normalize_provider(provider) or (provider or ""))
+    return normalize_provider(provider) or (provider or "")
 
 
 def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
@@ -1853,15 +1792,13 @@ def cached_provider_model_ids(
     normalized = _normalized_cache_slug(provider)
     if not normalized:
         return []
-    is_ollama = normalized == "ollama"
-
     cache = _load_provider_models_cache()
     fp = _credential_fingerprint(normalized)
     entry = cache.get(normalized)
     now = time.time()
 
     if not force_refresh:
-        tier = _disk_serve_tier(entry, fp, now, is_ollama=is_ollama, ttl_seconds=ttl_seconds)
+        tier = _disk_serve_tier(entry, fp, now, ttl_seconds=ttl_seconds)
         if tier is not None:
             if tier == "stale":
                 _spawn_swr_refresh(normalized)
@@ -1872,7 +1809,7 @@ def cached_provider_model_ids(
         # SWR window is still served (hour-old catalog beats an empty picker) while a daemon thread
         # warms the next open; a cold row returns [] and the caller falls back to its curated list.
         _spawn_swr_refresh(normalized)
-        if _cache_entry_valid(entry, fp, allow_empty=is_ollama):
+        if _cache_entry_valid(entry, fp):
             return _chat_catalog_rows([
                 model for model in entry["models"]
                 if not _model_requires_account_discovery(normalized, model)])
@@ -1887,17 +1824,6 @@ def cached_provider_model_ids(
         _store_cache_entry(normalized, fresh)
         return _chat_catalog_rows(list(live))
 
-    if is_ollama:
-        if _ollama_native_probe_reachable():
-            # A reachable empty native catalog is authoritative; do not resurrect a stale disk catalog.
-            _store_cache_entry(normalized, _cache_entry(fp, [], now))
-            return []
-        # A failed/non-native probe is not authoritative: keep a stale catalog rather than blanking
-        # the picker during a transient outage.
-        same_creds = isinstance(entry, dict) and entry.get("fp") == fp
-        if same_creds and isinstance(entry.get("models"), list) and entry["models"]:
-            return _chat_catalog_rows(list(entry["models"]))
-        return []
     # Live returned nothing: a stale same-fingerprint entry beats an empty result — minus account-gated
     # models, which only a successful discovery may advertise (the entry itself is untouched, so the
     # next successful fetch restores them).
@@ -1912,10 +1838,6 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
     try:
         from hermes_cli.model_catalog import clear_fetch_backoff
         clear_fetch_backoff()  # a recovered catalog is fetched now, not after the offline backoff
-        # Native Ollama tags are keyed by root URL, not provider slug: clear them on every refresh.
-        _OLLAMA_LOCAL_MODELS_CACHE.clear()
-        _OLLAMA_LOCAL_PROBE_FAILURE_CACHE.clear()
-        _OLLAMA_LOCAL_PROBE_REACHABLE.clear()
         # Provider-owned in-process memos (e.g. an external CLI's session catalog) must re-probe so a
         # fresh login shows on the next switch.
         from providers import list_providers
@@ -2277,32 +2199,27 @@ def _custom_endpoint_fingerprint(
     return hashlib.blake2b(blob.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
 
 
-def _cache_entry_valid(
-    entry: Any, fp: str, *, allow_empty: bool = False) -> TypeGuard[dict[str, Any]]:
-    """Well-formed cache row for fingerprint *fp*. Requires a numeric ``at`` so corrupt disk state
-    degrades to a cache miss instead of raising; empty model lists are valid only when the caller
-    opts into an authoritative empty catalog."""
+def _cache_entry_valid(entry: Any, fp: str) -> TypeGuard[dict[str, Any]]:
+    """Well-formed, non-empty cache row for fingerprint *fp*. Requires a numeric ``at`` so corrupt
+    disk state degrades to a cache miss instead of raising."""
     return (
         isinstance(entry, dict)
         and entry.get("fp") == fp
         and isinstance(entry.get("models"), list)
-        and (allow_empty or bool(entry["models"]))
+        and bool(entry["models"])
         and isinstance(entry.get("at"), (int, float))
         and not isinstance(entry.get("at"), bool))
 
 
-def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
+def _disk_serve_tier(entry: Any, fp: str, now: float, *,
                      ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[str]:
     """How :func:`cached_provider_model_ids` serves *entry* without the network.
 
     ``"fresh"`` inside the row's TTL (a curated fallback row only for
     ``_PROVIDER_MODELS_FALLBACK_TTL``), ``"stale"`` for a non-empty, non-fallback row inside
     ``_PROVIDER_MODELS_STALE_SERVE_MAX`` (served while an SWR thread revalidates), else ``None``:
-    the call would block on a live fetch. Empty native catalogs are authoritative only inside the
-    short native TTL, never through the stale window."""
-    if is_ollama:
-        ttl_seconds = min(ttl_seconds, _OLLAMA_LOCAL_MODELS_CACHE_TTL)
-    if not _cache_entry_valid(entry, fp, allow_empty=is_ollama):
+    the call would block on a live fetch."""
+    if not _cache_entry_valid(entry, fp):
         return None
     age = now - entry["at"]
     if age < (_PROVIDER_MODELS_FALLBACK_TTL if entry.get("fallback") else ttl_seconds):
@@ -2316,24 +2233,15 @@ def cached_fetch_api_models(
     api_key: Any, base_url: Optional[str], *, timeout: float = 5.0,
     api_mode: Optional[str] = None, headers: Optional[dict[str, str]] = None,
     force_refresh: bool = False, cache_only: bool = False,
-    fetch_models=None,
     ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[list[str]]:
     """Disk-cached :func:`fetch_api_models` for custom endpoints. ``cache_only`` callers (GUI picker
     opens that must not block on a stopped local endpoint) still get a warm catalog instead of
-    collapsing to the config-declared subset. ``fetch_models`` supplies native-aware discovery
-    without minting a command token before cache admission."""
-    from hermes_cli.model_switch_providers import _NativePickerModelList
+    collapsing to the config-declared subset."""
 
     def _catalog(entry):
-        rows = (_NativePickerModelList if entry.get("native_catalog") else list)(entry["models"])
-        return _chat_catalog_rows(rows)
-
-    def _entry(live, at=None):
-        return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
+        return _chat_catalog_rows(list(entry["models"]))
 
     def _live():
-        if fetch_models is not None:
-            return fetch_models()
         from agent.command_token_source import materialize_probe_api_key
         return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
 
@@ -2350,24 +2258,20 @@ def cached_fetch_api_models(
     cache = _load_provider_models_cache()
     entry = cache.get(cache_key)
     now = time.time()
-    native_row = isinstance(entry, dict) and entry.get("native_catalog") is True
-    valid = not force_refresh and _cache_entry_valid(entry, fp, allow_empty=native_row)
+    valid = not force_refresh and _cache_entry_valid(entry, fp)
 
     if valid:
         age = now - entry["at"]
         if age < ttl_seconds:
             return _catalog(entry)
-        # An empty native catalog is authoritative only inside the TTL (as in
-        # cached_provider_model_ids): never stale-serve it, or an Ollama that was model-less at
-        # first open keeps an empty row for the whole stale window after models are pulled.
-        if entry["models"] and age < _PROVIDER_MODELS_STALE_SERVE_MAX:
+        if age < _PROVIDER_MODELS_STALE_SERVE_MAX:
             # Stale-while-revalidate: serve now, refresh off-thread for the next open. cache_only
             # opens (GUI pickers that must not block on a stopped local server) take the same
             # non-blocking refresh: without it a locally loaded model stayed invisible for the
             # whole 7-day stale window unless the user found "Refresh Models" (#71169 class).
             def _refresh_custom():
                 live = _live()
-                return _entry(live) if live or isinstance(live, _NativePickerModelList) else None
+                return _cache_entry(fp, live) if live else None
 
             _spawn_swr_refresh(cache_key, _refresh_custom)
             return _catalog(entry)
@@ -2376,12 +2280,11 @@ def cached_fetch_api_models(
         return None
 
     live = _live()
-    if live or isinstance(live, _NativePickerModelList):
-        stored = _entry(live, now)
+    if live:
+        stored = _cache_entry(fp, live, now)
         _store_cache_entry(cache_key, stored)
         return _catalog(stored)
-    # Live returned nothing (offline, timeout, auth hiccup): a stale same-fingerprint entry beats it
-    # (non-empty only: an empty native row is not worth resurrecting over the generic fallback).
+    # Live returned nothing (offline, timeout, auth hiccup): a stale same-fingerprint entry beats it.
     if _cache_entry_valid(entry, fp):
         return _catalog(entry)
     return _chat_catalog_rows(live)

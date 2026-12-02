@@ -1,8 +1,7 @@
 """Measured-work pins for the _load_global_auth_store() memo.
 
-read_credential_pool() -> load_pool() runs _load_global_auth_store() once per
-provider row in the /model picker, and the global-store JSON read + parse
-cost ~60-100us+ per call even when nothing changed. The memo keyed on the
+The global-store JSON read + parse cost ~60-100us+ per call even when nothing
+changed. The memo keyed on the
 global auth file's path+mtime makes repeat reads a dict lookup. The store
 only changes when the user authenticates at global scope (writes always go
 through _save_auth_store, which touches the file), so the mtime key keeps
@@ -44,10 +43,6 @@ def _make_global_store(tmp_path) -> os.PathLike[str]:
                 "providers": {
                     "openai": {"api_key": "sk-x"},
                     "anthropic": {"api_key": "an-x"},
-                },
-                "credential_pool": {
-                    "openai": [{"id": "1", "access_token": "t"}],
-                    "anthropic": [{"id": "2", "access_token": "u"}],
                 },
             }
         ),

@@ -29,7 +29,6 @@ class RustPlanState(RustPlanPrompt, RustPlanAccounting):
     _resolved_api_call_timeout = AIAgent._resolved_api_call_timeout
     _apply_user_default_headers = ClientLifecycleMixin._apply_user_default_headers
     _has_stream_consumers = StreamDeliveryMixin._has_stream_consumers
-    _get_transport = VisionMessagePrepMixin._get_transport
     _is_qwen_portal = VisionMessagePrepMixin._is_qwen_portal
     _supports_reasoning_extra_body = ReasoningParamsMixin._supports_reasoning_extra_body
     _reasoning_endpoint_profile = ReasoningParamsMixin._reasoning_endpoint_profile
@@ -52,8 +51,8 @@ def _plain_chat_provider(provider: str) -> bool:
     profile = get_provider_profile(provider)
     return bool(profile and profile.api_mode == "chat_completions" and profile.auth_type == "api_key"
                 and type(profile).create_client is ProviderProfile.create_client
-                and not profile.refresh_credential and not profile.classify_api_error
-                and provider not in {"moa", "lmstudio", "openrouter"})
+                and not profile.classify_api_error
+                and provider not in {"moa", "openrouter"})
 
 
 def _plain_route_requested(server, overrides) -> bool:
@@ -67,33 +66,6 @@ def _plain_route_requested(server, overrides) -> bool:
         _, provider = server._resolve_startup_runtime()
     requested = resolve_requested_provider(provider)
     return _plain_chat_provider(requested)
-
-
-def _fixed_credential(runtime: dict) -> bool:
-    """The resolver has already selected a key. Never select or refresh it again."""
-    from agent.credential_pool import (
-        AUTH_TYPE_API_KEY, STATUS_OK, CredentialPool, credential_pool_entry_serves_endpoint,
-        credential_pool_matches_provider,
-    )
-
-    pool = runtime.get("credential_pool")
-    if pool is None:
-        return True
-    if type(pool) is not CredentialPool:
-        return False
-    entries = pool.entries()
-    if len(entries) != 1:
-        return False
-    entry = entries[0]
-    return (
-        pool.current() is entry and entry.auth_type == AUTH_TYPE_API_KEY
-        and entry.last_status in (None, STATUS_OK) and not entry.model_cooldowns
-        and not any((entry.refresh_token, entry.expires_at, entry.expires_at_ms,
-                     entry.agent_key, entry.agent_key_expires_at))
-        and entry.runtime_api_key == runtime.get("api_key")
-        and credential_pool_entry_serves_endpoint(entry, runtime["base_url"])
-        and credential_pool_matches_provider(pool, runtime["provider"], base_url=runtime["base_url"])
-    )
 
 
 def _project_route(state, model, runtime, cfg) -> bool:
@@ -110,7 +82,6 @@ def _project_route(state, model, runtime, cfg) -> bool:
 
     provider = runtime.get("provider") or ""
     if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider)
-            or runtime.get("api_mode") != "chat_completions" or not _fixed_credential(runtime)
             or any(runtime.get(k) for k in ("_fallback_notice", "extra_headers"))):
         return False
     state.provider = provider
@@ -175,8 +146,7 @@ def _project_request_policy(state, server, overrides, cfg) -> bool:
 def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionReason | None:
     """Borrow the caller's profile and DB. A refusal or None selects normal agent construction."""
     from agent.agent_init import (
-        _build_context_engine, _configure_ollama_num_ctx, _enforce_minimum_context, _parse_compression_config,
-        _setup_logging,
+        _build_context_engine, _enforce_minimum_context, _parse_compression_config, _setup_logging,
     )
     from agent.agent_init_params import _CALLBACK_PARAMS
     from agent.onboarding_session import onboarding_toolsets
@@ -231,10 +201,6 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionRe
         )
     if refusal := _agent_refusal(state):
         return refusal
-    _configure_ollama_num_ctx(state, cfg.get("model"), state._config_context_length)
-    if state._ollama_num_ctx:
-        # Native chat bodies cannot carry the provider-specific num_ctx option.
-        return None
     try:
         _enforce_minimum_context(state)
     except ValueError:

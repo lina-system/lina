@@ -110,7 +110,7 @@ class ApiErrorSummaryMixin:
         ``[WKE=unauthenticated:...]`` suffix (and/or the ``OAuth2 access token could not be validated``
         phrasing) means the credentials failed validation — that's recoverable by refreshing the token, NOT
         by surfacing an entitlement message. When either signal is present we return False eagerly so the
-        credential-pool refresh path runs, letting long-running TUI sessions recover from stale tokens
+        credential refresh path runs, letting long-running TUI sessions recover from stale tokens
         without an exit/reopen cycle.
         """
         if status_code not in {401, 403, None}:

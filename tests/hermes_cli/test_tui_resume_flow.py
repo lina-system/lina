@@ -153,7 +153,6 @@ def test_oneshot_wires_session_db_for_recall(monkeypatch):
                     "base_url": "u",
                     "provider": "p",
                     "api_mode": "chat_completions",
-                    "credential_pool": None,
                 },
                 None,
             ),
@@ -215,7 +214,7 @@ def test_oneshot_closes_its_relay_root_before_agent_teardown(monkeypatch, run_fa
     monkeypatch.setitem(sys.modules, "hermes_cli.runtime_provider", mod(
         "hermes_cli.runtime_provider",
         resolve_runtime_with_fallback=lambda _cfg, **_k: ({"api_key": "k", "base_url": "u", "provider": "p",
-                                                           "api_mode": "chat_completions", "credential_pool": None}, None),
+                                                           "api_mode": "chat_completions"}, None),
     ))
     monkeypatch.setitem(sys.modules, "hermes_cli.tools_config",
                         mod("hermes_cli.tools_config", _get_platform_tools=lambda *_a, **_k: set()))

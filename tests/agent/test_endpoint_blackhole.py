@@ -122,7 +122,7 @@ class TestDetectLocalServerTypeBlackhole:
         with patch("httpx.Client", return_value=client):
             assert detect_local_server_type(self.URL) is None
 
-        assert client.get.call_count > 1
+        assert client.get.call_count == 1
         assert _endpoint_blackholed(self.URL) is False
 
     def test_read_timeout_does_not_blackhole(self):

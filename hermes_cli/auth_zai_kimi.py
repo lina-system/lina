@@ -1,4 +1,4 @@
-"""Kimi Code and Z.AI endpoint auto-detection, LM Studio base-URL normalization.
+"""Kimi Code and Z.AI endpoint auto-detection.
 
 Re-exported from ``hermes_cli/auth.py`` (patch targets unchanged); origin helpers are imported
 lazily per function so ``hermes_cli.auth.<helper>`` patches still intercept and no cycle forms.
@@ -121,7 +121,7 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
         logger.debug("Z.AI: using cached endpoint %s", cached["base_url"])
         return cached["base_url"]
     # Only a success is persisted, so a failing key (429/401 on every endpoint) would re-run the
-    # four chat-completion probes on every credential-pool load — dozens of times per picker open.
+    # four chat-completion probes on every credential resolution — dozens of times per picker open.
     if _zai_probe_failed_until.get(key_hash, 0.0) > time.time():
         return default_url
 
@@ -143,25 +143,10 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
             auth_store = _load_auth_store()  # reload under lock to avoid overwriting concurrent changes
             state_under_lock = _load_provider_state(auth_store, "zai") or {}
             state_under_lock["detected_endpoint"] = detected_endpoint
-            # set_active=False: runs from credential-pool env seeding; must not flip active provider.
+            # set_active=False: runs from credential resolution; must not flip active provider.
             _store_provider_state(auth_store, "zai", state_under_lock, set_active=False)
             _save_auth_store(auth_store)
     except Exception as exc:
         logger.warning("Z.AI: could not persist detected endpoint (%s); will re-probe next start", exc)
     logger.info("Z.AI: auto-detected endpoint %s (%s)", detected["label"], detected["base_url"])
     return detected["base_url"]
-
-
-def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:
-    """Return the OpenAI-compatible LM Studio runtime base URL.
-
-    LM Studio's native management API lives under ``/api/v1`` while its OpenAI-compatible chat
-    endpoint lives under ``/v1``; users paste either form, so normalize before the SDK appends
-    ``/chat/completions``.
-    """
-    root = str(base_url or "").strip().rstrip("/")
-    for suffix in ("/api/v1", "/api", "/v1"):
-        if root.endswith(suffix):
-            root = root[: -len(suffix)].rstrip("/")
-            break
-    return (root or "http://127.0.0.1:1234") + "/v1"

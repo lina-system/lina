@@ -140,7 +140,7 @@ class TestSessionInfoFastFollowsTheRoute:
         assert (info["service_tier"], info["fast"]) == ("priority", True)
 
     def test_local_model_keeps_the_tier_but_reports_no_fast(self) -> None:
-        info = self._info(model="Qwen3.8-27B-UD-Q4_K_M", provider="llamacpp", base_url="http://127.0.0.1:18434/v1")
+        info = self._info(model="Qwen3.8-27B-UD-Q4_K_M", provider="custom", base_url="http://127.0.0.1:8080/v1")
         assert (info["service_tier"], info["fast"]) == ("priority", False)
 
     def test_fast_capable_model_behind_a_proxy_reports_no_fast(self) -> None:
@@ -153,7 +153,7 @@ class TestSessionInfoFastFollowsTheRoute:
             reasoning_config=None, service_tier="priority", request_overrides={}, session_id="sess-key",
             api_mode="chat_completions", model="gpt-5.4", provider="openai", base_url="https://api.openai.com/v1")
         session = {"session_key": "k8", "agent": agent, "pending_model_switch": {
-            "display_model": "Qwen3.8-27B-UD-Q4_K_M", "display_provider": "llamacpp"}}
+            "display_model": "Qwen3.8-27B-UD-Q4_K_M", "display_provider": "custom"}}
         assert server._session_info(agent, session)["fast"] is False
         session["pending_model_switch"] = {"display_model": "gpt-5.4", "display_provider": "openai"}
         assert server._session_info(agent, session)["fast"] is True

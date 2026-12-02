@@ -26,7 +26,6 @@ def _runtime_kwargs(**extra):
         "api_mode": "chat_completions",
         "command": None,
         "args": [],
-        "credential_pool": None,
         "max_tokens": None,
     }
     base.update(extra)

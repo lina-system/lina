@@ -109,8 +109,6 @@ def _make_agent_with_override(override, monkeypatch, config, model_cfg=None):
     patched config, returning the kwargs AIAgent was constructed with."""
     monkeypatch.setattr(rp, "load_config", lambda: config)
     monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg or {})
-    # Keep credential-pool resolution off the developer's real HERMES home.
-    monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: None)
 
     fake_cfg = {"agent": {"system_prompt": ""}, "model": {"default": "unused"}}
     with (
@@ -631,7 +629,7 @@ class TestFollowProfileConfigRuntimeOverrides:
         live = {"agent": _FakeAgent(), "session_key": stored, "model_override": None,
                 "follow_profile_config": True, "profile_home": str(secondary)}
         result = types.SimpleNamespace(success=True, error_message="", new_model="zai/glm-5.1", target_provider="zai", api_key="k", base_url="",
-                                       api_mode="", warning_message="", runtime_capabilities=None)
+                                       api_mode="", warning_message="")
         known = set(server._sessions)
         try:
             with (

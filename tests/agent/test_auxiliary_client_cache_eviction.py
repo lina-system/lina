@@ -1,7 +1,6 @@
 """Regression coverage for provider-scoped auxiliary cache eviction (#113022)."""
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import agent.auxiliary_client as aux
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -60,23 +59,3 @@ def test_evict_cached_clients_does_not_close_possibly_in_flight_client(monkeypat
 
     assert key not in aux._client_cache
     entry[0].close.assert_not_called()
-
-
-def test_pool_rotation_evicts_client_built_with_revoked_credential(monkeypatch):
-    """A 401 pool rotation drops the old provider client before retry/fallback."""
-    stale_entry = _cache_entry()
-    stale_key = aux._client_cache_key("anthropic", async_mode=False)
-    monkeypatch.setattr(aux, "_client_cache", {stale_key: stale_entry})
-
-    pool = MagicMock()
-    pool.has_credentials.return_value = True
-    pool.try_refresh_current.return_value = None
-    pool.mark_exhausted_and_rotate.return_value = SimpleNamespace(id="fresh-oauth-entry")
-    auth_error = Exception("revoked OAuth token")
-    auth_error.status_code = 401
-
-    with patch("agent.auxiliary_client.load_pool", return_value=pool):
-        assert aux._recover_provider_pool("anthropic", auth_error, failed_api_key="revoked-token") is True
-
-    assert stale_key not in aux._client_cache
-    pool.mark_exhausted_and_rotate.assert_called_once()

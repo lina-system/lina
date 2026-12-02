@@ -21,16 +21,11 @@ def answer_in_reasoning_capability(agent: Any) -> bool:
 
     Trusted: a custom_providers per-model ``answer_in_reasoning`` opt-in or provider-level
     ``capabilities: {answer_in_reasoning: ...}`` block on the live route, or the local
-    Nemotron-3.5-Lightning parser route from #109205. OpenRouter and non-chat-completions
-    transports are never trusted.
+    Nemotron-3.5-Lightning parser route from #109205. OpenRouter is never trusted.
     """
     base_url = str(getattr(agent, "base_url", "") or "")
     provider = str(getattr(agent, "provider", "") or "").strip().lower()
     if provider == "openrouter" or base_url_host_matches(base_url, "openrouter.ai"):
-        return False
-
-    api_mode = str(getattr(agent, "api_mode", "") or "").strip().lower()
-    if api_mode and api_mode != "chat_completions":
         return False
 
     # Returns None on unreadable config, so no guard is needed here.

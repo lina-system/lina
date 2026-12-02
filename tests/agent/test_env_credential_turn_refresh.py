@@ -9,8 +9,8 @@ api.openai.com → opaque 401).
 ``AIAgent._try_refresh_env_client_credentials`` re-resolves env-sourced
 credentials at the start of each conversation turn and rebuilds the client
 when the user edited them. It must react only to env *edits*, never to mere
-divergence from the agent's current values: credential-pool rotation and
-failover legitimately move the session off the env credential, and config
+divergence from the agent's current values: failover legitimately moves the
+session off the env credential, and config
 ``model.base_url`` has higher precedence than the env override.
 """
 
@@ -46,10 +46,10 @@ def _make_agent(*, provider="deepseek", base_url=DEFAULT_BASE, api_key="sk-old")
 def env(monkeypatch):
     """Dict-driven stand-in for the .env/os.environ resolution chain."""
     values = {}
-    import agent.credential_pool as cp
+    import hermes_cli.config as config_mod
 
     monkeypatch.setattr(
-        cp, "get_env_prefer_dotenv", lambda key: values.get(key, "")
+        config_mod, "get_env_value_prefer_dotenv", lambda key: values.get(key, "")
     )
     return values
 
@@ -101,56 +101,19 @@ class TestLeavesNonEnvStateAlone:
         assert agent._try_refresh_env_client_credentials() is False
         agent._replace_primary_openai_client.assert_not_called()
 
-    def test_pool_rotation_is_not_stomped(self, env):
-        """After the pool rotates the session onto a different key, an
-        unchanged env must not flap the session back every turn."""
+    def test_moved_session_key_is_not_stomped(self, env):
+        """After the session moves onto a different key, an unchanged env
+        must not flap the session back every turn."""
         agent = _make_agent()
         env["DEEPSEEK_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
 
-        agent.api_key = "sk-rotated-pool-entry"
+        agent.api_key = "sk-moved-key"
         assert agent._try_refresh_env_client_credentials() is False
-        assert agent.api_key == "sk-rotated-pool-entry"
-
-    def test_first_look_does_not_stomp_rotated_pool_key(self, env):
-        """#79156: first look with a pool-rotated key must seed the baseline,
-        not rewrite api_key back to the env primary."""
-        agent = _make_agent(api_key="sk-backup")
-        agent._credential_pool = object()  # any non-None pool binding
-        agent._credential_pool_entry_id = "entry-backup"
-        env["DEEPSEEK_API_KEY"] = "sk-primary"
-
-        assert agent._try_refresh_env_client_credentials() is False
-        assert agent.api_key == "sk-backup"
-        assert agent._credential_pool_entry_id == "entry-backup"
-
-    def test_adopted_key_rebinds_pool_entry_id(self, env, monkeypatch):
-        """#79156: adopting a new env key must rebind _credential_pool_entry_id
-        so the next 429 is attributed to the key that actually ran."""
-        agent = _make_agent()
-        env["DEEPSEEK_API_KEY"] = "sk-old"
-        assert agent._try_refresh_env_client_credentials() is False
-        agent._credential_pool_entry_id = "stale-rotated-id"
-
-        called = {}
-
-        def fake_sync(a):
-            called["agent"] = a
-            a._credential_pool_entry_id = "entry-for-sk-new"
-
-        monkeypatch.setattr(
-            "agent.agent_runtime_helpers.sync_credential_pool_entry_id",
-            fake_sync,
-        )
-
-        env["DEEPSEEK_API_KEY"] = "sk-new"
-        assert agent._try_refresh_env_client_credentials() is True
-        assert agent.api_key == "sk-new"
-        assert called.get("agent") is agent
-        assert agent._credential_pool_entry_id == "entry-for-sk-new"
+        assert agent.api_key == "sk-moved-key"
 
     def test_custom_endpoint_wins_over_env_edit(self, env):
-        """A session running on a config/pool custom endpoint (not the
+        """A session running on a config custom endpoint (not the
         registry default, not a previously-seen env value) keeps it."""
         agent = _make_agent(base_url="https://my-proxy.corp.example/v1")
         env["DEEPSEEK_API_KEY"] = "sk-old"
@@ -264,7 +227,7 @@ class TestNamedCustomProviders:
         agent._replace_primary_openai_client.assert_not_called()
 
     def test_skipped_without_key_env(self, env, named_custom_provider):
-        """Inline `api_key` / pool-backed entries have no env-sourced
+        """Inline `api_key` entries have no env-sourced
         credential to watch."""
         named_custom_provider.pop("key_env")
         agent = self._make_custom_agent()

@@ -198,22 +198,6 @@ class TestNativeImageAttach:
         paths = {re.search(r"saved to: (\S+)", p["text"]).group(1) for p in both["content"] if p.get("type") == "text"}
         assert len(paths) == 2
 
-    def test_image_prep_sees_the_callers_runtime(self, tmp_path, monkeypatch):
-        """The prep pool runs in the caller's context: a managed local runtime (stb_image, no WebP) set on the
-        calling session converts a small WebP instead of attaching bytes its server silently cannot decode."""
-        import io
-        from PIL import Image
-        from agent.auxiliary_client import reset_runtime_main, set_runtime_main
-        buf = io.BytesIO()
-        Image.new("RGB", (64, 64), (200, 30, 30)).save(buf, "WEBP")
-        token = set_runtime_main("llamacpp", "local-vlm")
-        try:
-            out = self._call(monkeypatch, tmp_path, {}, image=buf.getvalue(), mime="image/webp")
-        finally:
-            reset_runtime_main(token)
-        assert isinstance(out, dict)
-        assert not out["content"][2]["image_url"]["url"].startswith("data:image/webp")
-
     def test_skipped_images_free_their_slot_and_the_byte_budget_is_the_configured_one(self, tmp_path, monkeypatch):
         """Four damaged images ahead of a good fifth: the fifth still attaches. An embed the resizer could not
         bring under vision.embed_target_bytes stays a MEDIA: path instead of riding history over budget."""

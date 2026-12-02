@@ -100,7 +100,7 @@ class TestSwitchModelKeyEnvScope:
 
 
 class TestPickerKeyEnvDotenv:
-    """``key_env`` must resolve through the chat path's chain (``get_env_prefer_dotenv``): a key
+    """``key_env`` must resolve through the chat path's chain (``get_env_value_prefer_dotenv``): a key
     that lives only in ``$HERMES_HOME/.env`` authenticates the ``/model`` verification probe, and
     a scoped multiplex read never borrows the ``.env``/process value of another profile."""
 

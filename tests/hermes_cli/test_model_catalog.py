@@ -449,7 +449,6 @@ class TestIntegrationWithModelsModule:
                 json.dumps(
                     {
                         "providers": {"nous": {"access_token": "fake"}},
-                        "credential_pool": {},
                     }
                 )
             )
@@ -499,7 +498,6 @@ class TestIntegrationWithModelsModule:
                 json.dumps(
                     {
                         "providers": {"nous": {"access_token": "fake"}},
-                        "credential_pool": {},
                     }
                 )
             )

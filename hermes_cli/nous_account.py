@@ -366,17 +366,13 @@ def get_nous_portal_account_info(*, force_fresh: bool = False, min_jwt_ttl_secon
         return _error_info(error=exc, logged_in=False)
 
     # A guest that has only used connectors holds just a connectors-only token (same claims). With
-    # the free tier off a guest is not an account login: the pool and logged-out answers apply.
+    # the free tier off a guest is not an account login: the logged-out answer applies.
     from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
 
     access_token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
     portal_base_url = _portal_base_url(state)
     if not _nonblank(access_token):
-        return (
-            _info_from_oauth_pool(force_fresh, min_jwt_ttl_seconds, portal_base_url)
-            or _info_from_inference_key_pool(portal_base_url)
-            or NousPortalAccountInfo(logged_in=False, source="none", fresh=False, portal_base_url=portal_base_url)
-        )
+        return NousPortalAccountInfo(logged_in=False, source="none", fresh=False, portal_base_url=portal_base_url)
     if not force_fresh:
         jwt_info = _info_from_valid_jwt(access_token, state, portal_base_url, min_jwt_ttl_seconds)
         if jwt_info is not None:
@@ -494,54 +490,6 @@ def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_ur
                            portal_base_url=portal_base_url, account_tier=_coerce_str(state.get("account_tier")))
 
 
-def _info_from_inference_key_pool(portal_base_url: Optional[str]) -> Optional[NousPortalAccountInfo]:
-    """Return an explicit unknown-entitlement snapshot for opaque Nous keys."""
-    try:
-        entry = _select_nous_pool_entry()
-        if entry is None:
-            return None
-        if not _nonblank(getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
-            return None
-        return NousPortalAccountInfo(
-            logged_in=False, source="inference_key", fresh=False,
-            portal_base_url=getattr(entry, "portal_base_url", None) or portal_base_url,
-            inference_base_url=_pool_entry_inference_url(entry),
-            inference_credential_present=True,
-            credential_source=f"pool:{getattr(entry, 'label', 'unknown')}",
-            error="portal_oauth_missing",
-        )
-    except Exception:
-        return None
-
-
-def _info_from_oauth_pool(
-    force_fresh: bool, min_jwt_ttl_seconds: int, portal_base_url: Optional[str]
-) -> Optional[NousPortalAccountInfo]:
-    try:
-        entry = _select_nous_pool_entry()
-    except Exception:
-        return None
-    if entry is None or not _pool_entry_is_portal_oauth(entry):
-        return None
-    access_token = entry.access_token  # non-blank str: checked by _pool_entry_is_portal_oauth
-    entry_portal_url = getattr(entry, "portal_base_url", None) or portal_base_url
-    state = {
-        "access_token": access_token, "client_id": getattr(entry, "client_id", None),
-        "inference_base_url": _pool_entry_inference_url(entry), "agent_key": getattr(entry, "agent_key", None),
-        "credential_source": f"pool:{getattr(entry, 'label', 'unknown')}",
-    }
-
-    if not force_fresh:
-        jwt_info = _info_from_valid_jwt(access_token, state, entry_portal_url, min_jwt_ttl_seconds)
-        if jwt_info is not None:
-            return jwt_info
-    try:
-        return _info_from_fetched_account(access_token, state, entry_portal_url)
-    except Exception as exc:
-        return _error_info(error=exc, logged_in=True, portal_base_url=entry_portal_url,
-                           account_tier=_coerce_str(state.get("account_tier")))
-
-
 def _info_from_fetched_account(
     access_token: str, state: dict[str, Any], portal_base_url: Optional[str]
 ) -> NousPortalAccountInfo:
@@ -557,36 +505,6 @@ def _info_from_fetched_account(
             portal_base_url=portal_base_url, raw_account=payload, account_tier=tier,
         )
     return _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
-
-
-def _pool_entry_inference_url(entry: Any) -> Optional[str]:
-    return getattr(entry, "inference_base_url", None) or getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None)
-
-
-def _select_nous_pool_entry() -> Optional[Any]:
-    """Pool entry with the latest agent-key expiry, then access expiry, then lowest priority."""
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("nous")
-    if not pool or not pool.has_credentials():
-        return None
-    entries = list(pool.entries())
-    if not entries:
-        return None
-
-    def _entry_sort_key(entry: Any) -> tuple[float, float, int]:
-        agent_exp = _parse_iso_timestamp(getattr(entry, "agent_key_expires_at", None)) or 0.0
-        access_exp = _parse_iso_timestamp(getattr(entry, "expires_at", None)) or 0.0
-        return (agent_exp, access_exp, -int(getattr(entry, "priority", 0) or 0))
-
-    return max(entries, key=_entry_sort_key)
-
-
-def _pool_entry_is_portal_oauth(entry: Any) -> bool:
-    if not _nonblank(getattr(entry, "access_token", None)):
-        return False
-    auth_type = str(getattr(entry, "auth_type", "") or "").strip().lower()
-    return auth_type.startswith("oauth") or bool(getattr(entry, "refresh_token", None))
 
 
 def _fetch_nous_account_info(access_token: str, portal_base_url: Optional[str] = None) -> dict[str, Any]:
@@ -721,18 +639,6 @@ def _portal_base_url(state: dict[str, Any]) -> Optional[str]:
 
     value = _nous_portal_env_override() or state.get("portal_base_url")
     return value.strip().rstrip("/") if _nonblank(value) else None
-
-
-def _parse_iso_timestamp(value: Any) -> Optional[float]:
-    if not isinstance(value, str) or not value:
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except Exception:
-        return None
 
 
 def _coerce_str(value: Any) -> Optional[str]:
