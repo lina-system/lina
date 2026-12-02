@@ -140,7 +140,7 @@ pub struct Services {
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
-    /// The MCP servers started before the core listened; every turn offers their tools.
+    /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
     pub shells: Shells,
