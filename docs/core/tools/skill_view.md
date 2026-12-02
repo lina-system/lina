@@ -4,9 +4,10 @@
 "description", "content", "path", "linked_files"}`: `content` is the whole `SKILL.md` with `${HERMES_SKILL_DIR}` set to
 the skill's folder and `${HERMES_SESSION_ID}` to the conversation id, `path` is the folder, and `linked_files` the
 skill's other regular files as relative paths, sorted. With `file_path`, a path inside the skill's folder, it returns
-that file as `{"name", "file", "content"}`. An absolute path, a `..`, or a path that leaves the folder through a
-symlink is refused, as are a missing file, a file that is not UTF-8 text, an unknown name, and a name two folders of the
-same tier share: the core refuses to guess and names both folders.
+that file as `{"name", "file", "content"}`. An absolute path, a `..`, or a path that leaves the folder through a symlink
+is refused, as are a missing file, a file that is not UTF-8 text, an unknown name, a skill the agent's role may not
+start, which is refused as unknown, and a name two folders of the same tier share: the core refuses to guess and names
+both folders.
 
 A skill's frontmatter may list `required_environment_variables`, each a name or a `{name, prompt}` mapping. A variable
 is set when the conversation's [`terminal`](terminal.md) shell has it with a value, or, before the conversation ran a

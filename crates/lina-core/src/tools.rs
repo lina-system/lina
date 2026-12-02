@@ -107,6 +107,8 @@ pub struct Needs<'a> {
     pub frames: &'a UnboundedSender<Frame>,
     /// The kind of the turn's conversation, which decides the table.
     pub kind: Kind,
+    /// The agent's stored role, which decides the skills it is offered.
+    pub role: &'a str,
     pub services: &'a Services,
     pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
