@@ -16,10 +16,21 @@ pub struct Held {
     pub claim: Uuid,
 }
 
+/// A tool that failed its proof. It is not among the poll's tools, and the core asks the person about it.
+#[derive(PartialEq, Serialize)]
+pub struct Failing {
+    pub tool: &'static str,
+    /// What failed, in plain text.
+    pub why: String,
+    /// The next step for the person.
+    pub recommend: String,
+}
+
 #[derive(Serialize)]
 struct Poll<'a> {
     room: u32,
     tools: &'a [&'a str],
+    failing: &'a [Failing],
     claims: &'a [Held],
 }
 
@@ -131,6 +142,7 @@ impl Core {
         &self,
         room: u32,
         tools: &[&str],
+        failing: &[Failing],
         claims: &[Held],
     ) -> Result<Answer, CallError> {
         let response = self
@@ -140,6 +152,7 @@ impl Core {
             .json(&Poll {
                 room,
                 tools,
+                failing,
                 claims,
             })
             .send()
