@@ -11,13 +11,17 @@ export function goalCounts(goal: GoalItem): GoalCounts {
   return { tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned };
 }
 
+/** A picture the app may draw: one the option carries itself, or a path on the app's own origin. Never another host. */
+const OWN_PICTURE = /^(data:image\/|\/(?![/\\]))/;
+
 /**
  * An option as its tile shows it: one markdown image (`![label](address)`) is a picture with its label, any other
  * option is its own label. The answer sent is always the option as the item holds it.
  */
 export function optionOf(option: string): { label: string; picture: string | null } {
   const images = imagesOnly(option);
-  return images?.length === 1 ? { label: images[0].alt, picture: images[0].src } : { label: option, picture: null };
+  if (images?.length !== 1) return { label: option, picture: null };
+  return { label: images[0].alt, picture: OWN_PICTURE.test(images[0].src) ? images[0].src : null };
 }
 
 /** A done card's result file: the first artifact of the newest run that has one, the task's own or its goal's tasks'. */
@@ -85,7 +89,7 @@ export function cardOf(item: Item, context: CardContext): Card {
   const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, file: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
-    if (closed(item)) return { ...card, struck: true, file: resultFile(item, context.rows) };
+    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
     const status = item.state === "stuck" ? [W.stuck, item.line || item.detail[0]].filter(Boolean).join(SEP) : item.line;
