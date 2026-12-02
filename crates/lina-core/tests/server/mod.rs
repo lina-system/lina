@@ -58,7 +58,9 @@ impl Core {
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        Self::listening(child, &line)
+        let mut core = Self::listening(child, &line);
+        core.stderr = stderr;
+        core
     }
 
     /// The core `child`, which printed `line` first.
@@ -71,7 +73,7 @@ impl Core {
         Self {
             child,
             agents: format!("http://{address}/api/lina/agents"),
-            stderr,
+            stderr: Arc::default(),
         }
     }
 
