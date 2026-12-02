@@ -236,20 +236,3 @@ def dispatch_plugin_auth(action: str, args: Any, provider: str) -> bool:
         raise
     except Exception as exc:
         raise SystemExit(f"{provider} auth handler failed for `{action}`: {type(exc).__name__}: {exc}") from exc
-
-
-def plugin_missing_auth_handler_error(provider: str, action: str) -> Optional[SystemExit]:
-    """Fail loud for a registered non-api-key plugin that ships no ``auth_handler``.
-
-    Its login is not something core can perform (there is no token endpoint to call), and silently
-    running the api-key prompt or reporting "Unknown provider" both hide the plugin bug.
-    """
-    if provider not in PLUGIN_MIRRORED_PROVIDERS:
-        return None
-    profile = plugin_profile(provider)
-    if profile is None or registry_auth_type(profile) == "api_key" or plugin_auth_handler(provider) is not None:
-        return None
-    return SystemExit(
-        f"Provider '{provider}' declares auth_type '{profile.auth_type}' but its plugin ships no "
-        f"auth_handler, so `hermes auth {action} {provider}` cannot be handled. Add "
-        "`auth_handler=` to its ProviderProfile (see the model-provider plugin guide).")

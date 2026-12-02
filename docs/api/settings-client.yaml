@@ -1,21 +1,19 @@
 # The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
 # defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
-# resolver. `lina-core serve` (crates/lina-core) serves GET /work/settings, GET /work/settings/history, GET
-# /work/settings/history/{rev}, GET /work/settings/models and POST /work/settings/route behind the token check of /api/lina; the writes of
-# lina#1107 are not served yet. The rest is served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard
-# auth gate (session token); writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
+# resolver. `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PATCH and
+# rollback also pass its owner-device gate (docs/core/settings.md). The change stream's settings events
 # (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).
-# tests/hermes_cli/test_lina_work_settings_api.py validates served JSON against it, so a shape change here and in the
-# code land together.
+# crates/lina-core/tests/contract.rs and crates/lina-core/tests/settings.rs validate served JSON against it, so a shape
+# change here and in the code land together.
 openapi: 3.0.3
 info:
   title: LINA work settings API
   version: 0.1.0
   description: >
-    The work settings are keys of the LINA root's config.yaml (devices.workers, worker.default_runner,
-    worker.runners, worker.models, worker.routing, worker.access). Every change is a new revision with one audit line; the ETag
-    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. The core's errors are
-    `{error: {code, message}}` (Error); the Python relay's writes answer `{detail}` (Detail).
+    The work settings (devices.workers, worker.default_runner, worker.runners, worker.models, worker.routing,
+    worker.access), held as revisions in the core's store. Every change is a new revision with one audit line; the ETag
+    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. Every
+    error is `{error: {code, message}}` (Error).
 servers:
   - url: /api/lina
 paths:
@@ -59,17 +57,23 @@ paths:
         "200":
           $ref: "#/components/responses/Written"
         "400":
-          $ref: "#/components/responses/Refused"
+          description: "`invalid_patch`: the body is not a JSON object; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/NotOwnerDevice"
         "412":
           $ref: "#/components/responses/Stale"
         "422":
-          $ref: "#/components/responses/Invalid"
+          $ref: "#/components/responses/InvalidSettings"
         "428":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/PreconditionRequired"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/history:
     get:
       operationId: getWorkSettingsHistory
@@ -130,16 +134,18 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Written"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/NotOwnerDevice"
         "412":
           $ref: "#/components/responses/Stale"
         "422":
-          $ref: "#/components/responses/Invalid"
+          $ref: "#/components/responses/InvalidSettings"
         "428":
-          $ref: "#/components/responses/Refused"
-        "429":
-          $ref: "#/components/responses/Refused"
+          $ref: "#/components/responses/PreconditionRequired"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/models:
     get:
       operationId: getWorkSettingsModels
@@ -205,17 +211,19 @@ components:
       name: If-Match
       in: header
       required: true
-      description: The ETag of the settings read last; missing = 428, not the newest = 412.
+      description: The ETag of the settings read last (a leading W/ is ignored); missing = 428, not the newest = 412.
       schema:
         type: string
   headers:
     ETag:
-      description: '"r<n>-<hash>": the revision and a hash of its settings.'
+      description: >
+        "r<n>-<hash>": the revision and a hash of its settings. A read by a caller that may not write (`writable`
+        false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write.
       schema:
         type: string
   responses:
     Written:
-      description: The new revision.
+      description: The new revision; the newest one and no changes when the change changed nothing.
       headers:
         ETag:
           $ref: "#/components/headers/ETag"
@@ -223,12 +231,18 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/WriteResult"
-    Refused:
-      description: Refused; nothing written. Served by the Python relay until it goes; the core answers CoreRefused.
+    NotOwnerDevice:
+      description: "`not_owner_device`: the caller is not one of the owner's devices or agent machines; nothing written."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Detail"
+            $ref: "#/components/schemas/Error"
+    PreconditionRequired:
+      description: "`precondition_required`: no If-Match; nothing written."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     CoreRefused:
       description: Refused. `invalid_limit`, `unknown_revision` and `invalid_route`.
       content:
@@ -242,34 +256,29 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     StoreError:
-      description: "`store_error`: the store cannot be read."
+      description: "`store_error`: the store cannot be read or written."
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     Stale:
-      description: The settings changed since the ETag sent; the header carries the newest ETag.
+      description: "`stale`: the settings changed since the ETag sent; nothing written. The header carries the newest ETag."
       headers:
         ETag:
           $ref: "#/components/headers/ETag"
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Detail"
-    Invalid:
-      description: The settings would not be valid; nothing written.
+            $ref: "#/components/schemas/Error"
+    InvalidSettings:
+      description: >
+        `invalid_settings`: the settings would not be valid; nothing written. The message is the first fault as
+        "<dotted path>: <why>", then " (+N more)" when there are more.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ValidationError"
+            $ref: "#/components/schemas/Error"
   schemas:
-    Detail:
-      type: object
-      description: Served by the Python relay until it goes; the core answers Error.
-      required: [detail]
-      properties:
-        detail:
-          type: string
     Error:
       type: object
       required: [error]
@@ -282,6 +291,25 @@ components:
               type: string
             message:
               type: string
+    Detail:
+      type: object
+      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
+      required: [detail]
+      properties:
+        detail:
+          type: string
+    ValidationError:
+      type: object
+      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
+      additionalProperties: false
+      required: [detail, errors]
+      properties:
+        detail:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/PathError"
     PathError:
       type: object
       additionalProperties: false
@@ -292,17 +320,6 @@ components:
           example: devices.workers.laptop.cap
         message:
           type: string
-    ValidationError:
-      type: object
-      additionalProperties: false
-      required: [detail, errors]
-      properties:
-        detail:
-          type: string
-        errors:
-          type: array
-          items:
-            $ref: "#/components/schemas/PathError"
     SourceError:
       type: object
       additionalProperties: false
@@ -381,8 +398,8 @@ components:
       type: object
       additionalProperties: false
       description: >
-        The work-settings keys of config.yaml, as the worker reads them. A runner's env and credential-like keys are
-        never part of it. Validation rules: docs/lina-work-settings.md.
+        The work settings. A runner's env and credential-like keys are never part of it. The rules a write must pass:
+        docs/core/settings.md.
       properties:
         devices:
           type: object
@@ -403,7 +420,7 @@ components:
               description: >-
                 Per-agent access ceilings read at submit, distinct from runner access. Agent names use
                 letters, digits, hyphens and underscores (up to 41 characters, starting with a letter or digit).
-                Included in revisions, rollback and outside-edit reads like every work setting.
+                Included in revisions and rollback like every work setting.
               additionalProperties:
                 type: string
                 enum: [read-only, workspace-write, full]
@@ -566,13 +583,11 @@ components:
         writable:
           type: boolean
           description: >
-            False: the core serves no settings write until lina#1107. (The Python route sets it true for the owner on
-            one of the configured owner devices.)
+            Whether the core's owner-device gate admits this caller, so its PATCH and rollback are not refused 403.
         warnings:
           type: array
           description: >
-            Empty: only the core's own validated writes (lina#1107) change the settings, so they are never invalid.
-            (The Python route lists what validation would refuse after an outside edit.)
+            Empty: only the core's own validated writes change the settings, so they are never invalid.
           items:
             $ref: "#/components/schemas/PathError"
         errors:
@@ -743,7 +758,9 @@ components:
     SettingsChangeEvent:
       type: object
       additionalProperties: false
-      description: A settings event on /api/lina/events; refetch GET /work/settings.
+      description: >
+        A settings event on /api/lina/events, one for each new revision: `revised` for a PATCH, `rolled_back` for a
+        rollback. Refetch GET /work/settings.
       required: [source, kind, id, at]
       properties:
         source:
@@ -752,6 +769,7 @@ components:
         kind:
           type: string
           enum: [revised, rolled_back, outside]
+          description: The core sends `revised` and `rolled_back`. `outside` is the Python relay's, until it goes.
         id:
           type: string
           description: The revision, e.g. r42.

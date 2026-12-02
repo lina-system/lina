@@ -68,15 +68,12 @@ def build_models_payload(
     picker_hints: bool = False, canonical_order: bool = False,
     capabilities: bool = False, featured: bool = False, force_fresh_nous_tier: bool = False,
     refresh: bool = False, probe_custom_providers: bool = True, probe_current_custom_provider: bool = False,
-    for_picker: bool = False, max_models: int | None = None, non_blocking_catalogs: bool = False,
-    fast_custom_probe: bool | None = None,
+    max_models: int | None = None, non_blocking_catalogs: bool = False,
 ) -> dict:
     """Build the ``{providers, model, provider}`` shape every consumer needs. ``explicit_only`` keeps
     only providers the user explicitly configured — hides ambient/auto-seeded credentials from
     desktop chat pickers. ``non_blocking_catalogs``: provider catalogs come from the disk cache only — a degraded provider
-    cannot stall the response (GUI picker opens). ``fast_custom_probe`` overrides the
-    custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps
-    the coupling, ``False`` retains the full 5s budget (#103843)."""
+    cannot stall the response (GUI picker opens)."""
     from hermes_cli.model_switch import list_authenticated_providers
 
     rows = list_authenticated_providers(
@@ -84,8 +81,8 @@ def build_models_payload(
         current_model=ctx.current_model, user_providers=ctx.user_providers,
         custom_providers=ctx.custom_providers, force_fresh_nous_tier=force_fresh_nous_tier,
         max_models=max_models, refresh=refresh, probe_custom_providers=probe_custom_providers,
-        probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
-        non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        probe_current_custom_provider=probe_current_custom_provider,
+        non_blocking_catalogs=non_blocking_catalogs,
     )
 
     moa_row = _moa_provider_row(ctx.current_provider)
@@ -98,10 +95,6 @@ def build_models_payload(
         # that one row so the UI shows the saved selection + a re-auth affordance instead of appearing
         # to jump providers.
         rows = list(rows) + _append_unconfigured_rows(rows, ctx, current_only=True)
-
-    # A local proxy serving a model also in an aggregator's catalog would show under both, and picking
-    # the aggregator row silently breaks the call — aggregators only list models no specific provider has.
-    _strip_aggregator_overlaps(rows)
 
     if include_unconfigured:
         rows = list(rows) + _without_slug(_append_unconfigured_rows(rows, ctx), "moa")
@@ -121,60 +114,6 @@ def build_models_payload(
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
 
 
-def _strip_aggregator_overlaps(rows: list[dict]) -> None:
-    """Drop models from TRUE routing aggregators (OpenRouter, custom:* proxies) that a user-defined
-    provider also serves. The is_user_defined guard matters: is_routing_aggregator() is True for every
-    custom:* slug, so without it the dedup would empty a user's own custom row. Flat-namespace
-    resellers (opencode-go/zen) serve every model first-party and keep shared names."""
-    try:
-        from hermes_cli.providers import is_routing_aggregator
-    except Exception:
-        return
-
-    builtin_aggregators = {
-        _slug(row) for row in rows
-        if not row.get("is_user_defined") and is_routing_aggregator(_slug(row))
-    }
-
-    def _duplicates_builtin_aggregator(row: dict) -> bool:
-        # A user row that IS the same upstream as a built-in aggregator (registered OpenRouter via
-        # Settings → Providers, or a ``custom:openrouter`` slug) is that aggregator's twin, not a
-        # rival: its catalog is a superset of the built-in row's, so counting it empties the
-        # built-in row (openrouter → total=0 beside a live custom:openrouter row).
-        row_slug = _slug(row)
-        slug_suffix = (
-            row_slug.split(":", 1)[1] if row_slug.startswith("custom:") else ""
-        )
-        if slug_suffix and slug_suffix in builtin_aggregators:
-            return True
-        from agent.model_metadata import _infer_provider_from_url
-
-        inferred = _infer_provider_from_url(str(row.get("api_url") or ""))
-        return inferred is not None and inferred in builtin_aggregators
-
-    user_models: set[str] = set()
-    for row in rows:
-        if row.get("is_user_defined"):
-            if builtin_aggregators and _duplicates_builtin_aggregator(row):
-                continue  # the twin IS that aggregator; it must not retro-strip it
-            user_models.update(m.lower() for m in (row.get("models") or []))
-    if not user_models:
-        return
-    for row in rows:
-        if row.get("is_user_defined") or not is_routing_aggregator(row.get("slug", "")):
-            continue
-        # Only strip overlaps from TRUE routing aggregators (OpenRouter, custom:* proxies). Flat-namespace
-        # resellers (opencode-go / opencode-zen) serve every listed model as a first-party model, so their
-        # rows must keep models that a user's proxy happens to share a name with — otherwise a subscription
-        # provider's own catalog (minimax-m3, glm-5, deepseek-v4-flash, ...) is silently gutted in the
-        # picker. (#47077)
-        original = row.get("models") or []
-        filtered = [m for m in original if m.lower() not in user_models]
-        if len(filtered) < len(original):
-            row["models"] = filtered
-            row["total_models"] = len(filtered)
-
-
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
     refresh: bool = False,
@@ -184,15 +123,12 @@ def build_model_options_payload(
 
     A normal open (``refresh=False``) is a READ path: provider catalogs come from the disk cache
     only and stale/missing ones warm in the background, so a degraded provider (hanging endpoint,
-    failed auth probe) delays neither the other providers' rows nor the response (#114215).
-
-    ``fast_custom_probe=False`` keeps the live probe of the current custom endpoint on its full 5s
-    discovery budget."""
+    failed auth probe) delays neither the other providers' rows nor the response (#114215)."""
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
         picker_hints=True, canonical_order=True,
-        capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
+        capabilities=True, featured=True,
         refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
         non_blocking_catalogs=not refresh,
     )
@@ -250,7 +186,7 @@ def build_aux_picker_rows(
         current_provider=current_provider, current_model=current_model, current_base_url=current_base_url,
     )
     rows = build_models_payload(
-        ctx, for_picker=True, probe_custom_providers=False, probe_current_custom_provider=True,
+        ctx, probe_custom_providers=False, probe_current_custom_provider=True,
         max_models=max_models,
     )["providers"]
     return _without_slug(rows, "moa")
@@ -305,10 +241,10 @@ def _apply_featured(rows: list[dict]) -> None:
     ``_FEATURED_PER_LAB`` per vendor in the row's order. Non-aggregators — including every user-defined
     row, whose ``models:`` list is an explicit allow-list — get an empty list and keep top-N
     behaviour (#120217)."""
-    # "Is this row an aggregator?" is answered canonically by is_routing_aggregator() — the same
-    # predicate _strip_aggregator_overlaps() uses. Deriving it from model-id spelling (does any id
-    # contain "/" and span >= 2 prefixes?) misread every Org/Model-shaped user provider as a
-    # multi-lab aggregator and hid the models its owner configured by hand (#120217).
+    # "Is this row an aggregator?" is answered canonically by is_routing_aggregator(). Deriving it
+    # from model-id spelling (does any id contain "/" and span >= 2 prefixes?) misread every
+    # Org/Model-shaped user provider as a multi-lab aggregator and hid the models its owner
+    # configured by hand (#120217).
     try:
         from hermes_cli.providers import is_routing_aggregator
     except Exception:

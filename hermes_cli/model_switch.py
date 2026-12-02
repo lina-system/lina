@@ -113,7 +113,7 @@ def _bare_custom_provider_def(current_base_url: str) -> Optional[ProviderDef]:
     if not base_url:
         return None
     return ProviderDef(
-        id="custom", name="Custom endpoint", transport="openai_chat", api_key_env_vars=(),
+        id="custom", name="Custom endpoint", api_key_env_vars=(),
         base_url=base_url, is_aggregator=False, auth_type="api_key", source="model-config")
 
 

@@ -4,7 +4,7 @@ mod budget;
 mod checklist;
 mod checkpoint;
 mod clarify;
-mod file_policy;
+pub(crate) mod file_policy;
 mod fuzzy;
 pub mod guard;
 mod patch;

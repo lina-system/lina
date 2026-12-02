@@ -427,6 +427,12 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
         home,
         lease: Duration::from_secs(90),
         model,
+        owner: lina_core::serve::Owner {
+            agents: Vec::new(),
+            devices: Vec::new(),
+            login: String::new(),
+            tailscale: "tailscale".into(),
+        },
         servers,
         store,
         ticket_life: Duration::from_secs(30),
