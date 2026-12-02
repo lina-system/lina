@@ -49,6 +49,10 @@ enum Error {
     Unset(&'static str),
     #[error("{0}")]
     Model(String),
+    #[error(
+        "migration {0} is numbered below {1}, the highest this store has applied; renumber it above every migration on dev"
+    )]
+    MigrationBelow(&'static str, String),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -198,7 +202,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
-        ["migrate"] => Ok(migrate::run(&mut owner_client().await?).await?),
+        ["migrate"] => migrate::run(&mut owner_client().await?).await,
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
