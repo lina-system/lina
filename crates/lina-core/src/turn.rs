@@ -24,6 +24,7 @@ use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with
 use crate::point::Pointer;
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
+use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -60,7 +61,7 @@ const FIRST_LINE: &str =
     "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI')
     || ' ' || $2";
 
-const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+pub(crate) const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
             $7)";
@@ -88,7 +89,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
 /// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
 /// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
-/// `message_id`, while the owner's message of a waiting turn is stored early and does not count.
+/// `message_id`, while the owner's message of a waiting turn is stored early and does not count. A turn's skills note
+/// (crate::skills::note) is for the model only and stays out.
 const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
@@ -96,7 +98,8 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
                      max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                      0) AS place
         FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
-        WHERE messages.agent_id = $1 AND messages.session_id = $2) AS conversation
+        WHERE messages.agent_id = $1 AND messages.session_id = $2
+            AND (messages.native ? 'skills') IS NOT TRUE) AS conversation
     WHERE role = 'user' OR turn_id IS NULL
         OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
     ORDER BY place, message_id";
@@ -120,9 +123,10 @@ const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_
 const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
-/// The turn's last message as the history shows it; the owner's message is always there.
+/// The turn's last message as the history shows it, so never its skills note; the owner's message is always there.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (role = 'user' OR (role = 'assistant' AND content <> ''))
+    WHERE turn_id = $1 AND (native ? 'skills') IS NOT TRUE
+        AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
 const NO_TEXT: &str = "the model answered with no text";
@@ -498,6 +502,7 @@ async fn answer(
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
+            skills::note(transaction, &services.home, turn).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
             Ok(Context {
                 system: row.get(0),

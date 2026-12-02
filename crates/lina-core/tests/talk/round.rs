@@ -26,6 +26,8 @@ const OFFERED: &[&str] = &[
     "schedule_set",
     "search",
     "search_files",
+    "skill_view",
+    "skills_list",
     "terminal",
     "write_file",
 ];

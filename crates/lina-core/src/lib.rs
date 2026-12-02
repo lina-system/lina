@@ -13,6 +13,7 @@ mod references;
 mod round;
 pub mod schedule;
 pub mod serve;
+pub mod skills;
 mod split;
 mod steer;
 pub mod store;
