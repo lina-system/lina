@@ -1,8 +1,8 @@
-//! The work settings' reads: the settings now, their history, one revision, and the runner the routing rules pick. The
-//! core serves no settings write until lina#1107, so `writable` is false and only its own validated writes will change
-//! the settings, which is why `warnings` is empty.
+//! The work settings: the settings now, their history, one revision, the runner the routing rules pick, and the two
+//! writes, a merge patch and a rollback, each made on the ETag the app read last and only from one of the owner's
+//! devices. `writable` says whether the gate admits the caller. Only the core's own validated writes change the
+//! settings, which is why `warnings` is empty.
 
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -14,18 +14,20 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::gate::Device;
 use super::view::{holds, stamped};
 use super::{App, Refusal, query};
-use crate::work::{self, SettingsRevision};
+use crate::work::{self, SettingsEdit, SettingsRevision, SettingsWrite};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/work/settings", get(current))
+        .route("/work/settings", get(current).patch(patch))
         .route("/work/settings/history", get(history))
         .route("/work/settings/history/{rev}", get(one))
+        .route("/work/settings/rollback", post(rollback))
         .route("/work/settings/route", post(route))
 }
 
@@ -53,6 +55,47 @@ fn invalid_route() -> Refusal {
     )
 }
 
+fn precondition_required() -> Refusal {
+    Refusal::new(
+        StatusCode::PRECONDITION_REQUIRED,
+        "precondition_required",
+        "send the ETag of the settings read last as If-Match",
+    )
+}
+
+fn invalid_patch() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_patch",
+        "the body is a JSON merge patch: an object",
+    )
+}
+
+fn stale() -> Refusal {
+    Refusal::new(
+        StatusCode::PRECONDITION_FAILED,
+        "stale",
+        "the settings changed since this ETag; read them again",
+    )
+}
+
+/// The first fault and how many more, as the Python layer named them.
+fn invalid_settings(faults: &[(String, String)]) -> Refusal {
+    let mut message = match faults.first() {
+        Some((path, fault)) if path.is_empty() => fault.clone(),
+        Some((path, fault)) => format!("{path}: {fault}"),
+        None => String::new(),
+    };
+    if faults.len() > 1 {
+        message.push_str(&format!(" (+{} more)", faults.len() - 1));
+    }
+    Refusal::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_settings",
+        message,
+    )
+}
+
 /// A revision in the contract's `Revision` shape.
 fn revision(revision: &SettingsRevision) -> Value {
     json!({
@@ -63,13 +106,6 @@ fn revision(revision: &SettingsRevision) -> Value {
     })
 }
 
-/// The revision and a hash of its settings, so a read of a revision that changed nothing is 304.
-fn etag(revision: &SettingsRevision) -> String {
-    let mut hasher = DefaultHasher::new();
-    revision.settings.to_string().hash(&mut hasher);
-    format!("\"r{}-{:016x}\"", revision.rev, hasher.finish())
-}
-
 async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
     app.store
         .shared(async |transaction| work::settings_revision(transaction, None).await)
@@ -78,20 +114,84 @@ async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
         .ok_or_else(|| unreachable!("the newest revision always exists: no row is r0"))
 }
 
-async fn current(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
+async fn current(
+    State(app): State<Arc<App>>,
+    device: Option<Device>,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
     let newest = newest(&app).await?;
-    let etag = etag(&newest);
+    let etag = newest.etag();
     if holds(&headers, &etag) {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }
     let view = stamped(json!({
         "revision": revision(&newest),
         "settings": newest.settings,
-        "writable": false,
+        "writable": device.is_some(),
         "warnings": [],
         "errors": [],
     }));
     Ok(([(header::ETAG, etag)], Json(view)).into_response())
+}
+
+/// The ETag the write is made on; a weak one names the same revision.
+fn if_match(headers: &HeaderMap) -> Result<String, Refusal> {
+    let held = headers
+        .get(header::IF_MATCH)
+        .ok_or_else(precondition_required)?;
+    let held = String::from_utf8_lossy(held.as_bytes());
+    Ok(held.strip_prefix("W/").unwrap_or(&held).to_owned())
+}
+
+async fn patch(
+    State(app): State<Arc<App>>,
+    device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Refusal> {
+    let expect = if_match(&headers)?;
+    // Any other JSON value would replace the settings whole.
+    let patch = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(invalid_patch)?;
+    write(&app, &expect, SettingsEdit::Patch(&patch), &device).await
+}
+
+async fn rollback(
+    State(app): State<Arc<App>>,
+    device: Device,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let expect = if_match(&headers)?;
+    write(&app, &expect, SettingsEdit::Rollback, &device).await
+}
+
+async fn write(
+    app: &App,
+    expect: &str,
+    edit: SettingsEdit<'_>,
+    device: &Device,
+) -> Result<Response, Refusal> {
+    let by = device.by();
+    let written = app
+        .store
+        .shared(async |transaction| work::settings_write(transaction, expect, edit, &by).await)
+        .await
+        .map_err(Refusal::store)?;
+    match written {
+        SettingsWrite::Written {
+            revision: written,
+            changes,
+        } => {
+            let result = json!({"ok": true, "revision": revision(&written), "changes": changes});
+            Ok(([(header::ETAG, written.etag())], Json(result)).into_response())
+        }
+        SettingsWrite::Stale(newest) => {
+            Ok(([(header::ETAG, newest.etag())], stale()).into_response())
+        }
+        SettingsWrite::Invalid(faults) => Err(invalid_settings(&faults)),
+    }
 }
 
 async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {

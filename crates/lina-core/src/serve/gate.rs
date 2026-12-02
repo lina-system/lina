@@ -4,10 +4,6 @@
 //! its device is one of the owner's devices. Any whois failure refuses. With neither agents nor a login with devices
 //! nobody writes through the app. Who may write is a flag of `lina-core serve`, never a setting, so a write can never
 //! change it.
-#![expect(
-    dead_code,
-    reason = "no handler is behind the gate until the writes of lina#1107; the first one removes this"
-)]
 
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};

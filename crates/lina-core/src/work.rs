@@ -11,6 +11,7 @@ mod read;
 mod run;
 mod schedule;
 mod settings;
+mod settings_check;
 mod wait;
 
 use uuid::Uuid;
@@ -30,7 +31,10 @@ pub use run::{
     run_queue, run_verdict,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
-pub use settings::{SettingsRevision, settings_history, settings_revision};
+pub use settings::{
+    SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
+    settings_write,
+};
 pub use wait::{EndedBy, NewWait, wait_close, wait_open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
