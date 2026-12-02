@@ -50,11 +50,9 @@ def _home(tmp_path: Path, *, env: str = "", config: str = "", auth: dict | None 
 @pytest.mark.parametrize(("config", "env", "auth", "jobs"), [
     ("model:\n  provider: copilot\n  default: gpt-5.4\n", "", None, None),
     ("model:\n  provider: GitHub-Copilot\n", "", None, None),
-    ("model:\n  provider: copilot-acp\n", "", None, None),
     ("fallback_providers:\n  - provider: copilot\n    model: gpt-5.4\n", "", None, None),
     ("fallback_model:\n  provider: github-models\n  model: gpt-4.1\n", "", None, None),
     ("auxiliary:\n  vision:\n    provider: copilot\n", "", None, None),
-    ("delegation:\n  provider: copilot-acp\n", "", None, None),
     ("delegation:\n  fallback_providers:\n    - provider: copilot\n      model: gpt-5.4\n", "", None, None),
     ("moa:\n  presets:\n    mine:\n      reference_models:\n        - provider: copilot\n          model: gpt-5.4\n"
      "      aggregator:\n        provider: nous\n        model: hermes-4\n", "", None, None),
@@ -105,7 +103,6 @@ _GH_ONLY = {"credential_pool": {"copilot": [{"source": "gh_cli", "label": "gh au
     ("model:\n  provider: copilot\n", "", {"credential_pool": {"copilot": [{"source": "manual"}]}}, False),
     ("model:\n  provider: copilot\n", "", {"credential_pool": {"copilot": [{"source": "manual:device_code"}]}},
      False),
-    ("model:\n  provider: copilot-acp\n", "", None, False),  # the Copilot CLI keeps its own login
     ("model:\n  provider: nous\n", "", _GH_ONLY, False),
 ])
 def test_relogin_notice_only_for_a_copilot_home_without_a_token_the_plugin_reads(tmp_path, config, env, auth,

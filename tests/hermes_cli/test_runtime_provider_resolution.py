@@ -1616,18 +1616,17 @@ def test_custom_provider_pool_target_model_wins(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["opencode-free", "free", "opencode_free"])
-def test_removed_keyless_free_provider_points_at_its_replacements(name):
+def test_removed_keyless_free_provider_points_at_magpie(name):
     """The keyless OpenCode free tier is gone (the relay 403s anonymous traffic), so a persisted
-    ``model.provider`` — or ``--provider`` — still naming it must fail with the removal hint
-    naming both surviving OpenCode providers, not a bare "Unknown provider"."""
+    ``model.provider`` — or ``--provider`` — still naming it must fail with the removal line
+    naming magpie, not a bare "Unknown provider"."""
     from hermes_cli.auth import AuthError, resolve_provider
 
     with pytest.raises(AuthError) as excinfo:
         resolve_provider(name)
 
     assert excinfo.value.code == "invalid_provider"
-    message = str(excinfo.value)
-    assert "opencode-zen" in message and "opencode-go" in message
+    assert "was removed: LINA reaches models only through magpie" in str(excinfo.value)
 
 
 def test_bare_custom_resolves_model_key_env_for_configured_base_url(monkeypatch):
