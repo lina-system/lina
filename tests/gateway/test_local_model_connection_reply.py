@@ -2,6 +2,7 @@
 
 import pytest
 
+from agent.i18n import t
 from gateway.config import Platform
 from gateway.run import (
     _GATEWAY_CONNECTION_ERROR_RE,
@@ -9,6 +10,10 @@ from gateway.run import (
     _looks_like_gateway_provider_error,
     _sanitize_gateway_final_response,
 )
+
+# The chat replies for a refused key (provider error) and for a route that never resolved.
+_AUTH_REPLY = t("gateway.errors.auth_failed")
+_NO_CREDENTIALS = t("gateway.errors.no_credentials")
 
 # Terminal-path envelopes for an ESTABLISHED connection that died mid-transfer. Whether the
 # endpoint is up is unknowable from these (the same turn may already have been answered by it).
@@ -99,7 +104,7 @@ class TestGatewayConnectionErrorReply:
 
     def test_auth_and_rate_limit_preserved(self):
         auth_reply = _gateway_provider_error_reply("provider authentication failed")
-        assert "sign-in" in auth_reply.lower() and "/login" in auth_reply
+        assert auth_reply == _AUTH_REPLY
         assert "rate-limiting" in _gateway_provider_error_reply(
             "rate limited after 3 retries"
         ).lower()
@@ -111,7 +116,7 @@ class TestGatewayConnectionErrorReply:
         from gateway.run import _PROVIDER_ERROR_REPLIES
         replies = [t(reply_key) for _, reply_key in _PROVIDER_ERROR_REPLIES] + [_gateway_provider_error_reply("zzz")]
         for reply in replies:
-            assert any(cmd in reply for cmd in ("/login", "/retry", "/model")), reply
+            assert any(cmd in reply for cmd in ("/retry", "/model", "`hermes model`")), reply
             assert "provider" not in reply.lower(), reply
 
 
@@ -176,24 +181,24 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
         reply = _gateway_provider_error_reply(
             "⚠️ Provider authentication failed: Codex provider quota exhausted (429); "
             "retry after 116168s. Credentials are still valid.")
-        assert "/login" not in reply and "resets in ~33h" in reply
+        assert reply != _AUTH_REPLY and "resets in ~33h" in reply
         body_reply = _gateway_provider_error_reply(
             "API call failed after 3 retries: Error code: 429 - "
             "{'error': {'type': 'usage_limit_reached', 'resets_in_seconds': 30995}}")
         assert "resets in ~9h" in body_reply
         assert "resets in ~5h" in _gateway_provider_error_reply("429 weekly limit reached. Resets in 4hr 5min")
-        # A bare 401 inside a timestamp is not a sign-in failure; every real 401 envelope still is,
+        # A bare 401 inside a timestamp is not a refused key; every real 401 envelope still is,
         # including the ``HTTP 401: Unauthorized`` shape _summarize_api_error emits (control).
         assert "rate-limiting" in _gateway_provider_error_reply("API call failed at 05:14:15,401 status 429")
-        assert "/login" not in _gateway_provider_error_reply("request 05:14:15,401 failed")
+        assert _gateway_provider_error_reply("request 05:14:15,401 failed") != _AUTH_REPLY
         for text in ("HTTP 401: Unauthorized", "returned 401.", "HTTP 401, re-authenticate", "Error code: 401 - token rejected"):
-            assert "/login" in _gateway_provider_error_reply(text), text
+            assert _gateway_provider_error_reply(text) == _AUTH_REPLY, text
 
     def test_turn_runner_resolution_failure_is_a_failed_turn_with_local_detail(self, monkeypatch):
         """A pre-agent resolution failure is a FAILED result (one-shot exits non-zero, the turn
         is closed in the transcript), and a LOCAL session sees the resolver's own diagnosis —
         ``hermes chat -q`` on a bare ``custom`` must print the no-credentials error and exit
-        non-zero, not ``rc 0`` with a /login hint (C11 bare_custom_without_base_url_fails_fast)."""
+        non-zero, not ``rc 0`` with the chat no-credentials reply (C11 bare_custom_without_base_url_fails_fast)."""
         from types import SimpleNamespace
         import gateway.run as gateway_run
         from gateway.config import Platform
@@ -217,15 +222,16 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
             assert result["failed"] is True and result["completed"] is False and result["api_calls"] == 0
             assert result["failure_reason"] and result["error"] == detail
             if platform == Platform.LOCAL:
-                assert detail in result["final_response"] and "/login" not in result["final_response"]
+                assert detail in result["final_response"] and _NO_CREDENTIALS not in result["final_response"]
             else:
-                assert detail not in result["final_response"] and "/login" in result["final_response"]
+                assert detail not in result["final_response"] and result["final_response"] == _NO_CREDENTIALS
 
 
 def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(monkeypatch):
     """A local OSError under resolution (the CA bundle deleted by an install-environment rotation)
-    is not a credential verdict: messaging users get the gateway-log reply, never /login (#140344).
-    An AuthError in the chain keeps the sign-in reply, also when it wraps a network OSError."""
+    is not a credential verdict: messaging users get the gateway-log reply, never the no-credentials
+    reply (#140344). An AuthError in the chain keeps the no-credentials reply, also when it wraps a
+    network OSError."""
     from types import SimpleNamespace
     import gateway.run as gateway_run
     from gateway.run_turn_runner import TurnRunner
@@ -247,7 +253,7 @@ def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(mo
         try:
             raise ConnectionError("refresh endpoint unreachable")
         except ConnectionError as net:
-            raise AuthError("Nous refresh failed; sign in again.") from net
+            raise AuthError("Key check failed; set the magpie key again.") from net
 
     def _mixed_cause():
         try:
@@ -256,7 +262,7 @@ def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(mo
             return exc
 
     for label, cause in (("oserror", FileNotFoundError(2, "No such file or directory")),
-                         ("auth", AuthError("No usable credentials found for provider 'nous'.")),
+                         ("auth", AuthError("No usable credentials found for provider 'magpie'.")),
                          ("mixed", _mixed_cause())):
         runner = SimpleNamespace(_resolve_session_agent_runtime=_raising(cause),
                                  _get_system_prompt_for_channel=lambda *a, **k: "",
@@ -266,9 +272,9 @@ def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(mo
         result = TurnRunner(runner, ctx).run_sync()
         assert result["failed"] is True and result["api_calls"] == 0
         replies[label] = (result["final_response"], result["failure_reason"], result["failure_retryable"])
-    assert "/login" not in replies["oserror"][0] and "hermes logs" in replies["oserror"][0]
+    assert replies["oserror"][0] != _NO_CREDENTIALS and "hermes logs" in replies["oserror"][0]
     assert replies["oserror"][1:] == ("host_error", False)
     from agent.error_surface import LAYER_GATEWAY, _REASON_TO_LAYER
     assert _REASON_TO_LAYER["host_error"] == LAYER_GATEWAY  # no "Switch provider" for a host fault
     for label in ("auth", "mixed"):  # an AuthError anywhere in the chain is a credential verdict
-        assert "/login" in replies[label][0] and replies[label][1] == "auth_permanent", label
+        assert replies[label][0] == _NO_CREDENTIALS and replies[label][1] == "auth_permanent", label

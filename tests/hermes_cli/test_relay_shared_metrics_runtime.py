@@ -325,7 +325,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "pre_api_request",
         **{
             **base,
-            "provider": "deepseek",
+            "provider": "openrouter",
             "model": "claude-sonnet",
             "base_url": "https://api.deepseek.com",
         },
@@ -335,7 +335,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "post_api_request",
         **{
             **base,
-            "provider": "deepseek",
+            "provider": "openrouter",
             "model": "claude-sonnet",
             "base_url": "https://api.deepseek.com",
         },
@@ -404,7 +404,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "error_class": "unknown",
         "model": "claude-sonnet",
         "outcome": "success",
-        "provider": "deepseek",
+        "provider": "openrouter",
         "ttft_bucket": "unknown",
     }
     serialized_events = json.dumps(direct_runtime.events)
@@ -453,7 +453,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "error_class": "unknown",
         "model": "claude-sonnet",
         "outcome": "success",
-        "provider": "deepseek",
+        "provider": "openrouter",
         "ttft_bucket": "unknown",
     }
     assert metrics["hermes.model_route.count"]["value"] == 1
@@ -1719,7 +1719,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "session_id": "s1",
         "task_id": "t1",
         "api_request_id": "r1",
-        "provider": "deepseek",
+        "provider": "openrouter",
         "model": "claude-sonnet",
     }
 
@@ -1738,7 +1738,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
     [model_call] = session.model_calls.values()
     assert model_call.fields == {
         "model": "claude-sonnet",
-        "provider": "deepseek",
+        "provider": "openrouter",
     }
     lifecycle.finalize_session(session_id="s1")
 
@@ -1748,7 +1748,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "error_class": "auth",
         "model": "claude-sonnet",
         "outcome": "failed",
-        "provider": "deepseek",
+        "provider": "openrouter",
         "ttft_bucket": "unknown",
     }
 
@@ -1760,7 +1760,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "session_id": "s1",
         "task_id": "t1",
         "api_request_id": "r1",
-        "provider": "deepseek",
+        "provider": "openrouter",
         "model": "claude-sonnet",
     }
 
@@ -1774,7 +1774,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
     )
     fallback = {
         **base,
-        "provider": "zai",
+        "provider": "magpie",
         "model": "gpt-5",
     }
     lifecycle.invoke_hook("pre_api_request", **fallback, retry_count=0)
@@ -1792,9 +1792,9 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
     assert end[2] == {
         "call_role": "primary",
         "error_class": "model_not_found",
-        "model": "gpt-5",
+        "model": "custom",  # magpie's model ids are user-named
         "outcome": "success",
-        "provider": "zai",
+        "provider": "magpie",
         "ttft_bucket": "unknown",
     }
 
@@ -2402,7 +2402,7 @@ def test_task_retry_count_survives_provider_fallback_ordinal_reset(direct_runtim
         "task_id": "t1",
         "api_request_id": "r1",
         "platform": "cli",
-        "provider": "nvidia",
+        "provider": "openrouter",
         "model": "nvidia/nemotron-3-super-120b-a12b",
     }
 
@@ -2423,12 +2423,12 @@ def test_task_retry_count_survives_provider_fallback_ordinal_reset(direct_runtim
     )
     lifecycle.invoke_hook(
         "pre_api_request",
-        **{**base, "provider": "openai", "model": "gpt-5"},
+        **{**base, "provider": "magpie", "model": "gpt-5"},
         retry_count=0,
     )
     lifecycle.invoke_hook(
         "post_api_request",
-        **{**base, "provider": "openai", "model": "gpt-5"},
+        **{**base, "provider": "magpie", "model": "gpt-5"},
         retry_count=0,
     )
     lifecycle.invoke_hook(
@@ -2445,9 +2445,9 @@ def test_task_retry_count_survives_provider_fallback_ordinal_reset(direct_runtim
         event for event in direct_runtime.events if event[0] == "llm.call_end"
     ]
     assert {k: model_end[2][k] for k in ("model", "outcome", "provider")} == {
-        "model": "gpt-5",
+        "model": "custom",  # magpie's model ids are user-named
         "outcome": "success",
-        "provider": "openai",
+        "provider": "magpie",
     }
     [task_end] = [
         event
